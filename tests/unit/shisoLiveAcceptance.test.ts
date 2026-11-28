@@ -23,6 +23,8 @@ const LINES = [
   '8 large eggs',
   '1 cup milk',
 ];
+const OWNER_ANSWERS = "Vegetables: 1 cup chopped red onion and 1 cup chopped bell pepper. Sausage: breakfast sausage. Cheese: sharp cheddar only. Salt: regular table salt. Tortillas: standard burrito-size flour tortillas. Estimate salt and tortilla weights only when defensible. Do not Apply or Save.";
+const INITIAL_REQUEST = "SHISO, investigate the unresolved nutrition for my Breakfast Burritos recipe. Use your available tools to identify the correct ingredients, find authenticated USDA sources, and resolve everything you can confidently resolve. Reject inappropriate food matches. Don't guess which ingredient alternatives I used. If you need information from me, ask one consolidated question covering all outstanding choices. Show me exactly what you've accomplished and what remains unresolved. Do not Apply or Save anything yet.";
 
 let session: AdvancedNutritionSession;
 
@@ -37,67 +39,74 @@ beforeAll(async () => {
   session = composed.session;
 }, 180000);
 
+function liveRecipe(): ObsidianRecipe {
+  return {
+    id: 'breakfast-live',
+    fileName: 'Breakfast Burritos.md',
+    filePath: 'Recipes/Breakfast Burritos.md',
+    rawMarkdown: '',
+    title: 'Breakfast Burritos',
+    tags: ['food/recipes'],
+    category: 'Breakfast',
+    cuisine: 'Mexican',
+    difficulty: 'Easy',
+    rating: 0,
+    servings: 4,
+    ingredients: LINES.map((original) => {
+      const parsed = parseIngredient(original);
+      return {
+        original,
+        name: parsed.ok ? parsed.parsed.query : original,
+        ...(parsed.ok && parsed.parsed.amount !== null ? { amount: parsed.parsed.amount } : {}),
+        ...(parsed.ok && parsed.parsed.raw_unit !== undefined ? { unit: parsed.parsed.raw_unit } : {}),
+      };
+    }),
+    instructions: [{ text: 'Cook the filling and fill the tortillas.' }],
+    callouts: [],
+    dataviewFields: {},
+    wikilinks: [],
+    frontmatter: {},
+  } as unknown as ObsidianRecipe;
+}
+
+function liveToolContext(recipe: ObsidianRecipe) {
+  const view = toShisoRecipeView(recipe);
+  if (view === null) throw new Error('recipe view failed');
+  const controller = createShisoNutritionReviewController(recipe, session);
+  if (controller === null) throw new Error('review controller failed');
+  let analyzed = false;
+  const toolContext = {
+    session,
+    recipe: view,
+    get nutrition() { return analyzed ? controller.getSnapshot() : null; },
+    runAnalysis: () => {
+      analyzed = true;
+      return controller.analyze();
+    },
+    acceptNutritionContributions: () => true,
+    applyNutritionSourceSelection: (input: never) => controller.selectUsdaNutritionSource(input),
+  } as never;
+  return { controller, toolContext };
+}
+
+const network = {
+  request: async () => ({ status: 200, ok: true, data: {} }),
+  get: async () => ({ status: 200, ok: true, data: {} }),
+  post: async () => ({ status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'unused', model_invocations_used: 1, tool_calls_used: 1 } }),
+} as never;
+
+const context = {
+  recipe: { title: 'Breakfast Burritos', ingredientCount: 8, stepCount: 1, servings: 4 },
+  nutrition: { available: false, summary: null, unresolvedCount: 8, needsAmountCount: 0, needsMatchCount: 8, unsavedWorkingReview: false },
+  recipeKey: 'breakfast-live',
+  sessionIdentity: 'session-breakfast-live',
+};
+
 describe('SHISO live acceptance — self-initialized real-catalogue investigation', () => {
   it('initializes without Advanced Nutrition, selects defensible real USDA lines, and asks once', async () => {
-    const recipe = {
-      id: 'breakfast-live',
-      fileName: 'Breakfast Burritos.md',
-      filePath: 'Recipes/Breakfast Burritos.md',
-      rawMarkdown: '',
-      title: 'Breakfast Burritos',
-      tags: ['food/recipes'],
-      category: 'Breakfast',
-      cuisine: 'Mexican',
-      difficulty: 'Easy',
-      rating: 0,
-      servings: 4,
-      ingredients: LINES.map((original) => {
-        const parsed = parseIngredient(original);
-        return {
-          original,
-          name: parsed.ok ? parsed.parsed.query : original,
-          ...(parsed.ok && parsed.parsed.amount !== null ? { amount: parsed.parsed.amount } : {}),
-          ...(parsed.ok && parsed.parsed.raw_unit !== undefined ? { unit: parsed.parsed.raw_unit } : {}),
-        };
-      }),
-      instructions: [{ text: 'Cook the filling and fill the tortillas.' }],
-      callouts: [],
-      dataviewFields: {},
-      wikilinks: [],
-      frontmatter: {},
-    } as unknown as ObsidianRecipe;
-    const view = toShisoRecipeView(recipe);
-    if (view === null) throw new Error('recipe view failed');
-    const controller = createShisoNutritionReviewController(recipe, session);
-    if (controller === null) throw new Error('review controller failed');
-    let currentSnapshot: ReturnType<typeof controller.getSnapshot> = null;
-    const toolContext = {
-      session,
-      recipe: view,
-      get nutrition() { return currentSnapshot; },
-      runAnalysis: () => {
-        const outcome = controller.analyze();
-        currentSnapshot = controller.getSnapshot();
-        return outcome;
-      },
-      acceptNutritionContributions: () => true,
-      applyNutritionSourceSelection: (input: never) => controller.selectUsdaNutritionSource(input),
-    } as never;
-
-    const outcome = await runShisoConversationTurn({
-      network: {
-        request: async () => ({ status: 200, ok: true, data: {} }),
-        get: async () => ({ status: 200, ok: true, data: {} }),
-        post: async () => ({ status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'unused', model_invocations_used: 1, tool_calls_used: 1 } }),
-      } as never,
-      context: {
-        recipe: { title: recipe.title, ingredientCount: 8, stepCount: 1, servings: 4 },
-        nutrition: { available: false, summary: null, unresolvedCount: 8, needsAmountCount: 0, needsMatchCount: 8, unsavedWorkingReview: false },
-        recipeKey: 'breakfast-live',
-        sessionIdentity: 'session-breakfast-live',
-      },
-      toolContext,
-    }, initialShisoConversation(), "SHISO, investigate the unresolved nutrition for my Breakfast Burritos recipe. Use your available tools to identify the correct ingredients, find authenticated USDA sources, and resolve everything you can confidently resolve. Reject inappropriate food matches. Don't guess which ingredient alternatives I used. If you need information from me, ask one consolidated question covering all outstanding choices. Show me exactly what you've accomplished and what remains unresolved. Do not Apply or Save anything yet.");
+    const recipe = liveRecipe();
+    const { controller, toolContext } = liveToolContext(recipe);
+    const outcome = await runShisoConversationTurn({ network, context, toolContext }, initialShisoConversation(), INITIAL_REQUEST);
 
     expect(outcome.ok).toBe(true);
     expect(outcome.toolsUsed).toContain('run_nutrition_analysis');
@@ -123,5 +132,44 @@ describe('SHISO live acceptance — self-initialized real-catalogue investigatio
     expect(tortillas?.status).not.toBe('matched');
     expect(tortillas?.selected_fdc_id ?? null).toBeNull();
     expect(rows.filter((row) => row.status !== 'matched').length).toBeGreaterThan(0);
+  }, 180000);
+
+  it('processes the exact owner answers without losing the four verified real-catalogue selections', async () => {
+    const recipe = liveRecipe();
+    const { controller, toolContext } = liveToolContext(recipe);
+    const initial = await runShisoConversationTurn({ network, context, toolContext }, initialShisoConversation(), INITIAL_REQUEST);
+    expect(initial.ok).toBe(true);
+    expect(controller.getSnapshot()!.rows.filter((row) => row.status === 'matched')).toHaveLength(4);
+
+    const continuation = await runShisoConversationTurn(
+      { network, context, toolContext },
+      initial.state,
+      OWNER_ANSWERS,
+    );
+
+    expect(continuation.ok).toBe(true);
+    expect(continuation.message).toMatch(/I processed your answers/i);
+    expect(continuation.message).toMatch(/No new authenticated source could be selected without guessing/i);
+    expect(continuation.message).toMatch(/multi-ingredient mixture/i);
+    expect(continuation.message).toMatch(/breakfast sausage/i);
+    expect(continuation.message).toMatch(/no authenticated mass portion/i);
+    expect(continuation.message).toMatch(/pinches/i);
+    expect(continuation.message).toMatch(/per-item count portion/i);
+    expect(continuation.message).toMatch(/sharp cheddar/i);
+    expect(continuation.message).toMatch(/existing Cheese, cheddar selection remains/i);
+    expect(continuation.message).toMatch(/Previously verified selections remain attached/i);
+    expect(continuation.message).toMatch(/Butter, without salt/);
+    expect(continuation.message).toMatch(/Cheese, cheddar/);
+    expect(continuation.message).toMatch(/4 of 8 ingredient lines are source-backed/i);
+    expect(continuation.message).toMatch(/Nothing was applied or saved/i);
+    expect(continuation.toolsUsed).not.toContain('apply_nutrition_review');
+    expect(continuation.toolsUsed).not.toContain('save_working_recipe');
+
+    const rows = controller.getSnapshot()!.rows;
+    expect(rows.filter((row) => row.status === 'matched')).toHaveLength(4);
+    expect(rows.find((row) => row.original_text.includes('unsalted butter'))).toMatchObject({ status: 'matched', selected_description: 'Butter, without salt' });
+    expect(rows.find((row) => row.original_text.includes('cheddar cheese'))).toMatchObject({ status: 'matched', selected_description: 'Cheese, cheddar' });
+    expect(rows.find((row) => row.original_text.includes('breakfast sausage'))?.status).not.toBe('matched');
+    expect(rows.find((row) => row.original_text.includes('burrito-size tortillas'))?.status).not.toBe('matched');
   }, 180000);
 });
