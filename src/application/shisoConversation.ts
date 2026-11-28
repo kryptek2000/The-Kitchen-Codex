@@ -682,6 +682,27 @@ export async function runShisoConversationTurn(
     'run_nutrition_analysis',
     'apply_nutrition_review',
     'save_working_recipe',
+    'select_vault_recipe',
+    'load_usda_catalog',
+  ]);
+  /**
+   * Only genuinely read-only capabilities may be re-served from cache and
+   * continue. Anything that can change recipe, review, selection, application,
+   * or persistence state is deliberately excluded and keeps the terminal
+   * replay-refusal behavior.
+   */
+  const READ_ONLY_CACHED_CONTINUATION_TOOLS: ReadonlySet<string> = new Set([
+    'get_current_recipe',
+    'get_nutrition_review',
+    'get_branded_evidence',
+    'search_usda_foods',
+    'inspect_usda_food',
+    'investigate_ingredient_amount',
+    'investigate_unresolved_ingredients',
+    'get_vault_status',
+    'search_vault_recipes',
+    'get_vault_recipe',
+    'get_capability_status',
   ]);
   /** H-2S: tool signature -> how many times an EQUIVALENT failure occurred. */
   const failureCounts = new Map<string, number>();
@@ -1325,6 +1346,20 @@ export async function runShisoConversationTurn(
           };
         }
         if (cached.ok) {
+          if (!READ_ONLY_CACHED_CONTINUATION_TOOLS.has(turn.tool)) {
+            // A mutation replay must not advance as a harmless read. It already
+            // happened once; keep the established terminal refusal (including
+            // the Save replay message the H-2 adversarial test expects).
+            return {
+              ok: true,
+              state: working,
+              message: deterministicReport(
+                `I already verified the same ${turn.tool} request in this message, so I stopped instead of repeating it.`,
+              ),
+              status: null,
+              toolsUsed,
+            };
+          }
           // A repeated SUCCESSFUL read is evidence, not a terminal event. Serve
           // the cached observation without charging the tool budget, and let the
           // model continue with the same verified facts. Only a genuinely
