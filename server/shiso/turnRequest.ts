@@ -36,6 +36,7 @@ const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "context",
   "observation",
   "collected",
+  "task_evidence",
   "finalize",
   "model_invocations_used",
   "tool_calls_used",
@@ -214,6 +215,9 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
   const observation = readObservation(raw["observation"]);
   const collected = readCollected(raw["collected"]);
   const continuation = readContinuation(raw["continuation"]);
+  const taskEvidence = typeof raw["task_evidence"] === "string"
+    ? raw["task_evidence"].trim().slice(0, SHISO_LIMITS.maxTaskEvidenceChars)
+    : "";
   return {
     turn_version: SHISO_TURN_CONTRACT_VERSION,
     user_message: trimmed,
@@ -222,6 +226,7 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
     context: readContext(raw["context"]),
     ...(observation !== undefined ? { observation } : {}),
     ...(collected.length > 0 ? { collected } : {}),
+    ...(taskEvidence.length > 0 ? { task_evidence: taskEvidence } : {}),
     ...(raw["finalize"] === true ? { finalize: true } : {}),
     model_invocations_used: boundedInt(raw["model_invocations_used"], 1000),
     tool_calls_used: boundedInt(raw["tool_calls_used"], 1000),

@@ -77,6 +77,8 @@ export const SHISO_LIMITS = Object.freeze({
   maxAssistantMessageChars: 8000,
   /** Maximum characters of recipe/nutrition context sent per turn. */
   maxContextChars: 12000,
+  /** Bounded verified recipe evidence carried across multi-step Vault tasks. */
+  maxTaskEvidenceChars: 5000,
   /** USDA catalog search result ceiling (the authority's own max is 100). */
   maxSearchResults: 20,
   /** Maximum Vault recipes returned by one agent search. */
@@ -715,6 +717,13 @@ export interface ShisoTurnRequestBody {
    * spending another tool call. Application-produced strings only.
    */
   readonly collected?: readonly ShisoCollectedFinding[];
+  /**
+   * Application-produced, bounded recipe facts retrieved from the active Vault
+   * during this turn. It keeps a multi-recipe task from losing the first
+   * recipe's ingredients, measurements, timings and instructions after a later
+   * tool call. It is untrusted display/evidence data, never authority.
+   */
+  readonly task_evidence?: string;
   /**
    * Set by the client on the last request of a turn, once no further tool call
    * is affordable. The model MUST answer with what it has; requesting another

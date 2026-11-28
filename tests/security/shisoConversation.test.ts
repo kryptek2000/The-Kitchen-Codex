@@ -40,6 +40,7 @@ import type { SettingsAdapter } from '../../src/application/adapters/SettingsAda
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
 import { isShisoToolName, SHISO_LIMITS } from '../../src/core/shiso/protocol';
 import { readShisoTurnRequest } from '../../server/shiso/turnRequest';
+import { SHISO_SYSTEM_PROMPT } from '../../server/shiso/conversationTurn';
 
 const BUNDLE_DIR = join(
   __dirname,
@@ -173,6 +174,26 @@ describe('SHISO — closed vocabulary and argument validation', () => {
     expect(parsed!.user_message).toBe('why is the butter unresolved?');
     // The invalid role entry was dropped, not trusted.
     expect(parsed!.history).toHaveLength(1);
+  });
+
+  it('accepts and bounds verified task evidence in the turn body', () => {
+    const evidence = 'R'.repeat(SHISO_LIMITS.maxTaskEvidenceChars + 100);
+    const parsed = readShisoTurnRequest({
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'finish the multi-recipe plan',
+      context: { recipe: null, nutrition: { available: false } },
+      task_evidence: evidence,
+      model_invocations_used: 5,
+      tool_calls_used: 5,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.task_evidence).toHaveLength(SHISO_LIMITS.maxTaskEvidenceChars);
+  });
+
+  it('encodes multi-recipe completion discipline in the system prompt', () => {
+    expect(SHISO_SYSTEM_PROMPT).toContain('MULTI-RECIPE CULINARY RESEARCH/PLANNING');
+    expect(SHISO_SYSTEM_PROMPT).toContain('STOP DISCOVERING');
+    expect(SHISO_SYSTEM_PROMPT).toContain('final call is reserved');
   });
 
   it('preserves the bounded stale-recipe diagnostic from nutrition review tools', () => {
@@ -627,6 +648,32 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     // Three identical asks, but the budget is spent only once.
     expect(outcome.toolsUsed.length).toBeLessThanOrEqual(2);
     expect(prov.calls).toBeLessThanOrEqual(SHISO_LIMITS.maxModelInvocationsPerTurn);
+  }, 60000);
+
+  it('allows the reserved final model call to answer with verified recipe evidence', async () => {
+    prov.script = [{ kind: 'reply', text: 'Pairing: salmon with cucumber salad.' }];
+    const res = await fetch(`${baseUrl}/api/shiso/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${AI_ENDPOINT_TOKEN}` },
+      body: JSON.stringify({
+        turn_version: 'shiso_turn_request_v1',
+        user_message: 'finish the multi-recipe plan',
+        history: [],
+        context: { recipe: null, nutrition: { available: false } },
+        task_evidence: 'RECIPE: Honey Glazed Salmon\nRECIPE: Cucumber Salad',
+        finalize: true,
+        model_invocations_used: 5,
+        tool_calls_used: 5,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.kind).toBe('reply');
+    expect(prov.calls).toBe(1);
+    expect(prov.prompts[0]).toContain('VERIFIED RECIPE EVIDENCE');
+    expect(prov.prompts[0]).toContain('RECIPE: Honey Glazed Salmon');
+    expect(prov.prompts[0]).toContain('THIS IS THE LAST STEP');
   }, 60000);
 
   it('keeps conversation continuity across turns', async () => {
