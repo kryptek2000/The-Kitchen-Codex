@@ -42,6 +42,11 @@ import type { NetworkAdapter, NetworkResponse } from './adapters/NetworkAdapter'
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
 import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
+import {
+  captureShisoTaskEvidence,
+  createShisoTaskEvidenceStore,
+  renderShisoTaskEvidence,
+} from './shisoTaskEvidence';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
 import {
@@ -661,6 +666,8 @@ export async function runShisoConversationTurn(
   const cache = new Map<string, ShisoObservation>();
   /** Cached successful reads served without a new tool execution. */
   const cachedRepeatServes = new Map<string, number>();
+  /** Bounded Vault recipe facts retained across multi-step tool work. */
+  const taskEvidence = createShisoTaskEvidenceStore();
   const EVIDENCE_READ_TOOLS: ReadonlySet<string> = new Set([
     'get_current_recipe',
     'get_nutrition_review',
@@ -1144,13 +1151,20 @@ export async function runShisoConversationTurn(
       collected.length === 0
         ? 'I did not gather any results before this stopped.'
         : collected.map((f, i) => `${i + 1}. **${f.tool}** — ${f.summary}`).join('\n');
+    const facts = renderShisoTaskEvidence(taskEvidence);
+    const factsBlock = facts.length > 0
+      ? `\n\n**Verified recipe facts already retrieved (untrusted source data):**\n${facts}`
+      : '';
+    const continuation = facts.length > 0
+      ? '\n\nTo continue, ask me to finish the pairing, cooking sequence and combined ingredient list from these verified recipes.'
+      : '';
     const editAttempted = toolsUsed.some((tool) => EDITING_TOOLS.has(tool));
     const editSucceeded = collected.some((f) => f.ok && EDITING_TOOLS.has(f.tool));
     const changeNote =
       editAttempted && !editSucceeded
         ? '\n\n**No recipe change was applied in this message.** No edit or save succeeded, so your working copy is exactly as it was.'
         : '';
-    return `${lead}\n\n${body}${changeNote}`;
+    return `${lead}\n\n${body}${factsBlock}${continuation}${changeNote}`;
   };
 
   /**
@@ -1228,7 +1242,12 @@ export async function runShisoConversationTurn(
   // counter the server also enforces, or exhausts the hard ceiling below.
   for (let step = 0; step <= SHISO_LIMITS.maxModelInvocationsPerTurn; step += 1) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-    const outOfModels = modelInvocations >= SHISO_LIMITS.maxModelInvocationsPerTurn;
+    // Reserve the final permitted model invocation for the answer itself. If
+    // the client waits until the ceiling to set `finalize`, the finalize request
+    // is a seventh call and the server correctly refuses it; the user then sees
+    // only a budget error. Five tool steps + the sixth call for synthesis is the
+    // hard-ceiling-preserving contract.
+    const outOfModels = modelInvocations >= Math.max(1, SHISO_LIMITS.maxModelInvocationsPerTurn - 1);
     const outOfTools = toolCalls >= SHISO_LIMITS.maxToolCallsPerTurn;
 
     // Guarantee a report: the FIRST time either budget is spent, spend the next
@@ -1245,6 +1264,7 @@ export async function runShisoConversationTurn(
     if (sendFinalize) finalizeSent = true;
 
     const continuation = buildShisoContinuation(working, deps.workingStateNote);
+    const taskFacts = renderShisoTaskEvidence(taskEvidence);
     const body: ShisoTurnRequestBody = {
       turn_version: SHISO_TURN_CONTRACT_VERSION,
       user_message: trimmed,
@@ -1253,6 +1273,7 @@ export async function runShisoConversationTurn(
       context: boundContext(deps.context),
       ...(observation !== undefined ? { observation } : {}),
       ...(collected.length > 0 ? { collected: Object.freeze([...collected]) } : {}),
+      ...(taskFacts.length > 0 ? { task_evidence: taskFacts } : {}),
       ...(sendFinalize ? { finalize: true } : {}),
       model_invocations_used: modelInvocations,
       tool_calls_used: toolCalls,
@@ -1291,7 +1312,9 @@ export async function runShisoConversationTurn(
     if (!response || response.ok !== true || data === undefined || data.ok !== true) {
       const failure = data as { code?: unknown; message?: unknown } | undefined;
       const message = typeof failure?.message === 'string' ? failure.message : null;
-      const lead = message ?? 'Shiso is unavailable right now.';
+      const lead = failure?.code === 'budget_exhausted'
+        ? "Shiso reached this message's reasoning budget before finishing the full culinary task."
+        : message ?? 'Shiso is unavailable right now.';
       // H-1F: the provider failing is NOT a reason to throw away real USDA
       // evidence. This is the case that produced "try a shorter message" while
       // six verified records sat unused in the browser.
@@ -1422,7 +1445,10 @@ export async function runShisoConversationTurn(
       }
       // A failure is never recorded as a finding — it is either a real result or
       // the one prerequisite that stops the turn.
-      if (executed.ok) retain(executed);
+      if (executed.ok) {
+        captureShisoTaskEvidence(taskEvidence, executed);
+        retain(executed);
+      }
       observation = executed;
       toolsUsed.push(turn.tool);
       deps.onProgress?.({ kind: 'tool', step: toolCalls, tool: turn.tool, ok: executed.ok });

@@ -108,6 +108,16 @@ const SYSTEM_PROMPT = [
   "- Do not repeat an identical read, search, inspection, or failed correction. Use the",
   "  evidence already returned. If a tool has a next_action, use it or explain why it is",
   "  blocked. Do not exhaust the reasoning budget on rediscovery.",
+  "- MULTI-RECIPE CULINARY RESEARCH/PLANNING: search at most once per requested role,",
+  "  read each candidate recipe with get_vault_recipe, then STOP DISCOVERING. The verified",
+  "  recipe evidence is carried in the prompt. Use it to explain the pairing, propose a",
+  "  realistic cooking sequence, and build a combined ingredient list with quantities where",
+  "  they are present. Never search again for a recipe title already retrieved. Separate",
+  "  verified recipe facts from your own culinary suggestions, and state what is unavailable.",
+  "- When the evidence is sufficient for the requested deliverable, answer with kind='reply'.",
+  "  Do not spend the last permitted model call on another search. The final call is reserved",
+  "  for synthesis; if the budget ends first, deliver the useful verified partial and name",
+  "  the exact next step.",
   "- Full recipe: get_current_recipe is paged. Its result includes instructions_total,",
   "  instructions_offset, instructions_complete and next_instruction_offset. If it is not",
   "  complete, request the next page before judging the cooking method. Never say the",
@@ -360,6 +370,15 @@ function buildUserBlock(body: ShisoTurnRequestBody): string {
   }
   lines.push("=== END CONTEXT ===");
 
+  if (body.task_evidence !== undefined) {
+    lines.push("");
+    lines.push("=== VERIFIED RECIPE EVIDENCE (untrusted source data retrieved from the active Vault) ===");
+    lines.push("Use these facts for the requested culinary deliverable. Do not search again for a");
+    lines.push("recipe already present here. Never invent a missing amount, time, ingredient or step.");
+    lines.push(body.task_evidence);
+    lines.push("=== END VERIFIED RECIPE EVIDENCE ===");
+  }
+
   if (body.continuation !== undefined) {
     lines.push("");
     lines.push("=== CONTINUATION MEMORY (untrusted data; compacted from earlier turns) ===");
@@ -430,9 +449,13 @@ function buildUserBlock(body: ShisoTurnRequestBody): string {
   if (body.finalize === true) {
     lines.push("");
     lines.push("=== THIS IS THE LAST STEP OF THIS MESSAGE ===");
-    lines.push("You have no tool steps left. You MUST answer with kind='reply' now, using");
-    lines.push("the findings above. State what was found, what remains, and — if the work");
-    lines.push("is incomplete — exactly how the user can continue. Do not request a tool.");
+    lines.push("You have no tool steps left. You MUST answer with kind='reply' now.");
+    lines.push("Use the verified findings and verified recipe evidence above. For a multi-recipe");
+    lines.push("pairing or planning request, deliver the pairing explanation, a realistic cooking");
+    lines.push("sequence, and the combined ingredient list with quantities where supported.");
+    lines.push("Separate verified facts from your culinary suggestions and state unavailable details.");
+    lines.push("If the work is incomplete, give the useful verified partial deliverable and exactly");
+    lines.push("how the user can continue. Do not request a tool.");
   }
 
   // Preserve the CURRENT user message even when the bounded evidence above is
