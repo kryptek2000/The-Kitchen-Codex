@@ -735,4 +735,146 @@ describe('SHISO agent foundation real App save closure', () => {
     expect(persisted.recipes.find((entry) => entry.title === 'Live Acceptance Breakfast')?.codexNutrition).toBeUndefined();
   }, 120000);
 
+  const BREAKFAST_LINES = [
+    '2 cups chopped vegetables (such as red onion, bell pepper, mushrooms or broccoli)',
+    '1 pound breakfast sausage or Italian sausage',
+    '2 pinches salt',
+    '2 teaspoons unsalted butter',
+    '8 burrito-size tortillas',
+    '2 cups shredded cheddar cheese (or Monterey Jack)',
+    '8 large eggs',
+    '1 cup milk',
+  ];
+  const BREAKFAST_INITIAL = "SHISO, investigate the unresolved nutrition for this recipe. Use authenticated USDA sources to resolve everything you confidently can. Ask one consolidated question about anything requiring my choice. Do not Apply or Save.";
+  const BREAKFAST_ANSWERS = "Vegetables: 1 cup chopped red onion and 1 cup chopped bell pepper. Sausage: breakfast sausage. Cheese: sharp cheddar only. Salt: regular table salt. Tortillas: standard burrito-size flour tortillas. Estimate salt and tortilla weights only when defensible. Do not Apply or Save.";
+  const BASE_BREAKFAST_RECORDS = [
+    { fdcId: 51, dataType: 'sr_legacy', description: 'Butter, without salt', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 14.2, sequence: 1 }, { amount: 1, measure: 'cup', gram_weight: 227, sequence: 2 }] },
+    { fdcId: 52, dataType: 'sr_legacy', description: 'Cheese, cheddar', portions: [{ amount: 1, measure: 'slice', gram_weight: 17, sequence: 1 }, { amount: 1, measure: 'cup', gram_weight: 105, sequence: 2 }] },
+    { fdcId: 53, dataType: 'sr_legacy', description: 'Egg, whole, raw', portions: [{ amount: 1, measure: 'egg', gram_weight: 50, sequence: 1 }] },
+    { fdcId: 54, dataType: 'sr_legacy', description: 'Milk, whole', portions: [{ amount: 1, measure: 'cup', gram_weight: 244, sequence: 1 }] },
+    { fdcId: 55, dataType: 'sr_legacy', description: 'Tortilla, flour', portions: [{ amount: 1, measure: 'package', gram_weight: 407, sequence: 1 }] },
+    { fdcId: 56, dataType: 'sr_legacy', description: 'Sausage, turkey, breakfast links, mild, raw', portions: [{ amount: 1, measure: 'link', gram_weight: 28, sequence: 1 }] },
+    { fdcId: 57, dataType: 'sr_legacy', description: 'Salt, table', portions: [{ amount: 1, measure: 'tsp', gram_weight: 6, sequence: 1 }] },
+    { fdcId: 58, dataType: 'sr_legacy', description: 'Raw vegetable, NFS', portions: [{ amount: 1, measure: 'cup', gram_weight: 120, sequence: 1 }] },
+  ];
+
+  async function setupBreakfastApp(
+    title: string,
+    recordSpecs: ReadonlyArray<unknown>,
+    script: ReadonlyArray<unknown>,
+  ) {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-continuation-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', `${title}.md`);
+    await mkdir(dirname(recipePath), { recursive: true });
+    await writeFile(recipePath, [
+      '---', `title: "${title}"`, 'tags:', '  - food/recipes',
+      'category: Breakfast', 'servings: 4', '---', `# ${title}`,
+      '## Ingredients',
+      ...BREAKFAST_LINES.map((line) => `- ${line}`),
+      '## Instructions', '1. Cook the filling.', '2. Fill and roll.', '',
+    ].join('\n'), 'utf8');
+    const root = new DiskDirectoryHandle(`Disposable ${title} Vault`, rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const { manifest, records } = buildMatchingBundle(recordSpecs as never);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true, session: created.session, metadata: created.session.metadata(), attribution: USDA_ATTRIBUTION,
+    }));
+    const captured = capturingNetwork(script, {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={captured.network} shisoNutritionBundleLoaderOverride={loader} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(new RegExp(`Connected live to vault "Disposable ${title} Vault"`));
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: title }));
+    fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: BREAKFAST_INITIAL } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/authenticated source.*\(.*g\)/i), { timeout: 25000 });
+    return { composer, captured, root };
+  }
+
+  it('AUDIT continuation preserves four verified selections and processes the exact owner answers into concrete blockers', async () => {
+    const title = 'Continuation Integrity Breakfast';
+    const { composer, captured, root } = await setupBreakfastApp(title, BASE_BREAKFAST_RECORDS, [
+      { ok: true, kind: 'reply', text: 'unused deterministic reply', proposals: [] },
+    ]);
+    const before = captured.turns.length;
+    fireEvent.change(composer, { target: { value: BREAKFAST_ANSWERS } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toContain('I processed your answers'), { timeout: 20000 });
+    const body = document.body.textContent ?? '';
+    expect(captured.turns.length).toBe(before);
+    expect(body).toMatch(/Previously verified selections remain attached/i);
+    expect(body).toMatch(/Butter, without salt/);
+    expect(body).toMatch(/Cheese, cheddar/);
+    expect(body).toMatch(/4 of 8 ingredient lines are source-backed/i);
+    expect(body).toMatch(/multi-ingredient mixture/i);
+    expect(body).toMatch(/no authenticated mass portion/i);
+    expect(body).toMatch(/pinches/i);
+    expect(body).toMatch(/per-item count portion/i);
+    expect(body).toMatch(/sharp cheddar only/i);
+    expect(body).toMatch(/Nothing was applied or saved/i);
+    expect(body).not.toMatch(/Open Advanced Nutrition/i);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    expect(persisted.recipes.find((entry) => entry.title === title)?.codexNutrition).toBeUndefined();
+  }, 120000);
+
+  it('AUDIT continuation executes supported volume and count selections without Apply or Save', async () => {
+    const title = 'Continuation Supported Breakfast';
+    const { composer, captured, root } = await setupBreakfastApp(title, [
+      ...BASE_BREAKFAST_RECORDS.filter((record) => record.fdcId !== 55),
+      { fdcId: 55, dataType: 'sr_legacy', description: 'Tortilla, flour, burrito-size', portions: [{ amount: 1, measure: 'piece', modifier: 'tortilla', gram_weight: 45, sequence: 1 }] },
+      { fdcId: 59, dataType: 'sr_legacy', description: 'Cheese, cheddar, sharp', portions: [{ amount: 1, measure: 'cup', gram_weight: 113, sequence: 1 }] },
+    ], [
+      { ok: true, kind: 'reply', text: 'unused deterministic reply', proposals: [] },
+    ]);
+    const before = captured.turns.length;
+    fireEvent.change(composer, { target: { value: BREAKFAST_ANSWERS } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toContain('Executed 2 supported selections'), { timeout: 20000 });
+    const body = document.body.textContent ?? '';
+    expect(captured.turns.length).toBe(before);
+    expect(body).toMatch(/8 burrito-size tortillas.*360 g/i);
+    expect(body).toMatch(/2 cups shredded cheddar cheese.*226 g/i);
+    expect(body).toMatch(/5 of 8 ingredient lines are source-backed/i);
+    expect(body).toMatch(/Previously verified selections remain attached/i);
+    expect(body).toMatch(/Nothing was applied or saved/i);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    expect(persisted.recipes.find((entry) => entry.title === title)?.codexNutrition).toBeUndefined();
+  }, 120000);
+
+  it('AUDIT a repeated successful review read is served from cache and does not end the task', async () => {
+    const title = 'Continuation Cache Breakfast';
+    const { composer, captured } = await setupBreakfastApp(title, BASE_BREAKFAST_RECORDS, [
+      { ok: true, kind: 'tool_request', tool: 'get_nutrition_review', args: { tool: 'get_nutrition_review', include_ingredients: true } },
+      { ok: true, kind: 'tool_request', tool: 'get_nutrition_review', args: { tool: 'get_nutrition_review', include_ingredients: true } },
+      { ok: true, kind: 'reply', text: 'Cache continuation completed.', proposals: [] },
+    ]);
+    const before = captured.turns.length;
+    fireEvent.change(composer, { target: { value: 'Please continue the review.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toContain('Cache continuation completed.'), { timeout: 20000 });
+    expect(captured.turns.length).toBe(before + 3);
+    const second = captured.turns[before + 1]?.['observation'] as any;
+    const third = captured.turns[before + 2]?.['observation'] as any;
+    expect(second?.data?.resolved).toBe(4);
+    expect(third?.data?.resolved).toBe(4);
+    expect(JSON.stringify(third)).toContain('Butter, without salt');
+    expect(JSON.stringify(third)).toContain('Cheese, cheddar');
+    expect(document.body.textContent).not.toMatch(/already verified the same get_nutrition_review request/i);
+  }, 120000);
+
 });

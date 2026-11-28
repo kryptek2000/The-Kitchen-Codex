@@ -484,11 +484,31 @@ export function ShisoModal({
   // every committed render still replaces it with the application state.
   const liveNutritionSessionRef = useRef<AdvancedNutritionSession | null>(nutritionSession);
   liveNutritionSessionRef.current = nutritionSession;
+  // The same-turn bundle handoff intentionally initializes the independent
+  // Chat review before React commits the card's session prop. That review is
+  // the authoritative Chat review for this recipe until the card itself runs
+  // an analysis. Keeping the owner explicit prevents a later card snapshot from
+  // silently replacing the review that already holds the verified selections.
+  const independentReviewActiveRef = useRef(false);
+  const [independentReviewActive, setIndependentReviewActive] = useState(false);
+  const activateIndependentReview = useCallback((active: boolean) => {
+    independentReviewActiveRef.current = active;
+    setIndependentReviewActive(active);
+  }, []);
+  useEffect(() => {
+    activateIndependentReview(false);
+  }, [activateIndependentReview, recipe?.id]);
+  const independentSnapshot = independentReviewActive ? getIndependentNutritionSnapshot?.() ?? null : null;
+  const effectiveNutritionRows = independentSnapshot?.rows ?? nutritionRows;
+  const effectiveNutritionContributions = independentSnapshot?.aiContributions ?? nutritionAiContributions;
+  const effectiveNutritionAvailable = independentSnapshot !== null || nutritionAvailable;
   const nutritionCoverage = useMemo(
-    () => nutritionAvailable ? deriveNutritionCoverage(nutritionRows, nutritionAiContributions) : deriveNutritionCoverage([]),
-    [nutritionAvailable, nutritionRows, nutritionAiContributions]
+    () => effectiveNutritionAvailable
+      ? deriveNutritionCoverage(effectiveNutritionRows, effectiveNutritionContributions)
+      : deriveNutritionCoverage([]),
+    [effectiveNutritionAvailable, effectiveNutritionRows, effectiveNutritionContributions]
   );
-  const effectiveNutritionSummary = nutritionAvailable ? nutritionCoverageSummary(nutritionCoverage) : null;
+  const effectiveNutritionSummary = effectiveNutritionAvailable ? nutritionCoverageSummary(nutritionCoverage) : null;
   const workingStateNote = useMemo(() => {
     const parts: string[] = [];
     if (shiso.workingRecipe !== null && shiso.workingRecipe.unsaved) {
@@ -589,6 +609,7 @@ export function ShisoModal({
       get nutrition() {
         const current = latest.current;
         const independent = getIndependentNutritionSnapshot?.();
+        if (independentReviewActiveRef.current && independent !== null && independent !== undefined) return independent;
         if (!current.nutritionAvailable && independent !== null && independent !== undefined) return independent;
         return current.nutritionAvailable
           ? {
@@ -612,15 +633,20 @@ export function ShisoModal({
       // analyzer/calculator through a read-only handoff instead of requiring a
       // manual modal open.
       runAnalysis: async (signal) => {
-        if (shisoRef.current.canRunAnalysis && nutritionSession !== null) return shisoRef.current.runAnalysis();
+        if (shisoRef.current.canRunAnalysis && nutritionSession !== null) {
+          activateIndependentReview(false);
+          return shisoRef.current.runAnalysis();
+        }
         const currentRecipe = currentToolRecipe();
         if (
           runIndependentNutritionAnalysis !== undefined &&
           currentRecipe !== null &&
           liveNutritionSessionRef.current !== null
         ) {
+          activateIndependentReview(true);
           return runIndependentNutritionAnalysis(currentRecipe, liveNutritionSessionRef.current, signal);
         }
+        activateIndependentReview(false);
         return shisoRef.current.runAnalysis();
       },
       runAiNutrition: async (signal, options) => {
@@ -720,9 +746,31 @@ export function ShisoModal({
       },
       get applyNutritionSourceSelection() {
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionSourceSelection;
-        if (!cardOwnerAvailable && applyIndependentNutritionSourceSelection === undefined) return undefined;
+        const independent = getIndependentNutritionSnapshot?.() ?? null;
+        // A recipe card can register its selection capability before its own
+        // review exists. The published `nutritionAvailable` snapshot is the
+        // authority that says the card review is the active one. When the review
+        // was initialized through the independent Chat owner, that owner must
+        // also receive every selection; otherwise the next turn reads a review
+        // that never saw them and coverage silently regresses.
+        const preferIndependent = independentReviewActiveRef.current && independent !== null;
+        if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionSourceSelection === undefined) return undefined;
         return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionSourceSelection']>>[0]) => {
-          let result = cardOwnerAvailable
+          let result;
+          if (preferIndependent && applyIndependentNutritionSourceSelection !== undefined) {
+            result = await applyIndependentNutritionSourceSelection(input);
+            // A real independent rejection is authoritative. Only an ownership
+            // failure may fall back to the card owner.
+            if (
+              !result.ok &&
+              cardOwnerAvailable &&
+              (result.code === 'no_active_review' || result.code === 'no_nutrition_review' || result.code === 'stale_recipe')
+            ) {
+              result = await shisoRef.current.applyNutritionSourceSelection(input);
+            }
+            return result;
+          }
+          result = cardOwnerAvailable
             ? await shisoRef.current.applyNutritionSourceSelection(input)
             : await applyIndependentNutritionSourceSelection!(input);
           // A mounted recipe card can be registered while its own review has

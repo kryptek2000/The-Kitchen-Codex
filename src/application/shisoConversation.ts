@@ -41,6 +41,7 @@ import {
 import type { NetworkAdapter, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
+import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
 import {
@@ -220,6 +221,17 @@ async function tryDeterministicNutritionSourceSelection(
   return null;
 }
 
+function requestsAffirmativeNutritionApply(message: string): boolean {
+  const text = message.toLowerCase().replace(/[’']/g, '');
+  if (/\b(?:do not|don't|dont|without)\s+(?:apply|save)\b/.test(text)) return false;
+  return /\bapply\b/.test(text) && /\b(?:nutrition|review|changes?|it)\b/.test(text);
+}
+
+function conversationAwaitsNutritionChoices(state: ShisoConversationState): boolean {
+  const lastAssistant = [...state.messages].reverse().find((message) => message.role === 'assistant')?.text ?? '';
+  return /consolidated choice|which did you actually use|what measured amount|still unresolved/i.test(lastAssistant);
+}
+
 function requestsVaultCount(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
   return (
@@ -362,9 +374,6 @@ async function tryCulinaryIdentityProgress(
       const roundedGrams = grams === null ? null : Math.round(grams * 100) / 100;
       if (description !== null) selectedSources.push(`${description}${roundedGrams !== null ? ` (${roundedGrams} g)` : ''}`);
       selectedLineRefs.push(lineRef);
-      // The owning review dispatches asynchronously; let it commit before the
-      // next selection/completion reads the same live owner.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
   }
   const pending = Array.isArray(data['pending_user_choices'])
@@ -650,6 +659,51 @@ export async function runShisoConversationTurn(
   const collected: ShisoCollectedFinding[] = [];
   /** tool signature -> observation already obtained this turn. */
   const cache = new Map<string, ShisoObservation>();
+  /** Cached successful reads served without a new tool execution. */
+  const cachedRepeatServes = new Map<string, number>();
+  const EVIDENCE_READ_TOOLS: ReadonlySet<string> = new Set([
+    'get_current_recipe',
+    'get_nutrition_review',
+    'get_branded_evidence',
+    'search_usda_foods',
+    'inspect_usda_food',
+    'investigate_ingredient_amount',
+    'investigate_unresolved_ingredients',
+    'get_vault_status',
+    'get_vault_recipe',
+    'select_vault_recipe',
+    'get_capability_status',
+    'load_usda_catalog',
+  ]);
+  const STATE_CHANGING_TOOLS: ReadonlySet<string> = new Set([
+    'apply_ingredient_edits',
+    'apply_nutrition_corrections',
+    'select_usda_nutrition_source',
+    'run_nutrition_analysis',
+    'apply_nutrition_review',
+    'save_working_recipe',
+    'select_vault_recipe',
+    'load_usda_catalog',
+  ]);
+  /**
+   * Only genuinely read-only capabilities may be re-served from cache and
+   * continue. Anything that can change recipe, review, selection, application,
+   * or persistence state is deliberately excluded and keeps the terminal
+   * replay-refusal behavior.
+   */
+  const READ_ONLY_CACHED_CONTINUATION_TOOLS: ReadonlySet<string> = new Set([
+    'get_current_recipe',
+    'get_nutrition_review',
+    'get_branded_evidence',
+    'search_usda_foods',
+    'inspect_usda_food',
+    'investigate_ingredient_amount',
+    'investigate_unresolved_ingredients',
+    'get_vault_status',
+    'search_vault_recipes',
+    'get_vault_recipe',
+    'get_capability_status',
+  ]);
   /** H-2S: tool signature -> how many times an EQUIVALENT failure occurred. */
   const failureCounts = new Map<string, number>();
   let modelInvocations = 0;
@@ -658,6 +712,40 @@ export async function runShisoConversationTurn(
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
   let block: ShisoBlock | null = null;
+
+  // A direct answer to the consolidated culinary question is a deterministic
+  // continuation, not a new open-ended chat turn. Process the supported
+  // selections through the SAME authenticated review first, then report the
+  // specific blockers. This keeps the verified review intact even when the
+  // model would otherwise spend its turn re-reading it.
+  if (!classifySaveIntent(trimmed).authorized && !requestsAffirmativeNutritionApply(trimmed) && conversationAwaitsNutritionChoices(state)) {
+    if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+    const continuation = await tryCulinaryChoiceContinuation(deps.toolContext, trimmed, deps.signal);
+    if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+    if (continuation !== null) {
+      let next = working;
+      for (const observation of continuation.observations) {
+        if (!observation.ok) continue;
+        next = recordFinding(next, {
+          tool: observation.tool,
+          ok: true,
+          summary: observation.summary,
+        });
+      }
+      next = appendShisoMessage(next, {
+        role: 'assistant',
+        text: continuation.message,
+        proposalCount: 0,
+      });
+      return {
+        ok: true,
+        state: next,
+        message: continuation.message,
+        status: null,
+        toolsUsed: Object.freeze([...continuation.toolsUsed]) as readonly string[],
+      };
+    }
+  }
 
   // A Vault count is a deterministic read of the active application snapshot.
   // It does not need a provider call and therefore cannot be confused with a
@@ -972,12 +1060,6 @@ export async function runShisoConversationTurn(
       tool: deterministicSelection.tool,
       ok: deterministicSelection.ok,
     });
-    // A mounted React review owner may commit its dispatch on the next event
-    // loop turn. The following model/tool step reads the same live owner, not a
-    // stale render snapshot.
-    if (deterministicSelection.ok) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
   }
 
   /**
@@ -1047,28 +1129,6 @@ export async function runShisoConversationTurn(
     'apply_nutrition_review',
     'save_working_recipe',
   ]);
-  const NON_PROGRESS_REPEAT_TOOLS: ReadonlySet<string> = new Set([
-    'get_vault_status',
-    'search_vault_recipes',
-    'get_vault_recipe',
-    'select_vault_recipe',
-    'load_usda_catalog',
-    'get_current_recipe',
-    'get_nutrition_review',
-    'get_branded_evidence',
-    'search_usda_foods',
-    'inspect_usda_food',
-    'investigate_ingredient_amount',
-    'investigate_unresolved_ingredients',
-    'get_capability_status',
-    'select_usda_nutrition_source',
-    'run_nutrition_analysis',
-    'complete_nutrition',
-    'apply_nutrition_corrections',
-    'apply_nutrition_review',
-    'save_working_recipe',
-  ]);
-
   /**
    * Deterministic delivery of everything already known, with NO provider call.
    *
@@ -1285,16 +1345,41 @@ export async function runShisoConversationTurn(
             toolsUsed,
           };
         }
-        if (cached.ok && NON_PROGRESS_REPEAT_TOOLS.has(turn.tool)) {
-          return {
-            ok: true,
-            state: working,
-            message: deterministicReport(
-              `I already verified the same ${turn.tool} request in this message, so I stopped instead of repeating it.`,
-            ),
-            status: null,
-            toolsUsed,
-          };
+        if (cached.ok) {
+          if (!READ_ONLY_CACHED_CONTINUATION_TOOLS.has(turn.tool)) {
+            // A mutation replay must not advance as a harmless read. It already
+            // happened once; keep the established terminal refusal (including
+            // the Save replay message the H-2 adversarial test expects).
+            return {
+              ok: true,
+              state: working,
+              message: deterministicReport(
+                `I already verified the same ${turn.tool} request in this message, so I stopped instead of repeating it.`,
+              ),
+              status: null,
+              toolsUsed,
+            };
+          }
+          // A repeated SUCCESSFUL read is evidence, not a terminal event. Serve
+          // the cached observation without charging the tool budget, and let the
+          // model continue with the same verified facts. Only a genuinely
+          // repeated no-progress read (bounded below) may stop the turn.
+          const repeats = (cachedRepeatServes.get(signature) ?? 0) + 1;
+          if (repeats > 2) {
+            return {
+              ok: true,
+              state: working,
+              message: deterministicReport(
+                `I stopped because the same ${turn.tool} read produced no new progress after ${repeats} repeats. ` +
+                'The verified evidence below remains available; no edit or save occurred.',
+              ),
+              status: null,
+              toolsUsed,
+            };
+          }
+          cachedRepeatServes.set(signature, repeats);
+          observation = cached;
+          continue;
         }
         const terminal = noteFailure(signature, cached);
         if (terminal !== null) return terminal;
@@ -1318,6 +1403,16 @@ export async function runShisoConversationTurn(
       // result as the current turn or begin another provider/tool iteration.
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);
       cache.set(signature, executed);
+      if (executed.ok && STATE_CHANGING_TOOLS.has(turn.tool)) {
+        // A mutation invalidates prior read evidence. Re-serving a pre-change
+        // review after a successful selection is exactly how coverage appeared
+        // to regress. Keep the mutation's own cache entry, but force later
+        // reads to execute against the new authoritative state.
+        for (const [key, value] of cache) {
+          if (key !== signature && EVIDENCE_READ_TOOLS.has(value.tool)) cache.delete(key);
+        }
+        cachedRepeatServes.clear();
+      }
       detectBlock(executed);
       // H-2S: a repeated EQUIVALENT failure ends the turn with a truthful
       // account instead of consuming the rest of the budget.

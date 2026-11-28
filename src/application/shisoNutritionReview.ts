@@ -29,6 +29,7 @@ import { buildShisoNutrientCoverage, deriveNutritionCoverage, nutritionCoverageS
 import type { ShisoNutritionSnapshot } from '../application-ui/shisoEntryPoints';
 import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome } from '../core/shiso/protocol';
 import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
+import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
 
 export interface ShisoNutritionReviewController {
@@ -231,17 +232,41 @@ export function createShisoNutritionReviewController(
         description: hit.description,
       });
       const selection = selectionFromMatchChoice(match, lineRef);
-      const portion = buildPortionChoice(session, {
-        lineRef,
-        ingredient: entry.ingredient,
-        review: row.review,
-        selection,
-        fdcId,
-        portionIndex,
-      });
-      if (!portion.ok) return fail('invalid_selection', 'That USDA portion could not be authenticated for this ingredient.');
+      const portionReview = session.reviewPortions(fdcId);
+      const candidate = portionReview.ok
+        ? portionReview.review.candidates.find((entry) => entry.index === portionIndex)
+        : undefined;
+      if (candidate === undefined) {
+        return fail('invalid_selection', 'That USDA portion is not available for the authenticated food record.');
+      }
       let next = phase4Reducer(state, { type: 'select_match', lineRef, choice: match });
-      next = phase4Reducer(next, { type: 'select_portion', lineRef, choice: portion.choice });
+      if (candidate.kind === 'count') {
+        // Count portions use the SAME count builder/action as Advanced Nutrition;
+        // selecting one through the source-portion action would lose the count
+        // requirement and fail closed for an otherwise valid authored count.
+        const count = buildCountPortionChoice(session, {
+          lineRef,
+          ingredient: entry.ingredient,
+          review: row.review,
+          selection,
+          fdcId,
+          portionIndex: candidate.index,
+          countRequirementHint: { unit: candidate.measure ?? null, size: null },
+        });
+        if (!count.ok) return fail('invalid_selection', 'That authenticated count portion could not be applied to this ingredient.');
+        next = phase4Reducer(next, { type: 'select_count_portion', lineRef, choice: count.choice });
+      } else {
+        const portion = buildPortionChoice(session, {
+          lineRef,
+          ingredient: entry.ingredient,
+          review: row.review,
+          selection,
+          fdcId,
+          portionIndex,
+        });
+        if (!portion.ok) return fail('invalid_selection', 'That USDA portion could not be authenticated for this ingredient.');
+        next = phase4Reducer(next, { type: 'select_portion', lineRef, choice: portion.choice });
+      }
       const calculated = session.calculate(buildCalculationRequest(adapted, next));
       if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
       const evidence = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
