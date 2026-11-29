@@ -242,7 +242,10 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     // Agent execution adds authenticated USDA source selection as the final
     // owner-delegated capability in this closed vocabulary.
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
-    expect(SHISO_TOOL_NAMES).toHaveLength(20);
+    // R2 adds image inventory + the existing image-generation controller handoff.
+    expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
+    expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
+    expect(SHISO_TOOL_NAMES).toHaveLength(22);
   });
 });
 

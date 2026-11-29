@@ -10,6 +10,7 @@
 
 import type { ObsidianRecipe } from '../types';
 import { adaptRecipe } from '../core/nutritionV2/phase4';
+import type { RecipeImageHealth } from '../core/recipeImage';
 
 export type ShisoVaultSource = 'personal' | 'imported' | 'starter';
 
@@ -77,12 +78,44 @@ export interface ShisoVaultSelection {
   readonly title: string;
 }
 
+export type ShisoVaultImageStatus = 'missing' | 'broken' | 'valid' | 'unknown';
+
+export interface ShisoVaultImageInventoryEntry {
+  readonly recipe_id: string;
+  readonly title: string;
+  readonly status: ShisoVaultImageStatus;
+  readonly reason?: string;
+}
+
+export interface ShisoVaultImageInventoryRequest {
+  readonly status?: ShisoVaultImageStatus | 'all';
+  readonly offset?: number;
+  readonly limit?: number;
+}
+
+export interface ShisoVaultImageInventoryResult {
+  readonly entries: readonly ShisoVaultImageInventoryEntry[];
+  readonly counts: Readonly<Record<ShisoVaultImageStatus, number>>;
+  readonly total_recipes: number;
+  readonly total_matches: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly has_more: boolean;
+  readonly truncated: boolean;
+  readonly cancelled?: true;
+}
+
 export interface ShisoVaultCapability {
   readonly getStatus: () => ShisoVaultStatus;
   readonly searchRecipes: (request: ShisoVaultSearchRequest, signal?: AbortSignal) => ShisoVaultSearchResult;
   readonly getRecipe: (recipeId: string) => ShisoVaultRecipeDetail | null;
   readonly selectRecipe: (recipeId: string) => ShisoVaultSelection | null;
   readonly getSelectedRecipe: () => ShisoVaultRecipeDetail | null;
+  /** Bounded, read-only image inventory over the live Vault snapshot. */
+  readonly inventoryImages?: (
+    request: ShisoVaultImageInventoryRequest,
+    signal?: AbortSignal,
+  ) => Promise<ShisoVaultImageInventoryResult>;
 }
 
 export interface ShisoVaultCapabilitySource {
@@ -91,6 +124,11 @@ export interface ShisoVaultCapabilitySource {
   readonly getIdentity: () => ShisoVaultIdentity;
   /** Optional shell handoff for later write/review ports. */
   readonly onSelectRecipe?: (recipe: ObsidianRecipe) => void;
+  /**
+   * Optional application-owned image-health authority. When absent every entry
+   * is reported `unknown`; an unavailable check is NEVER reported as missing.
+   */
+  readonly assessImageHealth?: (recipe: ObsidianRecipe, signal?: AbortSignal) => Promise<RecipeImageHealth | null>;
 }
 
 const MAX_SEARCH_QUERY_CHARS = 160;
@@ -99,6 +137,8 @@ const MAX_INGREDIENTS = 80;
 const MAX_INSTRUCTIONS = 60;
 const MAX_TEXT_CHARS = 400;
 const MAX_METADATA_CHARS = 120;
+const MAX_IMAGE_INVENTORY_RESULTS = 50;
+const MAX_IMAGE_INVENTORY_SCAN = 1000;
 
 function boundedText(value: unknown, limit: number): string {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -190,6 +230,30 @@ function searchableFields(recipe: ObsidianRecipe): Readonly<Record<'title' | 'in
   };
 }
 
+function imageStatusOf(health: RecipeImageHealth | null): ShisoVaultImageStatus {
+  if (!health) return 'unknown';
+  switch (health.kind) {
+    case 'missing':
+      return 'missing';
+    case 'broken_local':
+    case 'invalid_remote':
+      return 'broken';
+    case 'valid_local':
+      return 'valid';
+    case 'remote_present':
+    case 'unverifiable_local':
+    default:
+      // A remote reference is syntactically present but NOT verified. It is not
+      // a valid cover image and it is not broken/missing either.
+      return 'unknown';
+  }
+}
+
+function imageReasonOf(health: RecipeImageHealth | null): string | undefined {
+  if (!health || typeof health.reason !== 'string' || !health.reason.trim()) return undefined;
+  return health.reason.trim().slice(0, 240);
+}
+
 export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): ShisoVaultCapability {
   let selected: { readonly vaultId: string; readonly vaultSource: ShisoVaultSource; readonly recipeId: string } | null = null;
 
@@ -260,6 +324,77 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
       if (selected === null) return null;
       const recipe = findRecipe(selected.recipeId);
       return recipe === null ? null : detailOf(recipe);
+    },
+    inventoryImages: async (
+      request: ShisoVaultImageInventoryRequest,
+      signal?: AbortSignal,
+    ): Promise<ShisoVaultImageInventoryResult> => {
+      const statusFilter = request.status === 'missing' || request.status === 'broken' || request.status === 'valid' || request.status === 'unknown'
+        ? request.status
+        : 'all';
+      const offset = typeof request.offset === 'number' && Number.isFinite(request.offset)
+        ? Math.max(0, Math.min(100000, Math.floor(request.offset)))
+        : 0;
+      const limit = typeof request.limit === 'number' && Number.isFinite(request.limit)
+        ? Math.max(1, Math.min(MAX_IMAGE_INVENTORY_RESULTS, Math.floor(request.limit)))
+        : 20;
+      const allRecipes = currentRecipes();
+      const scannedRecipes = allRecipes.slice(0, MAX_IMAGE_INVENTORY_SCAN);
+      const counts: Record<ShisoVaultImageStatus, number> = { missing: 0, broken: 0, valid: 0, unknown: 0 };
+      const entries: ShisoVaultImageInventoryEntry[] = [];
+      const assess = source.assessImageHealth;
+      const initialIdentity = currentIdentity();
+      const sessionIsCurrent = (): boolean => {
+        const identity = currentIdentity();
+        return identity.id === initialIdentity.id && identity.source === initialIdentity.source;
+      };
+      const cancelledResult = (): ShisoVaultImageInventoryResult => Object.freeze({
+        entries: Object.freeze([]),
+        counts: Object.freeze({ ...counts }),
+        total_recipes: allRecipes.length,
+        total_matches: 0,
+        offset,
+        limit,
+        has_more: false,
+        truncated: allRecipes.length > MAX_IMAGE_INVENTORY_SCAN,
+        cancelled: true,
+      });
+      for (const recipe of scannedRecipes) {
+        if (signal?.aborted || !sessionIsCurrent()) {
+          return cancelledResult();
+        }
+        let health: RecipeImageHealth | null = null;
+        if (assess) {
+          try {
+            health = await assess(recipe, signal);
+          } catch {
+            health = null;
+          }
+        }
+        if (signal?.aborted || !sessionIsCurrent()) return cancelledResult();
+        const status = imageStatusOf(health);
+        counts[status] += 1;
+        if (statusFilter !== 'all' && status !== statusFilter) continue;
+        entries.push(Object.freeze({
+          recipe_id: boundedText(recipe.id, 240),
+          title: boundedText(recipe.title, 200),
+          status,
+          ...(imageReasonOf(health) !== undefined ? { reason: imageReasonOf(health)! } : {}),
+        }));
+      }
+      if (!sessionIsCurrent()) return cancelledResult();
+      const totalMatches = entries.length;
+      const page = entries.slice(offset, offset + limit);
+      return Object.freeze({
+        entries: Object.freeze(page),
+        counts: Object.freeze({ ...counts }),
+        total_recipes: allRecipes.length,
+        total_matches: totalMatches,
+        offset,
+        limit,
+        has_more: offset + page.length < totalMatches,
+        truncated: allRecipes.length > MAX_IMAGE_INVENTORY_SCAN,
+      });
     },
   });
 }

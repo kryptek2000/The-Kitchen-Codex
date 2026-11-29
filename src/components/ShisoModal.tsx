@@ -57,6 +57,7 @@ import { requestNutritionWebResearch } from '../application/nutritionWebResearch
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
 import type { ShisoBoundProposal } from '../core/shiso/protocol';
+import { classifyImageGenerationIntent } from '../core/shiso/imageGenerationAuthorization';
 import { buildIdentityDisclosure } from '../core/shiso/disclosure';
 import { classifySaveIntent, recipeIdentityOf } from '../core/shiso/saveAuthorization';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
@@ -69,6 +70,14 @@ import { ShisoMarkdown } from './ShisoMarkdown';
 import { SignatureRecipeCard } from './SignatureRecipeCard';
 import { KitchenCodexMark } from './BrandMark';
 import type { ShisoVaultCapability, ShisoVaultRecipeDetail } from '../application/shisoVaultCapabilities';
+import {
+  RecipeImageRecoveryController,
+  fetchGeneratedPreviewBytes,
+  type RecipeImageRecoveryState,
+  type RecipeImageRecoverySupport,
+} from '../application/recipeImageRecovery';
+import { createTemporaryPreviewUrl, releaseTemporaryPreviewUrl } from '../utils/assetProvenance';
+import type { ObsidianRecipe } from '../types';
 
 export interface ShisoModalProps {
   readonly isOpen: boolean;
@@ -110,6 +119,13 @@ export interface ShisoModalProps {
     readonly fileName?: unknown;
     readonly title?: unknown;
   } | null;
+  /** R2: the existing application image-recovery support, or undefined. */
+  readonly imageRecovery?: RecipeImageRecoverySupport;
+  readonly imageRecoveryUnavailableReason?: string;
+  /** R2: the active canonical recipe for image generation (never an invented draft). */
+  readonly getImageRecipe?: () => ObsidianRecipe | null;
+  /** R2: immediate refresh after the existing canonical image save. */
+  readonly onRecipeImageSaved?: (recipeId: string, imagePath: string) => void;
   /** Persistent, user-controlled nutrition-only authority for the active Vault. */
   readonly nutritionAuthority?: {
     readonly enabled: boolean;
@@ -229,6 +245,10 @@ export function ShisoModal({
   onVaultRecipeSelected,
   recipe,
   getSaveAuthorizationRecipe,
+  imageRecovery,
+  imageRecoveryUnavailableReason,
+  getImageRecipe,
+  onRecipeImageSaved,
   nutritionAuthority = { enabled: false, vaultScope: '' },
   nutritionSession,
   nutritionBundleStatus,
@@ -272,6 +292,20 @@ export function ShisoModal({
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveReport, setSaveReport] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [imageState, setImageState] = useState<RecipeImageRecoveryState>({ phase: 'idle' });
+  const imageControllerRef = useRef<RecipeImageRecoveryController | null>(null);
+  const pendingImageSaveRecipeIdRef = useRef<string | null>(null);
+  const imageRecipe = getImageRecipe?.() ?? null;
+  const imageRecipeKey = imageRecipe?.filePath || imageRecipe?.id || imageRecipe?.fileName || imageRecipe?.title || null;
+  const imageRecipeRef = useRef<ObsidianRecipe | null>(imageRecipe);
+  imageRecipeRef.current = imageRecipe;
+  const imageGenerationGrantRef = useRef<{
+    authorized: boolean;
+    reason: string;
+    recipeIdentity: string;
+    turn: number;
+    consumed: boolean;
+  }>({ authorized: false, reason: 'no_explicit_request', recipeIdentity: '', turn: 0, consumed: true });
   const [createdDraft, setCreatedDraft] = useState<GeneratedRecipeDraft | null>(null);
   const [createdProvenance, setCreatedProvenance] = useState<GeneratedRecipeProvenance | null>(null);
   const [priorCreatedDraft, setPriorCreatedDraft] = useState<{ draft: GeneratedRecipeDraft; provenance: GeneratedRecipeProvenance } | null>(null);
@@ -473,6 +507,59 @@ export function ShisoModal({
     // turn, even if the owning provider outlives this modal component.
     shisoRef.current.clearSaveAuthorization();
   }, []);
+
+  // R2: the EXISTING image-recovery controller, scoped to the canonical
+  // recipe and the active writable Vault support. Closing/replacing the support
+  // or recipe invalidates any preview via the controller's liveness epoch.
+  useEffect(() => {
+    if (!isOpen || imageRecovery === undefined || imageRecipeKey === null) {
+      imageControllerRef.current?.close();
+      imageControllerRef.current = null;
+      setImageState({ phase: 'idle' });
+      return;
+    }
+    const controller = new RecipeImageRecoveryController({
+      network,
+      support: imageRecovery,
+      onState: setImageState,
+      onSaved: (result) => {
+        const recipeId = pendingImageSaveRecipeIdRef.current;
+        pendingImageSaveRecipeIdRef.current = null;
+        if (recipeId !== null) onRecipeImageSaved?.(recipeId, result.imagePath);
+      },
+    });
+    imageControllerRef.current = controller;
+    setImageState(controller.getState());
+    return () => {
+      controller.close();
+      imageControllerRef.current = null;
+    };
+  }, [isOpen, network, imageRecovery, imageRecipeKey, onRecipeImageSaved]);
+
+  const previewToken = imageState.preview?.token;
+  const [securePreviewUrl, setSecurePreviewUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let url: string | null = null;
+    setSecurePreviewUrl(null);
+    if (!isOpen || previewToken === undefined) return;
+    (async () => {
+      const viaAdapter = await fetchGeneratedPreviewBytes(network, previewToken);
+      if (cancelled || !viaAdapter) return;
+      url = createTemporaryPreviewUrl(new Blob([viaAdapter.bytes.slice()], { type: viaAdapter.contentType }), 'shiso-image-preview');
+      if (cancelled) {
+        releaseTemporaryPreviewUrl(url);
+        return;
+      }
+      setSecurePreviewUrl(url);
+    })().catch(() => {
+      /* bounded placeholder remains */
+    });
+    return () => {
+      cancelled = true;
+      if (url) releaseTemporaryPreviewUrl(url);
+    };
+  }, [isOpen, network, previewToken]);
 
   const recipeContext = useShisoRecipeContext(recipe);
   const nutritionRowsMatchRecipe = recipeContext !== null &&
@@ -824,6 +911,74 @@ export function ShisoModal({
           return result;
         };
       },
+      // R2: starts the EXISTING image-recovery controller. It never saves and
+      // never exposes the preview token or Vault path to the model. Paid models
+      // stop at the controller's explicit confirmation state.
+      get imageGenerationUnavailableReason() {
+        return imageRecoveryUnavailableReason;
+      },
+      get generateRecipeImage() {
+        const controller = imageControllerRef.current;
+        if (!controller) return undefined;
+        return async () => {
+          const target = imageRecipeRef.current ?? getImageRecipe?.() ?? null;
+          if (target === null) {
+            return { ok: false as const, status: 'error' as const, message: 'No recipe is currently active for image generation.' };
+          }
+          const grant = imageGenerationGrantRef.current;
+          if (
+            !grant.authorized ||
+            grant.consumed ||
+            grant.turn !== seqRef.current ||
+            grant.recipeIdentity !== recipeIdentityOf(target)
+          ) {
+            return {
+              ok: false as const,
+              status: 'error' as const,
+              message:
+                grant.reason === 'no_selected_recipe'
+                  ? 'Select or open one canonical recipe before asking SHISO to generate its image.'
+                  : 'An explicit user request to generate an image for this selected recipe is required. I did not start image generation.',
+            };
+          }
+          grant.consumed = true;
+          await controller.generate(target);
+          const state = controller.getState();
+          const quote = state.quote;
+          if (state.phase === 'confirming') {
+            return {
+              ok: true as const,
+              status: 'confirmation_required' as const,
+              message: `${quote?.costLabel ?? 'This image model requires confirmation.'} Confirm the image generation in the preview panel; nothing is saved automatically.`,
+              ...(quote?.provider.id ? { provider: quote.provider.id } : {}),
+              ...(quote?.model ? { model: quote.model } : {}),
+              ...(quote?.costLabel ? { costLabel: quote.costLabel } : {}),
+              requiresConfirmation: true as const,
+            };
+          }
+          if (state.phase === 'preview') {
+            return {
+              ok: true as const,
+              status: 'preview' as const,
+              message: 'The image preview is ready. Nothing has been saved; use Save Image or Cancel in the SHISO image panel.',
+              ...(state.preview?.provider ? { provider: state.preview.provider } : {}),
+              ...(state.preview?.model ? { model: state.preview.model } : {}),
+              requiresConfirmation: false as const,
+            };
+          }
+          if (state.phase === 'saved') {
+            return { ok: true as const, status: 'saved' as const, message: state.message ?? 'The image was saved to the Vault.' };
+          }
+          if (state.phase === 'idle' && state.message) {
+            return { ok: false as const, status: 'error' as const, message: state.message };
+          }
+          return {
+            ok: true as const,
+            status: 'generating' as const,
+            message: state.message ?? 'Image generation is in progress. Use the SHISO image panel to confirm, save, or cancel.',
+          };
+        };
+      },
       get saveWorkingRecipe() {
         if (!shisoRef.current.canSaveWorkingRecipe) return undefined;
         return () => {
@@ -853,7 +1008,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, getIndependentNutritionSnapshot, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI
@@ -921,6 +1076,18 @@ export function ShisoModal({
     const seq = seqRef.current + 1;
     seqRef.current = seq;
     if (requestedMessage === undefined) setDraft('');
+    // Application-boundary image authorization: only the user's exact message
+    // can create this turn's grant; the model never controls it.
+    const imageIntent = classifyImageGenerationIntent(message);
+    const imageGrantTarget = imageRecipeRef.current ?? getImageRecipe?.() ?? null;
+    const imageGrantIdentity = imageGrantTarget !== null ? recipeIdentityOf(imageGrantTarget) : '';
+    imageGenerationGrantRef.current = {
+      authorized: imageIntent.authorized && imageGrantIdentity.length > 0,
+      reason: imageIntent.authorized && imageGrantIdentity.length === 0 ? 'no_selected_recipe' : imageIntent.reason,
+      recipeIdentity: imageGrantIdentity,
+      turn: seq,
+      consumed: false,
+    };
     if (!retry) setRetryMessage(null);
     setCompletionPulse(false);
     setBusy(true);
@@ -1258,6 +1425,33 @@ export function ShisoModal({
       setSaveBusy(false);
     }
   };
+
+  const imageTarget = () => imageRecipeRef.current ?? getImageRecipe?.() ?? null;
+  const confirmImageGeneration = () => {
+    const target = imageTarget();
+    if (target === null) return;
+    void imageControllerRef.current?.confirm(target);
+  };
+  const saveGeneratedImage = () => {
+    const target = imageTarget();
+    if (target === null) return;
+    pendingImageSaveRecipeIdRef.current = target.id;
+    void imageControllerRef.current?.save(target);
+  };
+  const regenerateImage = () => {
+    const target = imageTarget();
+    if (target === null) return;
+    pendingImageSaveRecipeIdRef.current = null;
+    void imageControllerRef.current?.regenerate(target);
+  };
+  const cancelImage = () => {
+    pendingImageSaveRecipeIdRef.current = null;
+    void imageControllerRef.current?.cancel();
+  };
+  const imageBusy =
+    imageState.phase === 'quoting' ||
+    imageState.phase === 'generating' ||
+    imageState.phase === 'saving';
 
   if (!isOpen) return null;
 
@@ -1674,6 +1868,119 @@ export function ShisoModal({
                 </p>
               )}
             </div>
+          )}
+
+          {(imageState.phase !== 'idle' || imageState.message !== undefined) && (
+            <section
+              data-testid="shiso-image-panel"
+              className="rounded-xl border border-amber-500/25 bg-[#121212] px-3 py-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-amber-100">Recipe image</p>
+                <span className="text-[10px] uppercase tracking-wider text-gray-400">
+                  {imageState.phase === 'confirming' ? 'Awaiting confirmation'
+                    : imageState.phase === 'saved' ? 'Saved'
+                      : imageState.phase === 'preview' ? 'Preview — not saved'
+                        : imageState.phase === 'saving' ? 'Saving'
+                          : 'Generating'}
+                </span>
+              </div>
+              <p className="text-[11px] text-gray-400">
+                {imageRecipe?.title ?? 'Current recipe'} · Nothing is saved until you press Save Image.
+              </p>
+
+              {imageState.phase === 'confirming' && imageState.quote && (
+                <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
+                  <p><span className="text-gray-500">Provider:</span> {imageState.quote.provider.name} · {imageState.quote.model}</p>
+                  <p><span className="text-gray-500">Cost:</span> {imageState.quote.costLabel}</p>
+                  <p className="text-amber-200">This paid/variable generation needs your explicit confirmation. One confirmation permits one provider call.</p>
+                </div>
+              )}
+
+              {securePreviewUrl !== null && (
+                <img
+                  data-testid="shiso-image-preview"
+                  src={securePreviewUrl}
+                  alt={`Generated image preview for ${imageRecipe?.title ?? 'the current recipe'}`}
+                  className="max-h-72 w-full rounded-lg object-cover border border-white/10"
+                />
+              )}
+              {imageState.preview !== undefined && securePreviewUrl === null && imageState.phase !== 'saving' && (
+                <p className="text-[11px] text-gray-400">Loading the authenticated preview…</p>
+              )}
+
+              {imageState.message !== undefined && (
+                <p
+                  role="status"
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                    imageState.messageKind === 'error'
+                      ? 'bg-rose-500/10 text-rose-200 border border-rose-500/20'
+                      : imageState.messageKind === 'success'
+                        ? 'bg-emerald-500/10 text-emerald-200 border border-emerald-500/20'
+                        : 'bg-white/5 text-gray-300 border border-white/10'
+                  }`}
+                >
+                  {imageState.message}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {imageState.phase === 'confirming' && (
+                  <button
+                    type="button"
+                    data-testid="shiso-image-confirm"
+                    disabled={imageBusy}
+                    onClick={confirmImageGeneration}
+                    className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 border border-amber-500/40 hover:bg-amber-500/30 disabled:opacity-40"
+                  >
+                    Confirm generation
+                  </button>
+                )}
+                {imageState.phase === 'preview' && (
+                  <button
+                    type="button"
+                    data-testid="shiso-image-save"
+                    disabled={imageBusy}
+                    onClick={saveGeneratedImage}
+                    className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 border border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-40"
+                  >
+                    Save Image
+                  </button>
+                )}
+                {(imageState.phase === 'preview' || imageState.phase === 'saved') && (
+                  <button
+                    type="button"
+                    data-testid="shiso-image-regenerate"
+                    disabled={imageBusy}
+                    onClick={regenerateImage}
+                    className="rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/5 disabled:opacity-40"
+                  >
+                    Regenerate
+                  </button>
+                )}
+                {imageState.phase !== 'saved' && imageState.phase !== 'saving' && (
+                  <button
+                    type="button"
+                    data-testid="shiso-image-cancel"
+                    disabled={false}
+                    onClick={cancelImage}
+                    className="rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-gray-300 hover:bg-white/5"
+                  >
+                    Cancel
+                  </button>
+                )}
+                {imageState.phase === 'saved' && (
+                  <button
+                    type="button"
+                    data-testid="shiso-image-done"
+                    onClick={cancelImage}
+                    className="rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-gray-300 hover:bg-white/5"
+                  >
+                    Done
+                  </button>
+                )}
+              </div>
+            </section>
           )}
 
           {recentProposals.length > 0 && (

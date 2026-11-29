@@ -679,6 +679,7 @@ export async function runShisoConversationTurn(
     'get_vault_status',
     'get_vault_recipe',
     'select_vault_recipe',
+    'inventory_vault_images',
     'get_capability_status',
     'load_usda_catalog',
   ]);

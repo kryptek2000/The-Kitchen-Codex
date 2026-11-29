@@ -50,6 +50,7 @@ import { validateRecipeAssetReferences } from './utils/assetReferences';
 import { createSessionAssetRunner } from './utils/sessionAssets';
 import { VaultAssetScopeProvider } from './hooks/VaultAssetScopeContext';
 import { getRecipeImage } from './utils/imageHelper';
+import { assessRecipeImageHealth } from './core/recipeImage';
 import { cleanRecipeTitle, parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from './utils/markdownParser';
 import {
   pickVaultDirectory,
@@ -3816,6 +3817,12 @@ export default function App({
     return working?.base ?? shisoSelectedRecipeForReviewRef.current ?? selectedRecipeRef.current;
   }, []);
 
+  // R2 image generation uses the canonical recipe, never an unsaved working copy.
+  // This keeps generation/save bound to the Markdown whose hash was previewed.
+  const getShisoImageRecipe = useCallback(() => {
+    return shisoSelectedRecipeForReviewRef.current ?? selectedRecipeRef.current;
+  }, []);
+
   // SHISO agent foundation: one application-owned, read-only Vault capability
   // object. It reads the live App refs, so a Vault transition is immediately
   // reflected and any retained recipe selection is invalidated by session id.
@@ -3837,7 +3844,11 @@ export default function App({
       setSelectedRecipe(recipe);
       setVaultView('all');
     },
-  }), [vaultStatus.accessType, vaultStatus.connectionState, vaultStatus.isConnected]);
+    assessImageHealth: async (recipe, signal) => {
+      if (signal?.aborted) return null;
+      return assessRecipeImageHealth({ image: recipe.image }, { asset: imageService.asset });
+    },
+  }), [vaultStatus.accessType, vaultStatus.connectionState, vaultStatus.isConnected, imageService]);
   const handleShisoVaultRecipeSelected = useCallback((recipeId: string) => {
     const selected = recipesRef.current.find((entry) => entry.id === recipeId) ?? (() => {
       // The capability seam used by the real-App integration tests can
@@ -5572,6 +5583,10 @@ export default function App({
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
         onVaultRecipeSelected={handleShisoVaultRecipeSelected}
         getSaveAuthorizationRecipe={getShisoSaveAuthorizationRecipe}
+        imageRecovery={recipeImageRecoverySupport}
+        imageRecoveryUnavailableReason={imageRecoveryUnavailableReason}
+        getImageRecipe={getShisoImageRecipe}
+        onRecipeImageSaved={handleRecipeImageSaved}
         nutritionAuthority={{
           enabled: nutritionAuthorityActive,
           vaultScope: nutritionAuthorityScope,

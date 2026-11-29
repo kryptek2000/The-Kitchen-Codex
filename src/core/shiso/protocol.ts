@@ -85,6 +85,10 @@ export const SHISO_LIMITS = Object.freeze({
   maxVaultSearchResults: 20,
   /** Maximum recipe identity used by one Vault capability call. */
   maxVaultRecipeIdChars: 240,
+  /** Maximum image-inventory entries returned by one call. */
+  maxImageInventoryResults: 50,
+  /** Maximum live Vault recipes scanned by one image-inventory call. */
+  maxImageInventoryScan: 1000,
   /** Portion candidates returned per inspected record. */
   maxPortionCandidates: 25,
   /** Count-portion candidates returned per inspected record. */
@@ -199,6 +203,8 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'search_vault_recipes',
   'get_vault_recipe',
   'select_vault_recipe',
+  'inventory_vault_images',
+  'generate_recipe_image',
   'load_usda_catalog',
   'get_nutrition_review',
   'get_branded_evidence',
@@ -247,6 +253,21 @@ export type ShisoToolArgs =
     }
   | { readonly tool: 'get_vault_recipe'; readonly recipe_id: string }
   | { readonly tool: 'select_vault_recipe'; readonly recipe_id: string }
+  | {
+      /** Read-only image inventory over the live Vault snapshot. */
+      readonly tool: 'inventory_vault_images';
+      readonly status?: 'all' | 'missing' | 'broken' | 'valid' | 'unknown';
+      readonly offset?: number;
+      readonly limit?: number;
+    }
+  | {
+      /**
+       * Starts the EXISTING image recovery flow for the current canonical recipe.
+       * The application owns provider selection, quoting, confirmation, preview,
+       * and the explicit Save control. This tool never saves.
+       */
+      readonly tool: 'generate_recipe_image';
+    }
   | { readonly tool: 'load_usda_catalog' }
   | { readonly tool: 'get_nutrition_review'; readonly include_ingredients?: boolean }
   | { readonly tool: 'get_branded_evidence' }
@@ -657,6 +678,8 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         cursor: { type: 'string' },
         include_ingredients: { type: 'boolean' },
         statuses: { type: 'array', items: { type: 'string', enum: ['needs_amount', 'needs_match'] } },
+        status: { type: 'string', enum: ['all', 'missing', 'broken', 'valid', 'unknown'] },
+        offset: { type: 'integer' },
         // H-2: structured, field-scoped ingredient edits. Each edit names only
         // the fields it changes; unnamed fields are preserved from the authored
         // line. There is deliberately NO free-text "replacement line" field.

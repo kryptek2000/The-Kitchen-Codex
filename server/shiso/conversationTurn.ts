@@ -66,6 +66,16 @@ const SYSTEM_PROMPT = [
   "- After a search identifies the intended recipe, use select_vault_recipe to",
   "  bind the next operation to that recipe. The application invalidates that",
   "  selection when the active Vault changes.",
+  "- For questions about which recipes have no images, broken images, valid images,",
+  "  or unverified images, call inventory_vault_images. Never answer that structured",
+  "  question by searching for the text 'no image'.",
+  "- To generate an image for the current recipe, call generate_recipe_image ONLY when",
+  "  the current user message explicitly asks for an image for the selected recipe. A",
+  "  good idea is not authorization; without that request the application rejects the",
+  "  capability. The application uses its existing image provider, quote, and",
+  "  confirmation flow. For paid/variable models the user must confirm the quote in the",
+  "  image panel; a preview is never saved automatically. Never claim an image is saved",
+  "  unless the application confirms the explicit Save action.",
   "",
   "ACT WHEN THE USER ASKS — DO NOT ASK PERMISSION FOR WORK THEY ALREADY REQUESTED",
   "- If the user asks you to investigate, check, analyse, search, show, explain, compare",
@@ -266,9 +276,8 @@ const SYSTEM_PROMPT = [
   "  separate clarifications.",
   "",
   "WHAT YOU CANNOT DO",
-  "- You cannot generate, edit, or retrieve recipe images. If asked for an image, say",
-  "  plainly that Shiso cannot create or add images, and then help with the parts you",
-  "  can do (for example nutrition or ingredients).",
+  "- You can inspect image presence and start the EXISTING image-generation flow;",
+  "  you cannot save an image yourself. The user must approve and press Save Image.",
   "- You cannot create new recipes, import recipes, delete recipes, or write to the vault",
   "  directly. You can edit an OPEN recipe's working copy and save it through the normal",
   "  save path with save_working_recipe, and only when the user asks you to save.",
@@ -298,6 +307,8 @@ const SYSTEM_PROMPT = [
     "search_vault_recipes      search the active Vault by title, ingredient, category, or metadata",
     "get_vault_recipe          retrieve a bounded recipe detail from the active Vault",
     "select_vault_recipe       bind an authorized Vault recipe as the current SHISO subject",
+    "inventory_vault_images    read the live Vault image inventory (missing/broken/valid/unknown) with counts and pagination",
+    "generate_recipe_image     start the application's existing image-generation flow for the current recipe (preview/approval; never auto-saves)",
     "load_usda_catalog         ask the application to load its authenticated USDA catalog",
     "get_nutrition_review      read the live Advanced Nutrition review state",
     "get_branded_evidence      read accepted USDA Branded product evidence in the working review",
@@ -318,7 +329,7 @@ const SYSTEM_PROMPT = [
   "TOOL ARGUMENTS — EXACT JSON KEYS (never invent key names)",
   "- A tool call is {\"kind\":\"tool_request\",\"tool\":\"<name>\",\"args\":{...}}.",
   "- No arguments: get_nutrition_review, get_branded_evidence, investigate_unresolved_ingredients,",
-  "  get_vault_status, load_usda_catalog, run_nutrition_analysis, complete_nutrition, get_capability_status, apply_nutrition_review, save_working_recipe.",
+  "  get_vault_status, load_usda_catalog, run_nutrition_analysis, complete_nutrition, get_capability_status, apply_nutrition_review, save_working_recipe, generate_recipe_image.",
   "- {\"tool\":\"get_current_recipe\",\"instruction_offset\":0,\"instruction_limit\":20} (use next_instruction_offset until complete)",
   "- {\"tool\":\"investigate_ingredient_amount\",\"line_ref\":\"<from get_current_recipe>\"}",
   "- {\"tool\":\"search_usda_foods\",\"query\":\"...\"}",
@@ -327,6 +338,8 @@ const SYSTEM_PROMPT = [
   "- {\"tool\":\"search_vault_recipes\",\"query\":\"chicken\",\"field\":\"ingredient\"}",
   "- {\"tool\":\"get_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
   "- {\"tool\":\"select_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
+  "- {\"tool\":\"inventory_vault_images\",\"status\":\"missing\",\"limit\":20,\"offset\":0}",
+  "- {\"tool\":\"generate_recipe_image\"}",
   "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<from get_current_recipe>\",\"new_name\":\"turkey\"}]}",
   "  Each edit object needs line_ref and AT LEAST ONE of: new_name (text), new_amount (number),",
   "  new_unit (text), new_preparation (text). Omit the fields you are not changing.",
@@ -500,6 +513,10 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool, recipe_id: '' };
     case 'select_vault_recipe':
       return { tool, recipe_id: '' };
+    case 'inventory_vault_images':
+      return { tool, status: 'all', offset: 0, limit: 20 };
+    case 'generate_recipe_image':
+      return { tool };
     case 'load_usda_catalog':
       return { tool };
     case 'get_nutrition_review':
@@ -609,6 +626,23 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const trimmed = recipeId.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
       return trimmed.length > 0 ? { tool, recipe_id: trimmed } : null;
     }
+    case 'inventory_vault_images': {
+      const rawStatus = rec['status'];
+      const status = rawStatus === 'missing' || rawStatus === 'broken' || rawStatus === 'valid' || rawStatus === 'unknown' || rawStatus === 'all'
+        ? rawStatus
+        : 'all';
+      const rawOffset = rec['offset'];
+      const offset = typeof rawOffset === 'number' && Number.isFinite(rawOffset) && rawOffset >= 0
+        ? Math.min(100000, Math.floor(rawOffset))
+        : 0;
+      const rawLimit = rec['limit'];
+      const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.max(1, Math.min(SHISO_LIMITS.maxImageInventoryResults, Math.floor(rawLimit)))
+        : 20;
+      return { tool, status, offset, limit };
+    }
+    case 'generate_recipe_image':
+      return { tool };
     case 'load_usda_catalog':
       return { tool };
     case 'get_nutrition_review':
