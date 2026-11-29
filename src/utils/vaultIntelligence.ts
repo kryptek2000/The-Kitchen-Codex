@@ -148,12 +148,12 @@ export function assessRecipeHealth(recipe: ObsidianRecipe): MetadataHealthReport
   if (hasCuisine) presentFields.push('cuisine');
   else missingFields.push('cuisine');
 
-  // 5. Difficulty & Rating & Tags Check (Weight: 10)
+  // 5. Difficulty & Tags Check. A personal rating is OPTIONAL and must never be
+  // reported as missing metadata or lower the recipe's quality score.
   if (recipe.difficulty) presentFields.push('difficulty');
   else missingFields.push('difficulty');
 
   if (recipe.rating) presentFields.push('rating');
-  else missingFields.push('rating');
 
   const hasSpecificTags = recipe.tags && recipe.tags.length > 0 && !(recipe.tags.length === 1 && recipe.tags[0] === 'food/recipes');
   if (hasSpecificTags) presentFields.push('tags');
@@ -184,9 +184,9 @@ export function assessRecipeHealth(recipe: ObsidianRecipe): MetadataHealthReport
   if (hasCategory && hasCuisine) score += 15;
   else if (hasCategory || hasCuisine) score += 8;
 
-  // Difficulty & Rating & Tags: up to 10 pts
-  if (recipe.difficulty) score += 3;
-  if (recipe.rating) score += 3;
+  // Difficulty & Tags: up to 10 pts. Rating is optional personal data and
+  // does not affect metadata quality or the score.
+  if (recipe.difficulty) score += 6;
   if (hasSpecificTags) score += 4;
 
   // Core structure: up to 10 pts
@@ -344,7 +344,10 @@ export function mergeRecoveredMetadata(
           const nutr = item.value as RecipeNutrition;
           updated.nutrition = nutr;
           frontmatter.nutrition = nutr;
-          if (nutr.calories && !frontmatter.calories) {
+          // When `servings` is present the nutrition block is TOTAL batch
+          // nutrition. Never copy that total into the per-serving `calories`
+          // field; the separate calories suggestion carries per-serving values.
+          if (nutr.calories && !frontmatter.calories && !(typeof nutr.servings === 'number' && nutr.servings > 0)) {
             frontmatter.calories = nutr.calories;
             updated.calories = nutr.calories;
           }
@@ -397,4 +400,61 @@ export function mergeRecoveredMetadata(
   updated.rawMarkdown = `---\n${newYaml}\n---\n${bodyContent}`;
 
   return updated;
+}
+
+/**
+ * Fields that are suggestions rather than independently supported facts. They
+ * may be displayed for manual review, but must never be selected by default or
+ * applied automatically by bulk recovery.
+ */
+const MANUAL_ONLY_RECOVERED_FIELDS = new Set<keyof RecoveredRecipeMetadata>([
+  'category',
+  'cuisine',
+  'difficulty',
+  'suggestedTags',
+  'calories',
+  'nutrition',
+]);
+
+/**
+ * Default checkbox state for the single-recipe recovery review. Only a missing,
+ * HIGH-confidence, non-speculative field is selected. Category/cuisine/tags/
+ * difficulty/nutrition guesses and every medium/low-confidence inference remain
+ * explicit opt-ins.
+ */
+export function defaultAcceptedRecoveredFields(
+  recovered: RecoveredRecipeMetadata,
+  missingFields: readonly string[],
+): Record<string, boolean> {
+  const accepted: Record<string, boolean> = {};
+  for (const field of Object.keys(recovered) as (keyof RecoveredRecipeMetadata)[]) {
+    const item = recovered[field];
+    accepted[field] =
+      missingFields.includes(field) &&
+      !MANUAL_ONLY_RECOVERED_FIELDS.has(field) &&
+      item?.confidence === 'high';
+  }
+  return accepted;
+}
+
+/**
+ * Bulk recovery may apply ONLY independently supported, high-confidence fields
+ * that were missing. Inferred category/cuisine/tags/nutrition, difficulty, and
+ * every culinary-inference value are excluded; they remain available only via
+ * the explicit per-recipe review.
+ */
+export function selectBatchAcceptedRecoveredFields(
+  recovered: RecoveredRecipeMetadata,
+  missingFields: readonly string[],
+): (keyof RecoveredRecipeMetadata)[] {
+  const accepted: (keyof RecoveredRecipeMetadata)[] = [];
+  for (const field of Object.keys(recovered) as (keyof RecoveredRecipeMetadata)[]) {
+    if (!missingFields.includes(field)) continue;
+    if (MANUAL_ONLY_RECOVERED_FIELDS.has(field)) continue;
+    const item = recovered[field];
+    if (!item || item.confidence !== 'high') continue;
+    if (item.source !== 'instructions_explicit' && item.source !== 'body_parsed') continue;
+    accepted.push(field);
+  }
+  return accepted;
 }

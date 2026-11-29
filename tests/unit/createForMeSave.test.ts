@@ -2,6 +2,10 @@ import { describe, it, expect } from "vitest";
 import { generatedDraftToObsidianRecipe } from "../../src/application/createForMe.js";
 import { serializeRecipeToObsidianMarkdown, parseObsidianRecipeMarkdown } from "../../src/utils/markdownParser.js";
 import type { GeneratedRecipeDraft, GeneratedRecipeProvenance } from "../../src/schema/generatedRecipe.js";
+import {
+  SMOKED_CHICKEN_INGREDIENT_NAME,
+  SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+} from "../fixtures/smokedChicken.js";
 
 const PROVENANCE: GeneratedRecipeProvenance = { generated: true, providerId: "gemini", model: "gemini-test" };
 
@@ -76,6 +80,26 @@ describe("generatedDraftToObsidianRecipe (v0.7 2A) — save adaptation", () => {
     expect(md).toContain("boneless");
     expect(md).toMatch(/10\s*(?:minutes|mins|min)/i);
     expect(md).not.toContain("source: http");
+  });
+
+  it("round-trips the complete smoked-chicken name and preparation through Markdown save and reload", () => {
+    const input = draft({
+      title: "Smoked Chicken Dinner",
+      ingredients: [{
+        amount: 1,
+        name: SMOKED_CHICKEN_INGREDIENT_NAME,
+        preparation: SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+      }],
+    });
+    const recipe = generatedDraftToObsidianRecipe({ draft: input, provenance: PROVENANCE });
+    expect(recipe.ingredients[0].name).toBe(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect(recipe.ingredients[0].note).toBe(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
+    const md = serializeRecipeToObsidianMarkdown(recipe);
+    expect(md).toContain(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect(md).toContain(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
+    const reloaded = parseObsidianRecipeMarkdown(md, "Smoked Chicken Dinner.md", "Smoked Chicken Dinner.md");
+    expect(reloaded.ingredients[0].original).toContain(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect(reloaded.ingredients[0].original).toContain(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
   });
 
   it("never generates ingredient wikilinks", () => {

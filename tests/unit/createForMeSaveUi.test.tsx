@@ -225,3 +225,33 @@ describe('Create for Me save integration', () => {
     expect(recipe.rawMarkdown).toContain('1.25');
   });
 });
+
+describe('Create for Me oversized-field rejection', () => {
+  it('shows an explicit field error and never saves an over-limit ingredient name', async () => {
+    const onSave = vi.fn(async (_recipe: ObsidianRecipe) => {});
+    render(
+      <CreateForMeModal
+        isOpen
+        network={network()}
+        onClose={() => {}}
+        onSaveRecipe={onSave}
+      />
+    );
+    fireEvent.change(document.getElementById('create-me-prompt') as HTMLTextAreaElement, {
+      target: { value: 'Create a Southern cornbread dressing.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Generate$/i }));
+    await screen.findByText('Traditional Southern Cornbread Dressing');
+    fireEvent.click(screen.getByRole('button', { name: /^Edit Recipe$/i }));
+    await screen.findByLabelText('Recipe title');
+
+    fireEvent.change(screen.getByLabelText('Ingredient 1 name'), {
+      target: { value: 'x'.repeat(241) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save to Vault/i }));
+
+    await screen.findByText(/exceeds 240 characters/i);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Recipe title')).toBeTruthy();
+  });
+});

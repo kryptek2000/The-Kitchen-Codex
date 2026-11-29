@@ -574,13 +574,14 @@ describe('metadata recovery — empty ingredients, trustedBasis, copy, legacy', 
     const result = recoverMetadataAlgorithmically({ title: 'Empty', ingredients: [], instructions: [] });
     expect(result.nutrition).toBeUndefined();
     expect(result.calories).toBeUndefined();
-    expect(result.category?.value).toBeDefined();
+    expect(result.category).toBeUndefined();
     expect(JSON.stringify(result)).not.toContain('1 portion ingredients');
   });
 
   it('15. recovery copy describes the curated local reference (no stale/unsupported claims)', () => {
     const result = recoverMetadataAlgorithmically({
       title: 'X',
+      rawMarkdown: '---\nservings: 4\n---\n# X',
       ingredients: ['1 cup All-Purpose Flour'],
       instructions: ['Mix.'],
     });

@@ -14,7 +14,13 @@ import {
   CreateForMeDraftView,
   formatElapsedSeconds,
 } from '../../src/components/CreateForMeModal';
-import type { GeneratedRecipeDraft, GeneratedRecipeProvenance } from '../../src/schema/generatedRecipe';
+import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../../src/schema/generatedRecipe';
+import { generatedDraftToObsidianRecipe } from '../../src/application/createForMe';
+import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
+import {
+  SMOKED_CHICKEN_INGREDIENT_NAME,
+  SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+} from '../fixtures/smokedChicken';
 
 const PROVENANCE: GeneratedRecipeProvenance = {
   generated: true,
@@ -143,6 +149,47 @@ describe('CreateForMeDraftView', () => {
     });
     expect(draft.steps[0]).toMatchObject({ timerMinutes: 12 });
     expect(draft.steps[1].text).toBe('Bake until golden.');
+  });
+
+  it('renders the complete long smoked-chicken name and preparation in the editor', () => {
+    const longDraft: GeneratedRecipeDraft = {
+      title: 'Smoked Chicken Dinner',
+      ingredients: [{
+        amount: 1,
+        name: SMOKED_CHICKEN_INGREDIENT_NAME,
+        preparation: SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+      }],
+      steps: [{ text: 'Smoke until done.' }],
+    };
+    render(<CreateForMeDraftView draft={longDraft} provenance={PROVENANCE} onChange={() => {}} />);
+    expect((screen.getByLabelText('Ingredient 1 name') as HTMLInputElement).value).toBe(
+      SMOKED_CHICKEN_INGREDIENT_NAME
+    );
+    expect((screen.getByLabelText('Ingredient 1 preparation') as HTMLInputElement).value).toBe(
+      SMOKED_CHICKEN_INGREDIENT_PREPARATION
+    );
+  });
+
+  it('keeps the smoked-chicken ingredient through normalized draft, editor, Markdown save, and reload', () => {
+    const draft = normalizeGeneratedRecipeDraft({
+      title: 'Smoked Chicken Dinner',
+      ingredients: [{
+        amount: 1,
+        name: SMOKED_CHICKEN_INGREDIENT_NAME,
+        preparation: SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+      }],
+      steps: [{ text: 'Smoke until done.' }],
+    });
+    const { unmount } = render(<CreateForMeDraftView draft={draft} provenance={PROVENANCE} onChange={() => {}} />);
+    expect((screen.getByLabelText('Ingredient 1 name') as HTMLInputElement).value).toBe(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect((screen.getByLabelText('Ingredient 1 preparation') as HTMLInputElement).value).toBe(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
+    unmount();
+
+    const recipe = generatedDraftToObsidianRecipe({ draft, provenance: PROVENANCE });
+    const markdown = serializeRecipeToObsidianMarkdown(recipe);
+    const reloaded = parseObsidianRecipeMarkdown(markdown, recipe.fileName ?? 'recipe.md', recipe.filePath ?? 'recipe.md');
+    expect(reloaded.ingredients[0].original).toContain(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect(reloaded.ingredients[0].original).toContain(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
   });
 
   it('formats elapsed feedback in clearly labelled seconds', () => {

@@ -43,6 +43,8 @@ import {
   summarizeVaultHealth,
   mergeRecoveredMetadata,
   normalizeTimeString,
+  defaultAcceptedRecoveredFields,
+  selectBatchAcceptedRecoveredFields,
 } from '../utils/vaultIntelligence';
 import {
   assessRecipeImageHealth,
@@ -591,15 +593,10 @@ const res = await network.post<{ recovered?: any; error?: string }>(
       const data = res.data;
       if (data?.recovered) {
         setRecoveredData(data.recovered);
-        // Default only missing fields to true, present fields to false to avoid overwriting unless user opts in
-        const newAccepted: Record<string, boolean> = {};
+        // Default only independently supported missing fields. Category,
+        // cuisine, tags, calories, and nutrition remain explicit opt-ins.
         const missing = assessRecipeHealth(recipe).missingFields;
-
-        (Object.keys(data.recovered) as (keyof RecoveredRecipeMetadata)[]).forEach((field) => {
-          // If field is in missingFields or was empty, accept it by default
-          newAccepted[field] = missing.includes(field) || field === 'suggestedTags' || field === 'nutrition';
-        });
-        setAcceptedFields(newAccepted);
+        setAcceptedFields(defaultAcceptedRecoveredFields(data.recovered, missing));
       } else {
         throw new Error('No metadata recovery payload returned from server.');
       }
@@ -685,9 +682,10 @@ const res = await network.post<{ recovered?: any; error?: string }>(
           const data = res.data;
           if (data?.recovered) {
             const missing = assessRecipeHealth(rec).missingFields;
-            const fieldsToAccept = (Object.keys(data.recovered) as (keyof RecoveredRecipeMetadata)[]).filter(
-              (f) => missing.includes(f) || f === 'suggestedTags'
-            );
+            // Bulk recovery applies ONLY independently supported, high-confidence
+            // explicit/body-parsed values. Guesses stay in the per-recipe review.
+            const fieldsToAccept = selectBatchAcceptedRecoveredFields(data.recovered, missing);
+            if (fieldsToAccept.length === 0) continue;
             const merged = mergeRecoveredMetadata(rec, data.recovered, fieldsToAccept);
             updatedRecipes.push(merged);
             await onSaveRecipe(merged);
@@ -1217,7 +1215,7 @@ const res = await network.post<{ recovered?: any; error?: string }>(
                                     ~{recoveredData.calories.value} kcal / serving
                                     {recoveredData.nutrition?.value && (
                                       <span className="text-[10px] text-gray-400 font-sans font-normal ml-2">
-                                        (P: {recoveredData.nutrition.value.protein}g | C: {recoveredData.nutrition.value.carbohydrates}g | F: {recoveredData.nutrition.value.fat}g)
+                                        (batch total: P {recoveredData.nutrition.value.protein}g | C {recoveredData.nutrition.value.carbohydrates}g | F {recoveredData.nutrition.value.fat}g)
                                       </span>
                                     )}
                                   </div>

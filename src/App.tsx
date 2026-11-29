@@ -43,6 +43,7 @@ import {
   type VaultSessionKind,
   type VaultTransition,
 } from './core/vaultSession';
+import { canPublishSavedImage } from './application/imageSaveRefresh';
 import type { VaultAdapter } from './application/adapters/VaultAdapter';
 import { createVaultAssetScope, type SessionAssetRunner, type VaultAssetScope, type VaultCollectionImportStart } from './utils/vaultAssets';
 import { validateRecipeAssetReferences } from './utils/assetReferences';
@@ -552,6 +553,11 @@ export default function App({
   const vaultHydratedRef = useRef(true);
   const lastImageSaveSessionRef = useRef<VaultSession | null>(null);
   const lastImageSaveRevisionRef = useRef<number | null>(null);
+  // Revisions captured around the image save's OWN collection invalidation.
+  // The handler must compare the pre-save and post-save values without treating
+  // this save's expected +1 as a concurrent-write conflict.
+  const lastImageSaveCommittedRevisionRef = useRef<number | null>(null);
+  const lastImageSavePostMarkRevisionRef = useRef<number | null>(null);
   const appUnmountedRef = useRef(false);
   const shutdownTransitionRef = useRef<VaultTransition | null>(null);
   const assetScopeDisposalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -862,13 +868,20 @@ export default function App({
         if (!lease) throw new Error('The active Vault changed before the image could be saved.');
         lastImageSaveSessionRef.current = active.session;
         lastImageSaveRevisionRef.current = vaultAuthority.collectionRevision(active.session);
+        lastImageSaveCommittedRevisionRef.current = null;
+        lastImageSavePostMarkRevisionRef.current = null;
         try {
           const result = await saveGeneratedRecipeImageToVault(
             { vault: active.adapter, asset, assetScope: active.assetScope, previewSource },
             { recipePath, recipeTitle, token, activeVaultSessionId, approved: true }
           );
+          // Capture the revision AFTER the committed save but BEFORE this save's
+          // own scan invalidation. The success handler uses this to distinguish
+          // its own +1 from a genuine concurrent write.
+          lastImageSaveCommittedRevisionRef.current = vaultAuthority.collectionRevision(active.session);
           // Invalidate stale scans before releasing the write lease.
           if (vaultAuthority.isCurrent(active.session)) vaultAuthority.markCollectionChanged(active.session);
+          lastImageSavePostMarkRevisionRef.current = vaultAuthority.collectionRevision(active.session);
           return result;
         } finally {
           lease.release();
@@ -1659,14 +1672,17 @@ export default function App({
     if (!saveSession || !vaultAuthority.isCurrent(saveSession) || vaultAuthority.writesBlocked()) return;
     if (isBuiltInRecipe(recipesRef.current.find((r) => r.id === recipeId))) return;
     const startRevision = lastImageSaveRevisionRef.current;
+    const committedRevision = lastImageSaveCommittedRevisionRef.current;
+    const postMarkRevision = lastImageSavePostMarkRevisionRef.current;
     const currentRevision = vaultAuthority.collectionRevision(saveSession);
-    // Recovery has committed both the asset and canonical Markdown. Advance the
-    // collection revision so a scan that captured the pre-recovery snapshot
-    // cannot commit over this result.
-    vaultAuthority.markCollectionChanged(saveSession);
-    if (startRevision !== null && currentRevision !== null && currentRevision !== startRevision) {
-      // A newer collection mutation intervened. Do not publish a stale recipe
-      // projection; the next authoritative scan will read the committed files.
+    // The save itself advances the revision by one. Compare the pre-save
+    // revision with the revision captured immediately after the committed save
+    // (before our own invalidation), then verify no later mutation occurred.
+    // The save's invalidation already happened inside the write lease, so it
+    // must not be mistaken for a conflict here.
+    if (!canPublishSavedImage({ startRevision, committedRevision, postMarkRevision, currentRevision })) {
+      // A genuine newer collection mutation intervened. Do not publish a stale
+      // recipe projection; the next authoritative scan reads the committed files.
       setVaultNotice({
         tone: 'info',
         message: 'The image was saved, but the Vault state changed during the operation. Refresh to view the latest state.',
