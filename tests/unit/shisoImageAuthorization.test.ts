@@ -20,6 +20,10 @@ describe('SHISO image-generation user authorization', () => {
   it.each([
     'Which recipes in my Vault have no images?',
     'Show me recipes with missing images.',
+    'Can you show me which recipes are missing a photo?',
+    'I want to know which recipes have no photo.',
+    'Show me a list of recipes missing a photo.',
+    'Please list recipes without a photo.',
     'Tell me about this recipe.',
     'What image would suit this recipe?',
     'Do you think this recipe needs an image?',

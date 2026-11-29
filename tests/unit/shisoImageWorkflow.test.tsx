@@ -202,7 +202,13 @@ describe('SHISO image workflow', () => {
     await screen.findByText(/Image saved to Assets\/Smoked Chicken.png/);
   });
 
-  it('rejects a model-initiated generation when the user only asked for image inventory', async () => {
+  it.each([
+    'Which recipes in my Vault have no images?',
+    'Can you show me which recipes are missing a photo?',
+    'I want to know which recipes have no photo.',
+    'Show me a list of recipes missing a photo.',
+    'Please list recipes without a photo.',
+  ])('rejects model-initiated generation for read-only request: %s', async (message) => {
     const imageSupport = support();
     const net = network();
     const onSaved = vi.fn();
@@ -223,7 +229,7 @@ describe('SHISO image workflow', () => {
       />,
     );
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
-    fireEvent.change(composer, { target: { value: 'Which recipes in my Vault have no images?' } });
+    fireEvent.change(composer, { target: { value: message } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByText(/An explicit user request to generate an image for this selected recipe is required/i);
     expect(net.generateCalls).toBe(0);

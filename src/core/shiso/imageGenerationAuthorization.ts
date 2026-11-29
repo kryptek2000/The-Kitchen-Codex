@@ -59,7 +59,10 @@ export function classifyImageGenerationIntent(message: string): ImageGenerationI
   if (text.length === 0) return { authorized: false, reason: 'no_explicit_request' };
   // A "how do I generate..." question is not an execution request.
   if (HOW_TO_QUESTION.test(text)) return { authorized: false, reason: 'how_to_question' };
-  if (EXPLICIT_REQUEST.test(text)) return { authorized: true, reason: 'explicit_image_request' };
+  // Read-only inventory/information intent WINS over broad request phrasings.
+  // "Show me which recipes..." / "I want to know which..." / "Please list..."
+  // must never authorize generation merely because they mention a photo.
   if (INVENTORY_OR_INFORMATION.test(text)) return { authorized: false, reason: 'inventory_or_information' };
+  if (EXPLICIT_REQUEST.test(text)) return { authorized: true, reason: 'explicit_image_request' };
   return { authorized: false, reason: 'no_explicit_request' };
 }
