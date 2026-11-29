@@ -462,7 +462,9 @@ describe('H-1F — security invariants', () => {
     // filesystem, a shell, or the vault directly — every change is performed
     // by the application owner of that state.
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
-    expect(SHISO_TOOL_NAMES.length).toBe(20);
+    expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
+    expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
+    expect(SHISO_TOOL_NAMES.length).toBe(22);
     for (const forbidden of [
       'generate_image', 'create_image', 'edit_image', 'write_vault', 'save_recipe',
       'run_command', 'read_file', 'exec', 'spawn', 'apply_proposal', 'dispatch_action',

@@ -79,6 +79,16 @@ export interface ShisoAiNutritionOptions {
   readonly nutrientGapFocus?: readonly ShisoNutrientGapFocus[];
 }
 
+export interface ShisoImageGenerationOutcome {
+  readonly ok: boolean;
+  readonly status: 'preview' | 'confirmation_required' | 'generating' | 'saved' | 'error';
+  readonly message: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly costLabel?: string;
+  readonly requiresConfirmation?: boolean;
+}
+
 export interface ShisoExternalResearchOutcome {
   readonly ok: boolean;
   readonly contributions?: ReadonlyArray<AiNutrientContribution>;
@@ -220,6 +230,15 @@ export interface ShisoToolContext {
    * message and the authenticated selected record label.
    */
   readonly isTrustedNutritionSourceSelection?: ((lineRef: string, description: string) => boolean) | undefined;
+  /**
+   * R2. Starts the application's EXISTING image-recovery controller for the
+   * current canonical recipe. The controller owns the quote/confirmation,
+   * provider selection, preview, and explicit Save controls. This port never
+   * saves; absent means image generation is unavailable on this surface.
+   */
+  readonly generateRecipeImage?: (() => Promise<ShisoImageGenerationOutcome>) | undefined;
+  /** Truthful reason image generation is unavailable on this surface. */
+  readonly imageGenerationUnavailableReason?: string | undefined;
 }
 
 function ok(
@@ -3070,6 +3089,69 @@ function getCapabilityStatus(ctx: ShisoToolContext): ShisoObservation {
  * the server's closed schema, but they are RE-VALIDATED here: the browser is the
  * authority boundary and never trusts that the check happened upstream.
  */
+async function inventoryVaultImages(
+  ctx: ShisoToolContext,
+  status: 'all' | 'missing' | 'broken' | 'valid' | 'unknown',
+  offset: number,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (!ctx.vault?.inventoryImages) {
+    return fail(
+      'inventory_vault_images',
+      'vault_unavailable',
+      'The live Vault image inventory is not available on this surface. No image status was inferred.',
+    );
+  }
+  const result = await ctx.vault.inventoryImages({ status, offset, limit }, signal);
+  if (result.cancelled) {
+    return fail('inventory_vault_images', 'unsupported', 'The Vault image inventory was cancelled.');
+  }
+  const counts = result.counts;
+  const filterLabel = status === 'all' ? 'all image states' : `${status} images`;
+  return ok(
+    'inventory_vault_images',
+    `${counts.missing} missing, ${counts.broken} broken, ${counts.valid} valid, ${counts.unknown} unknown across ${result.total_recipes} Vault recipe(s). Showing ${result.entries.length} ${filterLabel} result(s) from offset ${result.offset}.`,
+    {
+      entries: result.entries,
+      counts,
+      total_recipes: result.total_recipes,
+      total_matches: result.total_matches,
+      offset: result.offset,
+      limit: result.limit,
+      has_more: result.has_more,
+      truncated: result.truncated,
+      status_filter: status,
+    },
+  );
+}
+
+async function generateRecipeImage(ctx: ShisoToolContext): Promise<ShisoObservation> {
+  if (ctx.recipe === null) {
+    return fail('generate_recipe_image', 'no_active_recipe', 'No recipe is currently active for image generation.');
+  }
+  if (!ctx.generateRecipeImage) {
+    return fail(
+      'generate_recipe_image',
+      'unsupported',
+      ctx.imageGenerationUnavailableReason
+        ? `Image generation is not available: ${ctx.imageGenerationUnavailableReason}`
+        : 'Image generation is not available on this SHISO surface. Open a connected, writable Vault recipe.',
+    );
+  }
+  const result = await ctx.generateRecipeImage();
+  if (!result.ok) {
+    return fail('generate_recipe_image', 'unsupported', result.message);
+  }
+  return ok('generate_recipe_image', result.message, {
+    status: result.status,
+    ...(result.provider !== undefined ? { provider: result.provider } : {}),
+    ...(result.model !== undefined ? { model: result.model } : {}),
+    ...(result.costLabel !== undefined ? { cost_label: result.costLabel } : {}),
+    ...(result.requiresConfirmation !== undefined ? { requires_confirmation: result.requiresConfirmation } : {}),
+  });
+}
+
 export function executeShisoTool(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
@@ -3087,6 +3169,16 @@ export function executeShisoTool(
         return getVaultRecipe(ctx, args.recipe_id);
       case 'select_vault_recipe':
         return selectVaultRecipe(ctx, args.recipe_id);
+      case 'inventory_vault_images':
+        return inventoryVaultImages(
+          ctx,
+          args.status ?? 'all',
+          args.offset ?? 0,
+          args.limit ?? 20,
+          signal,
+        );
+      case 'generate_recipe_image':
+        return generateRecipeImage(ctx);
       case 'load_usda_catalog':
         return loadUsdaCatalog(ctx, signal);
       case 'get_nutrition_review':

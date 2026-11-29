@@ -14,7 +14,7 @@ import App from '../../src/App';
 import { ShisoEntryProvider, useShiso, type ShisoEntryPoints } from '../../src/application-ui/shisoEntryPoints';
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
 import type { SettingsAdapter } from '../../src/application/adapters/SettingsAdapter';
-import { createBrowserVaultAdapter } from '../../src/platform/browser';
+import { createBrowserAssetAdapter, createBrowserVaultAdapter } from '../../src/platform/browser';
 import { loadVaultContent } from '../../src/application/vaultContent';
 import { hydrateAiSelections } from '../../src/application/aiSelection';
 import { createAdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/session';
@@ -24,6 +24,8 @@ import { USDA_ATTRIBUTION } from '../../src/core/nutritionV2/usda/types';
 import { NUTRITION_PRODUCT_ACCESS_VERSION } from '../../src/core/nutritionV2/nutritionProductAccess';
 import { buildMatchingBundle } from '../fixtures/usdaMatchingFixtures';
 import { loadShisoConversation } from '../../src/application/shisoConversationPersistence';
+import { createShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
+import { assessRecipeImageHealth } from '../../src/core/recipeImage';
 
 const nutritionRecipeMarkdown = `---
 title: "Nutrition Fixture"
@@ -1171,6 +1173,45 @@ describe('SHISO agent foundation real App save closure', () => {
     expect(await readFile(recipePath, 'utf8')).toBe(markdown);
     const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
     expect(persisted.recipes.find((recipe) => recipe.title === 'Braised Beef Short Ribs')?.codexNutrition).toBeUndefined();
+  }, 90000);
+
+  it('R2 image inventory returns exactly the two missing recipes from a disposable on-disk Vault', async () => {
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-image-inventory-'));
+    roots.push(rootPath);
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const makeMarkdown = (title: string, image?: string) => [
+      '---', `title: "${title}"`, 'tags:', '  - food/recipes',
+      ...(image ? [`image: ${image}`] : []), '---', `# ${title}`, '## Ingredients', '- 1 cup water', '## Instructions', '1. Stir.', '',
+    ].join('\n');
+    const recipes = [
+      ['No Image One.md', makeMarkdown('No Image One')],
+      ['No Image Two.md', makeMarkdown('No Image Two')],
+      ['Valid Image.md', makeMarkdown('Valid Image', 'Assets/Valid.png')],
+      ['Broken Image.md', makeMarkdown('Broken Image', 'Assets/Broken.png')],
+    ] as const;
+    for (const [name, markdown] of recipes) {
+      const path = join(rootPath, 'Recipes', name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, markdown, 'utf8');
+    }
+    const assetPath = join(rootPath, 'Assets', 'Valid.png');
+    await mkdir(dirname(assetPath), { recursive: true });
+    await writeFile(assetPath, png);
+    const root = new DiskDirectoryHandle('Disposable Image Inventory Vault', rootPath);
+    const initial = await loadVaultContent(createBrowserVaultAdapter(root));
+    const asset = createBrowserAssetAdapter(root);
+    const capability = createShisoVaultCapability({
+      getRecipes: () => initial.recipes,
+      getNoteCount: () => 0,
+      getIdentity: () => ({ id: 'vault-image-inventory', source: 'personal' }),
+      assessImageHealth: (recipe) => assessRecipeImageHealth({ image: recipe.image }, { asset }),
+    });
+    const result = await capability.inventoryImages!({ status: 'missing', limit: 20 });
+    expect(result.entries.map((entry) => entry.title)).toEqual(['No Image One', 'No Image Two']);
+    expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, unknown: 0 });
   }, 90000);
 
 });

@@ -433,9 +433,11 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
   let session: AdvancedNutritionSession;
   beforeAll(async () => { session = await loadPinned(); }, 300000);
 
-  it('the system prompt tells Shiso it cannot create or edit images', () => {
+  it('the system prompt exposes image inventory and the existing image flow, never automatic save', () => {
     const src = readFileSync(join(__dirname, '../../server/shiso/conversationTurn.ts'), 'utf8');
-    expect(src).toMatch(/cannot generate, edit, or retrieve recipe images/i);
+    expect(src).toMatch(/inventory_vault_images/i);
+    expect(src).toMatch(/generate_recipe_image/i);
+    expect(src).toMatch(/never saved automatically/i);
     // It must also be told to do requested work rather than ask again. H-2
     // broadened this beyond read-only work: the user's instruction authorizes
     // the supported edits too.
@@ -444,19 +446,18 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     expect(src).toMatch(/run_nutrition_analysis/i);
   });
 
-  it('there is still no image, vault-write, or shell capability in the vocabulary', () => {
+  it('there is still no direct image-file, vault-write, or shell capability', () => {
     for (const forbidden of [
       'generate_image', 'create_image', 'edit_image', 'write_vault', 'save_recipe',
       'run_command', 'read_file', 'exec', 'spawn',
     ]) {
       expect(SHISO_TOOL_NAMES as readonly string[]).not.toContain(forbidden);
     }
-    // Still a small, closed vocabulary (H-2 added the three authorized editing
-    // capabilities; SINC-3 added complete_nutrition, and Agent Execution added
-    // authenticated USDA source selection; neither bypasses the application
-    // owners or expands access to files, shells, or arbitrary network calls).
+    // R2 adds only the read-only inventory and the owner-delegated image flow.
+    expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
+    expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
-    expect(SHISO_TOOL_NAMES.length).toBe(20);
+    expect(SHISO_TOOL_NAMES.length).toBe(22);
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {
