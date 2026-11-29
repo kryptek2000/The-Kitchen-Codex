@@ -62,6 +62,110 @@ function cleanWikilinks(text: string): string {
     .replace(/\[\[([^\]]+)\]\]/g, "$1");
 }
 
+/** Below this per-serving calorie figure, a recovered estimate is not credible. */
+const MIN_RECOVERED_CALORIES_PER_SERVING = 20;
+
+const PASSIVE_DURATION_CONTEXT =
+  /\b(?:refrigerat\w*|chill\w*|cool\w*|freez\w*|rest\w*|marinat\w*|brine|brining|dry[-\s]?brine|sit|standing|overnight)\b/i;
+
+const ACTIVE_COOKING_CONTEXT =
+  /\b(?:bake|baking|roast|roasting|cook|cooking|simmer|boil|fry|frying|saut[eé]|grill|smoke|smoking|braise|steam|broil|poach|sear|blanch|air[-\s]?fry|pressure[-\s]?cook)\b/i;
+
+interface StepDurationSummary {
+  readonly activeMinutes: number;
+  readonly passiveMinutes: number;
+  readonly passiveMentions: number;
+  /** Active durations expressed as ranges cannot yield a precise cook time. */
+  readonly impreciseActiveMentions: number;
+}
+
+/**
+ * Extracts durations from instruction text while separating ACTIVE cooking
+ * from passive preparation (refrigeration, chilling, resting, brining,
+ * marinating, freezing). Passive durations must never be summed into cook time.
+ *
+ * The parser is deliberately conservative: a clause that contains both an
+ * active and a passive verb is treated as passive rather than inflating cook
+ * time. Ambiguous durations are omitted, not guessed.
+ */
+function summarizeStepDurations(steps: readonly string[]): StepDurationSummary {
+  let activeMinutes = 0;
+  let passiveMinutes = 0;
+  let passiveMentions = 0;
+  let impreciseActiveMentions = 0;
+  for (const step of steps) {
+    const segments = step
+      .split(/[.;]\s*|,?\s*\bthen\b\s*|\s+\band\b\s+/i)
+      .map((segment) => segment.trim())
+      .filter(Boolean);
+    for (const segment of segments) {
+      const hours = segment.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/i);
+      const minutes = segment.match(/(\d+)\s*(?:minutes?|mins?|min)\b/i);
+      const value = hours
+        ? Math.round(parseFloat(hours[1]) * 60)
+        : minutes
+          ? parseInt(minutes[1], 10)
+          : null;
+      if (value === null || value <= 0) continue;
+      const passive = PASSIVE_DURATION_CONTEXT.test(segment);
+      const active = ACTIVE_COOKING_CONTEXT.test(segment);
+      // "45–60 minutes", "45 to 60 minutes", and "45 minutes to 60 minutes"
+      // are ranges. An active range makes the cook duration imprecise; do not
+      // turn its upper/lower bound into a high-confidence total.
+      const range =
+        /\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?|min)\b/i.test(segment) ||
+        /\d+\s*(?:hours?|hrs?|minutes?|mins?)\s*(?:-|–|—|to)\s*\d+\s*(?:hours?|hrs?|minutes?|mins?)/i.test(segment);
+      if (range) {
+        if (passive) {
+          passiveMentions += 1;
+        } else if (active) {
+          impreciseActiveMentions += 1;
+        }
+        continue;
+      }
+      if (passive) {
+        passiveMinutes += value;
+        passiveMentions += 1;
+      } else if (active) {
+        activeMinutes += value;
+      }
+    }
+  }
+  return { activeMinutes, passiveMinutes, passiveMentions, impreciseActiveMentions };
+}
+
+function durationToMinutes(value: string, unit: string): number {
+  const amount = parseFloat(value);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return /^h/i.test(unit) ? Math.round(amount * 60) : Math.round(amount);
+}
+
+function findLabelledDuration(text: string, labels: string): number | null {
+  const match = text.match(
+    new RegExp(`(?:${labels})\\s*[:\\-–]?\\s*(?:for\\s+)?(\\d+(?:\\.\\d+)?)\\s*(hours?|hrs?|minutes?|mins?)`, "i")
+  );
+  if (!match) return null;
+  const minutes = durationToMinutes(match[1], match[2]);
+  return minutes > 0 ? minutes : null;
+}
+
+function parseTimeString(value: string | undefined): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const hours = value.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/i);
+  const minutes = value.match(/(\d+)\s*(?:minutes?|mins?|min)\b/i);
+  if (hours) return Math.round(parseFloat(hours[1]) * 60) + (minutes ? parseInt(minutes[1], 10) : 0);
+  if (minutes) return parseInt(minutes[1], 10);
+  return null;
+}
+
+function formatMinutes(total: number): string {
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  if (total < 60) return `${total} mins`;
+  if (minutes > 0) return `${hours} hr ${minutes} mins`;
+  return `${hours} ${hours === 1 ? "hr" : "hrs"}`;
+}
+
 /**
  * Fallback algorithmic metadata recovery engine for when Gemini is unavailable or rate limited.
  */
@@ -71,14 +175,23 @@ export function recoverMetadataAlgorithmically(
   const title = (req.title || "Untitled Recipe").trim();
   const rawMarkdown = req.rawMarkdown || "";
 
-  // Parse ingredient lines
+  // Parse ingredient lines. `rawIngs` keeps the authored amount/unit text for
+  // nutrition; `classificationIngs` uses the ingredient NAME only so a
+  // preparation phrase ("seasoned under the skin") cannot classify the dish.
   const rawIngs: string[] = [];
+  const classificationIngs: string[] = [];
   if (req.ingredients && Array.isArray(req.ingredients)) {
     for (const item of req.ingredients) {
-      if (typeof item === "string" && item.trim()) rawIngs.push(cleanWikilinks(item.trim()));
-      else if (item && typeof item === "object") {
+      if (typeof item === "string" && item.trim()) {
+        const line = cleanWikilinks(item.trim());
+        rawIngs.push(line);
+        classificationIngs.push(line);
+      } else if (item && typeof item === "object") {
         const line = item.original || `${item.amount || ""} ${item.unit || ""} ${item.name || ""}`.trim();
         if (line) rawIngs.push(cleanWikilinks(line));
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        if (name) classificationIngs.push(cleanWikilinks(name));
+        else if (line) classificationIngs.push(cleanWikilinks(line));
       }
     }
   }
@@ -94,60 +207,73 @@ export function recoverMetadataAlgorithmically(
 
   const allText = `${title}\n${rawMarkdown}\n${rawSteps.join("\n")}\n${rawIngs.join("\n")}`.toLowerCase();
 
-  // 1. Scan for explicit timings in text
-  let extractedCookMins = 0;
-  for (const step of rawSteps) {
-    const minMatch = step.match(/(\d+)\s*(?:minutes|minute|mins|min)\b/i);
-    const hrMatch = step.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/i);
-    if (hrMatch) {
-      extractedCookMins += Math.round(parseFloat(hrMatch[1]) * 60);
-    } else if (minMatch) {
-      extractedCookMins += parseInt(minMatch[1], 10);
+  // 1. Timing evidence. Only explicit ACTIVE cooking durations become cook
+  // time; passive chilling/resting/marinating never do. There is no
+  // ingredient-count prep estimate. Existing authored values are never
+  // proposed back to the user as a "recovery".
+  type RecoveredText = { value: string; confidence: "high" | "medium" | "low"; source: "instructions_explicit" | "body_parsed" | "culinary_inference"; explanation: string };
+  const existing = req.existingMetadata || {};
+  const existingPrep = typeof existing.prepTime === "string" && existing.prepTime.trim() ? existing.prepTime.trim() : "";
+  const existingCook = typeof existing.cookTime === "string" && existing.cookTime.trim() ? existing.cookTime.trim() : "";
+  const existingTotal = typeof existing.totalTime === "string" && existing.totalTime.trim() ? existing.totalTime.trim() : "";
+  const existingCategory = typeof existing.category === "string" && existing.category.trim() && !/^general$/i.test(existing.category.trim())
+    ? existing.category.trim()
+    : "";
+  const existingCuisine = typeof existing.cuisine === "string" && existing.cuisine.trim() && !/^general$/i.test(existing.cuisine.trim())
+    ? existing.cuisine.trim()
+    : "";
+  const stepDurations = summarizeStepDurations(rawSteps);
+  const explicitPrep =
+    findLabelledDuration(rawMarkdown, "prep(?:[\\s_]*time)?") ??
+    findLabelledDuration(rawSteps.join("\n"), "prep(?:[\\s_]*time)?");
+  const explicitTotal =
+    findLabelledDuration(rawMarkdown, "total(?:[\\s_]*time)?") ??
+    findLabelledDuration(rawSteps.join("\n"), "total(?:[\\s_]*time)?");
+
+  let cookTime: RecoveredText | undefined;
+  if (stepDurations.activeMinutes > 0 && stepDurations.impreciseActiveMentions === 0 && !existingCook) {
+    const passiveNote = stepDurations.passiveMentions > 0
+      ? ` Passive durations (${formatMinutes(stepDurations.passiveMinutes)}) were excluded because they are not cooking time.`
+      : "";
+    cookTime = {
+      value: formatMinutes(stepDurations.activeMinutes),
+      confidence: "high",
+      source: "instructions_explicit",
+      explanation: `Sum of explicit ACTIVE cooking durations in the instructions (${stepDurations.activeMinutes} mins).${passiveNote}`,
+    };
+  }
+
+  let prepTime: RecoveredText | undefined;
+  if (explicitPrep !== null && !existingPrep) {
+    prepTime = {
+      value: formatMinutes(explicitPrep),
+      confidence: "high",
+      source: "body_parsed",
+      explanation: "Explicit prep time stated in the recipe text.",
+    };
+  }
+
+  const prepForTotal = explicitPrep ?? parseTimeString(existingPrep);
+  let totalTime: RecoveredText | undefined;
+  if (!existingTotal) {
+    if (explicitTotal !== null) {
+      totalTime = {
+        value: formatMinutes(explicitTotal),
+        confidence: "high",
+        source: "body_parsed",
+        explanation: "Explicit total time stated in the recipe text.",
+      };
+    } else if (prepForTotal !== null && stepDurations.activeMinutes > 0 && stepDurations.impreciseActiveMentions === 0) {
+      totalTime = {
+        value: formatMinutes(prepForTotal + stepDurations.activeMinutes),
+        confidence: "medium",
+        source: "culinary_inference",
+        explanation: `Sum of explicit prep (${formatMinutes(prepForTotal)}) and active cooking (${formatMinutes(stepDurations.activeMinutes)}); passive durations are excluded.`,
+      };
     }
   }
 
-  // Heuristic Cook Time — only emit when there is real evidence. Prefer absence
-  // over a fabricated default ("20 mins") that the recovery UI would otherwise
-  // surface as a confidently-recovered value. Inference branches are still
-  // labelled `medium`/`culinary_inference` so the modal shows them as guesses.
-  type RecoveredText = { value: string; confidence: "high" | "medium" | "low"; source: "instructions_explicit" | "body_parsed" | "culinary_inference"; explanation: string };
-  let cookTime: RecoveredText | undefined;
-  let cookMinutes: number | null = null;
-
-  if (extractedCookMins > 0) {
-    cookMinutes = extractedCookMins;
-    const h = Math.floor(extractedCookMins / 60);
-    const m = extractedCookMins % 60;
-    const value =
-      extractedCookMins < 60
-        ? `${extractedCookMins} mins`
-        : m > 0
-        ? `${h} hr ${m} mins`
-        : `${h} ${h === 1 ? 'hr' : 'hrs'}`;
-    cookTime = {
-      value,
-      confidence: "high",
-      source: "instructions_explicit",
-      explanation: `Calculated from specific cooking durations mentioned in the instructions (${extractedCookMins} mins)`,
-    };
-  } else if (allText.includes("rub") || allText.includes("seasoning") || allText.includes("marinade") || allText.includes("dressing")) {
-    cookMinutes = 0;
-    cookTime = { value: "0 mins", confidence: "medium", source: "culinary_inference", explanation: "Seasoning/rub blend requires no cooking time" };
-  } else if (allText.includes("slow cooker") || allText.includes("crockpot")) {
-    cookMinutes = 240;
-    cookTime = { value: "4 hrs", confidence: "medium", source: "culinary_inference", explanation: "Inferred from slow-cooker method" };
-  } else if (allText.includes("bake") || allText.includes("roast")) {
-    cookMinutes = 35;
-    cookTime = { value: "35 mins", confidence: "medium", source: "culinary_inference", explanation: "Estimated typical oven baking duration" };
-  }
-
-  // Heuristic Prep Time (bounded inference derived from ingredient count)
-  let prepMins = Math.min(30, Math.max(5, (rawIngs.length || 5) * 2));
-  if (allText.includes("rub") || allText.includes("seasoning")) prepMins = 5;
-  const prepTimeStr = `${prepMins} mins`;
-
-  // Heuristic Servings — only emit when an explicit yield exists or the recipe is
-  // clearly a batch rub/seasoning. Never fall back to a baked-in "4 servings".
+  // Servings — only an explicit yield is evidence. No batch-size guess.
   let estimatedServings: number | undefined;
   let servingsConf: "high" | "medium" | "low" = "medium";
   let servingsExplanation = "";
@@ -157,143 +283,154 @@ export function recoverMetadataAlgorithmically(
     estimatedServings = parseInt(servMatch[1], 10);
     servingsConf = "high";
     servingsExplanation = `Extracted from recipe notes: ${servMatch[0]}`;
-  } else if (allText.includes("rub") || allText.includes("seasoning")) {
-    estimatedServings = 12;
-    servingsExplanation = "Yield estimated for spice rub batch (~12 portions)";
   }
 
-  // The offline nutrition estimator always returns TOTAL batch nutrition, so a
-  // serving count is only a label; fall back to a neutral number for labelling
-  // without fabricating a recovered servings field.
-  const nutritionServings = estimatedServings ?? 4;
-
-  // Heuristic Cuisine & Category
-  let cuisine = "General";
-  let category = "Main Course";
+  // Classification uses the TITLE and INGREDIENTS only. Instruction prose is
+  // not evidence of a category: "place on a baking sheet" does not make a
+  // chicken recipe Baking & Breads.
+  const classificationText = `${title}\n${classificationIngs.join("\n")}`.toLowerCase();
+  const titleText = title.toLowerCase();
   const tags: string[] = ["food/recipes"];
 
-  if (allText.includes("hawaiian") || allText.includes("aloha") || allText.includes("poke") || allText.includes("luau")) {
+  let cuisine: string | undefined;
+  if (/\b(?:hawaiian|aloha|poke|luau)\b/.test(classificationText)) {
     cuisine = "Hawaiian";
     tags.push("hawaiian");
-  } else if (allText.includes("italian") || allText.includes("pasta") || allText.includes("parmesan") || allText.includes("guanciale") || allText.includes("risotto")) {
+  } else if (/\b(?:italian|pasta|parmesan|guanciale|risotto)\b/.test(classificationText)) {
     cuisine = "Italian";
     tags.push("italian");
-  } else if (allText.includes("japanese") || allText.includes("ramen") || allText.includes("miso") || allText.includes("matcha") || allText.includes("shoyu")) {
+  } else if (/\b(?:japanese|ramen|miso|matcha|shoyu)\b/.test(classificationText)) {
     cuisine = "Japanese";
     tags.push("japanese");
-  } else if (allText.includes("thai") || allText.includes("curry") || allText.includes("coconut milk") || allText.includes("fish sauce")) {
+  } else if (/\b(?:thai|curry|coconut milk|fish sauce)\b/.test(classificationText)) {
     cuisine = "Thai";
     tags.push("thai");
-  } else if (allText.includes("mexican") || allText.includes("taco") || allText.includes("salsa") || allText.includes("cilantro")) {
+  } else if (/\b(?:mexican|taco|salsa|cilantro)\b/.test(classificationText)) {
     cuisine = "Mexican";
     tags.push("mexican");
-  } else if (allText.includes("french") || allText.includes("sourdough") || allText.includes("boule")) {
+  } else if (/\b(?:french|sourdough|boule)\b/.test(classificationText)) {
     cuisine = "French";
     tags.push("french");
-  } else if (allText.includes("bbq") || allText.includes("barbecue") || allText.includes("rib")) {
+  } else if (/\b(?:bbq|barbecue|barbecued|smoked|smoker)\b/.test(classificationText)) {
     cuisine = "American BBQ";
     tags.push("bbq", "american");
   }
 
-  if (allText.includes("rub") || allText.includes("seasoning") || allText.includes("spice blend")) {
+  let category: string | undefined;
+  if (/\b(?:rub|seasoning|spice blend|dry rub)\b/.test(titleText)) {
     category = "Seasonings & Rubs";
     tags.push("seasoning", "dry-rub");
-  } else if (allText.includes("soup") || allText.includes("stew") || allText.includes("ramen") || allText.includes("broth")) {
+  } else if (/\b(?:soup|stew|ramen|broth)\b/.test(classificationText)) {
     category = "Soups & Stews";
     tags.push("soup");
-  } else if (allText.includes("salad") || allText.includes("dressing")) {
+  } else if (/\b(?:salad|slaw)\b/.test(classificationText)) {
     category = "Salads & Bowls";
     tags.push("salad");
-  } else if (allText.includes("bread") || allText.includes("sourdough") || allText.includes("baking")) {
+  } else if (/\b(?:bread|sourdough|boule|baguette|yeast|dough|baking powder|baking soda)\b/.test(classificationText)) {
     category = "Baking & Breads";
     tags.push("baking", "bread");
-  } else if (allText.includes("dessert") || allText.includes("cake") || allText.includes("chocolate") || allText.includes("cookie")) {
+  } else if (/\b(?:dessert|cake|cookie|chocolate|pie|tart)\b/.test(classificationText)) {
     category = "Dessert";
     tags.push("dessert", "sweet");
-  } else if (allText.includes("pasta") || allText.includes("spaghetti") || allText.includes("carbonara")) {
+  } else if (/\b(?:pasta|spaghetti|carbonara|lasagna|noodle)\b/.test(classificationText)) {
     category = "Pasta";
     tags.push("pasta");
   }
 
-  // Nutrition estimation. A recipe with NO usable ingredient lines has nothing
-  // estimable: skip estimation entirely and return nutrition as ABSENT (never a
-  // synthetic `1 portion ingredients` sentinel and never a zero-valued object
-  // that looks evaluated). Unrelated metadata recovery continues normally.
-  const nutResult =
-    rawIngs.length > 0 ? estimateAlgorithmicNutrition(title, nutritionServings, rawIngs) : undefined;
+  // Nutrition estimation. The offline estimator returns TOTAL batch values.
+  // A recovered calories field is PER-SERVING, so the batch total is divided by
+  // an EXPLICIT serving count. Incomplete coverage or implausibly low per-serving
+  // values are omitted rather than presented as credible nutrition. Existing
+  // authored calories are never re-proposed.
+  const existingServings = typeof existing.servings === "number" && Number.isFinite(existing.servings) && existing.servings > 0
+    ? Math.floor(existing.servings)
+    : undefined;
+  const nutritionServings = existingServings ?? estimatedServings;
+  const existingCalories = existing.calories !== undefined && existing.calories !== null && String(existing.calories).trim() !== "";
+  const nutResult = rawIngs.length > 0 && nutritionServings !== undefined && !existingCalories
+    ? estimateAlgorithmicNutrition(title, nutritionServings, rawIngs)
+    : undefined;
+  const completeNutrition = nutResult?.assessment?.complete === true && nutResult.assessment.trustedBasis === true;
+  const perServingCalories = completeNutrition && nutritionServings !== undefined
+    ? Math.round(nutResult!.calories / nutritionServings)
+    : undefined;
+  const nutritionEligible =
+    completeNutrition &&
+    perServingCalories !== undefined &&
+    perServingCalories >= MIN_RECOVERED_CALORIES_PER_SERVING;
 
   const result: MetadataRecoveryResult = {
-    prepTime: {
-      value: prepTimeStr,
-      confidence: "medium",
-      source: "culinary_inference",
-      explanation: `Estimated prep time based on ingredient count (${rawIngs.length} ingredients)`,
-    },
-    totalTime: cookTime
-      ? {
-          value: `${prepMins + (cookMinutes ?? 0)} mins`,
-          confidence: "medium",
-          source: "culinary_inference",
-          explanation: "Sum of estimated prep and cook times",
-        }
-      : undefined,
-    ...(nutResult
+    ...(nutritionEligible
       ? {
           calories: {
-            value: nutResult.calories,
-            confidence: "medium" as const,
+            value: perServingCalories!,
+            confidence: "low" as const,
             source: "culinary_inference" as const,
-            explanation: `Total nutrition for the entire recipe batch across ${nutritionServings} servings (curated local food reference)`,
+            explanation:
+              `Complete curated-reference batch estimate: ${nutResult!.calories} kcal total across ${nutritionServings} servings ` +
+              `(${perServingCalories} kcal per serving). Low confidence; review before applying.`,
           },
           nutrition: {
             value: {
-              calories: nutResult.calories,
-              protein: nutResult.protein,
-              carbohydrates: nutResult.carbohydrates,
-              fat: nutResult.fat,
-              fiber: nutResult.fiber,
-              sodium: nutResult.sodium,
-              servings: nutritionServings,
-              confidenceNote: nutResult.confidenceNote,
+              calories: nutResult!.calories,
+              protein: nutResult!.protein,
+              carbohydrates: nutResult!.carbohydrates,
+              fat: nutResult!.fat,
+              fiber: nutResult!.fiber,
+              sodium: nutResult!.sodium,
+              servings: nutritionServings!,
+              confidenceNote: `TOTAL batch nutrition for ${nutritionServings} servings. ${nutResult!.confidenceNote}`,
             },
-            confidence: "medium" as const,
+            confidence: "low" as const,
             source: "culinary_inference" as const,
-            explanation: "Estimated macronutrient breakdown from the curated local food reference",
+            explanation: "Total-batch macronutrient breakdown from the complete curated local food reference pass.",
           },
         }
       : {}),
-    category: {
-      value: category,
-      confidence: "medium",
-      source: "culinary_inference",
-      explanation: `Classified as ${category} from recipe title and ingredients`,
-    },
-    cuisine: {
-      value: cuisine,
-      confidence: "medium",
-      source: "culinary_inference",
-      explanation: `Detected ${cuisine} cuisine profile from flavor and ingredient markers`,
-    },
-    difficulty: {
-      value: rawSteps.length > 6 || allText.includes("sourdough") ? "Hard" : rawSteps.length > 3 ? "Medium" : "Easy",
-      confidence: "medium",
-      source: "culinary_inference",
-      explanation: `Difficulty inferred from technique complexity and ${rawSteps.length} instruction steps`,
-    },
+    ...(category !== undefined && !existingCategory
+      ? {
+          category: {
+            value: category,
+            confidence: "low" as const,
+            source: "culinary_inference" as const,
+            explanation: `Suggested category from the recipe title and ingredient names; review before applying.`,
+          },
+        }
+      : {}),
+    ...(cuisine !== undefined && !existingCuisine
+      ? {
+          cuisine: {
+            value: cuisine,
+            confidence: "low" as const,
+            source: "culinary_inference" as const,
+            explanation: `Suggested cuisine from the recipe title and ingredient names; review before applying.`,
+          },
+        }
+      : {}),
+    ...(!(typeof existing.difficulty === "string" && existing.difficulty.trim())
+      ? {
+          difficulty: {
+            value: rawSteps.length > 6 || classificationText.includes("sourdough") ? "Hard" : rawSteps.length > 3 ? "Medium" : "Easy",
+            confidence: "low" as const,
+            source: "culinary_inference" as const,
+            explanation: `Difficulty inferred from technique complexity and ${rawSteps.length} instruction steps; review before applying.`,
+          },
+        }
+      : {}),
     suggestedTags: {
       value: Array.from(new Set(tags)),
-      confidence: "high",
+      confidence: "low",
       source: "culinary_inference",
-      explanation: "Curated Obsidian hashtags for culinary search and Dataview tables",
+      explanation: "Structural and title/ingredient marker tags suggested for review; not an authoritative category.",
     },
   };
 
-  // Zero-fabrication: only attach cooked/serving fields that actually have
-  // evidence. Fields left `undefined` are not offered to the user for approval.
-  if (cookTime) {
-    result.cookTime = cookTime;
-  }
-  if (estimatedServings !== undefined) {
+  // Zero-fabrication: only attach timing/serving fields that have evidence and
+  // are not already authored. Fields left undefined are not offered.
+  if (prepTime) result.prepTime = prepTime;
+  if (cookTime) result.cookTime = cookTime;
+  if (totalTime) result.totalTime = totalTime;
+  if (estimatedServings !== undefined && existingServings === undefined) {
     result.servings = {
       value: estimatedServings,
       confidence: servingsConf,

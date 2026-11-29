@@ -5,8 +5,14 @@ import {
   validateGeneratedRecipeDraft,
   MAX_GENERATED_INGREDIENTS,
   MAX_GENERATED_STEPS,
+  MAX_GENERATED_INGREDIENT_NAME_LENGTH,
+  MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH,
   type GeneratedRecipeDraft,
 } from "../../src/schema/generatedRecipe.js";
+import {
+  SMOKED_CHICKEN_INGREDIENT_NAME,
+  SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+} from "../fixtures/smokedChicken.js";
 import type { AiJsonSchema } from "../../src/core/ai/types.js";
 
 function validDraft(overrides: Record<string, unknown> = {}) {
@@ -99,6 +105,58 @@ describe("GeneratedRecipeDraft — schema + validation (v0.7 Phase 2A)", () => {
       ingredients: [{ amount: 2, unit: "cup", name: "rice", preparation: "rinsed", optional: true }],
       steps: [{ text: "Cook the rice.", timerMinutes: 20 }],
     });
+  });
+
+  it("preserves the full smoked-chicken ingredient name and preparation (no 80-char truncation)", () => {
+    const draft = validDraft({
+      ingredients: [{
+        amount: 1,
+        name: SMOKED_CHICKEN_INGREDIENT_NAME,
+        preparation: SMOKED_CHICKEN_INGREDIENT_PREPARATION,
+      }],
+    });
+    expect(SMOKED_CHICKEN_INGREDIENT_NAME.length).toBeGreaterThan(80);
+    expect(SMOKED_CHICKEN_INGREDIENT_PREPARATION.length).toBeGreaterThan(80);
+    expect(validateGeneratedRecipeDraft(draft).passed).toBe(true);
+    const normalized = normalizeGeneratedRecipeDraft(draft);
+    expect(normalized.ingredients[0].name).toBe(SMOKED_CHICKEN_INGREDIENT_NAME);
+    expect(normalized.ingredients[0].preparation).toBe(SMOKED_CHICKEN_INGREDIENT_PREPARATION);
+    // The original defect cut at exactly 80 characters. Prove this regression
+    // crosses that boundary: the old truncated prefix must not be the result.
+    const legacy80 = SMOKED_CHICKEN_INGREDIENT_NAME.slice(0, 80);
+    expect(legacy80).toHaveLength(80);
+    expect(normalized.ingredients[0].name).not.toBe(legacy80);
+    expect(normalized.ingredients[0].name.slice(0, 80)).toBe(legacy80);
+    expect(normalized.ingredients[0].name.length).toBeGreaterThan(80);
+  });
+
+  it("explicitly rejects oversized ingredient name/preparation instead of silently cutting them", () => {
+    const longName = "x".repeat(MAX_GENERATED_INGREDIENT_NAME_LENGTH + 1);
+    const longPreparation = "y".repeat(MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH + 1);
+    const byName = validateGeneratedRecipeDraft(validDraft({
+      ingredients: [{ name: longName }],
+    }));
+    expect(byName.passed).toBe(false);
+    expect(byName.errors.some((error) => error.includes("ingredients[0].name") && error.includes("exceeds"))).toBe(true);
+
+    const byPreparation = validateGeneratedRecipeDraft(validDraft({
+      ingredients: [{ name: "chicken", preparation: longPreparation }],
+    }));
+    expect(byPreparation.passed).toBe(false);
+    expect(byPreparation.errors.some((error) => error.includes("ingredients[0].preparation") && error.includes("exceeds"))).toBe(true);
+
+    expect(() => normalizeGeneratedRecipeDraft(validDraft({
+      ingredients: [{ name: longName }],
+    }))).toThrow(/ingredients\[0\]\.name exceeds/);
+  });
+
+  it("rejects a non-string preparation and a malformed string ingredient shape", () => {
+    expect(validateGeneratedRecipeDraft(validDraft({
+      ingredients: [{ name: "chicken", preparation: 42 }],
+    })).passed).toBe(false);
+    expect(validateGeneratedRecipeDraft(validDraft({
+      ingredients: ["z".repeat(MAX_GENERATED_INGREDIENT_NAME_LENGTH + 1)],
+    })).passed).toBe(false);
   });
 
   it("rejects missing title", () => {

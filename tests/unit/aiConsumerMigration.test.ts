@@ -67,10 +67,12 @@ describe("metadataRecovery — provider-neutral migration (v0.7 1C #31)", () => 
     fetchMock = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "{ not json" } }] })));
     vi.stubGlobal("fetch", fetchMock);
     const result = await recoverRecipeMetadata({ title: "T", ingredients: ["1 cup flour"], instructions: ["Mix."] });
-    // Invalid structured output -> algorithmic fallback; no fabrication of cookTime/servings.
+    // Invalid structured output -> algorithmic fallback; no fabrication of
+    // cookTime, servings, or category from one flour ingredient.
     expect(result.cookTime).toBeUndefined();
     expect(result.servings).toBeUndefined();
-    expect(result.category?.value).toBeDefined();
+    expect(result.category).toBeUndefined();
+    expect(result.suggestedTags?.confidence).toBe("low");
   });
 
   it("missing metadata stays missing (zero-fabrication) across the provider path", async () => {

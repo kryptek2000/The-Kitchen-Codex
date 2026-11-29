@@ -34,6 +34,14 @@ export const MAX_GENERATED_TAGS = 30;
 export const MAX_CREATE_PROMPT_LENGTH = 1200;
 /** Max constraint-list item count (e.g. dietary / exclude ingredients). */
 export const MAX_CONSTRAINT_ITEMS = 20;
+/**
+ * Bounded ingredient text. These are intentionally generous enough for real
+ * culinary descriptions (cut, brand, variety, preparation) while still
+ * preventing unbounded provider output. Over-limit fields are REJECTED, never
+ * silently truncated.
+ */
+export const MAX_GENERATED_INGREDIENT_NAME_LENGTH = 240;
+export const MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH = 240;
 
 /** A single generated ingredient. Deliberately wikilink-free (no auto-linking). */
 export interface GeneratedIngredient {
@@ -118,6 +126,17 @@ function trimString(v: unknown, max: number): string | undefined {
   return t.length > max ? t.slice(0, max) : t || undefined;
 }
 
+/** Trim only; callers must validate the bound before normalization. */
+function trimExact(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return t || undefined;
+}
+
+function exceeds(value: string, max: number): boolean {
+  return value.length > max;
+}
+
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
@@ -133,13 +152,15 @@ function normalizeIngredient(raw: unknown): GeneratedIngredient | null {
     return name ? { name } : null;
   }
   if (!isPlainObject(raw)) return null;
-  const name = trimString(raw['name'], 80);
+  // The authoritative validator rejects over-limit values before this runs.
+  // Never slice here: a shortened ingredient is fabricated content.
+  const name = trimExact(raw['name']);
   if (!name) return null;
   return {
     name,
     ...(isFiniteNumber(raw['amount']) ? { amount: raw['amount'] as number } : {}),
     ...(raw['unit'] !== undefined ? { unit: trimString(raw['unit'], 20) } : {}),
-    ...(raw['preparation'] !== undefined ? { preparation: trimString(raw['preparation'], 80) } : {}),
+    ...(raw['preparation'] !== undefined ? { preparation: trimExact(raw['preparation']) } : {}),
     ...(raw['optional'] === true ? { optional: true } : {}),
   };
 }
@@ -265,10 +286,21 @@ export function validateGeneratedRecipeDraft(raw: unknown): GeneratedRecipeValid
         }
         if (!isString(ing['name']) || !(ing['name'] as string).trim()) {
           errors.push(`ingredients[${i}].name is required`);
+        } else if (exceeds((ing['name'] as string).trim(), MAX_GENERATED_INGREDIENT_NAME_LENGTH)) {
+          errors.push(`ingredients[${i}].name exceeds ${MAX_GENERATED_INGREDIENT_NAME_LENGTH} characters`);
+        }
+        if (ing['preparation'] !== undefined) {
+          if (!isString(ing['preparation'])) {
+            errors.push(`ingredients[${i}].preparation must be a string`);
+          } else if (exceeds((ing['preparation'] as string).trim(), MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH)) {
+            errors.push(`ingredients[${i}].preparation exceeds ${MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH} characters`);
+          }
         }
         if (ing['optional'] !== undefined && typeof ing['optional'] !== 'boolean') {
           errors.push(`ingredients[${i}].optional must be a boolean`);
         }
+      } else if (typeof ing === 'string' && exceeds(ing.trim(), MAX_GENERATED_INGREDIENT_NAME_LENGTH)) {
+        errors.push(`ingredients[${i}] exceeds ${MAX_GENERATED_INGREDIENT_NAME_LENGTH} characters`);
       }
     });
   }
@@ -318,8 +350,8 @@ export function buildGeneratedRecipeSchema(): AiJsonSchema {
           properties: {
             amount: { type: 'number' },
             unit: { type: 'string', description: 'Standardized unit, e.g. tbsp, cup, g, ml' },
-            name: { type: 'string', description: 'Ingredient name' },
-            preparation: { type: 'string', description: 'Preparation modifier, e.g. diced' },
+            name: { type: 'string', description: `Ingredient name (max ${MAX_GENERATED_INGREDIENT_NAME_LENGTH} characters)` },
+            preparation: { type: 'string', description: `Preparation modifier, e.g. diced (max ${MAX_GENERATED_INGREDIENT_PREPARATION_LENGTH} characters)` },
             optional: { type: 'boolean' },
           },
           required: ['name'],

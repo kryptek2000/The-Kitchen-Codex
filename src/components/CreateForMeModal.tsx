@@ -487,10 +487,16 @@ export function CreateForMeModal({ isOpen, onClose, network, onSaveRecipe }: Cre
       // preparation/optional/timer fields and rejects empty required fields or
       // any malformed edited shape; no partial draft is saved.
       edited = normalizeGeneratedRecipeDraft(editedDraft ?? draft);
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '';
+      const explicit = detail.startsWith('Generated recipe draft is invalid:')
+        ? detail.slice('Generated recipe draft is invalid: '.length).trim()
+        : '';
       dispatch({
         type: 'SAVE_FAILURE',
-        message: 'Please complete the recipe title, every ingredient name, and every step before saving.',
+        message: explicit
+          ? `Fix the invalid recipe fields before saving: ${explicit.slice(0, 400)}`
+          : 'Please complete the recipe title, every ingredient name, and every step before saving.',
       });
       session.current.setBusy(false);
       return;

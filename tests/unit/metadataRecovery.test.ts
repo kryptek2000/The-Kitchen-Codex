@@ -4,6 +4,7 @@ import { mergeRecoveredMetadata } from "../../src/utils/vaultIntelligence.js";
 import { ObsidianRecipe, RecoveredRecipeMetadata } from "../../src/types";
 import { getGemini } from "../../server/geminiClient.js";
 import { MODEL_CONFIG } from "../../server/modelConfig.js";
+import { CHICKEN_DINNER_LOW_COVERAGE_REQUEST, SMOKED_CHICKEN_REQUEST } from "../fixtures/smokedChicken.js";
 
 vi.mock("../../server/geminiClient.js", () => ({
   getGemini: vi.fn(() => null),
@@ -45,13 +46,15 @@ describe("metadata recovery — zero-fabrication & inference labelling", () => {
   it("marks an explicit instruction duration as high-confidence explicit evidence", () => {
     const result = recoverMetadataAlgorithmically({
       title: "Roast Chicken",
+      rawMarkdown: "Prep time: 5 mins",
       ingredients: ["1 whole chicken"],
       instructions: ["Bake for 45 minutes at 400 degrees."],
     });
     expect(result.cookTime?.value).toBe("45 mins");
     expect(result.cookTime?.confidence).toBe("high");
     expect(result.cookTime?.source).toBe("instructions_explicit");
-    // totalTime = inferred prep (5 mins for one ingredient) + explicit cook (45).
+    // totalTime = explicit prep (5 mins) + explicit active cook (45).
+    expect(result.prepTime?.value).toBe("5 mins");
     expect(result.totalTime?.value).toBe("50 mins");
     expect(result.totalTime?.source).toBe("culinary_inference");
   });
@@ -67,17 +70,17 @@ describe("metadata recovery — zero-fabrication & inference labelling", () => {
     expect(result.servings?.confidence).toBe("high");
   });
 
-  it("labels inference-only values as culinary inference with a hypothesis reason", () => {
+  it("does not fabricate cook time, prep time, or a batch yield for a dry rub", () => {
     const result = recoverMetadataAlgorithmically({
       title: "Dry Rub",
       ingredients: ["2 tbsp paprika", "1 tbsp brown sugar"],
       instructions: ["Mix the seasonings."],
     });
-    expect(result.cookTime?.value).toBe("0 mins");
-    expect(result.cookTime?.source).toBe("culinary_inference");
-    expect(result.cookTime?.confidence).toBe("medium");
-    expect(result.cookTime?.explanation).toMatch(/requires no cooking time/);
-    expect(result.servings?.value).toBe(12);
+    expect(result.cookTime).toBeUndefined();
+    expect(result.prepTime).toBeUndefined();
+    expect(result.servings).toBeUndefined();
+    expect(result.category?.value).toBe("Seasonings & Rubs");
+    expect(result.suggestedTags?.confidence).toBe("low");
   });
 
   it("never overwrites an existing value for a field that was not accepted", () => {
@@ -128,7 +131,113 @@ describe("metadata recovery — zero-fabrication & inference labelling", () => {
       instructions: ["Mix."],
     });
     expect(result.cookTime).toBeUndefined();
-    expect(result.category?.value).toBeDefined();
+    expect(result.prepTime).toBeUndefined();
+    expect(result.suggestedTags?.confidence).toBe("low");
+  });
+});
+
+describe("metadata recovery — owner smoked-chicken data integrity", () => {
+  it("does not classify a baking-sheet chicken as Baking & Breads or add baking/bread tags", () => {
+    const result = recoverMetadataAlgorithmically(SMOKED_CHICKEN_REQUEST);
+    expect(result.category?.value).not.toBe("Baking & Breads");
+    expect(result.category?.value).not.toBe("Seasonings & Rubs");
+    expect(result.cuisine?.value).toBe("American BBQ");
+    expect(result.suggestedTags?.value).toContain("bbq");
+    expect(result.suggestedTags?.value).not.toContain("baking");
+    expect(result.suggestedTags?.value).not.toContain("bread");
+    expect(result.suggestedTags?.confidence).toBe("low");
+  });
+
+  it("omits the imprecise 45–60 / 1–3 minute cook time from the owner's actual sequence", () => {
+    const result = recoverMetadataAlgorithmically(SMOKED_CHICKEN_REQUEST);
+    // The owner's smoke and broil steps are RANGES. A precise cook time cannot
+    // be established, so a high-confidence estimate must be omitted.
+    expect(result.cookTime).toBeUndefined();
+    expect(result.prepTime).toBeUndefined();
+    expect(result.totalTime).toBeUndefined();
+  });
+
+  it("never classifies passive refrigeration/resting as cook time", () => {
+    const result = recoverMetadataAlgorithmically({
+      title: "Smoked Chicken Dinner",
+      ingredients: ["1 whole chicken"],
+      instructions: [
+        "Refrigerate uncovered for 4 hours to dry-brine.",
+        "Rest for 20 minutes before carving.",
+      ],
+    });
+    expect(result.cookTime).toBeUndefined();
+    expect(result.totalTime).toBeUndefined();
+  });
+
+  it("sums only precise ACTIVE cooking while excluding passive durations", () => {
+    const result = recoverMetadataAlgorithmically({
+      title: "Smoked Chicken Dinner",
+      ingredients: ["1 whole chicken"],
+      instructions: [
+        "Refrigerate uncovered for 4 hours to dry-brine.",
+        "Smoke at 225°F for 45 minutes.",
+        "Broil for 2 minutes.",
+        "Rest for 5 minutes before carving.",
+      ],
+    });
+    expect(result.cookTime?.value).toBe("47 mins");
+    expect(result.cookTime?.source).toBe("instructions_explicit");
+    expect(result.cookTime?.explanation).toMatch(/Passive durations \(4 hr 5 mins\) were excluded/i);
+    expect(result.totalTime).toBeUndefined();
+  });
+
+  it("preserves existing authored timing and serving values instead of proposing replacements", () => {
+    const result = recoverMetadataAlgorithmically({
+      ...SMOKED_CHICKEN_REQUEST,
+      existingMetadata: {
+        prepTime: "4 hrs",
+        cookTime: "4 hrs",
+        totalTime: "8 hrs",
+        servings: 4,
+        category: "Main Course",
+        cuisine: "American BBQ",
+      },
+    });
+    expect(result.prepTime).toBeUndefined();
+    expect(result.cookTime).toBeUndefined();
+    expect(result.totalTime).toBeUndefined();
+    expect(result.servings).toBeUndefined();
+    expect(result.category).toBeUndefined();
+    expect(result.cuisine).toBeUndefined();
+  });
+
+  it("does not offer low-coverage or serving-ambiguous nutrition as credible recovered nutrition", () => {
+    const result = recoverMetadataAlgorithmically(SMOKED_CHICKEN_REQUEST);
+    expect(result.calories).toBeUndefined();
+    expect(result.nutrition).toBeUndefined();
+  });
+
+  it("suppresses the formerly displayed 3 kcal/serving low-coverage chicken dinner", () => {
+    const result = recoverMetadataAlgorithmically(CHICKEN_DINNER_LOW_COVERAGE_REQUEST);
+    expect(result.calories).toBeUndefined();
+    expect(result.nutrition).toBeUndefined();
+  });
+
+  it("reports complete batch nutrition as per-serving calories plus total-batch macros", () => {
+    const result = recoverMetadataAlgorithmically({
+      title: "Simple Chicken Bowl",
+      rawMarkdown: "---\nservings: 4\n---\n# Simple Chicken Bowl",
+      ingredients: [
+        "1 lb boneless skinless chicken breast",
+        "1 tbsp olive oil",
+        "1 tsp salt",
+      ],
+      instructions: ["Cook the chicken in olive oil for 10 minutes."],
+    });
+    expect(result.calories).toBeDefined();
+    expect(result.calories?.confidence).toBe("low");
+    expect(result.calories?.value).toBeGreaterThanOrEqual(20);
+    expect(result.nutrition?.value?.servings).toBe(4);
+    expect(result.nutrition?.value?.calories).toBeGreaterThan(result.calories!.value);
+    expect(result.nutrition?.value?.calories).toBe(Math.round(result.calories!.value * 4));
+    expect(result.calories?.explanation).toMatch(/kcal per serving/i);
+    expect(result.nutrition?.confidence).toBe("low");
   });
 });
 
@@ -195,8 +304,8 @@ describe("metadata recovery — provider abstraction parity (direct gemini remov
     modelAwareGemini(() => ({ text: "{ not valid json" }));
     try {
       const result = await recoverRecipeMetadata({ title: "Test Recipe", ingredients: ["1 cup flour"] });
-      expect(result.prepTime?.value).toBe("5 mins");
-      expect(result.category?.value).toBeDefined();
+      expect(result.prepTime).toBeUndefined();
+      expect(result.suggestedTags?.confidence).toBe("low");
     } finally {
       vi.mocked(getGemini).mockReturnValue(null);
     }
@@ -210,7 +319,7 @@ describe("metadata recovery — provider abstraction parity (direct gemini remov
     });
     vi.mocked(getGemini).mockReturnValue(null);
     const result = await recoverRecipeMetadata({ title: "Test Recipe", ingredients: ["1 cup flour"] });
-    expect(result.prepTime?.value).toBe("5 mins");
+    expect(result.prepTime).toBeUndefined();
     expect(aiCalls).toBe(0);
   });
 
@@ -222,7 +331,7 @@ describe("metadata recovery — provider abstraction parity (direct gemini remov
     });
     try {
       const result = await recoverRecipeMetadata({ title: "Test Recipe", ingredients: ["1 cup flour"] });
-      expect(result.prepTime?.value).toBe("5 mins");
+      expect(result.prepTime).toBeUndefined();
       expect(seenModels).toEqual([MODEL_CONFIG.metadataRecoveryPrimary, MODEL_CONFIG.metadataRecoveryFallback]);
     } finally {
       vi.mocked(getGemini).mockReturnValue(null);
