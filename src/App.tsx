@@ -1021,9 +1021,14 @@ export default function App({
   // context restores the same transcript instead of silently losing it.
   const shisoConversationContextKey = shiso.source === 'create'
     ? 'create'
-    : recipeIdentityOf(selectedRecipe) === ''
+    : shiso.source === 'global'
+      // A global conversation stays global when select_vault_recipe binds a
+      // recipe inside the same turn. The selection is an operation in that
+      // conversation, not a conversation-identity change.
       ? 'global'
-      : `recipe:${recipeIdentityOf(selectedRecipe)}`;
+      : recipeIdentityOf(selectedRecipe) === ''
+        ? 'global'
+        : `recipe:${recipeIdentityOf(selectedRecipe)}`;
   const activeOverrideMatchesContext = activeConversationKeyOverride !== null &&
     conversationKeyBelongsToContext(activeConversationKeyOverride, shisoConversationContextKey);
   const activeConversationKeyForContext = activeOverrideMatchesContext ? activeConversationKeyOverride : null;
