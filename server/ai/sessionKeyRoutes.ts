@@ -34,6 +34,7 @@ import {
   setSessionSecret,
   revokeSessionSecret,
   getSessionSecretStatus,
+  getSessionSecretPersistenceStatus,
   isSessionSecretProviderAllowed,
   sessionSecretProviderAllowlist,
   reuseSessionSecret,
@@ -82,6 +83,11 @@ function mapSessionSecretError(res: Response, err: unknown) {
         return res.status(409).json({
           error: "No session key is configured for the source provider.",
           code: "SESSION_CREDENTIAL_MISSING",
+        });
+      case "SESSION_PERSISTENCE_FAILED":
+        return res.status(503).json({
+          error: "The API key could not be stored in secure operating-system storage. No session-only fallback was used.",
+          code: "SESSION_PERSISTENCE_FAILED",
         });
       default:
         return res.status(400).json({ error: "Invalid session key request.", code: "INVALID_REQUEST" });
@@ -264,8 +270,13 @@ export function registerSessionKeyRoutes(app: Express): void {
           code: "PROVIDER_NOT_ALLOWED",
         });
       }
-      // Idempotent: deleting an absent entry is a success.
-      revokeSessionSecret(providerId);
+      // Idempotent: deleting an absent entry is a success. A persistent store
+      // must confirm deletion; a failure is not reported as forgotten.
+      try {
+        revokeSessionSecret(providerId);
+      } catch (err) {
+        return mapSessionSecretError(res, err);
+      }
       return res.json({ providerId, configured: false });
     }
   );
@@ -279,7 +290,14 @@ export function registerSessionKeyRoutes(app: Express): void {
       if (!isSessionByokSupportedDeployment()) return sessionByokUnavailable(res);
       // Allowlisted providers only; non-secret status; never refreshes idle TTL.
       const providers = sessionSecretProviderAllowlist().map((providerId) => getSessionSecretStatus(providerId));
-      return res.json({ providers });
+      const persistence = getSessionSecretPersistenceStatus();
+      return res.json({
+        providers,
+        persistence: {
+          enabled: persistence.enabled,
+          error: persistence.error,
+        },
+      });
     }
   );
 }

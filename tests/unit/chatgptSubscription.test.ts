@@ -1504,3 +1504,118 @@ describe('ChatGPT subscription integration', () => {
     expect(source).not.toMatch(/client_secret/);
   });
 });
+
+describe('persistent desktop credential mode', () => {
+  function protectedEncryption() {
+    return {
+      available: () => true,
+      unavailableReason: () => '',
+      encrypt: (value: string) => Buffer.from(`TKC1:${Buffer.from(value, 'utf8').toString('base64')}`, 'utf8'),
+      decrypt: (value: Buffer) => {
+        const text = Buffer.from(value).toString('utf8');
+        if (!text.startsWith('TKC1:')) throw new Error('bad ciphertext');
+        return Buffer.from(text.slice(5), 'base64').toString('utf8');
+      },
+      describe: () => 'test-keyring',
+    };
+  }
+
+  function accountForStore() {
+    return {
+      accountKey: 'acct_persisted',
+      email: 'persisted@example.invalid',
+      issuer: ISSUER,
+      subject: 'subject-persisted',
+      clientId: CLIENT_ID,
+      generation: 1,
+      idToken: ID_TOKEN_SECRET,
+      accessToken: ACCESS_TOKEN,
+      refreshToken: REFRESH_TOKEN,
+      tokenType: 'Bearer',
+      expiresIn: 3600,
+      expiresAt: Date.now() + 3600_000,
+      earliestRefreshAt: '',
+      scopes: ['openid', 'profile', 'email', 'offline_access'],
+      grantValid: true,
+      planEnabled: true,
+      signedOut: false,
+      savedAt: new Date().toISOString(),
+      lastValidatedAt: new Date().toISOString(),
+    };
+  }
+
+  it('restores encrypted ChatGPT accounts after a complete restart', () => {
+    const dir = tempDir();
+    const store = new ChatGptCredentialStore({
+      dir,
+      encryption: protectedEncryption(),
+      persistCredentials: true,
+    });
+    const state = store.init();
+    state.accounts.acct_persisted = accountForStore();
+    state.activeAccountKey = 'acct_persisted';
+    store.setSessionState(state);
+
+    const file = path.join(dir, 'session.bin');
+    expect(fs.existsSync(file)).toBe(true);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    const raw = fs.readFileSync(file, 'utf8');
+    expect(raw).not.toContain(ACCESS_TOKEN);
+    expect(raw).not.toContain(REFRESH_TOKEN);
+    expect(raw).not.toContain(ID_TOKEN_SECRET);
+
+    const restarted = new ChatGptCredentialStore({
+      dir,
+      encryption: protectedEncryption(),
+      persistCredentials: true,
+    });
+    const restored = restarted.init();
+    expect(restored.activeAccountKey).toBe('acct_persisted');
+    expect(restored.accounts.acct_persisted.accessToken).toBe(ACCESS_TOKEN);
+    expect(restored.accounts.acct_persisted.refreshToken).toBe(REFRESH_TOKEN);
+    expect(restarted.getPersistenceStatus()).toMatchObject({ enabled: true, restoredFromDisk: true });
+
+    const service = restartedService(restarted);
+    expect(service.status()).toMatchObject({
+      connected: true,
+      sessionOnly: false,
+      signInRequiredAfterRestart: false,
+      persistence: 'encrypted_desktop',
+    });
+    expect(service.status().activeAccount?.email).toBe('persisted@example.invalid');
+    service.shutdown();
+    expect(restarted.getState().accounts.acct_persisted.accessToken).toBe(ACCESS_TOKEN);
+  });
+
+  it('fails closed on corrupted secure storage instead of falling back to plaintext', () => {
+    const dir = tempDir();
+    const store = new ChatGptCredentialStore({
+      dir,
+      encryption: protectedEncryption(),
+      persistCredentials: true,
+    });
+    store.init();
+    fs.writeFileSync(path.join(dir, 'session.bin'), 'not-valid-ciphertext', { mode: 0o600 });
+    expect(() => new ChatGptCredentialStore({
+      dir,
+      encryption: protectedEncryption(),
+      persistCredentials: true,
+    }).init()).toThrow(/could not be decrypted or validated/i);
+  });
+
+  it('fails closed when only unavailable secure storage is offered', () => {
+    const dir = tempDir();
+    const store = new ChatGptCredentialStore({
+      dir,
+      encryption: {
+        available: () => false,
+        unavailableReason: () => 'The operating system only offers basic_text credential obfuscation. A real keyring is required.',
+        encrypt: () => { throw new Error('must not encrypt'); },
+        decrypt: () => { throw new Error('must not decrypt'); },
+        describe: () => 'basic_text',
+      },
+      persistCredentials: true,
+    });
+    expect(() => store.init()).toThrow(/real keyring is required/i);
+  });
+});

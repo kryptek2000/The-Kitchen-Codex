@@ -57,7 +57,20 @@ import { requestNutritionWebResearch } from '../application/nutritionWebResearch
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
 import type { ShisoBoundProposal } from '../core/shiso/protocol';
-import { classifyImageGenerationIntent } from '../core/shiso/imageGenerationAuthorization';
+import { classifyImageFollowUpRequest, classifyImageGenerationIntent, referencesImageFollowUpTarget } from '../core/shiso/imageGenerationAuthorization';
+import { ImageInventoryEvidenceStore, type ImageInventoryTurn } from '../core/shiso/imageInventoryEvidence';
+import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage } from '../core/shiso/creationIntent';
+import {
+  CreationTaskMismatchError,
+  CreationTaskRequirementError,
+  applyDietaryChange,
+  applyRequirementChange,
+  classifyDraftAgainstTask,
+  createTaskIdentity,
+  extractReplacementDish,
+  extractRequirementChange,
+  type CreationTaskIdentity,
+} from '../core/shiso/creationTaskIdentity';
 import { buildIdentityDisclosure } from '../core/shiso/disclosure';
 import { classifySaveIntent, recipeIdentityOf } from '../core/shiso/saveAuthorization';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
@@ -124,8 +137,14 @@ export interface ShisoModalProps {
   readonly imageRecoveryUnavailableReason?: string;
   /** R2: the active canonical recipe for image generation (never an invented draft). */
   readonly getImageRecipe?: () => ObsidianRecipe | null;
+  /** R2: resolve an authoritative Vault image-inventory target by id. */
+  readonly getImageRecipeById?: (recipeId: string) => ObsidianRecipe | null;
   /** R2: immediate refresh after the existing canonical image save. */
   readonly onRecipeImageSaved?: (recipeId: string, imagePath: string) => void;
+  /** F2-A: application-owned image-mutation revision (any surface). */
+  readonly imageMutationRevision?: number;
+  /** F2-A: synchronous reader for the same revision. */
+  readonly getImageMutationRevision?: () => number;
   /** Persistent, user-controlled nutrition-only authority for the active Vault. */
   readonly nutritionAuthority?: {
     readonly enabled: boolean;
@@ -174,7 +193,7 @@ export interface ShisoModalProps {
   /** Local, device-scoped conversation persistence. Optional for isolated tests. */
   readonly settings?: SettingsAdapter;
   /** Save adapter for a newly generated draft; the application owns persistence. */
-  readonly onSaveCreatedDraft?: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<void>;
+  readonly onSaveCreatedDraft?: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<ObsidianRecipe | void>;
   /**
    * C1.7 S2: presentation only. Both presentations render THIS SAME component —
    * one engine, one conversation state, one save-authority lifecycle.
@@ -221,6 +240,25 @@ interface TranscriptEntry {
   readonly tools: readonly string[];
 }
 
+/**
+ * One in-memory image workflow per conversation. The controller is retained
+ * (not recreated) across transcript switches so a valid quote/preview can be
+ * resumed without invalidating its server-side token. Controllers are closed
+ * on Vault-support changes and unmount.
+ */
+interface ImageWorkflowSession {
+  readonly key: string;
+  readonly recipe: ObsidianRecipe;
+  readonly controller: RecipeImageRecoveryController;
+  state: RecipeImageRecoveryState;
+}
+
+interface CreatedSaveOutcome {
+  readonly saved: boolean;
+  readonly recipe: ObsidianRecipe | null;
+  readonly report: string | null;
+}
+
 const SERVING_WORDS: Readonly<Record<string, number>> = Object.freeze({
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
   eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
@@ -248,7 +286,10 @@ export function ShisoModal({
   imageRecovery,
   imageRecoveryUnavailableReason,
   getImageRecipe,
+  getImageRecipeById,
   onRecipeImageSaved,
+  imageMutationRevision,
+  getImageMutationRevision,
   nutritionAuthority = { enabled: false, vaultScope: '' },
   nutritionSession,
   nutritionBundleStatus,
@@ -293,22 +334,44 @@ export function ShisoModal({
   const [saveReport, setSaveReport] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [imageState, setImageState] = useState<RecipeImageRecoveryState>({ phase: 'idle' });
+  const [activeImageRecipe, setActiveImageRecipe] = useState<ObsidianRecipe | null>(null);
+  const [createdImageRequested, setCreatedImageRequested] = useState(false);
+  const [creationTaskName, setCreationTaskName] = useState('');
+  const creationImageRequestedRef = useRef(false);
+  const creationTaskRef = useRef<CreationTaskIdentity | null>(null);
   const imageControllerRef = useRef<RecipeImageRecoveryController | null>(null);
-  const pendingImageSaveRecipeIdRef = useRef<string | null>(null);
-  const imageRecipe = getImageRecipe?.() ?? null;
-  const imageRecipeKey = imageRecipe?.filePath || imageRecipe?.id || imageRecipe?.fileName || imageRecipe?.title || null;
-  const imageRecipeRef = useRef<ObsidianRecipe | null>(imageRecipe);
-  imageRecipeRef.current = imageRecipe;
+  const imageSessionsRef = useRef<Map<string, ImageWorkflowSession>>(new Map());
+  const activeImageSessionRef = useRef<ImageWorkflowSession | null>(null);
+  const pinnedImageTargetsRef = useRef<Map<string, ObsidianRecipe>>(new Map());
+  const imageInvalidationMessagesRef = useRef<Map<string, string>>(new Map());
+  const imageSupportIdRef = useRef<string | null>(null);
+  const imageInventoryEvidenceRef = useRef(new ImageInventoryEvidenceStore());
+  const imageInventoryTurnRef = useRef<ImageInventoryTurn | null>(null);
+  const currentImageVaultSessionId = imageRecovery?.vaultSessionId || vaultCapabilities?.getStatus().vault_id || '';
+  const currentImageVaultSessionIdRef = useRef(currentImageVaultSessionId);
+  currentImageVaultSessionIdRef.current = currentImageVaultSessionId;
+  const currentImageMutationRevision = getImageMutationRevision?.() ?? imageMutationRevision ?? 0;
+  const currentImageMutationRevisionRef = useRef(currentImageMutationRevision);
+  currentImageMutationRevisionRef.current = currentImageMutationRevision;
+  const getImageMutationRevisionRef = useRef(getImageMutationRevision);
+  getImageMutationRevisionRef.current = getImageMutationRevision;
+  const getImageRecipeByIdRef = useRef(getImageRecipeById);
+  getImageRecipeByIdRef.current = getImageRecipeById;
+  const readCurrentImageRevision = useCallback(
+    () => getImageMutationRevisionRef.current?.() ?? currentImageMutationRevisionRef.current,
+    [],
+  );
   const imageGenerationGrantRef = useRef<{
     authorized: boolean;
     reason: string;
     recipeIdentity: string;
+    targetRecipe: ObsidianRecipe | null;
     turn: number;
     consumed: boolean;
-  }>({ authorized: false, reason: 'no_explicit_request', recipeIdentity: '', turn: 0, consumed: true });
+  }>({ authorized: false, reason: 'no_explicit_request', recipeIdentity: '', targetRecipe: null, turn: 0, consumed: true });
   const [createdDraft, setCreatedDraft] = useState<GeneratedRecipeDraft | null>(null);
   const [createdProvenance, setCreatedProvenance] = useState<GeneratedRecipeProvenance | null>(null);
-  const [priorCreatedDraft, setPriorCreatedDraft] = useState<{ draft: GeneratedRecipeDraft; provenance: GeneratedRecipeProvenance } | null>(null);
+  const [priorCreatedDraft, setPriorCreatedDraft] = useState<{ draft: GeneratedRecipeDraft; provenance: GeneratedRecipeProvenance; task: CreationTaskIdentity | null } | null>(null);
   const [createdTitle, setCreatedTitle] = useState('');
   const [createdDescription, setCreatedDescription] = useState('');
   const [createdServings, setCreatedServings] = useState('');
@@ -379,6 +442,213 @@ export function ShisoModal({
       ? 'global'
       : `recipe:${stableRecipeIdentity}`;
   const conversationKey = activeConversationKeyOverride || derivedConversationKey;
+  const boundImageRecipe = getImageRecipe?.() ?? null;
+  const boundImageRecipeIdentity = recipeIdentityOf(boundImageRecipe);
+  const boundImageRecipeRef = useRef<ObsidianRecipe | null>(boundImageRecipe);
+  boundImageRecipeRef.current = boundImageRecipe;
+
+  /** Expiry is checked when a stored confirmation is about to be displayed. */
+  const imageStateForDisplay = useCallback((state: RecipeImageRecoveryState): RecipeImageRecoveryState => {
+    const now = Date.now();
+    if (
+      state.phase === 'confirming' &&
+      state.quote?.confirmationExpiresAt !== undefined &&
+      state.quote.confirmationExpiresAt <= now
+    ) {
+      return {
+        phase: 'idle',
+        message: 'The image provider confirmation expired before it was used. Nothing was generated. Ask me to start the image request again.',
+        messageKind: 'error',
+      };
+    }
+    const previewExpiresAt = (state.preview as { expiresAt?: unknown } | undefined)?.expiresAt;
+    if (state.phase === 'preview' && typeof previewExpiresAt === 'number' && previewExpiresAt <= now) {
+      return {
+        phase: 'idle',
+        message: 'The image preview expired before it was approved. Nothing was saved. Ask me to generate the image again.',
+        messageKind: 'error',
+      };
+    }
+    return state;
+  }, []);
+
+  const deactivateImageSession = useCallback(() => {
+    activeImageSessionRef.current = null;
+    imageControllerRef.current = null;
+    setImageState({ phase: 'idle' });
+    setActiveImageRecipe(null);
+  }, []);
+
+  const closeImageSession = useCallback((key: string) => {
+    const session = imageSessionsRef.current.get(key);
+    if (!session) return;
+    if (activeImageSessionRef.current === session) {
+      activeImageSessionRef.current = null;
+      imageControllerRef.current = null;
+      setImageState({ phase: 'idle' });
+      setActiveImageRecipe(null);
+    }
+    session.controller.close();
+    imageSessionsRef.current.delete(key);
+  }, []);
+
+  const closeAllImageSessions = useCallback(() => {
+    for (const key of [...imageSessionsRef.current.keys()]) closeImageSession(key);
+  }, [closeImageSession]);
+
+  const activateImageSession = useCallback((session: ImageWorkflowSession) => {
+    activeImageSessionRef.current = session;
+    imageControllerRef.current = session.controller;
+    setActiveImageRecipe(session.recipe);
+    const invalidation = imageInvalidationMessagesRef.current.get(session.key);
+    const state = imageStateForDisplay(session.state);
+    if (state.phase === 'idle' && state.message === undefined && invalidation !== undefined) {
+      setImageState({ phase: 'idle', message: invalidation, messageKind: 'error' });
+    } else {
+      setImageState(state);
+    }
+  }, [imageStateForDisplay]);
+
+  const createImageSession = useCallback((key: string, target: ObsidianRecipe): ImageWorkflowSession | null => {
+    if (imageRecovery === undefined) return null;
+    const existing = imageSessionsRef.current.get(key);
+    if (existing && recipeIdentityOf(existing.recipe) === recipeIdentityOf(target)) return existing;
+    if (existing) closeImageSession(key);
+    const session = {
+      key,
+      recipe: target,
+      controller: null as unknown as RecipeImageRecoveryController,
+      state: { phase: 'idle' } as RecipeImageRecoveryState,
+    };
+    const controller = new RecipeImageRecoveryController({
+      network,
+      support: imageRecovery,
+      onState: (next) => {
+        session.state = next;
+        if (activeImageSessionRef.current === session) {
+          setImageState(imageStateForDisplay(next));
+          setActiveImageRecipe(session.recipe);
+        }
+      },
+      onSaved: (result) => {
+        // The session owns the exact canonical target; a background save can
+        // never be attributed to whichever recipe happens to be selected now.
+        imageInventoryEvidenceRef.current.invalidateAll('image_saved');
+        imageInventoryTurnRef.current = null;
+        onRecipeImageSaved?.(session.recipe.id, result.imagePath);
+      },
+    });
+    session.controller = controller;
+    imageSessionsRef.current.set(key, session);
+    return session;
+  }, [closeImageSession, imageRecovery, imageStateForDisplay, network, onRecipeImageSaved]);
+
+  const ensureImageSessionForTarget = useCallback((target: ObsidianRecipe, key = conversationKey): ImageWorkflowSession | null => {
+    imageInvalidationMessagesRef.current.delete(key);
+    pinnedImageTargetsRef.current.set(key, target);
+    const session = createImageSession(key, target);
+    if (session === null) return null;
+    activateImageSession(session);
+    return session;
+  }, [activateImageSession, conversationKey, createImageSession]);
+
+  /** Current canonical image value, or null when the recipe no longer exists. */
+  const currentImageRefFor = useCallback((recipeId: string): string | null => {
+    const recipe = getImageRecipeByIdRef.current?.(recipeId);
+    return recipe ? String(recipe.image ?? '') : null;
+  }, []);
+
+  // Inventory evidence follows the SAME authoritative Vault session. A
+  // transition invalidates actionable evidence but never the transcript.
+  useEffect(() => {
+    imageInventoryEvidenceRef.current.noteSession(currentImageVaultSessionId);
+  }, [currentImageVaultSessionId]);
+
+  // F2-A: any canonical image mutation from any application surface advances
+  // this revision. Do not rely on SHISO having initiated the save.
+  useEffect(() => {
+    imageInventoryEvidenceRef.current.noteImageRevision(readCurrentImageRevision());
+  }, [imageMutationRevision, readCurrentImageRevision]);
+
+  // A Vault session change invalidates every outstanding quote/preview. Keep
+  // the target identity for a safe restart, but never resurrect a token issued
+  // against a different Vault session.
+  useEffect(() => {
+    if (!imageRecovery) {
+      closeAllImageSessions();
+      pinnedImageTargetsRef.current.clear();
+      imageInvalidationMessagesRef.current.clear();
+      imageSupportIdRef.current = null;
+      deactivateImageSession();
+      return;
+    }
+    const supportId = imageRecovery.vaultSessionId;
+    if (imageSupportIdRef.current !== null && imageSupportIdRef.current !== supportId) {
+      for (const session of imageSessionsRef.current.values()) {
+        if (session.state.phase !== 'idle') {
+          imageInvalidationMessagesRef.current.set(
+            session.key,
+            'The Vault session changed, so the previous image quote or preview was cleared. Nothing was saved. Ask me to start the image request again.',
+          );
+        }
+      }
+      closeAllImageSessions();
+    }
+    imageSupportIdRef.current = supportId;
+  }, [closeAllImageSessions, deactivateImageSession, imageRecovery]);
+
+  // Activate the image workflow that belongs to the ACTIVE conversation. Other
+  // conversations keep their own controllers/state, so switching transcripts
+  // cannot inherit or destroy another recipe's confirmation.
+  useEffect(() => {
+    if (!isOpen) {
+      closeAllImageSessions();
+      pinnedImageTargetsRef.current.clear();
+      imageInvalidationMessagesRef.current.clear();
+      deactivateImageSession();
+      return;
+    }
+    if (!imageRecovery) return;
+    const selected = boundImageRecipeRef.current;
+    const pinned = pinnedImageTargetsRef.current.get(conversationKey) ?? null;
+    const target = selected ?? pinned;
+    if (target === null) {
+      deactivateImageSession();
+      return;
+    }
+    if (selected !== null && pinned !== null && recipeIdentityOf(selected) !== recipeIdentityOf(pinned)) {
+      // Switching recipes inside one conversation invalidates its old target.
+      pinnedImageTargetsRef.current.set(conversationKey, selected);
+    } else if (pinned === null) {
+      pinnedImageTargetsRef.current.set(conversationKey, selected ?? target);
+    }
+    const existing = imageSessionsRef.current.get(conversationKey);
+    if (existing && recipeIdentityOf(existing.recipe) === recipeIdentityOf(target)) {
+      activateImageSession(existing);
+      return;
+    }
+    if (existing) closeImageSession(conversationKey);
+    const session = createImageSession(conversationKey, target);
+    if (session !== null) activateImageSession(session);
+  }, [
+    activateImageSession,
+    boundImageRecipeIdentity,
+    closeAllImageSessions,
+    closeImageSession,
+    conversationKey,
+    createImageSession,
+    deactivateImageSession,
+    imageRecovery,
+    isOpen,
+  ]);
+
+  // Closing SHISO (or unmounting it) still invalidates every retained image
+  // token through the existing controller.close() path.
+  useEffect(() => () => {
+    closeAllImageSessions();
+    pinnedImageTargetsRef.current.clear();
+    imageInvalidationMessagesRef.current.clear();
+  }, [closeAllImageSessions]);
 
   useEffect(() => {
     // A recipe/context switch supersedes the turn in flight and invalidates any
@@ -508,34 +778,6 @@ export function ShisoModal({
     // turn, even if the owning provider outlives this modal component.
     shisoRef.current.clearSaveAuthorization();
   }, []);
-
-  // R2: the EXISTING image-recovery controller, scoped to the canonical
-  // recipe and the active writable Vault support. Closing/replacing the support
-  // or recipe invalidates any preview via the controller's liveness epoch.
-  useEffect(() => {
-    if (!isOpen || imageRecovery === undefined || imageRecipeKey === null) {
-      imageControllerRef.current?.close();
-      imageControllerRef.current = null;
-      setImageState({ phase: 'idle' });
-      return;
-    }
-    const controller = new RecipeImageRecoveryController({
-      network,
-      support: imageRecovery,
-      onState: setImageState,
-      onSaved: (result) => {
-        const recipeId = pendingImageSaveRecipeIdRef.current;
-        pendingImageSaveRecipeIdRef.current = null;
-        if (recipeId !== null) onRecipeImageSaved?.(recipeId, result.imagePath);
-      },
-    });
-    imageControllerRef.current = controller;
-    setImageState(controller.getState());
-    return () => {
-      controller.close();
-      imageControllerRef.current = null;
-    };
-  }, [isOpen, network, imageRecovery, imageRecipeKey, onRecipeImageSaved]);
 
   const previewToken = imageState.preview?.token;
   const [securePreviewUrl, setSecurePreviewUrl] = useState<string | null>(null);
@@ -922,6 +1164,33 @@ export function ShisoModal({
           return result;
         };
       },
+      // R2 stabilization: remember ONLY the authoritative inventory result for
+      // this conversation. A later pronoun follows this record, not prose.
+      onImageInventory: (result) => {
+        if (result.status_filter !== 'missing' && result.status_filter !== 'all') return;
+        const turn = imageInventoryTurnRef.current;
+        if (!turn) return;
+        const missing = result.entries.filter((entry) => entry.status === 'missing');
+        const ids = result.status_filter === 'missing' && result.total_matches === 1 && missing.length === 1 && !result.has_more && !result.truncated
+          ? [missing[0].recipe_id]
+          : missing.map((entry) => entry.recipe_id);
+        const titles = result.status_filter === 'missing' && result.total_matches === 1 && missing.length === 1 && !result.has_more && !result.truncated
+          ? [missing[0].title]
+          : missing.map((entry) => entry.title);
+        const imageRevision = readCurrentImageRevision();
+        const imageRefs: Record<string, string> = {};
+        for (const id of ids) {
+          const imageRef = currentImageRefFor(id);
+          if (imageRef === null) {
+            imageInventoryEvidenceRef.current.invalidateAll('image_changed');
+            return;
+          }
+          imageRefs[id] = imageRef;
+        }
+        // The store refuses a delayed result whose Vault session, image
+        // revision, or turn epoch no longer matches the current authority.
+        imageInventoryEvidenceRef.current.record(conversationKey, turn, ids, titles, imageRefs, imageRevision);
+      },
       // R2: starts the EXISTING image-recovery controller. It never saves and
       // never exposes the preview token or Vault path to the model. Paid models
       // stop at the controller's explicit confirmation state.
@@ -929,19 +1198,25 @@ export function ShisoModal({
         return imageRecoveryUnavailableReason;
       },
       get generateRecipeImage() {
-        const controller = imageControllerRef.current;
-        if (!controller) return undefined;
+        if (imageRecovery === undefined) return undefined;
         return async () => {
-          const target = imageRecipeRef.current ?? getImageRecipe?.() ?? null;
-          if (target === null) {
-            return { ok: false as const, status: 'error' as const, message: 'No recipe is currently active for image generation.' };
-          }
           const grant = imageGenerationGrantRef.current;
+          const target = grant.targetRecipe;
+          if (target === null) {
+            return {
+              ok: false as const,
+              status: 'error' as const,
+              message: 'No authoritative recipe is bound to this image request. This conversation has no inherited recipe target; no image was generated.',
+            };
+          }
+          const activeSession = activeImageSessionRef.current;
           if (
             !grant.authorized ||
             grant.consumed ||
             grant.turn !== seqRef.current ||
-            grant.recipeIdentity !== recipeIdentityOf(target)
+            grant.recipeIdentity !== recipeIdentityOf(target) ||
+            activeSession === null ||
+            recipeIdentityOf(activeSession.recipe) !== recipeIdentityOf(target)
           ) {
             return {
               ok: false as const,
@@ -952,6 +1227,7 @@ export function ShisoModal({
                   : 'An explicit user request to generate an image for this selected recipe is required. I did not start image generation.',
             };
           }
+          const controller = activeSession.controller;
           grant.consumed = true;
           await controller.generate(target);
           const state = controller.getState();
@@ -1019,7 +1295,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI
@@ -1053,27 +1329,111 @@ export function ShisoModal({
     });
   }, [createdDraft, createdTitle, createdDescription, createdServings, createdIngredients, createdSteps]);
 
-  const saveCreatedDraftNow = useCallback(async (): Promise<boolean> => {
-    if (!createdProvenance || !onSaveCreatedDraft || createdSaveBusy) return false;
+  /**
+   * R2 stabilization: after the text recipe is canonically saved, the ORIGINAL
+   * user image request is carried into the existing image recovery controller.
+   * For paid/variable providers this stops at the existing explicit quote
+   * confirmation; nothing is generated or saved by this helper itself.
+   */
+  const beginCreatedImageWorkflow = useCallback(async (savedRecipe: ObsidianRecipe): Promise<string> => {
+    creationImageRequestedRef.current = false;
+    setCreatedImageRequested(false);
+    if (imageRecovery === undefined) {
+      return `Recipe saved. Image generation is unavailable${imageRecoveryUnavailableReason ? `: ${imageRecoveryUnavailableReason}` : ''}. No image was generated; the saved recipe is complete without one. You can continue recipe-only.`;
+    }
+    const session = ensureImageSessionForTarget(savedRecipe, conversationKey);
+    if (session === null) {
+      return 'Recipe saved. The requested image workflow could not be prepared on this surface; no image was generated. The saved recipe is complete without one.';
+    }
+    setStatus('Recipe saved. Preparing the requested image…');
+    try {
+      await session.controller.generate(savedRecipe);
+    } catch {
+      return 'Recipe saved, but the requested image could not be started. The saved recipe is complete without an image; no provider charge was confirmed.';
+    }
+    const state = session.controller.getState();
+    if (state.phase === 'confirming') {
+      return 'Recipe saved. The requested image is awaiting your provider confirmation in the image panel; no provider call has been made yet.';
+    }
+    if (state.phase === 'preview') {
+      return 'Recipe saved. The requested image preview is ready; nothing is saved until you approve it in the image panel.';
+    }
+    if (state.phase === 'saved') {
+      return 'Recipe and image saved successfully.';
+    }
+    if (state.phase === 'idle' && state.message) {
+      return `Recipe saved, but the image was not generated: ${state.message} The saved recipe remains complete without an image.`;
+    }
+    return 'Recipe saved. The requested image workflow is in progress; its result will appear in the image panel.';
+  }, [conversationKey, ensureImageSessionForTarget, imageRecovery, imageRecoveryUnavailableReason]);
+
+  /** Explicit chat command "save it" for an EXISTING image preview. Never generates. */
+  const saveActiveImagePreview = useCallback(async (): Promise<string> => {
+    const session = activeImageSessionRef.current;
+    if (!session) return 'There is no active image preview to save.';
+    if (session.state.phase !== 'preview') {
+      if (session.state.phase === 'confirming') {
+        return 'The requested image is still awaiting your explicit provider confirmation. Use Confirm generation in the image panel; nothing is saved until then.';
+      }
+      return 'There is no unsaved image preview ready to save.';
+    }
+    await session.controller.save(session.recipe);
+    const state = session.controller.getState();
+    if (state.phase === 'saved') return state.message ?? 'Image saved to the Vault.';
+    return state.message
+      ? `The image was not saved: ${state.message}`
+      : 'The image save did not complete. Nothing was reported as saved.';
+  }, []);
+
+  const saveCreatedDraftNow = useCallback(async (): Promise<CreatedSaveOutcome> => {
+    if (!createdProvenance || !onSaveCreatedDraft || createdSaveBusy) {
+      return { saved: false, recipe: null, report: null };
+    }
     setCreatedSaveBusy(true);
     setCreatedSaveError(null);
     setCreatedSaveMessage(null);
     try {
-      await onSaveCreatedDraft(editableCreatedDraft(), createdProvenance);
+      const draft = editableCreatedDraft();
+      const taskMatch = classifyDraftAgainstTask(creationTaskRef.current, draft);
+      if (taskMatch.decision === 'reject') {
+        throw taskMatch.constraint
+          ? new CreationTaskRequirementError(creationTaskRef.current, taskMatch)
+          : new CreationTaskMismatchError(
+            creationTaskRef.current?.requestedDish ?? 'requested dish',
+            draft.title,
+          );
+      }
+      const savedResult = await onSaveCreatedDraft(draft, createdProvenance);
+      const savedRecipe = (savedResult as ObsidianRecipe | undefined) ?? null;
+      const imageRequested = creationImageRequestedRef.current;
       setCreatedDraft(null);
       setCreatedProvenance(null);
       setPriorCreatedDraft(null);
-      setCreatedSaveMessage('Recipe saved successfully to the Vault.');
-      return true;
+      const report = imageRequested
+        ? savedRecipe
+          ? await beginCreatedImageWorkflow(savedRecipe)
+          : 'Recipe saved, but the application could not confirm the canonical recipe needed for the requested image. No image was generated; the saved recipe is complete without one.'
+        : null;
+      // The image panel owns the live image status. This current status must
+      // not duplicate a stale "awaiting confirmation" message after the panel
+      // has already reached preview/saved/cancelled.
+      const imageWorkflowInPanel = imageRequested && savedRecipe !== null && report !== null && /image panel/i.test(report);
+      setCreatedSaveMessage(
+        imageWorkflowInPanel
+          ? 'Recipe saved successfully to the Vault. The image workflow status is shown in the image panel below.'
+          : report ?? 'Recipe saved successfully to the Vault.',
+      );
+      return { saved: true, recipe: savedRecipe, report };
     } catch (error) {
       setCreatedSaveError(error instanceof GeneratedRecipePathCollisionError
         ? GENERATED_RECIPE_COLLISION_MESSAGE
         : error instanceof Error && error.message ? error.message : 'The recipe could not be saved. Your unsaved draft is still available.');
-      return false;
+      return { saved: false, recipe: null, report: null };
     } finally {
       setCreatedSaveBusy(false);
+      setStatus(null);
     }
-  }, [createdProvenance, onSaveCreatedDraft, createdSaveBusy, editableCreatedDraft]);
+  }, [createdProvenance, onSaveCreatedDraft, createdSaveBusy, editableCreatedDraft, beginCreatedImageWorkflow]);
 
   const send = useCallback(async (requestedMessage?: string, options?: { readonly retry?: boolean }) => {
     const retry = options?.retry === true;
@@ -1089,13 +1449,83 @@ export function ShisoModal({
     if (requestedMessage === undefined) setDraft('');
     // Application-boundary image authorization: only the user's exact message
     // can create this turn's grant; the model never controls it.
+    //
+    // Target resolution is application-owned:
+    //  - "this recipe" binds to the selected canonical recipe;
+    //  - a pronoun follow-up ("generate one for it") binds ONLY to a unique
+    //    authoritative inventory result stored from a previous observation;
+    //  - ambiguous/absent targets grant nothing and the turn asks the owner.
     const imageIntent = classifyImageGenerationIntent(message);
-    const imageGrantTarget = imageRecipeRef.current ?? getImageRecipe?.() ?? null;
+    const followUpRequest = classifyImageFollowUpRequest(message);
+    const selectedImageTarget = creationMode ? null : (getImageRecipe?.() ?? null);
+    const imageRevisionAtTurn = readCurrentImageRevision();
+    imageInventoryEvidenceRef.current.noteImageRevision(imageRevisionAtTurn);
+    // Resolve evidence BEFORE opening this turn's epoch. Opening the turn makes
+    // every earlier in-flight inventory result non-actionable.
+    const candidateState = imageInventoryEvidenceRef.current.resolve(
+      conversationKey,
+      imageRevisionAtTurn,
+      currentImageRefFor,
+    );
+    const uniqueInventoryTarget = candidateState !== null && candidateState.ids.length === 1
+      ? getImageRecipeById?.(candidateState.ids[0]) ?? null
+      : null;
+    const inventoryInvalidation = imageInventoryEvidenceRef.current.invalidationMessage(conversationKey);
+    const inventoryTurn = imageInventoryEvidenceRef.current.beginTurn(
+      currentImageVaultSessionIdRef.current,
+      imageRevisionAtTurn,
+    );
+    imageInventoryTurnRef.current = inventoryTurn;
+    let imageGrantTarget: ObsidianRecipe | null = null;
+    let imageGrantAuthorized = false;
+    let imageGrantReason: string = imageIntent.reason;
+    let imageClarification: string | null = null;
+    if (!creationMode) {
+      const referenceTarget = followUpRequest || referencesImageFollowUpTarget(message);
+      if (referenceTarget && candidateState !== null) {
+        // Once an authoritative inventory has run in this conversation, a
+        // pronoun must resolve through it. Never fall back to an ambient or
+        // stale recipe when the inventory target is not unique.
+        if (uniqueInventoryTarget !== null) {
+          imageGrantTarget = uniqueInventoryTarget;
+          imageGrantAuthorized = true;
+          imageGrantReason = 'follow_up_reference';
+        } else {
+          imageClarification = candidateState.ids.length > 1
+            ? `I can do that, but more than one recipe is a possible target: ${candidateState.titles.slice(0, 6).join(', ')}. Which recipe should I use? Nothing was generated.`
+            : 'I do not have one confirmed missing-image recipe bound to this conversation. Tell me which recipe you mean; nothing was generated.';
+        }
+      } else if (referenceTarget && inventoryInvalidation !== null) {
+        imageClarification = `${inventoryInvalidation} Nothing was generated.`;
+      } else if (imageIntent.authorized && selectedImageTarget !== null) {
+        imageGrantTarget = selectedImageTarget;
+        imageGrantAuthorized = true;
+      } else if (followUpRequest && uniqueInventoryTarget !== null) {
+        imageGrantTarget = uniqueInventoryTarget;
+        imageGrantAuthorized = true;
+        imageGrantReason = 'follow_up_reference';
+      } else if (imageIntent.authorized && uniqueInventoryTarget !== null && referenceTarget) {
+        imageGrantTarget = uniqueInventoryTarget;
+        imageGrantAuthorized = true;
+      }
+      // Keep the selected target visible to the refusal path so the model gets
+      // a precise "explicit user request required" result, but never authorize
+      // or open a workflow from a read-only/informational message.
+      if (!imageGrantAuthorized && selectedImageTarget !== null && imageClarification === null) {
+        imageGrantTarget = selectedImageTarget;
+      }
+    }
+    if (imageGrantTarget !== null && imageGrantAuthorized) {
+      // Bind the exact canonical target to this conversation before the model
+      // can request the existing image controller.
+      ensureImageSessionForTarget(imageGrantTarget, conversationKey);
+    }
     const imageGrantIdentity = imageGrantTarget !== null ? recipeIdentityOf(imageGrantTarget) : '';
     imageGenerationGrantRef.current = {
-      authorized: imageIntent.authorized && imageGrantIdentity.length > 0,
-      reason: imageIntent.authorized && imageGrantIdentity.length === 0 ? 'no_selected_recipe' : imageIntent.reason,
+      authorized: imageGrantAuthorized && imageGrantIdentity.length > 0,
+      reason: imageGrantAuthorized && imageGrantIdentity.length === 0 ? 'no_selected_recipe' : imageGrantReason,
       recipeIdentity: imageGrantIdentity,
+      targetRecipe: imageGrantTarget,
       turn: seq,
       consumed: false,
     };
@@ -1111,15 +1541,75 @@ export function ShisoModal({
         { key: `u${seq}`, role: 'user' as const, text: message, tools: [] },
       ]);
     }
+    if (imageClarification !== null) {
+      setEntries((prev) => [
+        ...prev,
+        { key: `a${seq}`, role: 'assistant' as const, text: imageClarification!, tools: [] },
+      ]);
+      setBusy(false);
+      setStatus(null);
+      setRetryMessage(null);
+      setCompletionPulse(false);
+      return;
+    }
 
     if (creationMode) {
+      const creationClassification = classifyCreationMessage(message, createdDraft !== null || creationTaskRef.current !== null);
+      if (creationClassification.imageRequested) {
+        creationImageRequestedRef.current = true;
+        setCreatedImageRequested(true);
+      }
+      // The owner's requested dish is authoritative task evidence. A refinement
+      // keeps it unless the owner explicitly replaces the dish. Explicit
+      // ingredient replacements/removals update the SAME task requirements.
+      const taskBeforeRefinement = creationTaskRef.current;
+      const requirementChange = extractRequirementChange(message);
+      const replacementDish = requirementChange === null ? extractReplacementDish(message) : '';
+      if (replacementDish) {
+        const replacement = createTaskIdentity(`Create a recipe for ${replacementDish}`);
+        if (replacement) {
+          creationTaskRef.current = replacement;
+          setCreationTaskName(replacement.requestedDish);
+        }
+      } else {
+        if (requirementChange !== null && creationTaskRef.current !== null) {
+          const updated = applyRequirementChange(creationTaskRef.current, requirementChange);
+          if (updated) creationTaskRef.current = updated;
+        } else if (creationClassification.kind === 'create') {
+          const identity = createTaskIdentity(message);
+          if (identity) {
+            creationTaskRef.current = identity;
+            setCreationTaskName(identity.requestedDish);
+            if (createdDraft !== null) setCreatedSaveMessage(null);
+          }
+        }
+      }
+      if (creationTaskRef.current !== null) {
+        creationTaskRef.current = applyDietaryChange(creationTaskRef.current, message);
+      }
       const saveAuthorized = classifySaveIntent(message).authorized;
+      if (saveAuthorized && !createdDraft && imageState.phase !== 'idle') {
+        const report = await saveActiveImagePreview();
+        setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: report, tools: ['image workflow'] }]);
+        setBusy(false);
+        setStatus(null);
+        setRetryMessage(null);
+        return;
+      }
       if (saveAuthorized && createdDraft && createdProvenance && onSaveCreatedDraft) {
         setStatus('Saving the reviewed recipe through the normal Vault path…');
         try {
-          const saved = await saveCreatedDraftNow();
-          if (saved) setCompletionPulse(true);
-          setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: saved ? 'The reviewed recipe was saved successfully. You can create another recipe whenever you are ready.' : 'The recipe was not saved. Your draft remains available for review.', tools: saved ? ['explicit recipe save'] : [] }]);
+          const outcome = await saveCreatedDraftNow();
+          if (outcome.saved) setCompletionPulse(true);
+          const savedText = outcome.saved
+            ? outcome.report ?? 'The reviewed recipe was saved successfully. You can create another recipe whenever you are ready.'
+            : 'The recipe was not saved. Your draft remains available for review.';
+          setEntries((prev) => [...prev, {
+            key: `a${seq}`,
+            role: 'assistant',
+            text: savedText,
+            tools: outcome.saved ? ['explicit recipe save', ...(outcome.report?.includes('image') ? ['image workflow'] : [])] : [],
+          }]);
         } catch (error) {
           const message = error instanceof GeneratedRecipePathCollisionError
             ? GENERATED_RECIPE_COLLISION_MESSAGE
@@ -1135,18 +1625,97 @@ export function ShisoModal({
         return;
       }
 
+      const answerQuestion = (text: string) => {
+        setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text, tools: ['draft context · no regeneration'] }]);
+        setBusy(false);
+        setStatus(null);
+        setRetryMessage(null);
+        setCompletionPulse(false);
+      };
+
+      const creationAnswerContext = () => {
+        let answerDraft: GeneratedRecipeDraft | null = createdDraft;
+        if (createdDraft) {
+          try { answerDraft = editableCreatedDraft(); } catch { answerDraft = createdDraft; }
+        }
+        const savedIngredientNames = createdIngredients
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+        const savedStepCount = createdSteps.split('\n').map((line) => line.trim()).filter(Boolean).length;
+        const parsedServings = Number(createdServings);
+        return {
+          title: createdTitle.trim() || answerDraft?.title || 'recipe',
+          servings: answerDraft?.servings ?? (Number.isFinite(parsedServings) && parsedServings > 0 ? parsedServings : undefined),
+          ingredientNames: answerDraft?.ingredients.map((ingredient) => ingredient.name).filter(Boolean) ?? savedIngredientNames,
+          stepCount: answerDraft?.steps.length ?? savedStepCount,
+          imageRequested: creationImageRequestedRef.current,
+          draftSaved: createdDraft === null && createdSaveMessage !== null && /saved/i.test(createdSaveMessage),
+          imagePendingConfirmation: imageState.phase === 'confirming',
+          imagePreviewReady: imageState.phase === 'preview',
+          imageSaved: imageState.phase === 'saved',
+        };
+      };
+
+      if (creationClassification.kind === 'conversation') {
+        answerQuestion(answerCreationConversation(message, creationAnswerContext()));
+        return;
+      }
+
+      if (creationClassification.kind === 'resume') {
+        const task = creationTaskRef.current?.requestedDish || creationTaskName || createdTitle.trim() || 'the current recipe';
+        if (!createdDraft && retryMessage !== null && /\b(?:try again|retry)\b/i.test(message)) {
+          setBusy(false);
+          setStatus(null);
+          void send(retryMessage, { retry: true });
+          return;
+        }
+        if (createdDraft) {
+          const imageStateText = creationImageRequestedRef.current
+            ? ' Its requested image is still pending; no image has been generated or saved.'
+            : ' No image was requested for this draft.';
+          answerQuestion(`I resumed the existing ${task} task without changing it. The current draft is unsaved.${imageStateText} You can ask a question, refine it, or save it explicitly.`);
+        } else if (createdSaveMessage) {
+          answerQuestion(`The last ${task} recipe was saved. ${imageState.phase === 'confirming' ? 'Its image request is waiting in the image panel for explicit confirmation.' : imageState.phase === 'preview' ? 'Its image preview is waiting for Save Image or Cancel.' : imageState.phase === 'saved' ? 'Its image is saved.' : 'No image workflow is currently active.'}`);
+        } else {
+          answerQuestion('There is no resumable recipe task in this conversation. Tell me which recipe you want to create; I will not generate or save anything until you do.');
+        }
+        return;
+      }
+
+      if (creationClassification.kind === 'question') {
+        answerQuestion(answerCreationQuestion(message, creationAnswerContext()));
+        return;
+      }
+
+      if (creationClassification.kind === 'image_request') {
+        answerQuestion(createdDraft === null
+          ? 'There is no unsaved recipe draft to attach an image to. Tell me which recipe you want to create, and include the image request so I can keep it with the draft.'
+          : `I kept your image request with the ${createdTitle.trim() || createdDraft.title} draft. Nothing has been generated: the recipe is still unsaved, and the existing image workflow needs a saved canonical recipe. When you save the draft, I will open the image quote/confirmation for this exact recipe.`);
+        return;
+      }
+
       setStatus(createdDraft ? 'Shiso is refining the same recipe draft…' : 'Shiso is creating a structured recipe draft…');
       try {
         const previous = createdDraft ? editableCreatedDraft() : undefined;
         const requestedServings = explicitServingCount(message);
         const constraints = requestedServings === undefined ? {} : { servings: requestedServings };
         const result = await requestGeneratedRecipe(network, message, constraints, previous, controller.signal);
+        const taskMatch = classifyDraftAgainstTask(creationTaskRef.current, result.draft);
+        if (taskMatch.decision === 'reject') {
+          throw taskMatch.constraint
+            ? new CreationTaskRequirementError(creationTaskRef.current, taskMatch)
+            : new CreationTaskMismatchError(
+              creationTaskRef.current?.requestedDish ?? 'requested dish',
+              result.draft.title,
+            );
+        }
         if (requestedServings !== undefined && result.draft.servings !== requestedServings) {
           throw new Error(`The selected model did not return a draft for ${requestedServings} servings. Your existing draft was kept unchanged; try stating the serving count again.`);
         }
         if (seqRef.current !== seq) return;
         if (createdDraft && createdProvenance) {
-          setPriorCreatedDraft({ draft: previous!, provenance: createdProvenance });
+          setPriorCreatedDraft({ draft: previous!, provenance: createdProvenance, task: taskBeforeRefinement });
         }
         setCreatedDraft(result.draft);
         setCreatedProvenance(result.provenance);
@@ -1157,12 +1726,18 @@ export function ShisoModal({
         setCreatedSteps(result.draft.steps.map((step) => step.text).join('\n'));
         setCreatedSaveError(null);
         setCreatedSaveMessage(null);
+        const imageNote = creationClassification.imageRequested
+          ? ' I also kept your image request with this draft; no image is generated or saved automatically. It will be offered after you save the recipe.'
+          : '';
+        const variationNote = taskMatch.decision === 'review'
+          ? ` I kept your ${creationTaskRef.current?.requestedDish ?? 'requested dish'} task, but this draft is a culinary variation rather than a literal title match. Review it before saving; the task identity remains yours, not the provider's.`
+          : '';
         setEntries((prev) => [...prev, {
           key: `a${seq}`,
           role: 'assistant',
-          text: createdDraft
+          text: (createdDraft
             ? `I updated the existing ${result.draft.title} draft using your request. Review or edit the ingredients and instructions below; nothing has been saved.`
-            : `I created a structured ${result.draft.title} draft. Review or edit it below; nothing has been saved.`,
+            : `I created a structured ${result.draft.title} draft. Review or edit it below; nothing has been saved.`) + imageNote + variationNote,
           tools: [`${result.provenance.providerId} · ${result.provenance.model}`, 'validated recipe draft'],
         }]);
         setStatus(null);
@@ -1171,6 +1746,27 @@ export function ShisoModal({
       } catch (error) {
         if (seqRef.current !== seq) return;
         setCompletionPulse(false);
+        if (controller.signal.aborted) {
+          setStatus('The recipe request was cancelled. Your draft is unchanged; send the instruction again when you are ready.');
+          setRetryMessage(message);
+          setBusy(false);
+          return;
+        }
+        if (error instanceof CreationTaskRequirementError || error instanceof CreationTaskMismatchError) {
+          const text = error instanceof CreationTaskRequirementError
+            ? `${error.message} ${createdDraft ? 'Your existing draft is unchanged.' : 'No draft was accepted.'} Nothing was saved and no image was generated.`
+            : `The provider returned "${error.generatedTitle}" instead of the requested "${error.requestedDish}". ${createdDraft ? 'Your existing draft is unchanged.' : 'No draft was accepted.'} Nothing was saved and no image was generated.`;
+          setStatus(text);
+          setRetryMessage(message);
+          setEntries((prev) => [...prev, {
+            key: `a${seq}`,
+            role: 'assistant',
+            text,
+            tools: [error instanceof CreationTaskRequirementError ? 'recipe requirements · unmet' : 'recipe identity check · rejected'],
+          }]);
+          setBusy(false);
+          return;
+        }
         const failureMessage = error instanceof CreateRecipeClientError && error.code === 'RECIPE_GENERATION_NOT_VERIFIED'
           ? 'This selected model can return structured text but has not been verified for recipe creation. Verify recipe creation for this model in AI Settings or choose a verified text model. No fallback was used.'
           : error instanceof CreateRecipeClientError && error.code === 'UNSUPPORTED_CAPABILITY'
@@ -1192,6 +1788,14 @@ export function ShisoModal({
     // message that does not ask to save, which clears any previous turn's
     // authorization. The model never sees or influences this decision.
     const saveIntent = classifySaveIntent(message);
+    if (saveIntent.authorized && imageState.phase !== 'idle') {
+      const report = await saveActiveImagePreview();
+      setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: report, tools: ['image workflow'] }]);
+      setBusy(false);
+      setStatus(null);
+      setRetryMessage(null);
+      return;
+    }
     trustedNutritionSelectionMessageRef.current = message;
     const authorizationRecipe = getSaveAuthorizationRecipe?.() ?? recipe ?? selectedVaultRecipeContext(vaultCapabilities);
     const authorizationRecipeIdentity = recipeIdentityOf(authorizationRecipe);
@@ -1211,6 +1815,10 @@ export function ShisoModal({
       turn: seq,
     });
 
+    const turnWorkingStateNote = [
+      workingStateNote,
+      imageGrantTarget !== null ? `Authorized image target for this user turn: ${imageGrantTarget.title}.` : '',
+    ].filter(Boolean).join(' ');
     const outcome = await runShisoConversationTurn(
       {
         network,
@@ -1238,7 +1846,7 @@ export function ShisoModal({
         toolContext,
         signal: controller.signal,
         retry,
-        ...(workingStateNote.length > 0 ? { workingStateNote } : {}),
+        ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
@@ -1305,7 +1913,8 @@ export function ShisoModal({
     createdServings, createdIngredients, createdSteps,
     editableCreatedDraft, saveCreatedDraftNow,
     nutritionCoverage, effectiveNutritionSummary, workingStateNote, conversationLoading,
-    getSaveAuthorizationRecipe,
+    getSaveAuthorizationRecipe, getImageRecipe, getImageRecipeById, conversationKey,
+    ensureImageSessionForTarget, currentImageRefFor, readCurrentImageRevision, saveActiveImagePreview, imageState.phase,
     nutritionAuthority.enabled, nutritionAuthority.vaultScope,
   ]);
 
@@ -1437,7 +2046,7 @@ export function ShisoModal({
     }
   };
 
-  const imageTarget = () => imageRecipeRef.current ?? getImageRecipe?.() ?? null;
+  const imageTarget = () => activeImageSessionRef.current?.recipe ?? null;
   const confirmImageGeneration = () => {
     const target = imageTarget();
     if (target === null) return;
@@ -1446,17 +2055,15 @@ export function ShisoModal({
   const saveGeneratedImage = () => {
     const target = imageTarget();
     if (target === null) return;
-    pendingImageSaveRecipeIdRef.current = target.id;
     void imageControllerRef.current?.save(target);
   };
   const regenerateImage = () => {
     const target = imageTarget();
     if (target === null) return;
-    pendingImageSaveRecipeIdRef.current = null;
     void imageControllerRef.current?.regenerate(target);
   };
   const cancelImage = () => {
-    pendingImageSaveRecipeIdRef.current = null;
+    imageInvalidationMessagesRef.current.delete(conversationKey);
     void imageControllerRef.current?.cancel();
   };
   const imageBusy =
@@ -1775,6 +2382,12 @@ export function ShisoModal({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-violet-200">Recipe draft</span>
                   <span className="text-[10px] rounded-full px-2 py-0.5 border border-amber-400/30 text-amber-200 bg-amber-500/10">UNSAVED</span>
+                  {createdImageRequested && (
+                    <span data-testid="shiso-created-image-requested" className="text-[10px] rounded-full px-2 py-0.5 border border-teal-400/30 text-teal-200 bg-teal-500/10">IMAGE REQUESTED</span>
+                  )}
+                  {creationTaskName && (
+                    <span data-testid="shiso-created-task" className="text-[10px] rounded-full px-2 py-0.5 border border-white/10 text-gray-300 bg-white/5">TASK · {creationTaskName}</span>
+                  )}
                   <span className="text-[10px] text-gray-500">{createdProvenance.providerId} · {createdProvenance.model}</span>
                 </div>
               </div>
@@ -1794,12 +2407,19 @@ export function ShisoModal({
                 <textarea value={createdSteps} onChange={(event) => { setCreatedSteps(event.target.value); setPriorCreatedDraft(null); }} rows={Math.min(12, Math.max(4, createdDraft.steps.length))} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100 resize-y" />
               </label>
               <p className="text-[10px] text-gray-500">Nutrition is not generated or verified here. The draft remains local until an explicit save.</p>
+              {createdImageRequested && (
+                <p data-testid="shiso-created-image-pending" className="rounded-lg border border-teal-400/20 bg-teal-500/5 px-2.5 py-1.5 text-[11px] text-teal-100">
+                  Image requested. No image has been generated or saved. After you save this recipe, the existing image quote/confirmation will run for this exact recipe.
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" data-testid="shiso-created-save" disabled={createdSaveBusy || busy} onClick={() => void saveCreatedDraftNow()} className="kc-shiso-created-save rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40">{createdSaveBusy ? 'Saving…' : 'Save to Vault'}</button>
                 <button type="button" disabled={!priorCreatedDraft || busy || createdSaveBusy} onClick={() => {
                   if (!priorCreatedDraft) return;
                   setCreatedDraft(priorCreatedDraft.draft);
                   setCreatedProvenance(priorCreatedDraft.provenance);
+                  creationTaskRef.current = priorCreatedDraft.task;
+                  setCreationTaskName(priorCreatedDraft.task?.requestedDish ?? '');
                   setCreatedTitle(priorCreatedDraft.draft.title);
                   setCreatedDescription(priorCreatedDraft.draft.description ?? '');
                   setCreatedServings(priorCreatedDraft.draft.servings === undefined ? '' : String(priorCreatedDraft.draft.servings));
@@ -1810,16 +2430,18 @@ export function ShisoModal({
                 <button type="button" disabled={busy || createdSaveBusy} onClick={() => {
                   setCreatedDraft(null); setCreatedProvenance(null); setPriorCreatedDraft(null);
                   setCreatedTitle(''); setCreatedDescription(''); setCreatedServings(''); setCreatedIngredients(''); setCreatedSteps('');
+                  setCreatedImageRequested(false); creationImageRequestedRef.current = false;
+                  creationTaskRef.current = null; setCreationTaskName('');
                   setCreatedSaveError(null); setCreatedSaveMessage('Draft discarded. Nothing was written to the Vault.');
                 }} className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-gray-300 disabled:opacity-40">Discard draft</button>
               </div>
               {createdSaveError && <p role="alert" className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{createdSaveError}</p>}
-              {createdSaveMessage && <p role="status" className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">{createdSaveMessage}</p>}
+              {createdSaveMessage && <p role="status" data-testid="shiso-created-save-status" className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">{createdSaveMessage}</p>}
             </section>
           )}
 
           {creationMode && createdDraft === null && createdSaveMessage && (
-            <p role="status" className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">{createdSaveMessage}</p>
+            <p role="status" data-testid="shiso-created-save-status" className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">{createdSaveMessage}</p>
           )}
 
           {/* H-2: the ONE visible account of Shiso's unauthorized-not-yet-saved
@@ -1894,11 +2516,13 @@ export function ShisoModal({
                     : imageState.phase === 'saved' ? 'Saved'
                       : imageState.phase === 'preview' ? 'Preview — not saved'
                         : imageState.phase === 'saving' ? 'Saving'
-                          : 'Generating'}
+                          : imageState.phase === 'idle' && imageState.messageKind === 'error' ? 'Failed'
+                            : imageState.phase === 'idle' ? 'Idle'
+                              : 'Generating'}
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-gray-400">
-                {imageRecipe?.title ?? 'Current recipe'} · Nothing is saved until you press Save Image.
+                {activeImageRecipe?.title ?? 'Current recipe'} · {imageState.phase === 'saved' ? 'The approved image is saved in the Vault.' : imageState.phase === 'idle' && imageState.messageKind === 'error' ? 'The image request did not complete.' : 'Nothing is saved until you press Save Image.'}
               </p>
 
               {imageState.phase === 'confirming' && imageState.quote && (
@@ -1913,7 +2537,7 @@ export function ShisoModal({
                 <img
                   data-testid="shiso-image-preview"
                   src={securePreviewUrl}
-                  alt={`Generated image preview for ${imageRecipe?.title ?? 'the current recipe'}`}
+                  alt={`Generated image preview for ${activeImageRecipe?.title ?? 'the current recipe'}`}
                   className="mx-auto block h-auto w-auto max-w-full max-h-[clamp(280px,38vh,340px)] rounded-xl border border-white/10 bg-black/20 object-contain"
                   onLoad={(event) => {
                     if (typeof event.currentTarget.scrollIntoView !== 'function') return;

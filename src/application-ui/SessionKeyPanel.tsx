@@ -56,6 +56,8 @@ export interface SessionKeyPanelViewProps {
   selectedModelId: string;
   apiKey: string;
   status: SessionKeyStatusState;
+  storageScope?: 'session_only' | 'desktop_persistent';
+  persistenceError?: string | null;
   expiresAt?: string;
   saveState: 'idle' | 'saving';
   revokeState: 'idle' | 'revoking';
@@ -89,6 +91,7 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
   const selectedProvider = props.providers.find((p) => p.providerId === props.selectedProviderId);
   const isImage = selectedProvider?.kind === 'image';
   const configured = props.status === 'configured';
+  const persistent = props.storageScope === 'desktop_persistent';
   const unavailable = !props.sessionByokSupported || props.status === 'unavailable';
   const busy = props.saveState === 'saving' || props.revokeState === 'revoking';
   const canSave = !unavailable && props.apiKey.trim().length > 0 && !busy;
@@ -110,12 +113,21 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
     >
       {!props.compact && (
         <div>
-          <h3 className="font-serif font-semibold text-sm text-white">Session API Keys</h3>
+          <h3 className="font-serif font-semibold text-sm text-white">{persistent ? 'Secure API Keys' : 'Session API Keys'}</h3>
           <p className="text-xs text-gray-400 mt-1 max-w-2xl">
-            Store an API key in this server process memory only. It expires automatically and is lost
-            when the server restarts. The key is never saved to your browser, vault, or this
-            preference store.
+            {persistent
+              ? 'The key is encrypted with your operating-system keyring and restored when the desktop app restarts. It is never written to your browser, Vault, settings, or logs.'
+              : 'Store an API key in this server process memory only. It expires automatically and is lost when the server restarts. The key is never saved to your browser, vault, or this preference store.'}
           </p>
+        </div>
+      )}
+
+      {props.persistenceError && props.sessionByokSupported && (
+        <div
+          data-session-persistence-error="true"
+          className="text-[11px] rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 px-3 py-2"
+        >
+          Secure credential persistence is unavailable: {props.persistenceError} Keys remain session-only and will not survive an app restart.
         </div>
       )}
 
@@ -208,7 +220,7 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                   disabled={!canSave}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-gray-200 hover:bg-white/15 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {props.saveState === 'saving' ? 'Saving…' : configured ? 'Update session key' : 'Save session key'}
+                  {props.saveState === 'saving' ? 'Saving…' : configured ? (persistent ? 'Update secure key' : 'Update session key') : (persistent ? 'Save secure key' : 'Save session key')}
                 </button>
                 {configured && (
                   <button
@@ -218,12 +230,12 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                     disabled={busy}
                     className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {props.revokeState === 'revoking' ? 'Revoking…' : 'Revoke session key'}
+                    {props.revokeState === 'revoking' ? 'Forgetting…' : (persistent ? 'Forget API key' : 'Revoke session key')}
                   </button>
                 )}
               </div>
               <div className="text-[11px] text-gray-500">
-                Stored only in server memory. Lost on restart. Never re-displayed.
+                {persistent ? 'Encrypted with the OS keyring. Restored after restart. Never re-displayed.' : 'Stored only in server memory. Lost on restart. Never re-displayed.'}
               </div>
             </div>
 
@@ -239,8 +251,8 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
               {props.status === 'not-configured' && <span className="text-gray-400">Not configured</span>}
               {props.status === 'configured' && (
                 <span className="text-emerald-300">
-                  Configured for this session
-                  {sessionExpiryText(props.expiresAt) ? ` · ${sessionExpiryText(props.expiresAt)}` : ''}
+                  {persistent ? 'Configured securely · restored on restart' : 'Configured for this session'}
+                  {!persistent && sessionExpiryText(props.expiresAt) ? ` · ${sessionExpiryText(props.expiresAt)}` : ''}
                 </span>
               )}
             </div>
@@ -425,6 +437,8 @@ export function SessionKeyPanel({
       selectedModelId={state.selectedModelId}
       apiKey={state.apiKey}
       status={state.status}
+      storageScope={state.storageScope}
+      persistenceError={state.persistenceError}
       expiresAt={state.expiresAt}
       saveState={state.saveState}
       revokeState={state.revokeState}

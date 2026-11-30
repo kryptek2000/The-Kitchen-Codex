@@ -1,11 +1,13 @@
 /**
- * Session-only credential authority for the local ChatGPT subscription
- * connection.
+ * Credential authority for the local ChatGPT subscription connection.
  *
- * - Access, refresh, and ID tokens live only in the Electron main-process
- *   service. They are never written to disk by this module.
- * - The only persistent records are a stable host identity and the issued
- *   non-secret OAuth client registration.
+ * - Default/session-only mode keeps access, refresh, and ID tokens in the
+ *   Electron main process only.
+ * - `persistCredentials: true` (desktop product mode) encrypts the complete
+ *   account state with the OS keyring through Electron safeStorage and restores
+ *   it on the next launch. `basic_text` storage fails closed.
+ * - Host identity and the non-secret OAuth client registration remain separate
+ *   owner-only metadata files.
  * - Legacy encrypted credential records and revocation journals are never
  *   read. They are deleted best-effort and are inert when deletion fails.
  * - Persistent files are atomic, owner-only (0600), and the directory is 0700.
@@ -22,6 +24,8 @@ const METADATA_VERSION = 1;
 const MAX_METADATA_BYTES = 64 * 1024;
 const MAX_ACCOUNTS = 20;
 const LEGACY_FILES = Object.freeze(['credentials.bin', 'revocations.json']);
+const SESSION_FILE = 'session.bin';
+const SESSION_FILE_VERSION = 1;
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 
 class CredentialStoreError extends Error {
@@ -160,15 +164,18 @@ function validateState(value, hostId = '') {
 }
 
 class ChatGptCredentialStore {
-  constructor({ dir, encryption, now = () => Date.now() }) {
+  constructor({ dir, encryption, persistCredentials = false, now = () => Date.now() }) {
     if (!dir) throw new Error('Credential store directory is required.');
     if (!encryption) throw new Error('Credential store encryption adapter is required.');
     this.dir = path.resolve(dir);
     this.encryption = encryption;
+    this.persistCredentials = Boolean(persistCredentials);
     this.now = now;
     this.hostFile = path.join(this.dir, 'host.json');
     this.registrationFile = path.join(this.dir, 'registration.json');
     this.state = null;
+    this.restoredFromDisk = false;
+    this.lastSessionSerialized = '';
     this.legacyStatus = { present: [], removed: [], failed: [], inert: false };
     this.lastRegistrationSerialized = '';
     this.registrationPersistenceWarning = null;
@@ -195,7 +202,66 @@ class ChatGptCredentialStore {
     const registration = this.loadRegistration(hostId);
     this.legacyStatus = this.cleanupLegacyCredentials();
     this.state = defaultState(hostId, registration);
+    if (this.persistCredentials) {
+      const restored = this.loadPersistedSession(hostId);
+      if (restored) this.state = restored;
+    }
     return this.state;
+  }
+
+  sessionFilePath() {
+    return path.join(this.dir, SESSION_FILE);
+  }
+
+  loadPersistedSession(hostId) {
+    const file = this.sessionFilePath();
+    if (!fs.existsSync(file)) return null;
+    let raw;
+    try {
+      raw = readPrivateFile(file, 2 * 1024 * 1024);
+    } catch (error) {
+      throw new CredentialStoreError(
+        error?.code === 'CREDENTIAL_TOO_LARGE' ? 'CREDENTIAL_TOO_LARGE' : 'CREDENTIAL_CORRUPT',
+        'The persisted ChatGPT session could not be read safely.'
+      );
+    }
+    let decoded;
+    try {
+      decoded = this.encryption.decrypt(raw);
+      const parsed = JSON.parse(String(decoded));
+      if (!parsed || parsed.version !== SESSION_FILE_VERSION || typeof parsed.state !== 'object') {
+        throw new Error('invalid envelope');
+      }
+      const state = validateState(parsed.state, hostId);
+      this.restoredFromDisk = true;
+      this.lastSessionSerialized = JSON.stringify(state);
+      return state;
+    } catch {
+      throw new CredentialStoreError(
+        'CREDENTIAL_CORRUPT',
+        'The persisted ChatGPT session could not be decrypted or validated. Reconnect to restore access.'
+      );
+    }
+  }
+
+  persistSession(state) {
+    if (!this.persistCredentials) return;
+    const serialized = JSON.stringify(state);
+    if (serialized === this.lastSessionSerialized) return;
+    let encrypted;
+    try {
+      encrypted = this.encryption.encrypt(JSON.stringify({
+        version: SESSION_FILE_VERSION,
+        state,
+      }));
+      atomicWrite(this.sessionFilePath(), encrypted, 0o600);
+      this.lastSessionSerialized = serialized;
+    } catch {
+      throw new CredentialStoreError(
+        'CREDENTIAL_PERSISTENCE_FAILED',
+        'The ChatGPT credentials could not be stored in secure operating-system storage.'
+      );
+    }
   }
 
   cleanupLegacyCredentials() {
@@ -315,6 +381,7 @@ class ChatGptCredentialStore {
         }
       }
     }
+    this.persistSession(normalized);
     return normalized;
   }
 
@@ -324,10 +391,19 @@ class ChatGptCredentialStore {
       : null;
   }
 
+  getPersistenceStatus() {
+    return {
+      enabled: this.persistCredentials,
+      restoredFromDisk: this.restoredFromDisk,
+      file: this.persistCredentials ? this.sessionFilePath() : null,
+    };
+  }
+
   deleteAll() {
     for (const file of [
       this.hostFile,
       this.registrationFile,
+      this.sessionFilePath(),
       path.join(this.dir, 'credentials.bin'),
       path.join(this.dir, 'revocations.json'),
     ]) {
@@ -338,6 +414,8 @@ class ChatGptCredentialStore {
       }
     }
     this.state = null;
+    this.restoredFromDisk = false;
+    this.lastSessionSerialized = '';
   }
 }
 

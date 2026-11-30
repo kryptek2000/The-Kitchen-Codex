@@ -2,6 +2,8 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 import { createApp } from "./server/app.js";
+import { configureSessionSecretPersistence } from "./server/ai/sessionSecrets.js";
+import { createSessionSecretPersistenceFromEnv, SESSION_SECRET_KEY_ENV } from "./server/ai/sessionSecretPersistence.js";
 import { installProductionStatic } from "./server/staticAssets.js";
 import { usdaBundleDevAssetMiddleware } from "./server/usdaBundleDevAssets.js";
 import {
@@ -10,6 +12,19 @@ import {
 } from "./server/nutritionProductAccessAuthority.js";
 
 dotenv.config();
+
+// Desktop-only encrypted BYOK persistence. The Electron parent supplies a key
+// that it protects with the OS keyring. If anything is unavailable, the server
+// remains session-only; there is no plaintext fallback. The key is removed from
+// this process environment immediately after the store is configured.
+configureSessionSecretPersistence(
+  createSessionSecretPersistenceFromEnv(process.env),
+  typeof process.env.TKC_SESSION_SECRET_PERSISTENCE_REASON === "string"
+    ? process.env.TKC_SESSION_SECRET_PERSISTENCE_REASON
+    : null,
+);
+delete process.env[SESSION_SECRET_KEY_ENV];
+delete process.env.TKC_SESSION_SECRET_PERSISTENCE_REASON;
 
 const PORT = Number(process.env.PORT) || 3000;
 

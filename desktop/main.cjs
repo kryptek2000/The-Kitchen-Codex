@@ -47,9 +47,9 @@ const { createSafeStorageAdapter } = require('./chatgpt/safeStorageAdapter.cjs')
 const { createChatGptPlanBridge } = require('./chatgpt/bridge.cjs');
 
 // Electron's Linux auto-detection does not select libsecret under Hyprland.
-// When the experimental integration is explicitly enabled, request the real
-// OS keyring; the credential store still fails closed if it is unavailable.
-if (process.platform === 'linux' && isChatGptSubscriptionEnabled()) {
+// Request the real OS keyring for BOTH ChatGPT and BYOK desktop persistence;
+// every credential store still fails closed if the keyring is unavailable.
+if (process.platform === 'linux') {
   app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
 }
 
@@ -249,6 +249,58 @@ function waitForHealth(origin, child, timeoutMs = 30000) {
   });
 }
 
+/**
+ * Desktop-only secure BYOK key bootstrap. The key is random and protected by
+ * the OS keyring through Electron safeStorage; the server child receives it
+ * only via its environment and encrypts its own credential file with AES-GCM.
+ * basic_text/unavailable keyrings fail closed (session-only mode).
+ */
+function loadDesktopSessionSecretEnv() {
+  try {
+    const encryption = createSafeStorageAdapter(safeStorage);
+    if (!encryption.available()) {
+      return {
+        TKC_SESSION_SECRET_PERSISTENCE_REASON: encryption.unavailableReason(),
+      };
+    }
+    const dir = path.join(app.getPath('userData'), 'secure-credentials');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    const keyFile = path.join(dir, 'session-key.bin');
+    const storeFile = path.join(dir, 'session-secrets.enc');
+    let keyHex = '';
+    if (fs.existsSync(keyFile)) {
+      const stat = fs.lstatSync(keyFile);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return {};
+      const decrypted = String(encryption.decrypt(fs.readFileSync(keyFile)));
+      if (!/^[0-9a-f]{64}$/i.test(decrypted)) return {};
+      keyHex = decrypted;
+    } else {
+      keyHex = crypto.randomBytes(32).toString('hex');
+      const encrypted = encryption.encrypt(keyHex);
+      const temp = path.join(dir, `.session-key.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+      const fd = fs.openSync(temp, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, encrypted);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(temp, keyFile);
+      fs.chmodSync(keyFile, 0o600);
+    }
+    return {
+      TKC_SESSION_SECRET_KEY: keyHex,
+      TKC_SESSION_SECRET_STORE: storeFile,
+    };
+  } catch {
+    console.warn('[desktop] secure API-key persistence is unavailable; using session-only keys');
+    return {
+      TKC_SESSION_SECRET_PERSISTENCE_REASON: 'Secure operating-system credential storage could not be initialized.',
+    };
+  }
+}
+
 async function startBackend() {
   if (!fs.existsSync(SERVER_ENTRY)) {
     throw new Error(`Production server bundle is missing: ${SERVER_ENTRY}. Run the production build before launching the desktop candidate.`);
@@ -268,6 +320,7 @@ async function startBackend() {
     // main process for a bounded completion through this loopback bridge.
     TKC_CHATGPT_PLAN_BRIDGE_URL: chatGptPlanBridge?.url || '',
     TKC_CHATGPT_PLAN_BRIDGE_TOKEN: chatGptPlanBridge?.token || '',
+    ...loadDesktopSessionSecretEnv(),
     // Node child processes spawned by the server (native voice) must stay
     // Node processes rather than opening another Electron window.
     ELECTRON_RUN_AS_NODE: '1',
@@ -454,6 +507,9 @@ function initializeChatGptSubscription() {
     const store = new ChatGptCredentialStore({
       dir: path.join(app.getPath('userData'), 'chatgpt-subscription'),
       encryption: createSafeStorageAdapter(safeStorage),
+      // Desktop product decision: connect once, stay connected. The store
+      // fails closed if a real OS keyring is unavailable.
+      persistCredentials: true,
     });
     chatgptService = new ChatGptSubscriptionService({
       enabled: true,

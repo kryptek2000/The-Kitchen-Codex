@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function network(options: { readonly paid?: boolean; readonly unavailable?: boolean } = {}): NetworkAdapter & { saveCalls: number; generateCalls: number; generateBodies: Record<string, unknown>[] } {
+function network(options: { readonly paid?: boolean; readonly unavailable?: boolean; readonly generateFails?: boolean; readonly generateFailsOnCall?: number } = {}): NetworkAdapter & { saveCalls: number; generateCalls: number; generateBodies: Record<string, unknown>[] } {
   let turn = 0;
   let generateCalls = 0;
   const generateBodies: Record<string, unknown>[] = [];
@@ -106,6 +106,13 @@ function network(options: { readonly paid?: boolean; readonly unavailable?: bool
       if (path === '/api/recipes/image/generate') {
         generateCalls += 1;
         generateBodies.push((body ?? {}) as Record<string, unknown>);
+        if (options.generateFails === true || options.generateFailsOnCall === generateCalls) {
+          return {
+            status: 503,
+            ok: false,
+            data: { code: 'IMAGE_GENERATION_FAILED', error: 'The image provider could not generate a preview.' },
+          };
+        }
         return {
           status: 200,
           ok: true,
@@ -368,7 +375,89 @@ describe('SHISO image workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByTestId('shiso-image-panel');
     expect(screen.getAllByText(/No image generation provider is configured on the server/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Failed').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Generating')).toBeNull();
     expect(imageSupport.saveImageCalls).toBe(0);
     expect(net.generateCalls).toBe(0);
+  });
+
+  it('preserves an existing preview after a failed regeneration and allows a successful retry', async () => {
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:shiso-preview'), revokeObjectURL: vi.fn() });
+    const imageSupport = support();
+    const net = network({ paid: true, generateFailsOnCall: 2 });
+    const onSaved = vi.fn();
+    render(
+      <ShisoModal
+        isOpen
+        onClose={() => {}}
+        network={net}
+        recipe={RECIPE}
+        imageRecovery={imageSupport}
+        getImageRecipe={() => RECIPE}
+        onRecipeImageSaved={onSaved}
+        nutritionSession={null}
+        nutritionRows={[]}
+        nutritionReviewRows={[]}
+        nutritionSummary={null}
+        nutritionUnsaved={false}
+      />,
+    );
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'SHISO, generate an image for this recipe.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByTestId('shiso-image-confirm');
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await screen.findByTestId('shiso-image-preview');
+    expect(screen.getByText('Preview — not saved')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('shiso-image-regenerate'));
+    await screen.findByTestId('shiso-image-confirm');
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await screen.findByText(/Couldn't generate an image right now/i);
+    expect(screen.getByTestId('shiso-image-preview')).toBeTruthy();
+    expect(screen.getByText('Preview — not saved')).toBeTruthy();
+    expect(screen.getByTestId('shiso-image-save')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('shiso-image-regenerate'));
+    await screen.findByTestId('shiso-image-confirm');
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await screen.findByTestId('shiso-image-preview');
+    expect(net.generateCalls).toBe(3);
+    expect(imageSupport.saveImageCalls).toBe(0);
+  });
+
+  it('labels a generation failure as Failed without inventing a preview', async () => {
+    const imageSupport = support();
+    const net = network({ paid: true, generateFails: true });
+    const onSaved = vi.fn();
+    render(
+      <ShisoModal
+        isOpen
+        onClose={() => {}}
+        network={net}
+        recipe={RECIPE}
+        imageRecovery={imageSupport}
+        getImageRecipe={() => RECIPE}
+        onRecipeImageSaved={onSaved}
+        nutritionSession={null}
+        nutritionRows={[]}
+        nutritionReviewRows={[]}
+        nutritionSummary={null}
+        nutritionUnsaved={false}
+      />,
+    );
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'SHISO, generate an image for this recipe.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByTestId('shiso-image-confirm');
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await screen.findByText(/Couldn't generate an image right now/i);
+    expect(screen.getAllByText('Failed').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Generating')).toBeNull();
+    expect(screen.queryByTestId('shiso-image-preview')).toBeNull();
+    expect(screen.queryByTestId('shiso-image-save')).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(imageSupport.saveImageCalls).toBe(0);
+    expect(net.generateCalls).toBe(1);
   });
 });

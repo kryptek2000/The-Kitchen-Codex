@@ -32,7 +32,7 @@ export function isValidProviderId(providerId: unknown): providerId is string {
 /** A NON-SECRET session-key status row (never a key/prefix/hash). */
 export interface SessionKeyStatusView {
   providerId: string;
-  storageScope: 'session_only';
+  storageScope: 'session_only' | 'desktop_persistent';
   configured: boolean;
   expiresAt?: string;
   version?: string;
@@ -64,11 +64,11 @@ function normalizeStatusRow(raw: unknown): SessionKeyStatusView | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const row = raw as Record<string, unknown>;
   if (typeof row['providerId'] !== 'string' || row['providerId'].length === 0) return null;
-  if (row['storageScope'] !== 'session_only') return null;
+  if (row['storageScope'] !== 'session_only' && row['storageScope'] !== 'desktop_persistent') return null;
   if (typeof row['configured'] !== 'boolean') return null;
   const view: SessionKeyStatusView = {
     providerId: row['providerId'],
-    storageScope: 'session_only',
+    storageScope: row['storageScope'],
     configured: row['configured'],
   };
   if (typeof row['expiresAt'] === 'string' && row['expiresAt']) view.expiresAt = row['expiresAt'];
@@ -109,14 +109,24 @@ function boundedError(data: unknown): { code?: string; message?: string } {
  */
 export async function fetchSessionKeyStatus(
   network: NetworkAdapter
-): Promise<{ ok: true; providers: SessionKeyStatusView[] } | { ok: false; status: number; code?: string; message?: string }> {
+): Promise<{ ok: true; providers: SessionKeyStatusView[]; persistence?: { enabled: boolean; error: string | null } } | { ok: false; status: number; code?: string; message?: string }> {
   const res = await network.get(SESSION_KEY_STATUS_API_PATH);
   if (res.ok === false) {
     const err = boundedError(res.data);
     return { ok: false, status: res.status, code: err.code, message: err.message };
   }
   try {
-    return { ok: true, providers: normalizeSessionKeyStatus(res.data) };
+    const payload = res.data as { persistence?: unknown } | undefined;
+    const persistenceRaw = payload && typeof payload === 'object' ? payload.persistence : undefined;
+    const persistence = persistenceRaw && typeof persistenceRaw === 'object'
+      ? {
+          enabled: (persistenceRaw as { enabled?: unknown }).enabled === true,
+          error: typeof (persistenceRaw as { error?: unknown }).error === 'string'
+            ? String((persistenceRaw as { error: string }).error).slice(0, 240)
+            : null,
+        }
+      : undefined;
+    return { ok: true, providers: normalizeSessionKeyStatus(res.data), ...(persistence ? { persistence } : {}) };
   } catch {
     return { ok: false, status: res.status, code: 'INVALID_RESPONSE', message: 'Session key status was unusable.' };
   }
