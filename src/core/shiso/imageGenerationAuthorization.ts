@@ -27,6 +27,23 @@ const HOW_TO_QUESTION = new RegExp(
   'i',
 );
 
+/**
+ * A question ABOUT image work ("why didn't you create the image?", "what
+ * happened to the photo?") is not an execution request, even though it
+ * contains an image verb. Explicit polite requests ("can you make a picture")
+ * are intentionally excluded from this question shape.
+ */
+const IMAGE_PROCESS_QUESTION = new RegExp(
+  `^(?:why|what happened|did|didn't|did not|was|wasn't|were|have|haven't|has|is|are|does|do you)\\b[^.!?]{0,120}\\b(?:${IMAGE_VERB}|${IMAGE_NOUN}|generation)\\b`,
+  'i',
+);
+
+/** A bare follow-up that refers to an already-established target. */
+const FOLLOW_UP_REQUEST = /\b(?:generate|create|make|produce|render|add)\s+(?:one|it|that(?: one)?)\b|\bdo\s+it\b|\bgo\s+ahead\s+(?:and\s+)?(?:generate|create|make)\b/i;
+
+/** A pronoun reference that cannot identify a target by itself. */
+const FOLLOW_UP_REFERENCE = /\b(?:for|of|to)\s+(?:it|that(?: one)?|the (?:missing|first|selected) one)\b|\b(?:one|that)\s+for\s+(?:it|that|this)\b/i;
+
 const EXPLICIT_REQUEST = new RegExp(
   [
     // "generate an image", "make a photo", "add a picture"
@@ -57,12 +74,37 @@ export function classifyImageGenerationIntent(message: string): ImageGenerationI
     .replace(/\s+/g, ' ')
     .trim();
   if (text.length === 0) return { authorized: false, reason: 'no_explicit_request' };
-  // A "how do I generate..." question is not an execution request.
-  if (HOW_TO_QUESTION.test(text)) return { authorized: false, reason: 'how_to_question' };
+  // Questions about image work are not execution requests.
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text)) {
+    return { authorized: false, reason: 'how_to_question' };
+  }
   // Read-only inventory/information intent WINS over broad request phrasings.
   // "Show me which recipes..." / "I want to know which..." / "Please list..."
   // must never authorize generation merely because they mention a photo.
   if (INVENTORY_OR_INFORMATION.test(text)) return { authorized: false, reason: 'inventory_or_information' };
   if (EXPLICIT_REQUEST.test(text)) return { authorized: true, reason: 'explicit_image_request' };
   return { authorized: false, reason: 'no_explicit_request' };
+}
+
+
+/**
+ * Detects a natural follow-up such as "generate one for it" or "make that one".
+ * This NEVER authorizes by itself: the conversation surface must resolve a
+ * UNIQUE authoritative target (for example one confirmed missing-image result)
+ * before issuing a generation grant.
+ */
+export function classifyImageFollowUpRequest(message: string): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return false;
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text) || INVENTORY_OR_INFORMATION.test(text)) return false;
+  if (/\bhow\b[^.!?]{0,60}\b(?:generate|create|make|produce|render)\b/i.test(text)) return false;
+  return FOLLOW_UP_REQUEST.test(text);
+}
+
+/** True when the message refers to an already-established target, not "this recipe". */
+export function referencesImageFollowUpTarget(message: string): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  return FOLLOW_UP_REFERENCE.test(text);
 }

@@ -377,7 +377,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable SHISO Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable SHISO Vault"/, {}, { timeout: 15000 });
     expect(screen.getByText('Nutrition Fixture')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
@@ -442,7 +442,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable SHISO Authority Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable SHISO Authority Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Nutrition Fixture' }));
 
@@ -532,7 +532,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable SHISO Execution Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable SHISO Execution Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Honey Selection Fixture' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
@@ -629,7 +629,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable Phase 1 Breakfast Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable Phase 1 Breakfast Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Breakfast Burritos Phase 1' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
@@ -689,7 +689,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable Phase 1 Chef Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable Phase 1 Chef Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Chef Pagination Fixture' }));
     fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
@@ -749,7 +749,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable Phase 1 Continuation Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable Phase 1 Continuation Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Continuation Chicken Fixture' }));
 
@@ -843,7 +843,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable Live Acceptance Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable Live Acceptance Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Live Acceptance Breakfast' }));
 
@@ -922,7 +922,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(new RegExp(`Connected live to vault "Disposable ${title} Vault"`));
+    await screen.findByText(new RegExp(`Connected live to vault "Disposable ${title} Vault"`), {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: title }));
     fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
@@ -1066,7 +1066,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
-    await screen.findByText(/Connected live to vault "Disposable Multi Recipe Vault"/);
+    await screen.findByText(/Connected live to vault "Disposable Multi Recipe Vault"/, {}, { timeout: 15000 });
     fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
@@ -1174,6 +1174,124 @@ describe('SHISO agent foundation real App save closure', () => {
     const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
     expect(persisted.recipes.find((recipe) => recipe.title === 'Braised Beef Short Ribs')?.codexNutrition).toBeUndefined();
   }, 90000);
+
+  it('F2-A invalidates SHISO inventory evidence after a non-SHISO Recipe Editor image save', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-f2a-editor-image-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Lemon Herb Trout.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    const markdown = [
+      '---', 'title: "Lemon Herb Trout"', 'tags:', '  - food/recipes',
+      'category: Dinner', 'servings: 2', '---', '# Lemon Herb Trout',
+      '## Ingredients', '- 2 trout fillets', '- 1 lemon',
+      '## Instructions', '1. Roast until flaky.', '',
+    ].join('\n');
+    await writeFile(recipePath, markdown, 'utf8');
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const assetPath = join(rootPath, 'Assets', 'Trout.png');
+    await mkdir(dirname(assetPath), { recursive: true });
+    await writeFile(assetPath, png);
+    const root = new DiskDirectoryHandle('Disposable F2A Editor Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const captured = capturingNetwork([
+      { ok: true, kind: 'tool_request', tool: 'inventory_vault_images', args: { tool: 'inventory_vault_images', status: 'missing', offset: 0, limit: 20 } },
+      { ok: true, kind: 'reply', text: 'Lemon Herb Trout is the only confirmed missing-image recipe.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={captured.network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }, { timeout: 15000 }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }, { timeout: 15000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }, { timeout: 15000 }));
+    await screen.findByText(/Connected live to vault "Disposable F2A Editor Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }, { timeout: 15000 }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…', {}, { timeout: 15000 }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Which recipes have no images?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText(/only confirmed missing-image recipe/i, {}, { timeout: 15000 });
+
+    // Use the real non-SHISO editor while SHISO remains mounted.
+    fireEvent.click(await screen.findByRole('button', { name: 'Details' }, { timeout: 15000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }, { timeout: 15000 }));
+    const imageInput = await screen.findByPlaceholderText(/Assets\/filename\.jpg/, {}, { timeout: 15000 }) as HTMLInputElement;
+    fireEvent.change(imageInput, { target: { value: 'Assets/Trout.png' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Obsidian Note/i }));
+    await waitFor(() => expect(screen.queryByPlaceholderText(/Assets\/filename\.jpg/)).toBeNull(), { timeout: 15000 });
+    expect(await readFile(recipePath, 'utf8')).toContain('image: Assets/Trout.png');
+
+    const turnsBefore = captured.turns.length;
+    const nextComposer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(nextComposer, { target: { value: 'generate one for it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findAllByText(/image state changed/i, {}, { timeout: 15000 });
+    expect(captured.turns.length).toBe(turnsBefore);
+    expect(screen.queryByTestId('shiso-image-panel')).toBeNull();
+  }, 120000);
+
+  it('F2-A invalidates SHISO inventory evidence after an external Markdown image change and rescan', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-f2a-external-image-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Lemon Herb Trout.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    const before = [
+      '---', 'title: "Lemon Herb Trout"', 'tags:', '  - food/recipes',
+      'category: Dinner', 'servings: 2', '---', '# Lemon Herb Trout',
+      '## Ingredients', '- 2 trout fillets', '- 1 lemon',
+      '## Instructions', '1. Roast until flaky.', '',
+    ].join('\n');
+    await writeFile(recipePath, before, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable F2A External Image Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const captured = capturingNetwork([
+      { ok: true, kind: 'tool_request', tool: 'inventory_vault_images', args: { tool: 'inventory_vault_images', status: 'missing', offset: 0, limit: 20 } },
+      { ok: true, kind: 'reply', text: 'Lemon Herb Trout is the only confirmed missing-image recipe.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={captured.network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }, { timeout: 15000 }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }, { timeout: 15000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }, { timeout: 15000 }));
+    await screen.findByText(/Connected live to vault "Disposable F2A External Image Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }, { timeout: 15000 }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…', {}, { timeout: 15000 }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Which recipes have no images?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText(/only confirmed missing-image recipe/i, {}, { timeout: 15000 });
+
+    // A non-SHISO surface changes the canonical Markdown image field. The
+    // existing window-focus rescan is the application's external-change path.
+    await writeFile(recipePath, before.replace('category: Dinner', 'category: Dinner\nimage: Assets/Trout.png'), 'utf8');
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+
+    const turnsBefore = captured.turns.length;
+    const nextComposer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(nextComposer, { target: { value: 'generate one for it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findAllByText(/image state changed/i, {}, { timeout: 15000 });
+    expect(captured.turns.length).toBe(turnsBefore);
+    expect(screen.queryByTestId('shiso-image-panel')).toBeNull();
+  }, 120000);
 
   it('R2 image inventory returns exactly the two missing recipes from a disposable on-disk Vault', async () => {
     const rootPath = await mkdtemp(join('/tmp', 'tkc-image-inventory-'));

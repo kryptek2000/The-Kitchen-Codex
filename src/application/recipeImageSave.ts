@@ -390,6 +390,25 @@ export async function saveGeneratedRecipeImageToVault(
       const updatedMarkdown = serializeRecipePreservingContent(recipe);
       // (k) Write the Markdown through the canonical VaultAdapter path.
       await vault.writeText(input.recipePath, updatedMarkdown);
+      // (k2) Read the exact canonical file back before reporting success. The
+      // adapter may ignore a write, target a different path, or a later writer
+      // may already have replaced it. A success result must mean the image
+      // reference is actually present in the canonical Markdown.
+      const readBack = await vault.readText(input.recipePath);
+      const readBackRecipe = parseObsidianRecipeMarkdown(readBack, fileName, input.recipePath);
+      if (readBackRecipe.image !== chosenAssetPath) {
+        throw new RecipeImageSaveConflictError(
+          'ASSET_REFERENCE_INVALID',
+          'The recipe image reference could not be verified after writing. The image was not confirmed as saved.'
+        );
+      }
+      const readBackHealth = await assessRecipeImageHealth({ image: readBackRecipe.image }, { asset });
+      if (readBackHealth.kind !== 'valid_local') {
+        throw new RecipeImageSaveConflictError(
+          'ASSET_WRITE_UNVERIFIED',
+          'The written image asset could not be verified from the canonical recipe. The image was not confirmed as saved.'
+        );
+      }
       savedGeneratedAt = generatedAt;
     } catch (markdownError) {
       // (l) Orphan rollback: preserve the asset unless ownership is proven.

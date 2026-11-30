@@ -368,3 +368,33 @@ describe('SHISO-C1 — local persistence and retry', () => {
     }
   });
 });
+
+describe('SHISO Chat error communication', () => {
+  it('surfaces a gated-route error field instead of collapsing it to the generic unavailable message', async () => {
+    const errorText = 'AI Advanced Nutrition is not available for this product access.';
+    const network = {
+      post: vi.fn(async () => ({
+        status: 403,
+        ok: false,
+        data: {
+          ok: false,
+          code: 'NUTRITION_AI_NOT_ENTITLED',
+          error: errorText,
+          aiAttempted: false,
+        },
+      })),
+      get: vi.fn(async () => ({ status: 404, ok: false, data: {} })),
+      request: vi.fn(async () => ({ status: 404, ok: false, data: {} })),
+    } as unknown as NetworkAdapter;
+
+    const outcome = await runShisoConversationTurn(
+      { network, context: context(), toolContext: emptyToolContext as never },
+      initialShisoConversation(),
+      'thanks',
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.status).toBe(errorText);
+    expect(outcome.status).not.toBe('Shiso is unavailable right now.');
+  });
+});

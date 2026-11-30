@@ -72,6 +72,8 @@ export interface SessionKeyState {
   selectedModelId: string;
   apiKey: string;
   status: SessionKeyStatusState;
+  storageScope?: 'session_only' | 'desktop_persistent';
+  persistenceError?: string | null;
   expiresAt?: string;
   saveState: 'idle' | 'saving';
   revokeState: 'idle' | 'revoking';
@@ -183,9 +185,9 @@ export class SessionKeyController {
     }
     const row = res.providers.find((p) => p.providerId === providerId);
     if (row && row.configured) {
-      return { patch: { status: 'configured', expiresAt: row.expiresAt }, version: row.version ?? null };
+      return { patch: { status: 'configured', storageScope: row.storageScope, expiresAt: row.expiresAt }, version: row.version ?? null };
     }
-    return { patch: { status: 'not-configured', expiresAt: undefined }, version: null };
+    return { patch: { status: 'not-configured', storageScope: row?.storageScope, expiresAt: undefined }, version: null };
   }
 
   selectProvider(providerId: string): void {
@@ -202,6 +204,8 @@ export class SessionKeyController {
       selectedModelId: defaultModelFor(this.providers, providerId),
       apiKey: '',
       status: 'loading',
+      storageScope: undefined,
+      persistenceError: null,
       expiresAt: undefined,
       saveState: 'idle',
       revokeState: 'idle',

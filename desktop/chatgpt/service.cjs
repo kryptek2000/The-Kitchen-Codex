@@ -1,15 +1,17 @@
 /**
  * Trusted native ChatGPT subscription service.
  *
- * Session-only credential authority:
- *   - OAuth access, refresh, and ID tokens exist only in this process;
+ * Credential authority:
+ *   - session-only mode keeps OAuth tokens only in this process; persistent
+ *     desktop mode restores encrypted account state through the store;
  *   - every account has a monotonic in-memory `generation`;
  *   - disconnect increments it, clears credentials synchronously, aborts
  *     outstanding refresh/inference work, and can never be overwritten by a
  *     late refresh result;
  *   - refresh commits only if the captured account identity and generation
  *     still match and the account is still signed in;
- *   - application restart starts disconnected; no credential record is loaded;
+ *   - session-only restart starts disconnected; the persistent desktop store
+ *     restores accounts and refreshes expired access tokens lazily;
  *   - inference registers its cancellation record before the first await.
  *
  * Tokens never leave the Electron main process. The renderer receives only
@@ -194,6 +196,7 @@ class ChatGptSubscriptionService {
     this.logger = logger;
     this.now = now;
     this.sleep = sleep;
+    this.persistent = Boolean(store?.persistCredentials);
     this.storageError = null;
     this.refreshLocks = new Map();
     this.modelCache = new Map();
@@ -324,8 +327,9 @@ class ChatGptSubscriptionService {
       return {
         enabled: false,
         secureStorage: false,
-        sessionOnly: true,
+        sessionOnly: !this.persistent,
         signInRequiredAfterRestart: true,
+        persistence: this.persistent ? 'unavailable' : 'session_memory',
         legacyCredentials: 'none',
         connected: false,
         accounts: [],
@@ -338,8 +342,9 @@ class ChatGptSubscriptionService {
       return {
         enabled: true,
         secureStorage: false,
-        sessionOnly: true,
+        sessionOnly: !this.persistent,
         signInRequiredAfterRestart: true,
+        persistence: this.persistent ? 'unavailable' : 'session_memory',
         legacyCredentials: this.store?.getLegacyStatus?.()?.inert ? 'present_inert' : 'none',
         connected: false,
         accounts: [],
@@ -359,8 +364,10 @@ class ChatGptSubscriptionService {
     return {
       enabled: true,
       secureStorage: true,
-      sessionOnly: true,
-      signInRequiredAfterRestart: true,
+      sessionOnly: !this.persistent,
+      signInRequiredAfterRestart: !this.persistent || !active,
+      persistence: this.persistent ? 'encrypted_desktop' : 'session_memory',
+      restoredFromDisk: this.store.getPersistenceStatus?.()?.restoredFromDisk === true,
       legacyCredentials: legacy?.inert ? 'present_inert' : legacy?.present?.length ? 'removed' : 'none',
       connected: Boolean(active && !active.signedOut),
       accounts,
@@ -655,7 +662,7 @@ class ChatGptSubscriptionService {
     return {
       status: this.status(),
       remoteRevocationConfirmed: confirmed,
-      localPersistence: 'session_memory',
+      localPersistence: this.persistent ? 'encrypted_desktop' : 'session_memory',
       warning,
     };
   }
@@ -924,7 +931,9 @@ class ChatGptSubscriptionService {
       }
     }
     this.requests.clear();
-    this.clearSession();
+    // Persistent desktop mode deliberately keeps the encrypted account state.
+    // Session-only mode retains its historical clear-on-shutdown behavior.
+    if (!this.persistent) this.clearSession();
   }
 }
 

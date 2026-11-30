@@ -1,10 +1,13 @@
 /**
- * The Kitchen Codex — in-memory SESSION-ONLY secret store (BYOK-5A).
+ * The Kitchen Codex — per-provider BYOK secret store.
  *
- * A SERVER-OWNED, in-process store for per-provider session credentials. The
- * secret exists ONLY in server process memory:
+ * Session-only by default. In the desktop application the server can be
+ * configured with an AES-GCM store whose key is protected by the OS keyring;
+ * persisted entries are restored after restart and never expire on the
+ * session-only TTL. Without that adapter, the original in-memory behavior is
+ * retained:
  *
- *   - never persisted (no disk / file / database / settings store)
+ *   - session-only entries are never persisted (no disk / settings store)
  *   - never copied into `process.env`
  *   - never sent to the browser / vault / plugin store
  *   - lost on process restart
@@ -40,6 +43,7 @@ import { getRegisteredProviders } from "./providerRegistry.js";
 import { getRegisteredImageProviders } from "./imageProviderRegistry.js";
 import { isSessionByokSupportedDeployment } from "./sessionByokDeployment.js";
 import { bumpCredentialGeneration } from "./capabilityVerificationStore.js";
+import type { SessionSecretPersistence } from "./sessionSecretPersistence.js";
 
 /** Absolute session lifetime (30 minutes). */
 export const SESSION_SECRET_ABSOLUTE_TTL_MS = 30 * 60 * 1000;
@@ -67,7 +71,9 @@ export type SessionSecretErrorCode =
   | "SECRET_TOO_LONG"
   | "VERSION_CONFLICT"
   /** The source provider has no live session secret to reuse. */
-  | "SESSION_CREDENTIAL_MISSING";
+  | "SESSION_CREDENTIAL_MISSING"
+  /** Secure desktop persistence could not be written; no plaintext fallback exists. */
+  | "SESSION_PERSISTENCE_FAILED";
 
 /**
  * Thrown by the session secret store. The message is a bounded, provider-neutral
@@ -85,7 +91,7 @@ export class SessionSecretError extends Error {
 /** The non-secret status shape for one provider's session secret. */
 export interface SessionSecretStatus {
   providerId: string;
-  storageScope: "session_only";
+  storageScope: "session_only" | "desktop_persistent";
   configured: boolean;
   /** ISO timestamp of absolute expiry (present only when configured). */
   expiresAt?: string;
@@ -100,9 +106,12 @@ interface SessionSecretEntry {
   lastUsedAt: number;
   expiresAt: number;
   version: string;
+  persistent: boolean;
 }
 
 const store = new Map<string, SessionSecretEntry>();
+let persistence: SessionSecretPersistence | null = null;
+let persistenceError: string | null = null;
 
 /**
  * The allowlisted provider execution ids that may hold a session secret: exactly
@@ -122,6 +131,7 @@ export function isSessionSecretProviderAllowed(providerId: string): boolean {
 }
 
 function isExpired(entry: SessionSecretEntry, now: number): boolean {
+  if (entry.persistent) return false;
   return now >= entry.expiresAt || now - entry.lastUsedAt >= SESSION_SECRET_IDLE_TTL_MS;
 }
 
@@ -141,9 +151,9 @@ function purgeExpired(now: number): number {
 function statusFromEntry(entry: SessionSecretEntry): SessionSecretStatus {
   return {
     providerId: entry.providerId,
-    storageScope: "session_only",
+    storageScope: entry.persistent ? "desktop_persistent" : "session_only",
     configured: true,
-    expiresAt: new Date(entry.expiresAt).toISOString(),
+    ...(entry.persistent ? {} : { expiresAt: new Date(entry.expiresAt).toISOString() }),
     version: entry.version,
   };
 }
@@ -160,6 +170,62 @@ function statusFromEntry(entry: SessionSecretEntry): SessionSecretStatus {
  * Throws `SessionSecretError` for unsupported deployments, non-allowlisted
  * providers, invalid/oversized secrets, or version conflicts.
  */
+function persistenceSnapshot(): Record<string, { secret: string; version: string; createdAt: number }> {
+  const entries: Record<string, { secret: string; version: string; createdAt: number }> = {};
+  for (const [providerId, entry] of store) {
+    entries[providerId] = { secret: entry.secret, version: entry.version, createdAt: entry.createdAt };
+  }
+  return entries;
+}
+
+/**
+ * Configure encrypted desktop persistence. Called once at server startup when
+ * the Electron parent supplied a keyring-protected key. Corrupt storage fails
+ * closed: the loaded entries are ignored and the status reports the failure;
+ * no plaintext or weak fallback is used.
+ */
+export function configureSessionSecretPersistence(
+  adapter: SessionSecretPersistence | null,
+  unavailableReason: string | null = null,
+): void {
+  persistence = adapter;
+  persistenceError = adapter ? null : (unavailableReason || null);
+  if (!adapter) return;
+  try {
+    const loaded = adapter.load();
+    const now = Date.now();
+    for (const [providerId, value] of Object.entries(loaded)) {
+      if (!isSessionSecretProviderAllowed(providerId)) continue;
+      if (!value || typeof value.secret !== "string" || value.secret.length === 0) continue;
+      if (Buffer.byteLength(value.secret, "utf8") > MAX_SESSION_SECRET_BYTES) continue;
+      store.set(providerId, {
+        providerId,
+        secret: value.secret,
+        createdAt: value.createdAt,
+        lastUsedAt: now,
+        expiresAt: Number.POSITIVE_INFINITY,
+        version: value.version,
+        persistent: true,
+      });
+    }
+  } catch {
+    persistenceError = "The secure desktop credential store could not be loaded. Provider keys are not available for this run.";
+    store.clear();
+  }
+}
+
+export function getSessionSecretPersistenceStatus(): {
+  enabled: boolean;
+  filePath: string | null;
+  error: string | null;
+} {
+  return {
+    enabled: persistence !== null && persistenceError === null,
+    filePath: persistence?.filePath ?? null,
+    error: persistenceError,
+  };
+}
+
 export function setSessionSecret(
   providerId: string,
   secret: string,
@@ -214,9 +280,25 @@ export function setSessionSecret(
     secret,
     createdAt: now,
     lastUsedAt: now,
-    expiresAt: now + SESSION_SECRET_ABSOLUTE_TTL_MS,
+    expiresAt: persistence ? Number.POSITIVE_INFINITY : now + SESSION_SECRET_ABSOLUTE_TTL_MS,
     version: randomUUID(),
+    persistent: persistence !== null,
   };
+  if (persistence) {
+    const next = new Map(store);
+    next.set(providerId, entry);
+    const snapshot: Record<string, { secret: string; version: string; createdAt: number }> = {};
+    for (const [id, value] of next) snapshot[id] = { secret: value.secret, version: value.version, createdAt: value.createdAt };
+    try {
+      persistence.save(snapshot);
+    } catch {
+      persistenceError = "The API key could not be written to secure operating-system storage. No session-only fallback was used.";
+      throw new SessionSecretError(
+        "SESSION_PERSISTENCE_FAILED",
+        persistenceError,
+      );
+    }
+  }
   store.set(providerId, entry);
   // A new/replaced credential is a new generation: dependent recipe
   // authorization bound to the previous generation becomes invalid.
@@ -247,10 +329,21 @@ export function getSessionSecret(providerId: string): string | undefined {
 
 /** Revokes a provider's session secret. Idempotent; future reads return undefined. */
 export function revokeSessionSecret(providerId: string): void {
-  if (typeof providerId === "string" && store.has(providerId)) {
-    store.delete(providerId);
-    bumpCredentialGeneration(providerId);
+  if (typeof providerId !== "string" || !store.has(providerId)) return;
+  if (persistence) {
+    const next = new Map(store);
+    next.delete(providerId);
+    const snapshot: Record<string, { secret: string; version: string; createdAt: number }> = {};
+    for (const [id, value] of next) snapshot[id] = { secret: value.secret, version: value.version, createdAt: value.createdAt };
+    try {
+      persistence.save(snapshot);
+    } catch {
+      persistenceError = "The API key could not be removed from secure operating-system storage. It was not reported as forgotten.";
+      throw new SessionSecretError("SESSION_PERSISTENCE_FAILED", persistenceError);
+    }
   }
+  store.delete(providerId);
+  bumpCredentialGeneration(providerId);
 }
 
 /**
@@ -261,7 +354,7 @@ export function revokeSessionSecret(providerId: string): void {
 export function getSessionSecretStatus(providerId: string): SessionSecretStatus {
   const base: SessionSecretStatus = {
     providerId,
-    storageScope: "session_only",
+    storageScope: persistence ? "desktop_persistent" : "session_only",
     configured: false,
   };
   if (!isSessionByokSupportedDeployment() || typeof providerId !== "string") return base;
@@ -343,4 +436,6 @@ export function reuseSessionSecret(
 /** Test seam: clears the entire in-memory store. Never call in production code. */
 export function resetSessionSecretsForTests(): void {
   store.clear();
+  persistence = null;
+  persistenceError = null;
 }

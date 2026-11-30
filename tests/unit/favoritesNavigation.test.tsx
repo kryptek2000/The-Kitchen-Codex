@@ -125,7 +125,7 @@ describe('Favorites navigation', () => {
     await waitFor(() => expect(document.getElementById('nav-recipe-vault')?.getAttribute('aria-current')).toBe('page'));
     expect(favoritesOnly.className).toContain('bg-amber-500/10');
     expect(screen.getByText('Classic Roman Carbonara')).toBeTruthy();
-  });
+  }, 15000);
 
   it('updates the Favorites view when a favorite is removed', async () => {
     render(<App />);

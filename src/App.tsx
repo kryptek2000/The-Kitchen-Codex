@@ -43,7 +43,6 @@ import {
   type VaultSessionKind,
   type VaultTransition,
 } from './core/vaultSession';
-import { canPublishSavedImage } from './application/imageSaveRefresh';
 import type { VaultAdapter } from './application/adapters/VaultAdapter';
 import { createVaultAssetScope, type SessionAssetRunner, type VaultAssetScope, type VaultCollectionImportStart } from './utils/vaultAssets';
 import { validateRecipeAssetReferences } from './utils/assetReferences';
@@ -188,6 +187,7 @@ import {
   verifySaveGrant,
   type ShisoSaveGrant,
 } from './core/shiso/saveAuthorization';
+import { resolveShisoBoundRecipe, shisoAllowsAmbientRecipe } from './core/shiso/recipeBinding';
 import {
   SHISO_NUTRITION_AUTHORITY_SETTING,
   grantNutritionAuthority,
@@ -399,6 +399,28 @@ async function loadVaultFromHandle(handle: any, assetScope: VaultAssetScope): Pr
   };
 }
 
+function recipeImageStateOf(recipes: readonly ObsidianRecipe[]): Map<string, string> {
+  return new Map(recipes.map((recipe) => [recipe.id, String(recipe.image ?? '')]));
+}
+
+function recipeImageStateChanged(
+  previous: ReadonlyMap<string, string>,
+  next: ReadonlyMap<string, string>,
+): boolean {
+  for (const [id, image] of previous) {
+    if (!next.has(id)) {
+      // Deleting a recipe with an image changes image state; deleting a
+      // missing-image recipe is caught by the resolve-time existence check.
+      if (image.trim().length > 0) return true;
+      continue;
+    }
+    if (next.get(id) !== image) return true;
+  }
+  // Adding an unrelated recipe does not make an existing missing-image
+  // inventory stale. Its image state is independent.
+  return false;
+}
+
 export interface AppProps {
   /** Deterministic fixture seam; production composition leaves this undefined. */
   readonly shisoVaultCapabilityOverride?: ShisoVaultCapability;
@@ -552,13 +574,32 @@ export default function App({
     assetScope: initialAssetScope,
   });
   const vaultHydratedRef = useRef(true);
-  const lastImageSaveSessionRef = useRef<VaultSession | null>(null);
-  const lastImageSaveRevisionRef = useRef<number | null>(null);
+  // F2-A: one application-owned image-mutation revision. Every canonical image
+  // change observed in the live recipe collection advances it, regardless of
+  // which surface performed the change. SHISO evidence binds to this revision;
+  // it is not a second Vault authority and does not alter storage.
+  const imageMutationRevisionRef = useRef(0);
+  const [imageMutationRevision, setImageMutationRevision] = useState(0);
+  const markImageMutation = useCallback(() => {
+    imageMutationRevisionRef.current += 1;
+    setImageMutationRevision(imageMutationRevisionRef.current);
+  }, []);
+  const getImageMutationRevision = useCallback(() => imageMutationRevisionRef.current, []);
+  const previousRecipeImagesRef = useRef<Map<string, string> | null>(null);
+
+  // Centralized observation: only an actual canonical image-field change
+  // advances the image revision. Presentation, selection, favorites, ratings,
+  // and nutrition edits leave it unchanged.
+  useEffect(() => {
+    const next = recipeImageStateOf(recipes);
+    if (previousRecipeImagesRef.current && recipeImageStateChanged(previousRecipeImagesRef.current, next)) {
+      markImageMutation();
+    }
+    previousRecipeImagesRef.current = next;
+  }, [recipes, markImageMutation]);
   // Revisions captured around the image save's OWN collection invalidation.
   // The handler must compare the pre-save and post-save values without treating
   // this save's expected +1 as a concurrent-write conflict.
-  const lastImageSaveCommittedRevisionRef = useRef<number | null>(null);
-  const lastImageSavePostMarkRevisionRef = useRef<number | null>(null);
   const appUnmountedRef = useRef(false);
   const shutdownTransitionRef = useRef<VaultTransition | null>(null);
   const assetScopeDisposalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -867,22 +908,13 @@ export default function App({
         }
         const lease = vaultAuthority.beginWrite(active.session);
         if (!lease) throw new Error('The active Vault changed before the image could be saved.');
-        lastImageSaveSessionRef.current = active.session;
-        lastImageSaveRevisionRef.current = vaultAuthority.collectionRevision(active.session);
-        lastImageSaveCommittedRevisionRef.current = null;
-        lastImageSavePostMarkRevisionRef.current = null;
         try {
           const result = await saveGeneratedRecipeImageToVault(
             { vault: active.adapter, asset, assetScope: active.assetScope, previewSource },
             { recipePath, recipeTitle, token, activeVaultSessionId, approved: true }
           );
-          // Capture the revision AFTER the committed save but BEFORE this save's
-          // own scan invalidation. The success handler uses this to distinguish
-          // its own +1 from a genuine concurrent write.
-          lastImageSaveCommittedRevisionRef.current = vaultAuthority.collectionRevision(active.session);
           // Invalidate stale scans before releasing the write lease.
           if (vaultAuthority.isCurrent(active.session)) vaultAuthority.markCollectionChanged(active.session);
-          lastImageSavePostMarkRevisionRef.current = vaultAuthority.collectionRevision(active.session);
           return result;
         } finally {
           lease.release();
@@ -1096,16 +1128,49 @@ export default function App({
     void refreshConversations();
   }, [refreshConversations, shiso.isOpen, isShisoWorkspaceOpen]);
 
+  // A source transition is a conversation-identity boundary. Entering the
+  // global or creation surface must not inherit the recipe selected in the
+  // Vault or a previous recipe transcript. Entering a recipe/nutrition surface
+  // binds only that explicit recipe.
+  const previousShisoSourceRef = useRef(shiso.source);
+  useEffect(() => {
+    const previous = previousShisoSourceRef.current;
+    if (previous === shiso.source) return;
+    previousShisoSourceRef.current = shiso.source;
+    if (shiso.source === 'global' || shiso.source === 'create') {
+      shisoSelectedRecipeForReviewRef.current = null;
+      shisoNutritionReviewRef.current = null;
+      shiso.clearSaveAuthorization();
+      return;
+    }
+    if (selectedRecipeRef.current !== null) {
+      shisoSelectedRecipeForReviewRef.current = selectedRecipeRef.current;
+    }
+  }, [shiso, shiso.source]);
+
+  const resetShisoAmbientBinding = useCallback(() => {
+    if (shisoConversationContextKey === 'global' || shisoConversationContextKey === 'create') {
+      shisoSelectedRecipeForReviewRef.current = null;
+      shisoNutritionReviewRef.current = null;
+      shiso.clearSaveAuthorization();
+      return;
+    }
+    if (selectedRecipeRef.current !== null) {
+      shisoSelectedRecipeForReviewRef.current = selectedRecipeRef.current;
+    }
+  }, [shiso, shisoConversationContextKey]);
+
   const handleNewConversation = useCallback(async () => {
     try {
       const { key } = await createConversationRecord(settingsAdapter, shisoConversationContextKey);
       setActiveConversationKeyOverride(key);
       rememberActiveConversation(key);
+      resetShisoAmbientBinding();
       await refreshConversations();
     } catch {
       // A failed metadata record must not disturb the active conversation.
     }
-  }, [settingsAdapter, refreshConversations, shisoConversationContextKey, rememberActiveConversation]);
+  }, [settingsAdapter, refreshConversations, shisoConversationContextKey, rememberActiveConversation, resetShisoAmbientBinding]);
 
   const handleResumeConversation = useCallback((key: string) => {
     const conversationContext = conversationContextKey(key);
@@ -1125,12 +1190,20 @@ export default function App({
       // encoded identity against the live Vault snapshot first, then activate
       // the normal recipe entry context before the modal receives the key.
       setSelectedRecipe(recipe);
+      shisoSelectedRecipeForReviewRef.current = recipe;
+      shisoNutritionReviewRef.current = null;
       shiso.open('recipe');
     } else if (conversationContext === 'global') {
       setSelectedRecipe(null);
+      shisoSelectedRecipeForReviewRef.current = null;
+      shisoNutritionReviewRef.current = null;
+      shiso.clearSaveAuthorization();
       shiso.open('global');
     } else if (conversationContext === 'create') {
       setSelectedRecipe(null);
+      shisoSelectedRecipeForReviewRef.current = null;
+      shisoNutritionReviewRef.current = null;
+      shiso.clearSaveAuthorization();
       shiso.open('create');
     }
     setActiveConversationKeyOverride(key);
@@ -1159,6 +1232,7 @@ export default function App({
         const nextKey = defaultNewConversationKey(shisoConversationContextKey);
         setActiveConversationKeyOverride(nextKey);
         rememberActiveConversation(nextKey);
+        resetShisoAmbientBinding();
       } else if (key === activeConversationKeyOverride) {
         // The deleted key may be retained for another context. Replace both
         // pointer layers with a fresh key in that context so returning there
@@ -1171,7 +1245,7 @@ export default function App({
     } catch {
       // Deletion is best effort and the persistence layer remains fail-closed.
     }
-  }, [settingsAdapter, refreshConversations, activeConversationKeyForContext, shisoConversationContextKey, activeConversationKeyOverride, rememberActiveConversation]);
+  }, [settingsAdapter, refreshConversations, activeConversationKeyForContext, shisoConversationContextKey, activeConversationKeyOverride, rememberActiveConversation, resetShisoAmbientBinding]);
 
   const historySearchResults = useMemo(
     () => searchConversations(conversationCorpus, historySearchQuery),
@@ -1301,7 +1375,7 @@ export default function App({
     setVaultHydratedState(true);
     vaultAuthority.markCollectionChanged(session);
     return true;
-  }, [vaultAuthority, setVaultHydratedState]);
+  }, [markImageMutation, vaultAuthority, setVaultHydratedState]);
 
   const applyUploadedCollection = useCallback((snapshot: ImportedCollectionSnapshot) => {
     setPersonalRecipes(snapshot.recipes);
@@ -1668,33 +1742,52 @@ export default function App({
 
   // In-memory canonical state update AFTER a successful image save (the vault
   // write itself already happened inside the save flow — never re-written here).
+  /**
+   * Saved-image publication: read the exact canonical Markdown back from the
+   * active Vault instead of mutating only an in-memory projection. This is
+   * authoritative under concurrent writes and guarantees the visible recipe
+   * matches the file that was committed.
+   */
   const handleRecipeImageSaved = useCallback((recipeId: string, imagePath: string) => {
-    const saveSession = lastImageSaveSessionRef.current;
-    if (!saveSession || !vaultAuthority.isCurrent(saveSession) || vaultAuthority.writesBlocked()) return;
-    if (isBuiltInRecipe(recipesRef.current.find((r) => r.id === recipeId))) return;
-    const startRevision = lastImageSaveRevisionRef.current;
-    const committedRevision = lastImageSaveCommittedRevisionRef.current;
-    const postMarkRevision = lastImageSavePostMarkRevisionRef.current;
-    const currentRevision = vaultAuthority.collectionRevision(saveSession);
-    // The save itself advances the revision by one. Compare the pre-save
-    // revision with the revision captured immediately after the committed save
-    // (before our own invalidation), then verify no later mutation occurred.
-    // The save's invalidation already happened inside the write lease, so it
-    // must not be mistaken for a conflict here.
-    if (!canPublishSavedImage({ startRevision, committedRevision, postMarkRevision, currentRevision })) {
-      // A genuine newer collection mutation intervened. Do not publish a stale
-      // recipe projection; the next authoritative scan reads the committed files.
-      setVaultNotice({
-        tone: 'info',
-        message: 'The image was saved, but the Vault state changed during the operation. Refresh to view the latest state.',
-      });
+    const existing = recipesRef.current.find((recipe) => recipe.id === recipeId);
+    if (!existing || isBuiltInRecipe(existing)) return;
+    // The canonical writer has already committed. Invalidate inventory evidence
+    // synchronously, even before the async canonical readback updates React state.
+    markImageMutation();
+    const active = activeVaultRef.current;
+    const path = existing.filePath || existing.fileName || existing.id;
+    if (!active.adapter || !path) {
+      setPersonalRecipes((prev) => prev.map((recipe) => recipe.id === recipeId ? { ...recipe, image: imagePath } : recipe));
+      setSelectedRecipe((prev) => prev && prev.id === recipeId ? { ...prev, image: imagePath } : prev);
       return;
     }
-    setPersonalRecipes((prev) =>
-      prev.map((r) => (r.id === recipeId ? { ...r, image: imagePath } : r))
-    );
-    setSelectedRecipe((prev) => (prev && prev.id === recipeId ? { ...prev, image: imagePath } : prev));
-  }, [vaultAuthority]);
+    void (async () => {
+      try {
+        const markdown = await active.adapter!.readText(path);
+        if (!vaultAuthority.isCurrent(active.session)) return;
+        const fileName = path.split('/').pop() || path;
+        const parsed = parseObsidianRecipeMarkdown(markdown, fileName, path);
+        if (parsed.image !== imagePath) {
+          setVaultNotice({
+            tone: 'error',
+            message: 'The image save was reported, but the canonical recipe does not contain the expected image reference. The image was not published to the recipe view.',
+          });
+          return;
+        }
+        const refreshed = { ...parsed, id: existing.id };
+        setPersonalRecipes((prev) => prev.map((recipe) => recipe.id === recipeId ? refreshed : recipe));
+        setSelectedRecipe((prev) => prev && prev.id === recipeId ? refreshed : prev);
+        if (shisoSelectedRecipeForReviewRef.current && sameCanonicalRecipeIdentity(shisoSelectedRecipeForReviewRef.current, existing)) {
+          shisoSelectedRecipeForReviewRef.current = refreshed;
+        }
+      } catch {
+        setVaultNotice({
+          tone: 'info',
+          message: 'The image was saved, but the app could not re-read the recipe. Refresh the Vault to view the committed image.',
+        });
+      }
+    })();
+  }, [vaultAuthority, markImageMutation]);
 
   // Update document title with version
   useEffect(() => {
@@ -2296,6 +2389,7 @@ export default function App({
     // prior canonical state (and the open editor) intact (defect C).
     try {
       const saveBase = editingRecipe && sameCanonicalRecipeIdentity(editingRecipe, savedRecipe) ? editingRecipe : undefined;
+      const imageBefore = String((saveBase ?? recipesRef.current.find((recipe) => recipe.id === savedRecipe.id))?.image ?? '');
       const ratingChanged = saveBase ? saveBase.rating !== savedRecipe.rating : false;
       const toSave: ObsidianRecipe = {
         ...savedRecipe,
@@ -2303,6 +2397,7 @@ export default function App({
         ratingSource: ratingChanged ? (savedRecipe.rating > 0 ? 'personal' : undefined) : (saveBase?.ratingSource ?? savedRecipe.ratingSource),
       };
       await commitRecipeWrite(toSave, saveBase);
+      if (String(toSave.image ?? '') !== imageBefore) markImageMutation();
     } catch (err) {
       if (isVaultSessionSuperseded(err)) {
         // The caller (editor/grabber) must know the recipe was NOT saved so it
@@ -2853,6 +2948,7 @@ export default function App({
     await ensureDesktopVaultForSave();
     const active = activeVaultRef.current;
     const session = active.session;
+    const imageBefore = String(recipesRef.current.find((candidate) => sameCanonicalRecipeIdentity(candidate, recipe))?.image ?? '');
     if (vaultAuthority.writesBlocked() || !vaultAuthority.isCurrent(session)) {
       throw vaultSessionSupersededError();
     }
@@ -2891,6 +2987,7 @@ export default function App({
     }
     if (!vaultAuthority.isCurrent(session)) return;
     if (active.adapter) vaultAuthority.markCollectionChanged(session);
+    if (String(recipe.image ?? '') !== imageBefore) markImageMutation();
     // Insert/update by canonical vault-path identity (never basename), so a root
     // `Dish.md` can never replace `B/Dish.md` on a basename match.
     setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, recipe));
@@ -3725,6 +3822,7 @@ export default function App({
     setPersonalRecipes((prev) => removeCanonicalRecipe(prev, recipeToDelete));
     setSelectedRecipe((prev) => (prev && sameCanonicalRecipeIdentity(prev, recipeToDelete) ? null : prev));
     setCookingRecipe((prev) => (prev && sameCanonicalRecipeIdentity(prev.recipe, recipeToDelete) ? null : prev));
+    markImageMutation();
   };
 
   // Start Cooking Mode
@@ -3799,6 +3897,9 @@ export default function App({
   const selectedRecipeRef = useRef(selectedRecipe);
   useEffect(() => {
     selectedRecipeRef.current = selectedRecipe;
+    // Global/create SHISO never adopts an ambient selected recipe. An explicit
+    // in-conversation selection sets the SHISO ref directly and is preserved.
+    if (shiso.source === 'global' || shiso.source === 'create') return;
     if (
       selectedRecipe !== null &&
       (shisoSelectedRecipeForReviewRef.current === null || !sameCanonicalRecipeIdentity(shisoSelectedRecipeForReviewRef.current, selectedRecipe))
@@ -3806,21 +3907,30 @@ export default function App({
       shisoSelectedRecipeForReviewRef.current = selectedRecipe;
       shisoNutritionReviewRef.current = null;
     }
-  }, [selectedRecipe]);
+  }, [selectedRecipe, shiso.source]);
 
   // Assistant Save authorization must use the live recipe authority, not the
-  // optional display recipe prop. General SHISO deliberately renders with a
-  // null recipe context while its Vault capability can select a recipe, and an
-  // unsaved working copy must remain bound to its original recipe identity.
+  // optional display recipe prop. General/create SHISO deliberately renders with
+  // no recipe context; an ambient selected recipe must NOT become an implicit
+  // SHISO binding. Only an explicit selection inside the conversation counts.
+  const shisoSourceRef = useRef(shiso.source);
+  shisoSourceRef.current = shiso.source;
+
   const getShisoSaveAuthorizationRecipe = useCallback(() => {
     const working = shisoWorkingRecipeRef.current;
-    return working?.base ?? shisoSelectedRecipeForReviewRef.current ?? selectedRecipeRef.current;
+    // A working copy belongs to its recipe/nutrition context. Global/create
+    // conversations never inherit it as ambient save authority.
+    if (working?.base && shisoAllowsAmbientRecipe(shisoSourceRef.current)) return working.base;
+    return resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
   }, []);
 
   // R2 image generation uses the canonical recipe, never an unsaved working copy.
   // This keeps generation/save bound to the Markdown whose hash was previewed.
   const getShisoImageRecipe = useCallback(() => {
-    return shisoSelectedRecipeForReviewRef.current ?? selectedRecipeRef.current;
+    return resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
+  }, []);
+  const getShisoImageRecipeById = useCallback((recipeId: string) => {
+    return recipesRef.current.find((candidate) => candidate.id === recipeId) ?? null;
   }, []);
 
   // SHISO agent foundation: one application-owned, read-only Vault capability
@@ -5586,7 +5696,10 @@ export default function App({
         imageRecovery={recipeImageRecoverySupport}
         imageRecoveryUnavailableReason={imageRecoveryUnavailableReason}
         getImageRecipe={getShisoImageRecipe}
+        getImageRecipeById={getShisoImageRecipeById}
         onRecipeImageSaved={handleRecipeImageSaved}
+        imageMutationRevision={imageMutationRevision}
+        getImageMutationRevision={getImageMutationRevision}
         nutritionAuthority={{
           enabled: nutritionAuthorityActive,
           vaultScope: nutritionAuthorityScope,
@@ -5619,6 +5732,11 @@ export default function App({
         onSaveCreatedDraft={async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => {
           const recipeToSave = generatedDraftToObsidianRecipe({ draft, provenance });
           await handleSaveGeneratedRecipe(recipeToSave);
+          // Bind the exact canonical record for the requested image workflow;
+          // the raw generated draft is never passed to image recovery.
+          shisoSelectedRecipeForReviewRef.current = recipeToSave;
+          shisoNutritionReviewRef.current = null;
+          return recipeToSave;
         }}
       />
 

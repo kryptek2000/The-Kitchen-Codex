@@ -239,6 +239,23 @@ export interface ShisoToolContext {
   readonly generateRecipeImage?: (() => Promise<ShisoImageGenerationOutcome>) | undefined;
   /** Truthful reason image generation is unavailable on this surface. */
   readonly imageGenerationUnavailableReason?: string | undefined;
+  /**
+   * R2 stabilization: application-owned observation of a successful inventory.
+   * The conversation surface stores only authoritative recipe IDs/titles so a
+   * later "generate one for it" can be bound to the exact Vault record. The
+   * model never supplies this target.
+   */
+  readonly onImageInventory?: ((result: {
+    readonly entries: ReadonlyArray<{
+      readonly recipe_id: string;
+      readonly title: string;
+      readonly status: 'missing' | 'broken' | 'valid' | 'unknown';
+    }>;
+    readonly status_filter: string;
+    readonly total_matches: number;
+    readonly has_more: boolean;
+    readonly truncated: boolean;
+  }) => void) | undefined;
 }
 
 function ok(
@@ -3107,6 +3124,13 @@ async function inventoryVaultImages(
   if (result.cancelled) {
     return fail('inventory_vault_images', 'unsupported', 'The Vault image inventory was cancelled.');
   }
+  ctx.onImageInventory?.({
+    entries: result.entries,
+    status_filter: status,
+    total_matches: result.total_matches,
+    has_more: result.has_more,
+    truncated: result.truncated,
+  });
   const counts = result.counts;
   const filterLabel = status === 'all' ? 'all image states' : `${status} images`;
   return ok(
@@ -3127,9 +3151,9 @@ async function inventoryVaultImages(
 }
 
 async function generateRecipeImage(ctx: ShisoToolContext): Promise<ShisoObservation> {
-  if (ctx.recipe === null) {
-    return fail('generate_recipe_image', 'no_active_recipe', 'No recipe is currently active for image generation.');
-  }
+  // The application-owned port performs target + grant verification. A global
+  // conversation may legitimately have no ambient recipe context while a
+  // unique authoritative image target is bound for this turn.
   if (!ctx.generateRecipeImage) {
     return fail(
       'generate_recipe_image',

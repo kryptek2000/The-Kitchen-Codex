@@ -1311,8 +1311,15 @@ export async function runShisoConversationTurn(
 
     const data: ShisoTurnResponse | undefined = response?.data;
     if (!response || response.ok !== true || data === undefined || data.ok !== true) {
-      const failure = data as { code?: unknown; message?: unknown } | undefined;
-      const message = typeof failure?.message === 'string' ? failure.message : null;
+      const failure = data as { code?: unknown; message?: unknown; error?: unknown } | undefined;
+      // Gated routes use the bounded `error` field; provider/turn failures use
+      // `message`. Reading both prevents an actionable entitlement/provider
+      // reason from collapsing into the generic "unavailable" sentence.
+      const message = typeof failure?.message === 'string'
+        ? failure.message
+        : typeof failure?.error === 'string'
+          ? failure.error
+          : null;
       const lead = failure?.code === 'budget_exhausted'
         ? "Shiso reached this message's reasoning budget before finishing the full culinary task."
         : message ?? 'Shiso is unavailable right now.';

@@ -222,16 +222,16 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp(true, 'create');
     await openFullWorkspace();
     expect(await screen.findByRole('heading', { level: 1, name: 'Create with SHISO' })).toBeTruthy();
-    await sendCreate('old create question');
+    await sendCreate('Create a recipe for Disposable fixture recipe.');
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Recipe creation' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('old create question')).toBeNull());
-    await sendCreate('new create question');
+    await sendCreate('Create a recipe for Disposable fixture recipe.');
 
     first.unmount();
     renderApp(true, 'create');
     await openFullWorkspace();
-    expect(await screen.findByText('new create question')).toBeTruthy();
+    expect(await screen.findByText('Create a recipe for Disposable fixture recipe.')).toBeTruthy();
     await waitFor(() => expect(document.body.textContent ?? '').toContain('Disposable fixture recipe draft'));
     expect(screen.queryByText('old create question')).toBeNull();
   }, 30000);

@@ -420,6 +420,20 @@ describe("saveGeneratedRecipeImageToVault — canonical save (v0.7 2B)", () => {
     expect(fixture.assets.has("Assets/Test Soup.png")).toBe(false);
   });
 
+  it("rejects success when the adapter does not actually persist the image reference", async () => {
+    const fixture = makeFixture();
+    const hash = await hashCanonicalMarkdown(INITIAL_MD);
+    const deps = await makeDeps(fixture, { "tok-1": previewRecord(hash) });
+    // Simulate an adapter that accepts the call but writes nowhere.
+    fixture.vault.writeText = async () => {};
+    await expect(saveGeneratedRecipeImageToVault(deps, saveInput())).rejects.toMatchObject({
+      reason: "ASSET_REFERENCE_INVALID",
+    });
+    expect(fixture.files.get(RECIPE_PATH)).toBe(INITIAL_MD);
+    // The asset is preserved: ownership cannot be proven for deletion.
+    expect(fixture.assets.size).toBe(1);
+  });
+
   it("Markdown write failure triggers best-effort delete of the NEW asset and rethrows the PRIMARY error", async () => {
     const fixture = makeFixture();
     const hash = await hashCanonicalMarkdown(INITIAL_MD);

@@ -473,11 +473,25 @@ describe('AI-5B — product access is never persisted', () => {
       'server/nutritionProductAccess.ts',
       'server/nutritionProductAccessAuthority.ts',
     ];
+    // The server-owned encrypted BYOK store is an authorized credential-
+    // persistence boundary, not product-access persistence. Its encryption,
+    // permissions, symlink handling, and fail-closed lifecycle are covered by
+    // tests/security/sessionSecretPersistence.test.ts. It must still never
+    // reference the nutrition entitlement.
+    const encryptedCredentialStoreModules = [
+      'server/ai/sessionSecretPersistence.ts',
+    ];
     for (const rel of repoFiles(['server'])) {
       const content = code(rel);
       if (nameDeclaringModules.includes(rel)) {
         expect(content, `${rel} must not read environment state`).not.toMatch(/process\.env/);
         expect(content).not.toMatch(/writeFileSync|writeFile\(/);
+        continue;
+      }
+      if (encryptedCredentialStoreModules.includes(rel)) {
+        expect(content, `${rel} must not persist entitlement`).not.toContain(
+          'KITCHEN_CODEX_NUTRITION_PRODUCT_TIER',
+        );
         continue;
       }
       expect(content, `${rel} must not persist entitlement`).not.toContain(
