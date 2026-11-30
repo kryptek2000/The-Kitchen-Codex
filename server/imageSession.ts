@@ -8,6 +8,7 @@
 
 import type { NextFunction, Request, Response } from "express";
 import type { ImageSessionAuthority } from "./imageSessionAuthority.js";
+import { isPublicExposure } from "./runtimeSecurity.js";
 
 /** HttpOnly, host-only cookie carrying the opaque session token. */
 export const IMAGE_SESSION_COOKIE = "tkc_image_session";
@@ -16,7 +17,8 @@ const REQUEST_SESSION_IDS = new WeakMap<object, string>();
 
 /**
  * Supported deployment check:
- *   - hosted multi-user indicators ALWAYS fail closed;
+ *   - hosted multi-user indicators and any SEC-01 public runtime ALWAYS fail
+ *     closed;
  *   - only a loopback bind is supported (session cookies over a LAN/wildcard
  *     HTTP bind are not an acceptable trust boundary);
  *   - production image sessions require the existing server-verified Electron
@@ -37,6 +39,9 @@ export function isImageSessionDeploymentSupported(
 ): boolean {
   if (!env) return false;
   if (env.K_SERVICE || env.K_REVISION || env.K_CONFIGURATION) return false;
+  // SEC-01: explicit public classification (including a non-loopback bind)
+  // always disables locally trusted image sessions.
+  if (isPublicExposure(env)) return false;
   const host = (env.HOST || "").trim().toLowerCase();
   const loopback = !host || host === "127.0.0.1" || host === "::1" || host === "localhost";
   if (!loopback) return false;

@@ -25,6 +25,8 @@
  *   - No broad new auth system is introduced; this is a narrow deployment gate.
  */
 
+import { isPublicExposure } from "../runtimeSecurity.js";
+
 /** Truthy parsing for the boolean-ish deployment env flags. */
 function isTruthy(value: string | undefined): boolean {
   if (typeof value !== "string") return false;
@@ -55,6 +57,9 @@ export function isSessionByokSupportedDeployment(env: NodeJS.ProcessEnv = proces
   if (!env) return false;
   // 1. Hosted multi-user always blocks.
   if (isHostedMultiUser(env)) return false;
+  // 1b. SEC-01: any public/hosted runtime classification blocks, including an
+  // explicit `TKC_RUNTIME_MODE=public` on an otherwise loopback bind.
+  if (isPublicExposure(env)) return false;
   // 2. Explicit kill switch always blocks.
   if (isTruthy(env.KITCHEN_CODEX_DISABLE_SESSION_BYOK)) return false;
   // 3. Non-loopback / wildcard / external / malformed HOST always blocks.

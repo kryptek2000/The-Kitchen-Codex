@@ -13,8 +13,11 @@
  * SECURITY:
  *   - Every route enforces the BYOK-5A deployment guard; unsupported deployments
  *     get a bounded `BYOK_SESSION_UNAVAILABLE` (503) — never a hidden UI gate.
- *   - Every route uses the existing `requireAiAccessToken` auth middleware and a
- *     dedicated per-client rate limiter (limiting happens before body parse).
+ *   - Every route uses the shared endpoint auth middleware when configured,
+ *     plus a dedicated per-client rate limiter (limiting happens before body
+ *     parse). These routes have their own fail-closed deployment authority
+ *     (`isSessionByokSupportedDeployment`), so an unset token does not make a
+ *     hosted deployment usable here.
  *   - The POST body is parsed with an 8 KiB ceiling (this route is registered
  *     BEFORE the global 2 MiB parser, so the small limit actually applies).
  *   - The secret is NEVER echoed in any response, error, or log. Status exposes
@@ -23,7 +26,7 @@
  */
 
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
-import { requireAiAccessToken } from "../aiEndpointAuth.js";
+import { requireAiAccessTokenIfConfigured } from "../aiEndpointAuth.js";
 import {
   sessionKeySetRateLimiter,
   sessionKeyRevokeRateLimiter,
@@ -118,7 +121,7 @@ export function registerSessionKeyRoutes(app: Express): void {
   // --- POST set/rotate -------------------------------------------------------
   app.post(
     "/api/providers/session-key",
-    requireAiAccessToken,
+    requireAiAccessTokenIfConfigured,
     sessionKeySetRateLimiter,
     parseSessionKeyBody,
     (req: Request, res: Response) => {
@@ -196,7 +199,7 @@ export function registerSessionKeyRoutes(app: Express): void {
   // independently revocable. The key never leaves server memory.
   app.post(
     "/api/providers/session-key/reuse",
-    requireAiAccessToken,
+    requireAiAccessTokenIfConfigured,
     sessionKeySetRateLimiter,
     parseSessionKeyBody,
     (req: Request, res: Response) => {
@@ -256,7 +259,7 @@ export function registerSessionKeyRoutes(app: Express): void {
   // --- DELETE revoke ---------------------------------------------------------
   app.delete(
     "/api/providers/session-key/:providerId",
-    requireAiAccessToken,
+    requireAiAccessTokenIfConfigured,
     sessionKeyRevokeRateLimiter,
     (req: Request, res: Response) => {
       if (!isSessionByokSupportedDeployment()) return sessionByokUnavailable(res);
@@ -284,7 +287,7 @@ export function registerSessionKeyRoutes(app: Express): void {
   // --- GET status ------------------------------------------------------------
   app.get(
     "/api/providers/session-key/status",
-    requireAiAccessToken,
+    requireAiAccessTokenIfConfigured,
     sessionKeyStatusRateLimiter,
     (_req: Request, res: Response) => {
       if (!isSessionByokSupportedDeployment()) return sessionByokUnavailable(res);

@@ -88,8 +88,11 @@ describe("createSecurityMiddleware", () => {
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("media-src 'self' blob:");
-    // Adding blob media must not broaden scripts, objects, or connections.
-    expect(csp).toContain("script-src 'self' 'unsafe-inline'");
+    // SEC-02: production scripts are external-only. Inline STYLE remains allowed
+    // separately for theming and dynamic UI styling.
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");
+    expect(csp).toContain("style-src 'self' 'unsafe-inline'");
     expect(csp).toContain("connect-src 'self'");
     expect(csp).not.toContain("media-src *");
   });

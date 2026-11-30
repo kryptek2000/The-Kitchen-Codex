@@ -4,30 +4,42 @@
 
 The security of The Kitchen Codex and its users is important.
 
-If you discover a potential security vulnerability, please do not disclose the details publicly through a GitHub issue.
+If you discover a potential security vulnerability, please **do not** disclose
+the details publicly through a GitHub issue, discussion, pull request, or social
+media.
 
-Instead, please report the vulnerability privately to the project maintainer.
+Report it privately through GitHub's repository-specific advisory flow:
 
-Until a dedicated security contact is established, please use GitHub's private security reporting features if they are available for this repository.
+**https://github.com/kryptek2000/The-Kitchen-Codex/security/advisories/new**
 
-When reporting a vulnerability, please include:
+Please include:
 
-* A description of the vulnerability
-* Steps required to reproduce it
-* The potential impact
-* Any relevant logs, screenshots, or proof-of-concept information
-* Any suggested mitigation, if known
+* The affected version, release, or commit.
+* The runtime/deployment mode involved (native desktop, local browser, or a
+  hosted/public deployment) and the relevant operating system.
+* A clear description of the vulnerability and the affected feature or route.
+* Precise steps to reproduce, including any required configuration or
+  authentication state.
+* The potential impact and who could be affected.
+* Relevant logs, screenshots, or a minimal proof of concept.
+* Any suggested mitigation or fix, if known.
 
-Please avoid including passwords, API keys, personal information, or other sensitive information in your report.
+Do **not** include passwords, API keys, access tokens, personal information,
+private-Vault contents, or other sensitive data in a report. Use synthetic
+credentials and disposable test data. If sensitive evidence is essential,
+describe it first and wait for a private handling instruction.
 
 ## Supported Versions
 
-The Kitchen Codex is currently under active development. Security fixes will generally be applied to the latest version of the project.
+The Kitchen Codex is currently under active development. Security fixes will
+generally be applied to the latest version of the project.
 
 Older versions may not receive security updates.
 
 ## Disclosure
 
-Please allow reasonable time for a vulnerability to be investigated and addressed before publicly disclosing security details.
+Please allow reasonable time for a vulnerability to be investigated and
+addressed before publicly disclosing security details. Coordinate disclosure
+through the private advisory thread.
 
 Thank you for helping keep The Kitchen Codex and its users safe.

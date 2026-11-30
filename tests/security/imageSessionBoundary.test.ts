@@ -278,6 +278,7 @@ describe("P2-R1 — same-IP session A/B isolation", () => {
         body: "{}",
       });
       expect(evilOrigin.status).toBe(403);
+      expect(((await evilOrigin.json()) as { code?: string }).code).toBe("ORIGIN_NOT_ALLOWED");
 
       const a = await bootstrapImageSession(app.baseUrl, realFetch);
       const crossSite = await realFetch(`${app.baseUrl}/api/recipes/image/quote`, {
@@ -286,7 +287,9 @@ describe("P2-R1 — same-IP session A/B isolation", () => {
         body: JSON.stringify({ title: "Soup" }),
       });
       expect(crossSite.status).toBe(403);
-      expect(((await crossSite.json()) as { code?: string }).code).toBe("IMAGE_SESSION_CROSS_ORIGIN");
+      // The global SEC-01 runtime guard rejects the cross-origin request before
+      // the per-route image-session check; both are supplemental to auth.
+      expect(((await crossSite.json()) as { code?: string }).code).toBe("ORIGIN_NOT_ALLOWED");
     } finally {
       await app.close();
     }

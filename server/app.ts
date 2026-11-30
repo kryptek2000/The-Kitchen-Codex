@@ -155,6 +155,11 @@ import {
 } from "./nutritionProductAccessAuthority.js";
 import { requireAiAccessToken } from "./aiEndpointAuth.js";
 import { registerSessionKeyRoutes } from "./ai/sessionKeyRoutes.js";
+import {
+  createApiRuntimeGuard,
+  resolveRuntimeSecurityConfig,
+  resolveTrustProxySetting,
+} from "./runtimeSecurity.js";
 import { createApiErrorHandler } from "./errorHandler.js";
 import { RELEASE_VERSION } from "../src/appVersion.js";
 import { BUILD_COMMIT, BUILD_TIME } from "./buildInfo.js";
@@ -484,6 +489,13 @@ export function createApp(opts: CreateAppOptions): express.Express {
   // policy, and a production-only Content Security Policy).
   app.use(createSecurityMiddleware(opts.isProduction));
 
+  // SEC-01: supplemental Host/Origin/CSRF boundary for the API. This is NOT
+  // authentication; the desktop cookie and endpoint bearer token below/at each
+  // route remain the authorities. It narrows DNS-rebinding and cross-site
+  // reachability before authentication or body parsing can run.
+  const runtimeSecurity = resolveRuntimeSecurityConfig(process.env);
+  app.use("/api", createApiRuntimeGuard(runtimeSecurity));
+
   // Desktop-only loopback session boundary. The Electron main process sets an
   // HttpOnly SameSite=Strict cookie in the application session; unrelated local
   // processes that merely discover the loopback port do not possess it. Health
@@ -502,21 +514,17 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   }
 
-  // Trust proxy configuration.
+  // Trust proxy configuration (SEC-04).
   //
   // X-Forwarded-For is client-supplied and must NOT be trusted by default, or a
   // client can spoof it to rotate the source IP and bypass rate limiting.
-  // - Locally (no proxy): leave TRUST_PROXY unset -> Express uses the direct
-  //   socket IP; X-Forwarded-For is ignored entirely.
-  // - Behind a trusted reverse proxy / Cloud Run: set TRUST_PROXY to the number
-  //   of trusted proxy hops (e.g. TRUST_PROXY=1) so Express derives the real
-  //   client IP from the proxy-added header while ignoring spoofed hops.
-  app.set("trust proxy", (() => {
-    const raw = (process.env.TRUST_PROXY || "").trim();
-    if (raw === "") return false;
-    const n = Number(raw);
-    return Number.isInteger(n) && n >= 0 ? n : raw;
-  })());
+  // - Locally/native: leave TRUST_PROXY unset -> Express uses the direct socket
+  //   IP; X-Forwarded-For is ignored entirely.
+  // - Behind a controlled reverse proxy: set TRUST_PROXY to the EXACT positive
+  //   number of trusted proxy hops. The outermost proxy must overwrite the
+  //   forwarding headers, and direct public reachability invalidates the hop
+  //   count. Unsafe/ambiguous values fail startup with an actionable message.
+  app.set("trust proxy", resolveTrustProxySetting(process.env.TRUST_PROXY));
 
   // Bound total request volume before route authentication and body parsing.
   // Narrower route limiters below remain active as an additional control.
@@ -793,8 +801,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   });
 
-  // Safe Image Downloader & Proxy endpoint with rate limiting & SSRF protection
-  app.post("/api/download-image", recipeImportRateLimiter, async (req, res) => {
+  // Safe Image Downloader & Proxy endpoint with rate limiting & SSRF protection.
+  // SEC-05: the relay consumes outbound bandwidth, so it uses the same runtime
+  // authentication policy as the AI routes. Public deployments without an
+  // endpoint token fail closed; native/local image importing is unchanged.
+  app.post("/api/download-image", requireAiAccessToken, recipeImportRateLimiter, async (req, res) => {
     const clientIp = getClientIp(req);
 
     try {
@@ -808,12 +819,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
         return res.status(400).json({ error: "Only HTTP and HTTPS URLs are supported." });
       }
 
-      const { buffer, contentType, finalUrl } = await safeFetchImage(trimmedUrl);
+      const { buffer, contentType } = await safeFetchImage(trimmedUrl);
 
       res.setHeader("Content-Type", contentType);
       res.setHeader("Content-Length", buffer.length);
       res.setHeader("Cache-Control", "public, max-age=86400");
-      res.setHeader("X-Final-URL", finalUrl);
       return res.status(200).send(buffer);
     } catch (error: any) {
       const errorMsg = error?.message || "";
@@ -844,22 +854,36 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   });
 
-  app.get("/api/proxy-image", recipeImportRateLimiter, async (req, res) => {
-    const rawUrl = req.query?.url;
-    if (!rawUrl || typeof rawUrl !== "string" || !rawUrl.trim()) {
-      return res.status(400).json({ error: "Missing url parameter." });
-    }
+  // SEC-05: legacy proxy route. It has no current application caller, so it is
+  // disabled entirely on public/hosted exposure while remaining available for
+  // the supported native/local-browser workflows.
+  app.get(
+    "/api/proxy-image",
+    (_req, res, next) => {
+      if (runtimeSecurity.publicExposure) {
+        return res.status(404).json({ error: "Not found." });
+      }
+      return next();
+    },
+    requireAiAccessToken,
+    recipeImportRateLimiter,
+    async (req, res) => {
+      const rawUrl = req.query?.url;
+      if (!rawUrl || typeof rawUrl !== "string" || !rawUrl.trim()) {
+        return res.status(400).json({ error: "Missing url parameter." });
+      }
 
-    try {
-      const { buffer, contentType } = await safeFetchImage(rawUrl.trim());
-      res.setHeader("Content-Type", contentType);
-      res.setHeader("Content-Length", buffer.length);
-      res.setHeader("Cache-Control", "public, max-age=86400");
-      return res.status(200).send(buffer);
-    } catch (err: any) {
-      return res.status(400).json({ error: "Could not proxy image." });
+      try {
+        const { buffer, contentType } = await safeFetchImage(rawUrl.trim());
+        res.setHeader("Content-Type", contentType);
+        res.setHeader("Content-Length", buffer.length);
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        return res.status(200).send(buffer);
+      } catch (err: any) {
+        return res.status(400).json({ error: "Could not proxy image." });
+      }
     }
-  });
+  );
 
   // AI Nutrition Estimator endpoint with rate limiting & input validation
   app.post("/api/estimate-nutrition", requireAiAccessToken, textPricingGuard, nutritionEstimateRateLimiter, async (req, res) => {
