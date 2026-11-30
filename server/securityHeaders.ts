@@ -4,14 +4,14 @@ import type { RequestHandler } from "express";
 /**
  * Content Security Policy directives.
  *
- * This is intentionally defensive rather than maximally strict. The React +
- * Vite single-page app renders inline style attributes for theming, loads
- * external Google Fonts, displays recipe images from arbitrary hosts, and may
- * render data:/blob: canvases (html2canvas recipe-card export, confetti). The
- * directive set below keeps `script-src` on 'self'/'unsafe-inline' (Vite's dev
- * runtime and some third-party shims inject inline scripts) instead of locking
- * down scripts, which would break the application. In exchange it hardens
- * object-src, base-uri, and frame-ancestors.
+ * Production `script-src` is external-only ('self'): the Vite production bundle
+ * emits an external module script and has no required inline script. Inline
+ * STYLE attributes remain allowed because theming and dynamic UI styling rely on
+ * them; the style allowance is intentionally independent from script execution.
+ * The app also loads external Google Fonts, displays recipe images from
+ * arbitrary hosts, and may render data:/blob: canvases (recipe-card export,
+ * confetti), so those resource classes keep their existing allowances while
+ * object-src, base-uri, and frame-ancestors stay hardened.
  *
  * Only applied in production: the Vite dev server injects inline module
  * preambles and opens a WebSocket for HMR, so a strict document CSP would break
@@ -19,19 +19,6 @@ import type { RequestHandler } from "express";
  */
 /**
  * Generates Content Security Policy directives with configurable frameAncestors.
- *
- * This is intentionally defensive rather than maximally strict. The React +
- * Vite single-page app renders inline style attributes for theming, loads
- * external Google Fonts, displays recipe images from arbitrary hosts, and may
- * render data:/blob: canvases (html2canvas recipe-card export, confetti). The
- * directive set below keeps `script-src` on 'self'/'unsafe-inline' (Vite's dev
- * runtime and some third-party shims inject inline scripts) instead of locking
- * down scripts, which would break the application. In exchange it hardens
- * object-src, base-uri, and frame-ancestors.
- *
- * Only applied in production: the Vite dev server injects inline module
- * preambles and opens a WebSocket for HMR, so a strict document CSP would break
- * `npm run dev`. See `createSecurityMiddleware`.
  */
 export function getCspDirectives(customFrameAncestors?: string) {
   const frameAncestors = customFrameAncestors
@@ -40,7 +27,7 @@ export function getCspDirectives(customFrameAncestors?: string) {
 
   return {
     defaultSrc: ["'self'"],
-    scriptSrc: ["'self'", "'unsafe-inline'"],
+    scriptSrc: ["'self'"],
     styleSrc: ["'self'", "'unsafe-inline'", "https:"],
     fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
     imgSrc: ["'self'", "data:", "blob:", "https:"],

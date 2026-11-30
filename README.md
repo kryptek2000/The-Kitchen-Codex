@@ -147,7 +147,7 @@ bun run start        # Start the production build locally
 bun run test         # Automated test suite
 ```
 
-For a production/LAN/public deployment, review the included security configuration carefully. The app binds to loopback by default; exposing AI endpoints requires appropriate authentication (including `AI_ENDPOINT_TOKEN` when applicable), rate limiting, reverse-proxy settings, and a deliberate deployment security review. **The repo is not a ready-made hosted multi-user service.**
+For a production/LAN/public deployment, review the included security configuration carefully. The app binds to loopback by default; any non-loopback bind is treated as public exposure. Public AI, voice, image-generation and image-relay endpoints fail closed unless `AI_ENDPOINT_TOKEN` is configured, non-loopback Host headers must be allowlisted with `TKC_ALLOWED_HOSTS` or `APP_URL`, and `TRUST_PROXY` accepts only an explicit positive trusted-hop count. `TRUST_PROXY` is a deployment contract: every request must arrive through that many trusted proxies, the outermost proxy must overwrite client-supplied forwarding headers, and direct public reachability invalidates the hop-count assumption. Host/Origin checks are supplemental to authentication, not a substitute for it. **The repo is not a ready-made hosted multi-user service.**
 
 ## 🧰 Under the hood
 

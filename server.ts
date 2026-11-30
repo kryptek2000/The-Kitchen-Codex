@@ -10,6 +10,7 @@ import {
   createDeploymentNutritionProductAccessAuthority,
   NUTRITION_PRODUCT_TIER_ENV,
 } from "./server/nutritionProductAccessAuthority.js";
+import { publicRuntimeSecurityWarnings } from "./server/runtimeSecurity.js";
 
 dotenv.config();
 
@@ -79,6 +80,13 @@ const isProduction = process.env.NODE_ENV === "production" || isCompiledBundle;
 // docs/Advanced-Nutrition-Architecture.md §56 and §59).
 const nutritionProductAccessAuthority =
   createDeploymentNutritionProductAccessAuthority(process.env[NUTRITION_PRODUCT_TIER_ENV]);
+
+// SEC-01/SEC-04: public/hosted deployments get explicit, actionable startup
+// diagnostics. Missing endpoint auth fails closed at request time; the warning
+// makes the necessary configuration visible without printing any secret.
+for (const warning of publicRuntimeSecurityWarnings(process.env)) {
+  console.warn(`[security] ${warning}`);
+}
 
 const app = createApp({
   isProduction,

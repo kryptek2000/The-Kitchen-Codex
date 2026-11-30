@@ -95,7 +95,12 @@ export function parseIPv6ToHextets(ip: string): number[] | null {
           (v4Parts[0] << 8) | v4Parts[1],
           (v4Parts[2] << 8) | v4Parts[3],
         ];
-        normalized = normalized.substring(0, lastColon);
+        // Preserve BOTH colons when the separator is part of a `::` run
+        // (e.g. `::8.8.8.8` or `1::8.8.8.8`). Removing only the final colon
+        // would turn the compression marker into a single colon and make the
+        // parser reject an otherwise valid IPv4-compatible address.
+        const separatorIsDoubleColon = lastColon > 0 && normalized[lastColon - 1] === ":";
+        normalized = normalized.substring(0, separatorIsDoubleColon ? lastColon + 1 : lastColon);
       }
     }
   }
@@ -158,33 +163,55 @@ function isRestrictedIPv6(ip: string): boolean {
     return isRestrictedIPv4(octets);
   }
 
-  // 4. 6to4 prefix (2002::/16) embeds IPv4 in the next 32 bits
+  // 4. Local-use NAT64 (64:ff9b:1::/48). This transition prefix has no
+  // legitimate role for outbound recipe/image fetching; reject it wholesale
+  // rather than attempting to decode operator-specific embedding layouts.
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+    return true;
+  }
+
+  // 5. 6to4 prefix (2002::/16) embeds IPv4 in the next 32 bits
   if (h0 === 0x2002) {
     const octets = [(h1 >> 8) & 0xff, h1 & 0xff, (h2 >> 8) & 0xff, h2 & 0xff];
     return isRestrictedIPv4(octets);
   }
 
-  // 5. Unique Local Address (fc00::/7 -> fc00:: to fdff::)
+  // 6. Teredo (2001::/32). Tunneling/transition addresses have no legitimate
+  // role for outbound fetching and can encode restricted IPv4 targets.
+  if (h0 === 0x2001 && h1 === 0x0000) {
+    return true;
+  }
+
+  // 7. Deprecated IPv4-compatible IPv6 (::/96). Decode through the SAME IPv4
+  // policy so e.g. ::169.254.169.254 cannot bypass the metadata-address block.
+  // This runs after mapped/NAT64 handling and only catches the all-zero
+  // 96-bit prefix form.
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    const octets = [(h6 >> 8) & 0xff, h6 & 0xff, (h7 >> 8) & 0xff, h7 & 0xff];
+    return isRestrictedIPv4(octets);
+  }
+
+  // 8. Unique Local Address (fc00::/7 -> fc00:: to fdff::)
   if ((h0 & 0xfe00) === 0xfc00) {
     return true;
   }
 
-  // 6. Link-local Unicast (fe80::/10)
+  // 9. Link-local Unicast (fe80::/10)
   if ((h0 & 0xffc0) === 0xfe80) {
     return true;
   }
 
-  // 7. Multicast (ff00::/8)
+  // 10. Multicast (ff00::/8)
   if ((h0 & 0xff00) === 0xff00) {
     return true;
   }
 
-  // 8. Documentation (2001:db8::/32)
+  // 11. Documentation (2001:db8::/32)
   if (h0 === 0x2001 && h1 === 0x0db8) {
     return true;
   }
 
-  // 9. Discard prefix (100::/64)
+  // 12. Discard prefix (100::/64)
   if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) {
     return true;
   }

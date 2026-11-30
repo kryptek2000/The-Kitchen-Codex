@@ -23,7 +23,7 @@
  */
 
 import type { Express, Request, Response } from "express";
-import { requireAiAccessToken } from "./aiEndpointAuth.js";
+import { requireAiAccessTokenIfConfigured } from "./aiEndpointAuth.js";
 import { imageSessionBootstrapRateLimiter } from "./rateLimiter.js";
 import {
   ImageSessionAuthority,
@@ -57,7 +57,7 @@ export function registerImageSessionRoutes(
   // --- POST bootstrap --------------------------------------------------------
   app.post(
     "/api/session/bootstrap",
-    requireAiAccessToken,
+    requireAiAccessTokenIfConfigured,
     imageSessionBootstrapRateLimiter,
     (req: Request, res: Response) => {
       if (!options.deploymentSupported) return sessionUnavailable(res);
@@ -87,7 +87,7 @@ export function registerImageSessionRoutes(
   );
 
   // --- DELETE revoke ---------------------------------------------------------
-  app.delete("/api/session", requireAiAccessToken, (req: Request, res: Response) => {
+  app.delete("/api/session", requireAiAccessTokenIfConfigured, (req: Request, res: Response) => {
     if (!options.deploymentSupported) return sessionUnavailable(res);
     if (isCrossSiteRequest(req) || !originMatchesHost(req)) {
       return res.status(403).json({

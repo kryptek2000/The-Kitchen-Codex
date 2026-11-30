@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
+import { isPublicExposure } from "./runtimeSecurity.js";
 
 const TOKEN_ENV = "AI_ENDPOINT_TOKEN";
 
@@ -19,15 +20,16 @@ export function aiAccessTokenConfigured(): boolean {
 }
 
 /**
- * Express middleware that optionally guards AI endpoints (nutrition
- * estimation, metadata recovery, recipe grabber) behind a shared bearer token.
+ * Express middleware that guards privileged AI endpoints behind a shared
+ * bearer token.
  *
- * When `AI_ENDPOINT_TOKEN` is NOT set, the middleware is a no-op so local
- * development remains fully usable with no configuration. When it IS set, the
- * client must send `Authorization: Bearer <token>` on every request to these
- * endpoints; otherwise the request is rejected with 401 before it can consume
- * the server-side Gemini API key. This protects a public deployment from
- * third-party abuse without forcing an entire user-authentication system.
+ * Local/native runs with no token remain fully usable. A public/hosted runtime
+ * (Cloud Run, explicit public mode, or a non-loopback bind) FAILS CLOSED with
+ * a bounded 503 when no token is configured: a deployment must explicitly
+ * enable endpoint authentication before exposing provider-consuming routes.
+ * When a token IS set, the client must send
+ * `Authorization: Bearer <token>`; otherwise the request is rejected with 401
+ * before it can consume the server-side provider key.
  *
  * The token comparison uses a constant-time equality check to avoid timing
  * side-channels.
@@ -35,9 +37,40 @@ export function aiAccessTokenConfigured(): boolean {
 export function requireAiAccessToken(req: Request, res: Response, next: NextFunction) {
   const token = getAiAccessToken();
   if (!token) {
+    if (isPublicExposure()) {
+      return res.status(503).json({
+        error:
+          "This public deployment requires AI endpoint authentication, but no token is configured.",
+        code: "AI_AUTH_NOT_CONFIGURED",
+      });
+    }
     return next();
   }
+  return verifyBearerToken(req, res, next, token);
+}
 
+/**
+ * Token guard for routes that already have their own fail-closed deployment
+ * authority (image sessions and BYOK session-key storage). When no shared
+ * token is configured these routes remain governed by that authority; they do
+ * not become public just because the deployment is hosted.
+ */
+export function requireAiAccessTokenIfConfigured(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  const token = getAiAccessToken();
+  if (!token) return next();
+  return verifyBearerToken(req, res, next, token);
+}
+
+function verifyBearerToken(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  token: string
+) {
   const header = req.get("Authorization") || "";
   const match = /^Bearer\s+(.+)$/i.exec(header);
   const provided = match ? match[1].trim() : "";
