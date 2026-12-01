@@ -281,6 +281,7 @@ final product and release authority.
 
 ## License
 
-[MIT](LICENSE). Historical release notes and phase records retain their original
-identities. Provider and ChatGPT-plan usage remain subject to their own terms and
+[MIT](LICENSE). Historical release records and phase documents retain their
+original identities in `CHANGELOG.md`, GitHub Releases and the documentation
+archive. Provider and ChatGPT-plan usage remain subject to their own terms and
 licensing gates.

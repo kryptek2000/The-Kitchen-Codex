@@ -59,7 +59,8 @@ checklists:
 - [SINC-2 USDA branded foods](SINC-2-USDA-Branded-Foods.md)
 - [SINC-3 SHISO nutrition completion](SINC-3-SHISO-Nutrition-Completion.md)
 - [SINC-4 supplemental nutrients](SINC-4-Supplemental-Nutrients.md)
-- Root `RELEASE_NOTES_v*.md` files — historical release records.
+- Root historical release notes were consolidated into `CHANGELOG.md`; GitHub
+  Releases and Git tags preserve version-specific public history.
 - [Archived pre-GH-1 agent guide](archive/AGENTS-2026-11-30.md) — obsolete
   instructions, preserved for archaeology only.
 
