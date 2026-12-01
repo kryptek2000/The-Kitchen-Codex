@@ -1,5 +1,11 @@
 # Sign in with ChatGPT — Experimental Subscription Integration
 
+> **Current status:** experimental native-only integration, disabled by default.
+> This record is current for implementation and security boundaries; product
+> release readiness (including commercial authorization, provider terms and
+> distribution rights) remains unresolved and must be reviewed before any
+> commercial or public distribution. See [`docs/README.md`](./README.md).
+
 Status: **experimental, local-only, disabled by default.**
 
 The Kitchen Codex can optionally connect an eligible ChatGPT Plus/Pro account
@@ -35,15 +41,17 @@ Electron main process
    ├─ OAuth public client + loopback callback (127.0.0.1)
    ├─ PKCE S256, state, nonce
    ├─ ID-token signature/issuer/audience/nonce/expiry validation
-   ├─ session-only in-memory token authority
+   ├─ encrypted account authority (Electron safeStorage)
    ├─ refresh rotation / account selection / revocation
    └─ POST https://api.openai.com/v1/responses
           store:false, stream:true
 ```
 
 There is no `backend-api`, Codex credential, or unofficial ChatGPT endpoint in
-this path. Inference is native-side, and access/refresh/ID tokens never enter
-the renderer, logs, diagnostics, or the Recipe Vault.
+this path. Inference is native-side. Access/refresh/ID tokens never enter the
+renderer, logs, diagnostics, or the Recipe Vault. During operation they are
+handled in Electron main-process memory; the complete account state is also
+persisted in an encrypted native session envelope as described below.
 
 ### Dynamic registration and host identity
 
@@ -53,26 +61,42 @@ the renderer, logs, diagnostics, or the Recipe Vault.
   metadata and reused on later sign-ins.
 - A host identity is generated once as `urn:uuid:<UUIDv4>` and persisted
   owner-only for the host lifecycle.
-- Reconnect within the same application session reuses the issued client ID,
-  host ID, and retained ID-token hint. After restart, a fresh interactive
-  authorization is required.
+- The encrypted account state is bound to that host identity. A mismatch fails
+  closed. When secure storage is available, restart restores the encrypted
+  account state; otherwise the user must reconnect interactively.
 
-### Session-only credential authority
+### Encrypted credential authority and restart
 
 - Directory: Electron `userData/chatgpt-subscription` (not a Vault).
 - Directory mode `0700`; host and registration files `0600`.
-- Access, refresh, and ID tokens exist only in Electron main-process memory.
-  They are never written to `userData`, localStorage, logs, diagnostics, or the
-  Vault.
-- The only persistent records are the host identity and the non-secret issued
-  OAuth client registration.
+- Access, refresh, and ID tokens are consumed in Electron main-process memory
+  during operation. The complete account state — including access, refresh and
+  ID tokens when present, account identity/selection, grant and expiry data — is
+  persisted as a versioned encrypted envelope in
+  `userData/chatgpt-subscription/session.bin` using Electron `safeStorage`.
+  The encrypted session file is written atomically with mode `0600`.
+- Startup loads and validates the envelope and host binding, restores eligible
+  accounts, and may refresh an expired access token lazily. Refresh-token rotation
+  is persisted. Normal shutdown retains the encrypted state.
+- Disconnect clears and commits the local credential state before attempting
+  remote revocation.
+- The renderer, logs, diagnostics, settings and Recipe Vault never receive token
+  material.
+- If operating-system secure storage is unavailable or offers only Linux
+  `basic_text` obfuscation, the ChatGPT connection fails closed. There is **no
+  automatic memory-only or plaintext fallback** for this production native
+  ChatGPT connection. Corrupt or undecryptable state is reported safely and
+  requires reconnection.
 - Legacy `credentials.bin` and `revocations.json` records from earlier builds
   are never read. They are deleted best-effort; if deletion fails, they remain
   physically present but inert and cannot authorize any request.
-- On Linux, the experimental feature still requests the `gnome-libsecret`
-  password store and fails closed when only `basic_text` obfuscation or no
-  keyring is available. No secret is persisted even when secure storage is
-  available.
+
+### Relationship to desktop BYOK persistence
+
+The ChatGPT subscription connection is separate from provider **BYOK**
+credentials. Desktop BYOK uses an Electron-protected AES-256-GCM store; if secure
+storage is unavailable, BYOK may remain session-only. That session-only fallback
+is not used for the native ChatGPT connection.
 
 ### Token and scope validation
 
@@ -93,21 +117,22 @@ the renderer, logs, diagnostics, or the Recipe Vault.
 
 ### Credential lifecycle
 
-- Each in-memory account carries a monotonic `generation`.
+- Each account record carries a monotonic `generation`.
 - Refresh captures the account key, generation, client ID, subject, and
   refresh-token value before any await.
 - Refresh commits only when the current account still matches all captured
-  identity/lifecycle values and is not signed out.
-- Disconnect synchronously increments the generation, clears credentials, and
-  aborts outstanding refresh/inference work before remote revocation.
+  identity/lifecycle values and is not signed out; successful rotation is
+  persisted in the encrypted session envelope.
+- Disconnect synchronously increments the generation, clears access/refresh/ID
+  tokens, commits the cleared encrypted state, and aborts outstanding
+  refresh/inference work before remote revocation.
 - Authentication failures and changed refresh grants use the same synchronous
-  in-memory invalidation path. There is no persisted token generation to
-  restore, so a failed disk write or deletion cannot revive the account.
-- Obsolete refresh completions are discarded and cannot recreate an account or
-  update the active account.
-- Application restart always begins disconnected. Sign-out is effective for the
-  remainder of the process and requires fresh browser authorization after a
-  restart.
+  invalidation path. Obsolete refresh completions are discarded and cannot
+  recreate an account or update the active account.
+- When secure storage is available, application restart restores eligible
+  encrypted account state. If storage is unavailable, only `basic_text`, or the
+  envelope is corrupt/undecryptable, the connection remains unavailable until
+  the user reconnects. Local disconnect persists across restart.
 
 ### Cancellation
 
@@ -171,8 +196,9 @@ The owner must personally complete browser authorization and plan consent.
 
 - AI Studio exposes **ChatGPT plan** with Continue/Connect, session status,
   plan status, available models, Reconnect, Add account, Disconnect, Manage
-  usage, a basic text test, and **Use as Default Text AI**. It states that
-  sign-in is required after application restart.
+  usage, a basic text test, and **Use as Default Text AI**. When secure storage
+  is available, account state restores after restart; otherwise reconnect is
+  required.
 - SHISO-C1.5 adds a native-only Default Text AI selection. The local server
   reaches the Electron session through a loopback bridge that never exposes an
   OAuth token. See

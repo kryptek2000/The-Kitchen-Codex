@@ -1,6 +1,23 @@
 # The Kitchen Codex — Advanced Nutrition Architecture
 
-Status: **Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 implemented (offline
+> **Current status note.** Advanced Nutrition is a development capability on
+> current `main`; it is **not included in the published v0.9.0 release**. The
+> phase record below preserves the implementation contract and historical
+> audit status. For current product navigation use
+> [`docs/README.md`](./README.md); for the current release use `CHANGELOG.md`.
+>
+> **Persistence authorization.** Default Advanced Nutrition persistence is
+> manual: the user reviews and explicitly applies/saves an authorized result.
+> The current product also supports an explicitly enabled, scoped, revocable
+> standing nutrition authorization. When enabled, eligible analyzed nutrition
+> for the active Vault may be applied and saved automatically through the
+> canonical write path. The grant is bound to the active Vault and recipe
+> identity, requires a valid applied review, and remains subject to
+> conflict/stale-state checks, unresolved-choice blocking, revocation, and a
+> do-not-save override. It does not authorize unrelated recipe edits, image
+> operations or saves.
+>
+> Status: **Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 implemented (offline
 contracts, isolated review layer, an isolated advisory calculation layer, and an
 isolated advisory review/display UI layer), plus Phase 4.5A (a pinned,
 reproducible canonical USDA bundle artifact generated offline) and Phase 4.5B

@@ -1,89 +1,152 @@
 # Contributing to The Kitchen Codex
 
-Thank you for your interest in contributing to The Kitchen Codex! Contributions, ideas, bug reports, and feature requests are welcome.
+Thank you for helping improve The Kitchen Codex — a standalone, local-first
+recipe vault and intelligent cooking workspace. Contributions, bug reports,
+feature proposals and documentation improvements are welcome.
 
-The Kitchen Codex is an Obsidian-based recipe management project designed to make it easier to organize, discover, and work with recipes stored in an Obsidian vault.
+## Before you start
 
-## Ways to Contribute
+1. Check existing issues and pull requests.
+2. Read the [README](README.md), [engineering guide](AGENTS.md) and
+   [focused verification guide](docs/Focused-Verification.md).
+3. For larger changes, open an issue or discussion before implementation so the
+   scope and product direction can be agreed.
+4. Keep one pull request focused on one coherent change.
 
-There are several ways you can help improve The Kitchen Codex:
+Obsidian is optional. Contributions should preserve the standalone product,
+local-first storage and existing user data. Do not assume an Obsidian vault is
+installed or required.
 
-* Report bugs
-* Suggest new features
-* Improve existing functionality
-* Improve documentation
-* Improve the user interface or user experience
-* Submit code changes
-* Share ideas for better recipe organization and management
+## Ways to contribute
 
-## Before You Start
+- Report reproducible bugs.
+- Propose focused product improvements.
+- Improve accessibility, documentation, packaging or developer ergonomics.
+- Submit code changes with tests and verification evidence.
+- Review existing behavior and identify regressions.
 
-Before opening an issue or submitting a pull request:
+## Reporting bugs
 
-1. Check existing issues to see if the problem or suggestion has already been reported.
-2. Review the README for project information and setup instructions.
-3. For larger changes, consider opening an issue first so the proposed change can be discussed.
+Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md). Include:
 
-## Reporting Bugs
+- The Kitchen Codex version or build commit.
+- Operating system and runtime: native desktop, local browser, or optional
+  Obsidian integration.
+- The affected feature.
+- Reproduction steps.
+- Expected and observed behavior.
+- Relevant sanitized logs or screenshots.
 
-When reporting a bug, please provide as much useful information as possible.
+Include the Obsidian version only when the bug involves Obsidian integration.
+Do **not** post API keys, tokens, credentials, private recipes, personal
+conversations, Vault contents or other sensitive information. Use synthetic
+fixtures and redact paths where necessary.
 
-Include:
+**Security vulnerabilities must not be reported in a public issue.** Follow
+[SECURITY.md](SECURITY.md) and use the private repository advisory flow.
 
-* A clear description of the problem
-* Steps to reproduce the issue
-* What you expected to happen
-* What actually happened
-* Your Obsidian version
-* Your operating system
-* Screenshots or error messages when helpful
+## Suggesting features
 
-Please remove any personal or private information before posting screenshots, logs, or other files.
+Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md).
+Explain:
 
-## Suggesting Features
+- The problem or cooking workflow you want to improve.
+- Why current behavior is insufficient.
+- A proposed experience or behavior.
+- Any relevant alternatives or examples.
 
-Feature requests are welcome.
+Feature requests do not create a delivery commitment. New scope, releases and
+product direction remain with the Product Owner and Principal Architect.
 
-Please explain:
+## Development setup
 
-* What you would like to see added
-* Why the feature would be useful
-* How you think it could work
-* Any examples or use cases that would help explain the idea
+Bun is the canonical package manager.
 
-## Pull Requests
+```bash
+bun install --frozen-lockfile
+bun run dev
+```
 
-Pull requests should focus on one change or related group of changes.
+Open <http://localhost:3000>. AI credentials are optional for non-AI work; never
+commit them.
 
-Before submitting a pull request:
+Before submitting a code change:
 
-* Make sure your changes are focused and understandable.
-* Test your changes before submitting.
-* Update documentation when appropriate.
-* Make sure existing functionality has not been unnecessarily broken.
-* Keep commits reasonably clear and descriptive.
-* Reference an existing issue when applicable.
+```bash
+bun run lint
+bun run test
+bun run build
+git diff --check
+```
 
-Please provide a clear description of what your pull request changes and why.
+Use the matching focused command for the affected area:
 
-## Code Style
+```bash
+bun run test:focus:shiso
+bun run test:focus:nutrition
+bun run test:focus:providers
+bun run test:focus:images
+bun run test:focus:vault
+```
 
-Follow the existing coding style and structure of the project.
+The full CI test plan (`node scripts/ci/test-plan.mjs --check`) must remain
+complete. Do not delete tests, skip assertions, raise timeouts or change CI
+sharding merely to obtain a passing local run.
 
-Avoid making unrelated changes in the same pull request. Small, focused changes are easier to review, test, and maintain.
+### Native desktop changes
 
-## Documentation
+The desktop shell has additional prerequisites: a C++17 compiler, Node N-API
+headers and Linux headers containing `openat2.h`. Build the helper before native
+Vault tests:
 
-Documentation improvements are always welcome.
+```bash
+bun run build:desktop:native
+```
 
-If you add or change functionality, consider whether the README or other documentation should be updated as well.
+Do not commit generated `.node` binaries, packages or local Vault data.
 
-## Questions
+## Pull requests
 
-If you're unsure about something, feel free to open an issue and start a discussion before making a large change.
+Use the pull-request template. A good PR:
+
+- explains the objective and scope;
+- identifies changed functionality and preserved behavior;
+- lists verification actually performed;
+- includes security/data-integrity impact;
+- includes independent audit evidence when required;
+- calls out remaining limitations;
+- avoids unrelated cleanup or generated artifacts.
+
+Documentation-only changes should not be required to perform unrelated runtime
+testing. Code changes should include focused tests and proportionate regression
+coverage.
+
+## Code and documentation style
+
+- Follow the structure and conventions of the surrounding code.
+- Keep security, Vault write, nutrition and provider boundaries explicit.
+- Do not introduce a generic service container or a second authority for an
+  existing domain decision.
+- Prefer clear, current documentation over historical phase terminology.
+- Never add credentials, personal data or private Vault content.
+
+## Review and integration
+
+The project uses independent audit before integration. The Principal Architect
+controls scope, the Product Owner controls releases and canonical installations,
+and the Independent Auditor verifies security and behavior. Passing local tests
+alone is not release approval.
+
+Merge, push, deployment and native installation permissions follow the
+repository's owner-controlled workflow. Do not assume that opening a pull
+request authorizes merge.
 
 ## Code of Conduct
 
-All contributors are expected to follow the project's [Code of Conduct](CODE_OF_CONDUCT.md).
+All contributors are expected to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
-Thank you for helping make The Kitchen Codex better!
+## License
+
+By contributing, you agree that your contribution is provided under the
+project's [MIT License](LICENSE).

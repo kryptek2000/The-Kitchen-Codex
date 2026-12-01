@@ -1,44 +1,46 @@
 ---
 name: Bug Report
-about: Report a problem or unexpected behavior
+about: Report a reproducible problem or unexpected behavior
 title: "[Bug]: "
 labels: bug
 assignees: ""
 ---
 
-# Bug Report
+## Summary
 
-## Description
+Describe the problem clearly.
 
-Please describe the problem clearly.
+## Environment
 
-## Steps to Reproduce
+- The Kitchen Codex version or build commit:
+- Operating system:
+- Runtime: native desktop / local browser / optional Obsidian integration
+- Obsidian version, only if relevant:
+- Affected feature:
+
+## Reproduction steps
 
 1.
 2.
 3.
 
-## Expected Behavior
+## Expected behavior
 
-What did you expect to happen?
+What should have happened?
 
-## Actual Behavior
+## Observed behavior
 
 What happened instead?
 
-## Environment
+## Evidence
 
-- The Kitchen Codex version:
-- Obsidian version:
-- Operating system:
-- Device:
+Add sanitized logs, screenshots or error messages. Remove personal Vault
+content, recipe text, conversations, file paths, API keys, tokens and account
+information before posting.
 
-## Screenshots or Logs
+## Additional information
 
-Add screenshots, error messages, or relevant logs if they help explain the problem.
+Add anything else that may help reproduce the problem.
 
-Please remove any personal or sensitive information before posting.
-
-## Additional Information
-
-Add anything else that may help us understand or reproduce the problem.
+> **Security vulnerabilities:** do not report them publicly. Use the private
+> advisory process in [SECURITY.md](../../SECURITY.md).

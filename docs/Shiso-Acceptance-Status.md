@@ -1,9 +1,15 @@
 # SHISO — implementation, acceptance and release status
 
-Evidence reviewed November 24, 2026. Baseline:
-`e0b309e545875a16397773c2d9c0fbd6e3bcaa4e` (merged PR #66 on GitHub main).
-This is a documentation reconciliation, not a release or a new execution of
-application tests. Sid retains sole release authority.
+> **Historical status record.** This document preserves evidence reviewed on
+> November 24, 2026 at baseline `e0b309e…`. It is not the current release or
+> implementation index. Current authoritative navigation is
+> [`docs/README.md`](./README.md); current `main` includes later SEC-1 and ARC-1A
+> work, and published v0.9.0 predates the SHISO development described here.
+>
+> Evidence reviewed November 24, 2026. Baseline:
+> `e0b309e545875a16397773c2d9c0fbd6e3bcaa4e` (merged PR #66 on GitHub main).
+> This is a documentation reconciliation, not a release or a new execution of
+> application tests. Sid retains sole release authority.
 
 ## Source reconciliation
 

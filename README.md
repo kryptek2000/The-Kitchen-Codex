@@ -2,182 +2,285 @@
 
 **The recipes you love deserve a home.**
 
-[![Version](https://img.shields.io/badge/version-0.9.0-amber.svg)](package.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.9.0-c9963a)](https://github.com/kryptek2000/The-Kitchen-Codex/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2f6f4e)](LICENSE)
+[![Build](https://github.com/kryptek2000/The-Kitchen-Codex/actions/workflows/build.yml/badge.svg)](https://github.com/kryptek2000/The-Kitchen-Codex/actions/workflows/build.yml)
 
-**The Kitchen Codex** is a **standalone, local-first recipe and cooking workspace**. Save the recipes you love, keep them together in **My Recipe Vault**, plan meals, build shopping lists, cook step by step, and understand your recipes' nutrition.
+**The beauty of a luxury digital cookbook. The power of an intelligent modern
+kitchen.**
 
-**Obsidian is optional.** The Kitchen Codex works as its own application. Its Markdown-based recipe format also makes it friendly to Obsidian users, but you do not need Obsidian to use it.
+The Kitchen Codex is a standalone, local-first recipe vault and cooking
+workspace. Keep your recipes in **My Recipe Vault**, cook with an editorial
+cooking mode, plan the week, build shopping lists, understand nutrition, and
+work alongside **SHISO**, your intelligent culinary companion.
 
-[**Official website**](https://kitchencodex.app) · [**Get started locally**](#run-it-locally) · [**Current release**](#whats-available-now) · [**Roadmap**](#where-were-heading) · [**Issues & feedback**](https://github.com/kryptek2000/The-Kitchen-Codex/issues)
+Obsidian is optional. The Kitchen Codex uses portable Markdown and YAML, so it
+fits naturally into an existing Obsidian vault — but you do not need Obsidian, or
+an existing recipe folder, to begin.
 
-<p align="center">
-  <img src="./public/images/kitchen-codex-ui.png" alt="The Kitchen Codex recipe library interface" width="100%" />
-</p>
+[**Website**](https://kitchencodex.app) ·
+[**Releases**](https://github.com/kryptek2000/The-Kitchen-Codex/releases) ·
+[**Documentation**](docs/README.md) ·
+[**Roadmap**](ROADMAP.md) ·
+[**Issues**](https://github.com/kryptek2000/The-Kitchen-Codex/issues)
 
-> **Release status — v0.9.0:** This README distinguishes features in the published version from development work and future product direction. SHISO's H-2 editing workflow is **uncommitted and awaiting independent audit and real-browser acceptance**. It is **not part of v0.9.0**. Advanced Nutrition is also **not included in v0.9.0**. No paid tier, subscription, hosted Kitchen Codex Cloud, or mobile app is being offered by this release.
+![My Recipe Vault with a connected disposable personal Vault](public/images/screenshots/my-recipe-vault.png)
 
----
+## Release and development status
 
-## 🍃 The idea: one home for your cooking
+| Track | Status |
+|---|---|
+| **Published release** | **v0.9.0** — explicit AI recipe images, verified-free recipe generation, licensed representative images, and the v0.9 nutrition safety repair. |
+| **Current `main`** | Ahead of v0.9.0: Signature Edition design, SHISO Chat/Create, native Electron desktop work, Advanced Nutrition development, and SEC-1 security hardening. |
+| **Native Linux** | Owner-accepted development builds are produced from source. **No public desktop installer or download is currently offered.** |
+| **Future direction** | Public distribution, mobile/PWA, optional integrations and commercial readiness are separate, conditional milestones. No dates are promised. |
 
-The Kitchen Codex is built around a simple flow:
+Published release notes are in [CHANGELOG.md](CHANGELOG.md). Development
+capabilities on `main` are not automatically part of v0.9.0. The owner-approved
+next flagship release objective is **The Kitchen Codex v1.0.0 — Signature
+Edition**. It is planned, not released; no date is promised.
 
-**Save → Protect in My Recipe Vault → Organize → Plan → Shop → Cook → Understand nutrition**
+## A home for the recipes you actually cook
 
-Your Recipe Vault is the home for your recipe collection, not another company's product name. Today the application can work with local recipe files, including Obsidian-compatible Markdown. Different storage providers, hosted Vaults, and richer sync options are **future directions**, not current integrations.
+**My Recipe Vault** is the heart of the product: one place for the recipes you
+save, create and return to.
 
-You can start with your existing recipes or create new ones. Keep your collection yours, and choose when to use optional AI services.
+- Browse a photographic, editorial collection.
+- Search and filter by ingredient, cuisine, course, difficulty, time and tags.
+- Create a recipe note, import from the web, or save a built-in Starter recipe
+  as your own.
+- Keep recipe images, notes, ratings and cooking details with the recipe.
+- Open a calm, focused recipe view with a clear ingredient list and numbered
+  steps.
+- Own the underlying Markdown. Your collection is not trapped in a proprietary
+  database.
 
-## ✨ What's available now
+The **Signature Nine** starter collection is available immediately. Starter
+recipes are read-only templates until you explicitly save a personal copy to My
+Recipe Vault.
 
-The following describes the **published v0.9.0 application**, not every experiment in the development worktree.
+![Recipe detail for a saved personal copy of Artisan Sourdough Boule](public/images/screenshots/recipe-detail.png)
 
-| Your kitchen workflow | What The Kitchen Codex offers |
-| --- | --- |
-| **My Recipe Vault** | Browse, search, filter, favorite, create, and edit recipes with local-file workflows. |
-| **Save recipes from elsewhere** | Import recipes from supported web pages, structured recipe data, or supplied text, with a preview before saving. |
-| **Create recipes** | Write recipes manually or use the existing **Create for Me** AI draft feature where a configured, verified provider is available. Generated drafts are not saved automatically. |
-| **Organize and rediscover** | Explore related recipes, recipes using an ingredient, useful tags, and culinary similarity. |
-| **Plan meals** | Plan breakfast, lunch, and dinner across a seven-day calendar. |
-| **Shop from your plan** | Build a grocery checklist from planned recipes and copy a shopping list. |
-| **Cook with focus** | Use recipe cards, step-by-step Cooking Mode, ingredient scaling, and recipe timers. |
-| **Keep and share recipe information** | Print/export recipe cards and preserve supported recipe metadata, notes, images, and Markdown formatting. |
-| **Work with recipe images** | Find licensed representative images or explicitly request AI generation using supported providers; check provider pricing before making paid image requests. |
-| **View existing nutrition** | Display, edit, scale, and preserve usable saved or imported nutrition data. Automated untrusted nutrition values are not silently treated as verified. |
+## Meet SHISO
 
-**AI functionality is conditional.** Provider/model availability, credentials, verification, product gates, and possible charges affect which AI actions can run. Core recipe editing, planning, shopping, and cooking do not depend on having an AI account.
+**One companion. Different ways to begin.**
 
-### The Kitchen Codex Vault and Obsidian
+SHISO is the intelligent culinary companion built into The Kitchen Codex.
+**Chat with SHISO** helps with your recipes, cooking questions and nutrition
+review. **Create with SHISO** is a separate recipe-creation experience for
+turning an idea into an editable draft.
 
-**Obsidian is an integration, not a requirement or parent product.** If you already use Obsidian, The Kitchen Codex supports local recipe folders and compatible Markdown/YAML frontmatter, including wikilinks such as `[[Garlic]]` and `[[Chicken Breast|chicken]]`. It can read and save local recipe files through supported browser directory access.
+SHISO is designed around a clear trust boundary:
 
-If you have never heard of Markdown or Obsidian, that's fine: the goal is a recipe organizer first, with technical file compatibility available when you want it.
+- SHISO interprets, asks, proposes and coordinates.
+- Application code owns recipe identity, candidate membership, deterministic
+  calculation, nutrition provenance, image authorization and persistence.
+- Recipe edits and image operations remain explicit-Save workflows. Nutrition
+  is manual by default; a user may separately opt into scoped, revocable
+  nutrition-only standing authorization for eligible analyzed results.
+- Missing facts stay missing. A fluent answer is not a substitute for verified
+  data.
 
-An **official Obsidian plugin**, additional storage-provider integrations, hosted Vault options, and richer cross-device sync remain part of the **multi-surface roadmap**; do not assume they are included with v0.9.0.
+SHISO Chat and Create are separate on purpose. Conversation, recipe creation,
+Vault state and nutrition review have different authorization and persistence
+rules.
 
-## 🌿 Meet SHISO — Your AI Kitchen Companion
+![SHISO Chat workspace with an empty conversation](public/images/screenshots/shiso-chat.png)
 
-**One companion. One conversation. Different places to start.**
+*SHISO Chat workspace in its empty state. No live AI exchange is depicted.*
 
-**SHISO** is the planned unified AI kitchen companion for The Kitchen Codex. The direction is to talk naturally with one assistant whether you're in your Recipe Vault, looking at a recipe, planning a meal, or reviewing nutrition. Future entry points use names such as **Chat with SHISO**, **Ask SHISO**, and **Create with SHISO**, not separate recipe and nutrition chatbots.
+## Nutrition intelligence
 
-The intended workflow is practical: ask SHISO to make a recipe, change ingredients, investigate nutrition issues, plan with your own recipes, or help while cooking. **SHISO interprets and coordinates; The Kitchen Codex's existing application systems validate and perform the work.**
+The Kitchen Codex separates everyday nutrition from deeper review.
 
-### SHISO development status — not a released feature
+### Basic Nutrition
 
-Current internal H-2 development has **reported** implementation of authorized working-copy ingredient edits, USDA-backed nutrition corrections, deterministic recalculation, undo/discard, and explicit user-authorized saving via the existing Vault writer. These claims still require independent audit and real-user browser testing; the work is **uncommitted and unavailable in the published v0.9.0 release**.
+A deterministic, local calculation from a pinned USDA FoodData Central catalog.
+No AI is required to estimate a recipe's nutrition. Coverage is explicit:
+resolved ingredients, qualitative ingredients and unresolved lines remain
+distinguishable, and partial subtotals are never presented as complete recipe
+totals.
 
-The intended trust model:
+### Advanced Nutrition
 
-- SHISO can help carry out **user-requested** changes through application-controlled tools, not through unrestricted access to local files.
-- The application—not a language model—selects authenticated food data, derives weights, and calculates nutrition.
-- Changes should be visible and undoable, and **saving to the Vault requires an explicit user instruction or trusted save action**.
-- Ambiguous ingredient identities or measurements stay reviewable; missing facts are not invented.
-- A successful conversational response alone is not proof that data was changed or saved.
+A development capability on current `main` for difficult ingredient wording,
+portion review and authenticated source matching. Advanced Nutrition separates
+review, deterministic calculation and Apply authorization. By default, the user
+reviews and authorizes nutrition changes through the application controls.
 
-Earlier features named **Ask My Kitchen**, **Ask This Recipe**, and **Create for Me** are historical/shipped capabilities, **not separate assistant brands in the forward plan**. Existing features will not be removed or renamed merely by this README; the unification is a staged development program.
+A user may also explicitly enable a scoped, revocable **standing nutrition
+authorization**. When enabled, eligible analyzed nutrition for the active Vault
+may be applied and saved automatically through the canonical write path. The
+grant is limited to nutrition, bound to the active Vault and recipe identity,
+requires a valid applied review, and remains subject to conflict/stale-state
+checks and unresolved-choice blocking. Revoking it stops future automatic
+nutrition writes, and a “do not save” instruction always wins. Unrelated recipe
+edits, image operations and saves remain separately authorized. Advanced
+Nutrition is **not part of the published v0.9.0 release**.
 
-## 🥗 Nutrition: useful basics, verified depth
+Nutrition outputs are estimates, not individualized medical advice. Provider
+charges are separate from The Kitchen Codex.
 
-The long-term nutrition strategy has two complementary levels:
+![Deterministic Basic Nutrition results](public/images/screenshots/basic-nutrition.png)
 
-| | Basic Nutrition | Advanced Nutrition |
-| --- | --- | --- |
-| **Product direction** | Free everyday nutrition functionality, including usable nutrition already present in recipes. | Premium AI-assisted interpretation of difficult ingredient and portion wording. |
-| **Calculation trust** | Preserve the distinction between known, unknown, and manually edited data. | Authenticate food identities/USDA source portions, calculate deterministically, disclose incomplete coverage, and retain review/provenance. |
-| **v0.9.0 availability** | Existing and imported nutrition display/edit/scale workflows. | **Not included in v0.9.0.** In development and testing. |
+*Basic Nutrition results from the pinned local USDA catalog; no AI or paid
+request is depicted. Advanced Nutrition remains a separate reviewed workflow.*
 
-**SHISO understands. The Kitchen Codex verifies. You stay in control.**
+## Plan, shop and cook
 
-Advanced Nutrition is designed to use AI for interpretation, not as a source of invented calories, grams, food identities, or nutrient totals. Genuine gaps stay unresolved until supported evidence or user input is available. Nutrition outputs are estimates, not individualized medical advice.
+- **Meal Planner** — plan breakfast, lunch and dinner across a seven-day week.
+- **Shopping List** — turn planned recipes into a categorized grocery list.
+- **Cooking Mode** — a large-type, step-by-step cooking surface with per-step
+  timers and a finished-state presentation.
+- **Ingredient scaling** — adjust servings while preserving the recipe's
+  underlying measurements.
+- **Recipe Card Studio** — compose and export a printable recipe card.
+- **AI Studio** — choose non-secret provider/model preferences and review what
+  the server can execute.
 
-The free/premium distinction is a **product strategy**; this repository does not currently provide a hosted subscription or billing service.
+![AI Studio provider configuration overview](public/images/screenshots/ai-studio.png)
 
-## 🧭 Where we're heading
+*AI Studio configuration overview with no connected provider or successful
+inference depicted.*
 
-The Kitchen Codex is intended to grow into **one product core across several ways to cook and manage recipes**. These items are **plans, not shipping claims or timelines**.
+## Local-first by design
 
-| Direction | Planned experience |
-| --- | --- |
-| **SHISO everywhere** | One conversational companion for creation, editing, Vault search, nutrition, planning, shopping, and cooking assistance. |
-| **Advanced Nutrition** | Wider real-world ingredient understanding using authenticated USDA evidence and the existing deterministic engine. |
-| **Collections** | Organize recipes into named groups, dietary collections, and cuisines. |
-| **Spice Rack** | Manage spices and seasonings and connect them to recipes. |
-| **Ingredient substitutions** | Show appropriate substitutions through a verified application workflow. |
-| **Smarter planning and cooking** | Leftover-aware suggestions, linked cooking timer chains, and more useful meal workflows. |
-| **More places to use your Vault** | Standalone desktop distribution, an official Obsidian plugin, and a mobile/PWA companion as each surface is completed and verified. |
-| **More ways to capture and store recipes** | Additional import sources, social recipe capture where supported, and optional future storage/cloud integrations. |
-| **Nutrition diary** | Possible later recipe-aware food logging and nutrient tracking, conditional on Advanced Nutrition accuracy and release gates. |
+- Recipes live in a real local filesystem Vault when you use the native desktop
+  app.
+- Markdown and YAML remain the portable source of truth.
+- Obsidian integration is optional. Existing Markdown recipe folders can be
+  opened without a migration.
+- AI provider keys and capability truth remain server-side or in protected
+  native storage. They are never rendered into the UI.
+- Cloud synchronization is not part of the initial launch scope.
+- No account is required to manage recipes locally.
 
-**Not currently offered:** Kitchen Codex Cloud, Google Drive/Notion sync, social-network connectors, paid subscriptions, nutrient tracking, or a released mobile companion. Specific integrations will be announced only when real and supportable.
+The desktop app uses a narrow Electron shell, context isolation, sandboxing, a
+descriptor-relative native Vault helper, and an HttpOnly loopback session boundary.
+See [SECURITY.md](SECURITY.md) for reporting and [the engineering guide](AGENTS.md)
+for the current security invariants.
 
-For the product architecture and long-term direction, see the [SHISO architecture roadmap](docs/Shiso-Architecture-and-Roadmap.md) and the [official website's product/brand planning](https://github.com/kryptek2000/The-Kitchen-Codex-Website/blob/main/docs/Website-Master-Plan.md). These are living planning documents: some older implementation-status statements predate the current development work.
+### ChatGPT plan connection
 
-## 🚀 Run it locally
+The optional **Sign in with ChatGPT** integration is native-only, experimental
+and disabled by default. It is separate from an OpenAI API key.
 
-The Kitchen Codex is currently a local full-stack React + Node application. **Obsidian is not required.** The repository's reproducible dependency path uses [Bun](https://bun.sh/) and its committed `bun.lock` file.
+During operation, OAuth tokens are handled inside the Electron main process.
+The account state — including access, refresh and ID tokens when present — is
+also persisted in an encrypted Electron `safeStorage` session envelope. When
+secure storage is available, the account can be restored after restart, an
+eligible expired access token can be refreshed, and rotation is persisted.
+Disconnect clears local credentials. Tokens never enter the renderer or the
+Recipe Vault.
 
-**Requirements:** Git, Bun, a supported desktop browser, and a local Node-compatible runtime. AI provider credentials are optional for non-AI features.
+If operating-system secure storage is unavailable, or only Linux `basic_text`
+obfuscation is offered, the ChatGPT connection fails closed. It does not fall
+back to memory-only or plaintext credentials. Corrupt or undecryptable state is
+handled safely and requires reconnection.
+
+Desktop **BYOK** provider credentials use a separate AES-256-GCM store with an
+Electron-protected key; when secure storage is unavailable, BYOK can remain
+session-only. That fallback does not apply to the native ChatGPT connection.
+
+## Install and run
+
+### Run the web app from source
+
+**Requirements:** Git, [Bun](https://bun.sh/), and a current Node-compatible
+runtime.
 
 ```bash
 git clone https://github.com/kryptek2000/The-Kitchen-Codex.git
 cd The-Kitchen-Codex
 bun install --frozen-lockfile
-cp .env.example .env
+cp .env.example .env    # optional: review AI/provider settings
 bun run dev
 ```
 
 Open **http://localhost:3000**.
 
-To connect local files in a compatible Chromium-based browser, use **Connect Vault → Select Vault Directory**, choose your recipe folder, and grant access. The browser File System Access API manages local directory permissions. You can also use the supported importer workflows.
+In a supported Chromium-based browser, choose **Connect Vault → Select Vault
+Directory** to grant local folder access through the File System Access API.
 
-### Optional AI setup
+### Build the native Linux desktop app
 
-Some features require a supported AI provider, model, and credentials. Start with [`.env.example`](.env.example) and the in-app AI settings where available. **Do not commit credentials to GitHub.** Provider requests may use paid credits, depending on your selection and account.
+Native desktop packaging is a development workflow today, not a public
+installer. Build prerequisites:
 
-The environment variable `KITCHEN_CODEX_NUTRITION_PRODUCT_TIER=ai_advanced` is a **development/product-access gate**, not a subscription, not a way to unlock unreleased Advanced Nutrition in v0.9.0, and not a substitute for valid provider access.
-
-### Build and test
+- a C++17 compiler (`g++` by default, or `CXX`);
+- Node N-API headers containing `node_api.h`;
+- Linux headers containing `openat2.h` (usually `linux-libc-dev`).
 
 ```bash
-bun run lint         # TypeScript type checking
-bun run build        # Frontend + bundled server
-bun run start        # Start the production build locally
-bun run test         # Automated test suite
+bun install --frozen-lockfile
+bun run build
+bun run build:desktop:native
+bun run desktop:package
+./desktop-dist/TheKitchenCodex-linux-x64/TheKitchenCodex
 ```
 
-For a production/LAN/public deployment, review the included security configuration carefully. The app binds to loopback by default; any non-loopback bind is treated as public exposure. Public AI, voice, image-generation and image-relay endpoints fail closed unless `AI_ENDPOINT_TOKEN` is configured, non-loopback Host headers must be allowlisted with `TKC_ALLOWED_HOSTS` or `APP_URL`, and `TRUST_PROXY` accepts only an explicit positive trusted-hop count. `TRUST_PROXY` is a deployment contract: every request must arrive through that many trusted proxies, the outermost proxy must overwrite client-supplied forwarding headers, and direct public reachability invalidates the hop-count assumption. Host/Origin checks are supplemental to authentication, not a substitute for it. **The repo is not a ready-made hosted multi-user service.**
+The native helper is platform/architecture specific and is generated during the
+build. See [desktop/README.md](desktop/README.md) for the desktop boundary.
 
-## 🧰 Under the hood
+**Supported today:** local browser development on a supported Chromium browser,
+and Linux native development/owner-accepted builds. Windows, macOS, mobile and
+hosted distributions are not currently offered.
 
-The application uses **React 19**, **TypeScript**, **Vite**, an **Express/Node** API, and a local-first recipe/Markdown data model. It supports Obsidian-compatible Markdown and YAML frontmatter without requiring Obsidian.
+## Development
 
-AI operations go through guarded provider infrastructure rather than granting models direct file or nutrition authority. The developing Advanced Nutrition system is grounded in USDA FoodData Central with authenticated records, review states, and deterministic calculations. See [Advanced Nutrition Architecture](docs/Advanced-Nutrition-Architecture.md) for implementation-level detail; that document includes historical phase records and should not be read as a v0.9.0 shipping checklist.
+```bash
+bun run lint                 # TypeScript typecheck
+bun run test                 # full Vitest suite
+bun run build                # client + production server
+bun run start                # run the production server after build
+bun run test:focus:shiso
+bun run test:focus:nutrition
+bun run test:focus:providers
+bun run test:focus:images
+bun run test:focus:vault
+node scripts/ci/test-plan.mjs --check
+```
 
-## 🔐 Data ownership and product trust
+The current CI plan assigns **589 test files** across Fast, Heavy Nutrition &
+SHISO, Security, and Native/Desktop groups. Focused commands are development
+shortcuts; comprehensive CI remains authoritative. See
+[docs/Focused-Verification.md](docs/Focused-Verification.md).
 
-- **Local-first:** the current desktop-browser workflow keeps your recipe files under your chosen local file access. External AI services are separate, optional capabilities.
-- **Your confirmation matters:** imported/generated recipe drafts are reviewed before saving. Uncommitted SHISO editing is being designed around application-authorized changes and explicit saves.
-- **Nutrition transparency:** a missing amount or unsupported match must not become a fabricated nutrient result.
-- **No invented integrations:** desktop/mobile apps, cloud storage, social importers, and paid tiers are only called available once verified and released.
-- **Your own provider costs:** AI or image-generation providers may charge independently of The Kitchen Codex.
+AI setup is optional and conditional on a supported provider, model, credential
+and entitlement. Requests may use paid credits. The repository does not provide
+unlimited or free AI usage, a hosted subscription, or a public multi-user
+service. See [.env.example](.env.example) and the in-app AI Studio.
 
-## 🤝 Contributing and feedback
+## Documentation and roadmap
 
-This project is open source and developed in public. Bugs, feature ideas, and contributions are welcome through [GitHub Issues](https://github.com/kryptek2000/The-Kitchen-Codex/issues).
+- [Documentation index](docs/README.md) — current docs, architecture and
+  historical records.
+- [Roadmap](ROADMAP.md) — established capabilities, current priorities and
+  conditional future direction.
+- [CHANGELOG](CHANGELOG.md) — published history and unreleased work.
+- [Desktop foundation](docs/architecture/ADR-2026-11-14-desktop-foundation.md).
+- [Advanced Nutrition architecture](docs/Advanced-Nutrition-Architecture.md).
+- [SHISO architecture](docs/Shiso-Architecture-and-Roadmap.md) and
+  [acceptance status](docs/Shiso-Acceptance-Status.md).
+- [ChatGPT subscription integration](docs/CHATGPT-SUBSCRIPTION.md).
 
-**Release authority:** New versions and major deployment decisions are approved by the project owner. An implementation report or passing tests alone does not mean SHISO or Advanced Nutrition has shipped.
+Historical phase documents are retained for evidence; their status preambles
+identify them as records rather than current release commitments.
 
-## 📄 License
+## Contributing and security
 
-[MIT License](LICENSE).
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), use the
+issue and pull-request templates, and keep changes focused.
 
----
+Please do **not** report security vulnerabilities through a public issue. Use the
+private repository advisory flow described in [SECURITY.md](SECURITY.md).
 
-## 📌 Release history
+The project is independently audited by **Luna**; the Principal Architect is
+**GPT-6.2**, implementation is led by **DeepSeek**, and the Product Owner holds
+final product and release authority.
 
-For **all published versions**, fixes, release dates, and technical changes, see the canonical [CHANGELOG.md](CHANGELOG.md). The current repository release is **v0.9.0**; SHISO H-2 and Advanced Nutrition development work are **not yet part of that release**.
+## License
 
-Historical standalone release-note files are no longer maintained in the repository root. Git tags and GitHub Releases retain version-specific history.
-
+[MIT](LICENSE). Historical release notes and phase records retain their original
+identities. Provider and ChatGPT-plan usage remain subject to their own terms and
+licensing gates.
