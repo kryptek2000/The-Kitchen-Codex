@@ -1,6 +1,6 @@
 {
   "name": "The Kitchen Codex",
-  "description": "A markdown-native culinary vault, recipe manager, and interactive cooking companion built for Obsidian vaults, featuring live wikilink intelligence, AI nutrition estimation, portion scaling, meal planning, and Dataview integration.",
+  "description": "A premium, local-first recipe vault and intelligent cooking workspace featuring SHISO, your AI kitchen companion.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -27,6 +27,12 @@ Native Vault tests require the local helper to exist:
 bun run build:desktop:native
 ```
 
+A fresh Linux environment also needs a C++17 compiler, Node N-API headers
+containing `node_api.h`, and Linux headers containing `openat2.h` (typically
+`linux-libc-dev` or the distribution equivalent). See
+[`scripts/build-desktop-native.mjs`](../scripts/build-desktop-native.mjs) for the
+exact checks.
+
 No test timeouts are raised by these commands. The CI timeout values remain the
 existing workflow values.
 
@@ -34,7 +40,7 @@ existing workflow values.
 
 | Area | Command | Representative coverage |
 |---|---|---|
-| SHISO conversation lifecycle | `bun run test:focus:shiso` | Conversation persistence, continuity, UI continuity, on-disk integrity |
+| SHISO conversation lifecycle | `bun run test:focus:shiso` | App-level conversation persistence and reload, UI continuity, and composition coverage |
 | Nutrition review and Apply authorization | `bun run test:focus:nutrition` | Phase 4 review isolation, Phase 5 Apply authorization and integration |
 | Provider and credential security | `bun run test:focus:providers` | Session-key routes, credential execution, provider registry and selection |
 | Recipe image persistence | `bun run test:focus:images` | Image save, asset save, session assets, collision safety, editor save safety |

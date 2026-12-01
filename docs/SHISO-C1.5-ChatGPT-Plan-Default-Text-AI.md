@@ -87,10 +87,15 @@ not enabled because it has not been demonstrated compatible by tests.
   value.
 - Saved fields: `mode`, `providerId`, `modelId`, `credentialSource`,
   `accountKey`, and the acknowledged cost class when applicable.
-- OAuth credentials remain session-only in Electron main memory. Application
-  restart always begins disconnected.
-- The saved preference remains visible after restart as **Saved, but ChatGPT
-  plan is not connected**. It performs no automatic work and does not fall back.
+- OAuth tokens are handled in Electron main-process memory during operation.
+  The native account state, including access/refresh/ID tokens when present, is
+  persisted in an encrypted `safeStorage` session envelope; when secure storage
+  is available, the account restores after restart, eligible expired access
+  tokens refresh, and rotation is persisted. Unavailable, `basic_text`, corrupt
+  or undecryptable storage fails closed rather than falling back to memory-only
+  or plaintext. Disconnect clears local credentials.
+- The saved preference remains visible after restart. It performs no automatic
+  work and does not fall back to another provider.
 - Reconnecting the same account makes the saved model eligible again. Selecting
   a different account shows a mismatch until the saved account is selected or
   the default is re-saved.
@@ -130,9 +135,12 @@ Deterministic tests cover:
 A live owner-authorized connection test was completed on 2026-11-23: the owner
 connected an eligible account in the isolated native preview, 10 live models
 were listed, `gpt-6.2-sol` was saved as the default, and a real SHISO turn
-returned through the bridge. After restart the saved preference remained but the
-session was disconnected; a new SHISO message failed closed with a reconnect
-instruction and no bridge inference.
+returned through the bridge. At that time the session was memory-only; after
+restart the saved preference remained but the account was disconnected, and a
+new SHISO message failed closed with a reconnect instruction. Later native
+credential persistence now restores encrypted account state after restart when
+secure storage is available; this historical observation is retained as evidence
+for that earlier build.
 
 A staged desktop candidate was packaged and verified, but not installed.
 

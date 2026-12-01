@@ -7,6 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+Development after the published v0.9.0 release. This section describes verified
+changes on current `main`; it is not a new release claim.
+
+### Added
+
+- Signature Edition design program across the Vault, recipe detail, cooking and
+  settings surfaces: Botanical Precision palettes, editorial typography, and the
+  Signature Nine starter collection.
+- SHISO Chat and Create surfaces, bounded conversation persistence, recipe and
+  nutrition tool handoffs, explicit save authorization for recipe/image changes,
+  and native ChatGPT-plan text AI where configured.
+- Native Electron desktop foundation with a thin secure shell, context-isolated
+  preload, descriptor-relative native Vault helper, managed My Recipe Vault
+  location, and owner-accepted Linux development builds.
+- Encrypted-at-rest desktop **BYOK** provider credential persistence using an
+  OS-keyring-protected key, with session-only fallback when secure storage is
+  unavailable.
+- Native **ChatGPT subscription** connection with encrypted `safeStorage`
+  account state (access/refresh/ID tokens when present), restart restoration,
+  eligible access-token refresh with persisted rotation, local clear on
+  disconnect, and fail-closed behavior when secure storage is unavailable,
+  limited to `basic_text`, corrupt, or undecryptable. This path does not fall
+  back to memory-only or plaintext credentials.
+- Advanced Nutrition development path: authenticated USDA source review,
+  deterministic calculation, default manual Apply/Save, optional scoped and
+  revocable standing nutrition authorization, and saved-report presentation. Not
+  included in the published v0.9.0 release.
+- Focused development verification commands for SHISO conversation, nutrition
+  review/Apply, provider credentials, image persistence and native Vault.
+- Feature-request issue template and current documentation index.
+
+### Changed
+
+- Repository identity and documentation now present The Kitchen Codex as a
+  standalone, local-first product; Obsidian is an optional integration.
+- `AGENTS.md` is a concise current engineering guide. The pre-GH-1 guide is
+  preserved under `docs/archive/`.
+- Added capability-oriented `ROADMAP.md`, current screenshot set, social-preview
+  asset and proposed GitHub metadata.
+- Recorded the Product Owner-approved next flagship release objective, **The
+  Kitchen Codex v1.0.0 — Signature Edition**, as planned and not released.
+- ARC-1A clarified dependency direction by extracting neutral Kitchen query
+  semantics and Basic Nutrition contracts while preserving public exports and
+  calculation behavior.
+
+### Security
+
+- SEC-1 runtime authority classification with explicit public/local/native
+  handling, contradictory-configuration rejection, Host/Origin/Fetch Metadata
+  defenses and fail-closed public endpoint authentication.
+- Strict production `script-src 'self'` CSP.
+- IPv6 SSRF hardening for local-use NAT64, Teredo and IPv4-compatible forms, with
+  DNS pinning and redirect revalidation preserved.
+- Authenticated image relay, public legacy proxy disablement, and removal of the
+  unused `X-Final-URL` response header.
+- Trusted-proxy configuration now accepts only an explicit positive hop count;
+  unsafe or ambiguous values fail startup with diagnostics.
+- Repository-specific private vulnerability reporting guidance in `SECURITY.md`.
+
+### Documentation
+
+- Modernized README, contributor guide, issue/PR templates, roadmap and
+  documentation index.
+- Recorded the Linux native-helper prerequisites and clarified SHISO focused
+  verification as App-level conversation persistence and reload, not an on-disk
+  integrity claim.
+- Added historical status preambles to large SHISO and Advanced Nutrition
+  records instead of rewriting their evidence.
+
+### Known limitations
+
+- v0.9.0 remains the latest published release; current SHISO, Signature Edition
+  and Advanced Nutrition development is newer.
+- No public desktop installer, mobile app, cloud sync, hosted subscription or
+  unlimited AI usage is offered.
+- Advanced Nutrition remains a development capability and is not in v0.9.0.
+- Public browser AI/image use requires a bearer-token-capable client; the current
+  browser client does not attach `AI_ENDPOINT_TOKEN`, so those calls fail closed.
+- ChatGPT-plan usage remains subject to provider, licensing and commercial
+  readiness gates.
+
 ## [0.9.0] - 2026-09-14
 
 ### 🍳 Verified-Free Recipe Generation

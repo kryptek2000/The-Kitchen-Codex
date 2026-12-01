@@ -1,6 +1,20 @@
 # Shiso — Architecture and Roadmap
 
-**Status — November 24, 2026:** Product direction reconciled against merged PRs
+> **Historical planning record.** The status below was reconciled on November
+> 24, 2026 at `main` `4bd252b…`. It is retained for architectural context, not as
+> the current release inventory. Current authoritative navigation is
+> [`docs/README.md`](./README.md); current `main` includes later SEC-1 and ARC-1A
+> work, and published v0.9.0 predates this development.
+>
+> **Nutrition persistence note:** statements below about explicit Apply/Save
+> describe the default manual workflow. Current implementation also supports an
+> explicitly enabled, scoped and revocable standing nutrition authorization for
+> eligible analyzed results; see
+> [`Advanced-Nutrition-Architecture.md`](./Advanced-Nutrition-Architecture.md)
+> for the current authorization constraints. Unrelated recipe and image saves
+> remain separately authorized.
+>
+> **Status — November 24, 2026:** Product direction reconciled against merged PRs
 #12 and #66, with `main` at
 `4bd252b63e8c792da632f27c09780416eea47eca` (the PR #8 documentation merge).
 SHISO conversation, recipe creation/editing, nutrition integration, the C1.7
