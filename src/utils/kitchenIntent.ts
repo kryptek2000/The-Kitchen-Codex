@@ -24,7 +24,7 @@
  */
 
 import type { KitchenQuery } from './kitchenSearch';
-import { sanitizeInterpretedQuery, isMeaningfulQuery } from './kitchenQueryInterpreter';
+import { sanitizeInterpretedQuery, isMeaningfulQuery } from './kitchenQuerySemantics';
 
 export const KITCHEN_INTENT_VERSION = 1 as const;
 

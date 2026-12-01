@@ -13,7 +13,7 @@ import { analyzeRecipe } from '../core/nutritionV2/phase4/analyzer';
 import { parseRawIngredientMeasurementParts } from '../utils/measurements';
 import { resolveRecipeBaseServings, roundNutritionForDisplay } from '../utils/nutrition';
 import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4/types';
-import type { BasicNutritionEstimate, BasicNutritionInput, BasicNutritionTotals, BasicNutritionLine } from './basicNutrition';
+import type { BasicNutritionEstimate, BasicNutritionInput, BasicNutritionTotals, BasicNutritionLine } from './basicNutritionTypes';
 
 const KEYS = ['calories', 'protein', 'carbohydrates', 'fat', 'fiber', 'sodium'] as const;
 export function calculateCatalogBasicNutrition(input: BasicNutritionInput, session: AdvancedNutritionSession): BasicNutritionEstimate {
