@@ -159,6 +159,22 @@ changes on current `main`; it is not a new release claim.
 - Representative images are licensed matches, not guaranteed exact depictions.
 - Advanced Nutrition is not included in v0.9.0.
 
+### 🧪 Testing & Verification
+
+- 2791/2791 Vitest tests across 171 files; 428/428 security tests across 29
+  files.
+- TypeScript typecheck, production build and plugin build clean;
+  `git diff --check` clean.
+
+### ⬆️ Upgrade Notes
+
+- No manual migration is required. Existing recipes, nutrition and
+  representative-image provenance remain valid and round-trip safe.
+- AI image generation requires a configured image-provider key; Licensed Search
+  remains free and available without one.
+- Nothing is written to the vault `Assets/` folder until an explicit recipe Save,
+  and no image is generated automatically.
+
 ## [0.8.0] - 2026-09-12
 
 ### 🔐 Session-Only BYOK (Text + Image)
@@ -243,6 +259,14 @@ changes on current `main`; it is not a new release claim.
   automatically executable. Not every discovered free model is currently usable,
   and there is currently no free image-generation model.
 
+### ⬆️ Upgrade Notes
+
+- No manual migration is required. Existing provider/model selections remain
+  valid while present in the current catalog; a disappeared or invalid selection
+  fails closed rather than switching provider/model silently.
+- To use a session key, open AI Settings, choose **Use my API key**, save the key,
+  then optionally run **Test Connection**.
+
 ## [0.7.0] - 2026-09-09
 
 ### 🧑‍🍳 Create for Me
@@ -292,6 +316,15 @@ changes on current `main`; it is not a new release claim.
 - TypeScript typecheck clean; browser and plugin builds clean;
   `git diff --check` clean; 0 blocking / 0 important findings.
 
+### ⚠️ Known Limitations
+
+- Browser `AI_ENDPOINT_TOKEN` compatibility remained a documented app-wide
+  limitation for public-host-deployed browser previews.
+- Gemini image generation could be quota/rate limited by the provider account;
+  availability was provider-dependent and not guaranteed.
+
+## [0.6.0] - 2026-09-06
+
 ### 🧩 AI Provider Abstraction
 
 - Introduced a provider-neutral AI abstraction (`server/ai/*`): a minimal
@@ -332,6 +365,7 @@ changes on current `main`; it is not a new release claim.
 
 - 926/926 Vitest tests across 41 files; 84/84 security tests across 8 files.
 - TypeScript typecheck clean; production build clean; `git diff --check` clean.
+- No client secret exposure; no application-level direct-Gemini consumer remains.
 
 ## [0.5.1] - 2026-09-05
 
@@ -370,6 +404,12 @@ changes on current `main`; it is not a new release claim.
 - No client secret exposure (AI_ENDPOINT_TOKEN / GEMINI_API_KEY not present in the
   browser bundle).
 
+### ⚠️ Known Deployment Note
+
+- `AI_ENDPOINT_TOKEN` browser compatibility remained unresolved and separate from
+  this hotfix. Web discovery still required at least one deployed model with
+  Google Search grounding support.
+
 ---
 
 ## [0.5.0] - 2026-09-05
@@ -400,7 +440,19 @@ changes on current `main`; it is not a new release claim.
 
 - **851 / 851 Vitest tests passing** across **40 test files**.
 - TypeScript typecheck (`tsc --noEmit`) clean; production build clean; `bun install --frozen-lockfile` clean; `git diff --check` clean.
-- Release hardening: 0 BLOCKING, 0 IMPORTANT findings (see `RELEASE_NOTES_v0.5.0.md` for known non-blocking follow-ups).
+- Release hardening: 0 BLOCKING, 0 IMPORTANT findings.
+
+### ⚠️ Known Non-Blocking Follow-Ups (historical)
+
+- Dedicated ranking/discovery model aliases, simpler URL dedupe, stale grabber
+  prefill handling, component/DOM tests for the handoff seam, and display of the
+  discovery source title remained follow-ups.
+- The legacy `/api/kitchen/answer` utilities remained exported/tested but were no
+  longer used by Ask My Kitchen and were later removed in v0.6.0.
+- The deterministic parser did not recognize every “search the web for …”
+  phrasing; AI interpretation covered it. Meal-suggestion ordering remained only
+  as strong as available metadata. Pairing, compare and collection-gap
+  intelligence remained future work.
 
 ---
 
@@ -459,6 +511,7 @@ changes on current `main`; it is not a new release claim.
 - Recipe Detail Quick Metrics calories now scale correctly when servings change.
 - Header calories and RecipeNutritionCard now share the same persisted-nutrition serving-scaling path.
 - Nutrition serving denominators continue to respect `nutrition.servings`, preventing double-scaling.
+- Changing servings performs no nutrition re-estimation, Gemini/server request, or Markdown write; stored nutrition is not mutated.
 
 ### 🧪 Testing & Verification
 

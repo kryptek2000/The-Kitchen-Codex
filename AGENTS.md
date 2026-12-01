@@ -2,7 +2,7 @@
 
 **Current working guide.** This file explains how to work safely on The Kitchen
 Codex today. It is not a release history; use [CHANGELOG.md](CHANGELOG.md),
-release notes and the [documentation index](docs/README.md) for historical
+GitHub Releases and the [documentation index](docs/README.md) for historical
 records.
 
 ## Product identity
