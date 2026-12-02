@@ -39,7 +39,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGE_SHA: ${{ github.sha }}
           POLL_SECONDS: "20"
           START_DEADLINE_SECONDS: "300"
           COMPLETION_DEADLINE_SECONDS: "900"
@@ -57,7 +57,9 @@ jobs:
           [ -n "${HEAD_SHA:-}" ] || fail "Missing pull request head SHA."
           [ -n "${BASE_SHA:-}" ] || fail "Missing pull request base SHA."
           [ -n "${MERGE_SHA:-}" ] && [ "$MERGE_SHA" != "null" ] \
-            || fail "No test-merge commit is available. Resolve conflicts and rerun."
+            || fail "Execution SHA is missing; refusing to evaluate an unidentified candidate."
+          [ "$MERGE_SHA" != "$HEAD_SHA" ] \
+            || fail "Execution SHA equals the PR head; refusing to substitute the head for the test merge."
 
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
@@ -109,6 +111,7 @@ jobs:
           }
 
           validate_identity() {
+            IDENTITY_PENDING=""
             gh_retry "pull request identity" "$PR_JSON" "$ERR" \
               "repos/$GH_REPO/pulls/$PR_NUMBER"
             gh_retry "main ref" "$MAIN_JSON" "$ERR" \
@@ -118,14 +121,12 @@ jobs:
               --arg repo "$GH_REPO" \
               --arg head "$HEAD_SHA" \
               --arg base "$BASE_SHA" \
-              --arg merge "$MERGE_SHA" \
               '
                 .state == "open"
                 and .head.sha == $head
                 and .base.sha == $base
                 and .base.ref == "main"
                 and .base.repo.full_name == $repo
-                and .merge_commit_sha == $merge
               ' "$PR_JSON" >/dev/null \
               || fail "PR identity changed or no longer matches the event. A new push requires a new gate run."
 
@@ -140,7 +141,19 @@ jobs:
             parents="$(jq -r '.parents[].sha' "$COMMIT_JSON" | sort)"
             expected="$(printf '%s\n%s\n' "$BASE_SHA" "$HEAD_SHA" | sort)"
             [ "$parents" = "$expected" ] \
-              || fail "Test-merge commit does not have the current base and PR head as parents."
+              || fail "Execution SHA does not have the current base and PR head as parents."
+
+            local live_merge
+            live_merge="$(jq -r '.merge_commit_sha // empty' "$PR_JSON")"
+            if [ -z "$live_merge" ] || [ "$live_merge" = "null" ]; then
+              if [ "$ELAPSED" -ge "$START_DEADLINE_SECONDS" ]; then
+                fail "Live PR test-merge SHA did not become available within ${START_DEADLINE_SECONDS}s."
+              fi
+              IDENTITY_PENDING="live PR test-merge SHA is not yet available"
+              return 0
+            fi
+            [ "$live_merge" = "$MERGE_SHA" ] \
+              || fail "Execution SHAs differ: workflow execution $MERGE_SHA vs live PR test merge $live_merge. A fresh reviewed head is required."
           }
 
           get_runs() {
@@ -253,7 +266,13 @@ jobs:
           }
 
           evaluate_once() {
+            IDENTITY_PENDING=""
             validate_identity
+            if [ -n "$IDENTITY_PENDING" ]; then
+              RESULT="PENDING"
+              REASON="$IDENTITY_PENDING"
+              return
+            fi
             get_associated_runs
             SELECTED_RUN=""
             SELECTED_ATTEMPT=""
