@@ -2820,9 +2820,16 @@ onReviewRecipeContextWithAi,
       if (standingTransactionSeq.current !== seq) return;
       const message = saved.ok && saved.saved
         ? `SHISO applied the verified nutrition review and saved it to the active Vault. ${saved.message}`
-        : `SHISO applied the verified nutrition review, but it was not saved: ${saved.message}`;
+        : saved.reason_code === 'mixed_working_copy'
+          ? 'Nutrition updated. Other recipe changes are pending. Review and save your recipe.'
+          : saved.reason_code === 'stale_nutrition_operation'
+            ? saved.message
+            : `SHISO applied the verified nutrition review, but it was not saved: ${saved.message}`;
       setShisoNutritionState({ kind: saved.ok && saved.saved ? 'success' : 'error', message });
-      setGenerateAiFeedback({ kind: saved.ok && saved.saved ? 'success' : 'error', message });
+      setGenerateAiFeedback({
+        kind: saved.ok && saved.saved ? 'success' : saved.reason_code === 'mixed_working_copy' ? 'partial' : 'error',
+        message,
+      });
     })().catch(() => {
       if (standingTransactionSeq.current !== seq) return;
       const message = 'SHISO applied no persistent nutrition change because the authorized save failed. Nothing was saved.';

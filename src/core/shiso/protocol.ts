@@ -440,7 +440,9 @@ export interface ShisoRecipeSaveOutcome {
    * H-2 SECURITY. Why a save did not happen, in the closed vocabulary the tool
    * layer maps to failure codes. `not_authorized` / `stale_recipe` mean the USER
    * did not authorize saving THIS recipe in the CURRENT turn; the vault was NOT
-   * written. Optional for compatibility with earlier bounded outcomes.
+   * written. `mixed_working_copy` means nutrition was applied but unrelated
+   * pending changes are present, so automatic persistence was withheld.
+   * Optional for compatibility with earlier bounded outcomes.
    */
   readonly reason_code?:
     | 'not_authorized'
@@ -448,7 +450,9 @@ export interface ShisoRecipeSaveOutcome {
     | 'stale_vault'
     | 'nothing_unsaved'
     | 'no_owner'
-    | 'write_failed';
+    | 'write_failed'
+    | 'mixed_working_copy'
+    | 'stale_nutrition_operation';
 }
 
 /** One line corrected by the deterministic nutrition-correction operation. */

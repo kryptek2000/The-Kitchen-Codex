@@ -40,6 +40,15 @@ export interface VaultAdapter {
   /** Writes raw Markdown text to a vault file, creating or overwriting it. */
   writeText(path: string, content: string): Promise<void>;
   /**
+   * Optional guarded write for an existing file. `beforeCommit` runs at each
+   * application-controlled reversible checkpoint (before a staging stream is
+   * opened and immediately before the platform commit). If it throws, no
+   * commit is performed and staged resources are aborted where supported.
+   * Callers that require a final authority check must fail closed when this
+   * method is unavailable.
+   */
+  writeTextGuarded?(path: string, content: string, beforeCommit: () => void): Promise<void>;
+  /**
    * Optional conditional write. Commits `content` only when the current file
    * content exactly equals `expected`. Implementations that cannot provide a
    * genuine conditional update must omit this method; callers must fail closed.

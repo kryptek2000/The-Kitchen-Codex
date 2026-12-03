@@ -116,6 +116,22 @@ export class ObsidianVaultAdapter implements VaultAdapter {
     await this.vault.create(target, content);
   }
 
+  async writeTextGuarded(
+    path: string,
+    content: string,
+    beforeCommit: () => void
+  ): Promise<void> {
+    const target = normalizeVaultRelativePath(path);
+    const existing = this.vault.getAbstractFileByPath(target);
+    if (!isFileLike(existing)) {
+      throw new Error(`Vault path "${target}" does not exist.`);
+    }
+    // The Obsidian modify/create API is the commit; run the final authority
+    // check immediately before it.
+    beforeCommit();
+    await this.vault.modify(existing as unknown as TFile, content);
+  }
+
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
     const target = normalizeVaultRelativePath(path);
     const existing = this.vault.getAbstractFileByPath(target);

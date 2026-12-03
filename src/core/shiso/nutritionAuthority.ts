@@ -2,6 +2,20 @@ import { canonicalStringify, sha256Hex } from '../nutritionV2/usda/digest';
 
 export const SHISO_NUTRITION_AUTHORITY_SETTING = 'shiso_nutrition_authority_v1';
 
+/**
+ * The one pure SHA-256 bridge from SHISO authority code to the audited Phase 1
+ * digest helper. Keeping it here prevents other SHISO modules from importing
+ * the USDA namespace directly.
+ */
+export function nutritionAuthorityTextDigest(text: string): string {
+  return sha256Hex(text);
+}
+
+/** The audited canonical serializer, exposed only to SHISO authority modules. */
+export function nutritionAuthorityCanonicalStringify(value: unknown): string {
+  return canonicalStringify(value);
+}
+
 export interface ShisoNutritionAuthorityRecord {
   readonly version: 1;
   readonly enabled: true;
