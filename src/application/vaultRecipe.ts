@@ -61,18 +61,38 @@ export async function scanVaultMarkdown(vault: VaultAdapter): Promise<VaultScanR
 }
 
 /**
+ * A guarded recipe write was requested but the selected destination does not
+ * implement the guarded commit contract. This is a bounded fail-closed error;
+ * ordinary `writeText` is never used as a substitute.
+ */
+export class GuardedVaultWriteUnavailableError extends Error {
+  constructor() {
+    super('This Vault destination does not support guarded recipe writes. Nothing was saved.');
+    this.name = 'GuardedVaultWriteUnavailableError';
+  }
+}
+
+/**
  * Writes a recipe back to the vault through the adapter. The logical location is
  * `resolveRecipeVaultPath(recipe)` (vault-relative `filePath`), so a nested
  * recipe always writes back to its nested folder — never a root basename.
  */
 export async function saveRecipeWithVaultAdapter(
   vault: VaultAdapter,
-  recipe: ObsidianRecipe
+  recipe: ObsidianRecipe,
+  options?: { readonly beforeCommit?: () => void },
 ): Promise<void> {
   const path = resolveRecipeVaultPath(recipe);
   // Preserve owner-authored body content; only supported edited sections and
   // managed frontmatter fields are updated.
   const markdown = serializeRecipePreservingContent(recipe);
+  if (options?.beforeCommit !== undefined) {
+    if (typeof vault.writeTextGuarded !== 'function') {
+      throw new GuardedVaultWriteUnavailableError();
+    }
+    await vault.writeTextGuarded(path, markdown, options.beforeCommit);
+    return;
+  }
   await vault.writeText(path, markdown);
 }
 

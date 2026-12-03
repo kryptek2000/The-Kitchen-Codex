@@ -176,6 +176,44 @@ export class BrowserFsaVaultAdapter implements VaultAdapter {
     }
   }
 
+  async writeTextGuarded(
+    path: string,
+    content: string,
+    beforeCommit: () => void
+  ): Promise<void> {
+    // Existing-file path only: a guarded recipe update must not create a new
+    // file at a missing target. The target is resolved before any writable is
+    // acquired.
+    const { parent, fileName } = await resolveFileTarget(this.root, path, false);
+    let fileHandle: FsaFileHandleLike;
+    try {
+      fileHandle = await parent.getFileHandle(fileName, { create: false });
+    } catch (error) {
+      if (isNotFound(error)) throw notFoundError(path);
+      throw error;
+    }
+    // Re-check after asynchronous path resolution and before acquiring any
+    // writable. A revoked operation must not even open a staging stream.
+    beforeCommit();
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write(content);
+      // Last reversible point: the FSA commit is close(). If authority is gone,
+      // abort the staged writable and leave the target untouched.
+      beforeCommit();
+      await writable.close();
+    } catch (error) {
+      if (typeof writable.abort === 'function') {
+        try {
+          await writable.abort();
+        } catch {
+          // ignore secondary abort failure
+        }
+      }
+      throw error;
+    }
+  }
+
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
     const { parent, fileName } = await resolveFileTarget(this.root, path, false);
     const fileHandle = await parent.getFileHandle(fileName);

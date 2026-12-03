@@ -18,6 +18,12 @@
 export interface ShisoWorkingRecipeHistoryEntry<TIngredient> {
   readonly index: number;
   readonly previous: TIngredient;
+  /**
+   * Monotonic application-owned edit identity. Optional for compatibility with
+   * pure callers, but the App assigns one to every accepted edit so a later
+   * reconciliation can prove history ancestry rather than comparing values.
+   */
+  readonly editId?: string;
 }
 
 /** The bounded working-copy value the shell renders and publishes. */
@@ -33,6 +39,7 @@ export interface ShisoWorkingRecipeCore<TRecipe, TIngredient> {
 export interface ShisoWorkingRecipeLedgerEntry<TIngredient> {
   readonly index: number;
   readonly previous: TIngredient;
+  readonly editId?: string;
 }
 
 /**
@@ -53,7 +60,11 @@ export function extendWorkingRecipe<TRecipe, TIngredient>(input: {
 }): ShisoWorkingRecipeCore<TRecipe, TIngredient> {
   const history = [
     ...(input.current?.history ?? []),
-    ...input.ledger.map((entry) => ({ index: entry.index, previous: entry.previous })),
+    ...input.ledger.map((entry) => ({
+      index: entry.index,
+      previous: entry.previous,
+      ...(entry.editId !== undefined ? { editId: entry.editId } : {}),
+    })),
   ];
   const changes = [...(input.current?.changes ?? []), ...input.changeLines].slice(-input.maxChanges);
   return Object.freeze({

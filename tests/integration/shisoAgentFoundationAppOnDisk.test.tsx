@@ -1332,4 +1332,223 @@ describe('SHISO agent foundation real App save closure', () => {
     expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, unknown: 0 });
   }, 90000);
 
+  it('NUT-AUTH-02 regression: standing nutrition withholds a pending SHISO ingredient edit', async () => {
+    window.localStorage.clear();
+    settingsValues.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-nut-auth-01-app-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Nutrition Fixture.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    await writeFile(recipePath, nutritionRecipeMarkdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable NUT-AUTH-01 Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 7001, dataType: 'foundation', description: 'Butter, unsalted' },
+      { fdcId: 7002, dataType: 'sr_legacy', description: 'Salt, table' },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: created.session,
+      metadata: created.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+    const network = scriptedNetwork([
+      { ok: true, kind: 'reply', text: 'No provider step was required.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    let current: ShisoEntryPoints | null = null;
+
+    render(
+      <ShisoEntryProvider>
+        <App
+          shisoNetworkAdapterOverride={network}
+          shisoNutritionBundleLoaderOverride={loader}
+          shisoSettingsAdapterOverride={settings}
+        />
+        <CaptureShiso onReady={(value) => { current = value; }} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable NUT-AUTH-01 Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Nutrition Fixture' }));
+
+    const loaded = await loadVaultContent(createBrowserVaultAdapter(root));
+    const recipe = loaded.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    if (!recipe) throw new Error('disposable recipe was not loaded');
+    const adaptation = adaptRecipe(recipe);
+    if (!adaptation.ok) throw new Error('recipe adaptation failed');
+    const lineRef = adaptation.recipe.adapted[0]!.line_ref;
+
+    let editResult: Awaited<ReturnType<ShisoEntryPoints['applyIngredientEdits']>> | null = null;
+    await act(async () => {
+      editResult = await current!.applyIngredientEdits([
+        { line_ref: lineRef, new_amount: 60 },
+      ]);
+    });
+    expect(editResult).toMatchObject({ ok: true, working_unsaved: true });
+    expect(await readFile(recipePath, 'utf8')).toContain('57 g unsalted butter');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    const authorityToggle = await screen.findByTestId('shiso-nutrition-authority-toggle') as HTMLInputElement;
+    expect(authorityToggle.checked).toBe(false);
+    fireEvent.click(authorityToggle);
+    await waitFor(() => expect(authorityToggle.checked).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Close Advanced Nutrition' }));
+
+    fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Fix the missing ingredients in this nutrition review.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Other recipe changes are pending|Review and save your recipe/i), { timeout: 30000 });
+
+    const after = await readFile(recipePath, 'utf8');
+    expect(after).toContain('57 g unsalted butter');
+    expect(after).not.toContain('codex_nutrition:');
+    await waitFor(() => expect(current?.workingRecipe?.unsaved).toBe(true));
+    expect((current?.workingRecipe?.change_count ?? 0)).toBeGreaterThan(0);
+    expect(current?.workingRecipe?.nutrition_unsaved).toBe(true);
+
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    const saved = persisted.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    expect(saved?.ingredients[0]?.original).toBe('57 g unsalted butter');
+    expect(saved?.codexNutrition).toBeUndefined();
+
+    // An unrelated canonical write (favorite) must not clear the withheld
+    // working copy. It writes the favorite only; the 60 g/working nutrition
+    // draft remains reviewable.
+    fireEvent.click(screen.getByRole('button', { name: 'Close Shiso' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to favorites' }));
+    await waitFor(async () => {
+      expect(await readFile(recipePath, 'utf8')).toContain('isFavorite: true');
+    }, { timeout: 15000 });
+    const afterFavorite = await readFile(recipePath, 'utf8');
+    expect(afterFavorite).toContain('isFavorite: true');
+    expect(afterFavorite).not.toContain('60 g unsalted butter');
+    expect(afterFavorite).not.toContain('codex_nutrition:');
+    expect(current?.workingRecipe?.unsaved).toBe(true);
+    const favoriteReload = await loadVaultContent(createBrowserVaultAdapter(root));
+    const favoriteRecipe = favoriteReload.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    expect(favoriteRecipe?.isFavorite).toBe(true);
+    expect(favoriteRecipe?.ingredients[0]?.original).toBe('57 g unsalted butter');
+    expect(favoriteRecipe?.codexNutrition).toBeUndefined();
+
+    // The withheld working copy is still available for the existing explicit
+    // manual Save path; that Save intentionally writes the complete recipe.
+    let manualSave!: Awaited<ReturnType<ShisoEntryPoints['saveWorkingRecipe']>>;
+    await act(async () => {
+      manualSave = await current!.saveWorkingRecipe({ via: 'ui' });
+    });
+    expect(manualSave).toMatchObject({ ok: true, saved: true });
+    const afterManual = await readFile(recipePath, 'utf8');
+    expect(afterManual).toContain('60 g unsalted butter');
+    const reloaded = await loadVaultContent(createBrowserVaultAdapter(root));
+    const manualRecipe = reloaded.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    expect(manualRecipe?.ingredients[0]?.original).toBe('60 g unsalted butter');
+    expect(manualRecipe?.isFavorite).toBe(true);
+    expect(manualRecipe?.codexNutrition).toMatchObject({ status: 'complete', sources: ['usda_fdc'] });
+    await waitFor(() => expect(current?.workingRecipe).toBeNull());
+  }, 120000);
+
+  it('NUT-AUTH-02 regression: manual Save persists a pending SHISO ingredient edit', async () => {
+    window.localStorage.clear();
+    settingsValues.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-nut-auth-01-manual-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Nutrition Fixture.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    await writeFile(recipePath, nutritionRecipeMarkdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable NUT-AUTH-01 Manual Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 7001, dataType: 'foundation', description: 'Butter, unsalted' },
+      { fdcId: 7002, dataType: 'sr_legacy', description: 'Salt, table' },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: created.session,
+      metadata: created.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+    const network = scriptedNetwork([
+      { ok: true, kind: 'reply', text: 'No provider step was required.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    let current: ShisoEntryPoints | null = null;
+
+    render(
+      <ShisoEntryProvider>
+        <App
+          shisoNetworkAdapterOverride={network}
+          shisoNutritionBundleLoaderOverride={loader}
+          shisoSettingsAdapterOverride={settings}
+        />
+        <CaptureShiso onReady={(value) => { current = value; }} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable NUT-AUTH-01 Manual Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Nutrition Fixture' }));
+
+    const loaded = await loadVaultContent(createBrowserVaultAdapter(root));
+    const recipe = loaded.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    if (!recipe) throw new Error('disposable recipe was not loaded');
+    const adaptation = adaptRecipe(recipe);
+    if (!adaptation.ok) throw new Error('recipe adaptation failed');
+    const lineRef = adaptation.recipe.adapted[0]!.line_ref;
+
+    await act(async () => {
+      const edit = await current!.applyIngredientEdits([{ line_ref: lineRef, new_amount: 60 }]);
+      expect(edit).toMatchObject({ ok: true, working_unsaved: true });
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+
+    let applied!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionReview']>>;
+    await act(async () => {
+      applied = await current!.applyNutritionReview();
+    });
+    expect(applied).toMatchObject({ ok: true, applied: true });
+    const beforeSave = await readFile(recipePath, 'utf8');
+    expect(beforeSave).toContain('57 g unsalted butter');
+    expect(beforeSave).not.toContain('codex_nutrition:');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Advanced Nutrition' }));
+    let saved!: Awaited<ReturnType<ShisoEntryPoints['saveWorkingRecipe']>>;
+    await act(async () => {
+      saved = await current!.saveWorkingRecipe({ via: 'ui' });
+    });
+    expect(saved).toMatchObject({ ok: true, saved: true });
+
+    const after = await readFile(recipePath, 'utf8');
+    expect(after).toContain('60 g unsalted butter');
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    const savedRecipe = persisted.recipes.find((entry) => entry.title === 'Nutrition Fixture');
+    expect(savedRecipe?.ingredients[0]?.original).toBe('60 g unsalted butter');
+    expect(savedRecipe?.codexNutrition).toMatchObject({ status: 'complete', sources: ['usda_fdc'] });
+  }, 120000);
+
 });

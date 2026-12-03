@@ -2465,7 +2465,7 @@ export function ShisoModal({
                 ))}
               </ul>
               <p className="text-[10px] text-gray-500">
-                Your saved recipe is untouched until you save. The nutrition review recalculates from this working copy.
+                Saving writes the complete working recipe, including every change listed above. Your saved recipe is untouched until then.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2475,7 +2475,7 @@ export function ShisoModal({
                   onClick={() => void saveWorking()}
                   className="text-[11px] px-2 py-1 rounded-lg bg-teal-500/20 text-teal-200 border border-teal-500/40 hover:bg-teal-500/30 disabled:opacity-40"
                 >
-                  {saveBusy ? 'Saving…' : 'Save to vault'}
+                  {saveBusy ? 'Saving…' : 'Save all recipe changes'}
                 </button>
                 <button
                   type="button"
