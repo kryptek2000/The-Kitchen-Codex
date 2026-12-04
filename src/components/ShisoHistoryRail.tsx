@@ -24,6 +24,10 @@ export interface ShisoHistoryRailProps {
   readonly onResume: (key: string) => void;
   readonly onRename: (key: string, title: string) => void;
   readonly onDelete: (key: string) => void;
+  /** Accurate physical-deletion failure; the row remains retryable. */
+  readonly deleteError?: string | null;
+  /** Finish a residual metadata cleanup after the transcript is gone. */
+  readonly onRetryCleanup?: () => void;
   /** Disable mutations while a turn is in flight. */
   readonly busy?: boolean;
 }
@@ -59,6 +63,8 @@ export function ShisoHistoryRail({
   onResume,
   onRename,
   onDelete,
+  deleteError = null,
+  onRetryCleanup,
   busy = false,
 }: ShisoHistoryRailProps) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -150,6 +156,26 @@ export function ShisoHistoryRail({
           <Plus className="w-4 h-4" />
         </button>
       </div>
+
+      {deleteError !== null && (
+        <p
+          role="alert"
+          data-testid="shiso-history-delete-error"
+          className="mx-3 mt-2 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[11px] leading-snug text-rose-200"
+        >
+          {deleteError}
+          {onRetryCleanup !== undefined && (
+            <button
+              type="button"
+              data-testid="shiso-history-retry-cleanup"
+              onClick={onRetryCleanup}
+              className="mt-2 block rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25"
+            >
+              Retry cleanup
+            </button>
+          )}
+        </p>
+      )}
 
       <div id="shiso-history-body" className="kc-shiso-history-body" hidden={collapsed}>
       <div className="kc-shiso-history-search">

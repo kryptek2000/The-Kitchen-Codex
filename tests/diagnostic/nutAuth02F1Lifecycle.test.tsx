@@ -9,7 +9,7 @@
  * writer are NOT replaced.
  */
 import React, { useEffect } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -18,6 +18,8 @@ import App from '../../src/App';
 import { ShisoEntryProvider, useShiso, type ShisoEntryPoints } from '../../src/application-ui/shisoEntryPoints';
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
 import type { SettingsAdapter } from '../../src/application/adapters/SettingsAdapter';
+import { resetShisoConversationPersistenceForTests } from '../../src/application/shisoConversationPersistence';
+import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import { createBrowserVaultAdapter } from '../../src/platform/browser';
 import { loadVaultContent } from '../../src/application/vaultContent';
 import { hydrateAiSelections } from '../../src/application/aiSelection';
@@ -330,6 +332,11 @@ async function editIngredient(app: MountedApp, lineRef: string, amount: number) 
   });
   expect(result).toMatchObject({ ok: true, working_unsaved: true });
 }
+
+beforeEach(() => {
+  resetShisoConversationPersistenceForTests();
+  resetShisoConversationIndexForTests();
+});
 
 afterEach(async () => {
   cleanup();

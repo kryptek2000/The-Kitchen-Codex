@@ -36,8 +36,58 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// The supported backing scope is the injected store PLUS the namespace that
+// adapter instances read/write within it. Different namespaces over one store
+// must not share conversation ownership or tombstones.
+const namespaceScopes = new WeakMap<object, Map<string, object>>();
+// The Obsidian store is ONE physical settings document. Every namespace/key
+// mutation is a whole-document read/modify/write and must be serialized at the
+// store object boundary, not at the conversation-key or namespace level.
+const storeMutationQueues = new WeakMap<object, Promise<void>>();
+
+function enqueueStoreMutation(store: SettingsStore, operation: () => Promise<void>): Promise<void> {
+  const key = store as object;
+  const previous = storeMutationQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(operation);
+  storeMutationQueues.set(key, next);
+  void next.then(() => {
+    if (storeMutationQueues.get(key) === next) storeMutationQueues.delete(key);
+  }, () => {
+    if (storeMutationQueues.get(key) === next) storeMutationQueues.delete(key);
+  });
+  return next;
+}
+
+function backingScopeFor(store: SettingsStore, namespace: string): object {
+  const key = store as object;
+  let byNamespace = namespaceScopes.get(key);
+  if (!byNamespace) {
+    byNamespace = new Map<string, object>();
+    namespaceScopes.set(key, byNamespace);
+  }
+  let scope = byNamespace.get(namespace);
+  if (!scope) {
+    scope = Object.freeze({ store: key, namespace });
+    byNamespace.set(namespace, scope);
+  }
+  return scope;
+}
+
 export class ObsidianSettingsAdapter implements SettingsAdapter {
-  constructor(private readonly store: SettingsStore, private readonly namespace = 'kitchen_codex') {}
+  private readonly scope: object;
+
+  constructor(private readonly store: SettingsStore, private readonly namespace = 'kitchen_codex') {
+    this.scope = backingScopeFor(store, namespace);
+  }
+
+  /**
+   * Plugin wrappers around one injected store/namespace share the coordinated
+   * conversation scope. The store is async (loadData/saveData), so the
+   * persistence authority serializes physical writes.
+   */
+  storageScope(): object {
+    return this.scope;
+  }
 
   private async readScope(): Promise<Record<string, unknown>> {
     const data = await this.store.loadData();
@@ -64,14 +114,18 @@ export class ObsidianSettingsAdapter implements SettingsAdapter {
   }
 
   async set<T = unknown>(key: string, value: T): Promise<void> {
-    await this.withScope((scope) => {
-      scope[key] = value;
+    await enqueueStoreMutation(this.store, async () => {
+      await this.withScope((scope) => {
+        scope[key] = value;
+      });
     });
   }
 
   async remove(key: string): Promise<void> {
-    await this.withScope((scope) => {
-      delete scope[key];
+    await enqueueStoreMutation(this.store, async () => {
+      await this.withScope((scope) => {
+        delete scope[key];
+      });
     });
   }
 }

@@ -5,7 +5,7 @@
  * in for the production authorization path.
  */
 import React, { useEffect } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -23,7 +23,8 @@ import type { RuntimeBundleResult } from '../../src/core/nutritionV2/runtime';
 import { USDA_ATTRIBUTION } from '../../src/core/nutritionV2/usda/types';
 import { NUTRITION_PRODUCT_ACCESS_VERSION } from '../../src/core/nutritionV2/nutritionProductAccess';
 import { buildMatchingBundle } from '../fixtures/usdaMatchingFixtures';
-import { loadShisoConversation } from '../../src/application/shisoConversationPersistence';
+import { loadShisoConversation, resetShisoConversationPersistenceForTests } from '../../src/application/shisoConversationPersistence';
+import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import { createShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
 import { assessRecipeImageHealth } from '../../src/core/recipeImage';
 
@@ -316,6 +317,14 @@ function CaptureShiso({ onReady }: { readonly onReady: (value: ShisoEntryPoints)
 const roots: string[] = [];
 
 describe('SHISO agent foundation real App save closure', () => {
+  beforeEach(() => {
+    // The coordinated authority intentionally lives for the backing store's
+    // lifetime. This harness clears its module-level SettingsAdapter between
+    // cases, so the in-memory conversation scope must be cleared with it.
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
+  });
+
   afterEach(async () => {
     cleanup();
     vi.restoreAllMocks();

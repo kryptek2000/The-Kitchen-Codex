@@ -10,9 +10,14 @@
 import type { SettingsAdapter } from './adapters/SettingsAdapter';
 import {
   SHISO_CONVERSATION_STORAGE_PREFIX,
+  isShisoConversationDeleted,
   loadShisoConversation,
   clearShisoConversation,
 } from './shisoConversationPersistence';
+import {
+  shisoConversationDeletionRevision,
+  shisoConversationScope,
+} from './shisoConversationScope';
 
 export const SHISO_CONVERSATION_INDEX_KEY = 'tkc_shiso_conversation_index_v1';
 export const MAX_INDEXED_CONVERSATIONS = 50;
@@ -126,12 +131,276 @@ function readStoredIndex(raw: unknown): Map<string, ShisoConversationMeta> {
   return map;
 }
 
-async function writeIndex(settings: SettingsAdapter, index: ShisoConversationIndex): Promise<void> {
+interface IndexReadResult {
+  readonly ok: boolean;
+  readonly rows: Map<string, ShisoConversationMeta>;
+  readonly error?: unknown;
+}
+
+/**
+ * Distinguishes a successful read that confirms absence from a read that could
+ * not be performed. A rejected read is never interpreted as an empty index.
+ */
+async function readConversationIndex(settings: SettingsAdapter): Promise<IndexReadResult> {
   try {
-    await settings.set(SHISO_CONVERSATION_INDEX_KEY, index);
-  } catch {
-    // Metadata index is best-effort; it never affects conversation authority.
+    const raw = await settings.get<unknown>(SHISO_CONVERSATION_INDEX_KEY);
+    return { ok: true, rows: readStoredIndex(raw) };
+  } catch (error) {
+    return { ok: false, rows: new Map(), error };
   }
+}
+
+interface IndexPublicationWaiter {
+  readonly revision: number;
+  readonly resolve: (index: ShisoConversationIndex) => void;
+}
+
+interface IndexPublication {
+  readonly index: ShisoConversationIndex | null;
+  readonly mutate?: (current: ShisoConversationIndex) => ShisoConversationIndex;
+  readonly revision: number;
+  readonly kind: 'refresh' | 'mutation';
+  readonly mutationBase: number;
+  readonly deletionBase: number;
+}
+
+const EMPTY_INDEX: ShisoConversationIndex = Object.freeze({
+  version: 1,
+  conversations: Object.freeze([]),
+  indexedAt: '',
+});
+
+interface IndexAuthorityState {
+  /** Monotonic metadata mutation revision (create/rename/delete). */
+  mutationRevision: number;
+  /** Monotonic requested publication revision. */
+  publicationRevision: number;
+  writerActive: boolean;
+  pending: IndexPublication[];
+  latestIndex: ShisoConversationIndex | null;
+  /** Newest semantic create/rename publication, merged into later refreshes. */
+  latestMutationIndex: ShisoConversationIndex | null;
+  waiters: IndexPublicationWaiter[];
+}
+
+// Metadata publication shares the supported backing-store scope with the
+// transcript authority. Separate BrowserSettingsAdapter wrappers over one
+// localStorage therefore serialize index writes and share deletion revisions.
+let indexScopes = new WeakMap<object, IndexAuthorityState>();
+
+function indexStateFor(settings: SettingsAdapter): IndexAuthorityState {
+  const scope = shisoConversationScope(settings);
+  let state = indexScopes.get(scope);
+  if (!state) {
+    state = {
+      mutationRevision: 0,
+      publicationRevision: 0,
+      writerActive: false,
+      pending: [],
+      latestIndex: null,
+      latestMutationIndex: null,
+      waiters: [],
+    };
+    indexScopes.set(scope, state);
+  }
+  return state;
+}
+
+/**
+ * TEST-ONLY isolation hook paired with resetShisoConversationPersistenceForTests.
+ */
+export function resetShisoConversationIndexForTests(): void {
+  indexScopes = new WeakMap<object, IndexAuthorityState>();
+}
+
+function beginIndexMutation(settings: SettingsAdapter): number {
+  const state = indexStateFor(settings);
+  state.mutationRevision += 1;
+  return state.mutationRevision;
+}
+
+function settleIndexWaitersUpTo(
+  state: IndexAuthorityState,
+  revision: number,
+  index: ShisoConversationIndex,
+): void {
+  if (state.waiters.length === 0) return;
+  const remaining: IndexPublicationWaiter[] = [];
+  for (const waiter of state.waiters) {
+    if (waiter.revision <= revision) waiter.resolve(index);
+    else remaining.push(waiter);
+  }
+  state.waiters = remaining;
+}
+
+function filterDeletedRows(settings: SettingsAdapter, index: ShisoConversationIndex): ShisoConversationIndex {
+  const conversations = index.conversations.filter((meta) => !isShisoConversationDeleted(settings, meta.key));
+  if (conversations.length === index.conversations.length) return index;
+  return Object.freeze({
+    ...index,
+    conversations: Object.freeze(conversations),
+  });
+}
+
+/**
+ * A refresh may start after a create/rename mutation revision bump but before
+ * that mutation is physically written. It must not publish a row set that loses
+ * the newer semantic metadata. Merge the newest mutation rows (title/create)
+ * over the refresh, keeping fresher transcript-derived previews where present.
+ */
+function mergeMutationMetadata(
+  settings: SettingsAdapter,
+  refresh: ShisoConversationIndex,
+  mutation: ShisoConversationIndex | null,
+): ShisoConversationIndex {
+  const filtered = filterDeletedRows(settings, refresh);
+  if (mutation === null) return filtered;
+  const rows = new Map<string, ShisoConversationMeta>();
+  for (const meta of filtered.conversations) rows.set(meta.key, meta);
+  for (const meta of mutation.conversations) {
+    if (isShisoConversationDeleted(settings, meta.key)) continue;
+    const existing = rows.get(meta.key);
+    rows.set(meta.key, existing === undefined
+      ? meta
+      : Object.freeze({ ...existing, title: meta.title }));
+  }
+  const conversations = [...rows.values()]
+    .filter((meta) => !isShisoConversationDeleted(settings, meta.key))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, MAX_INDEXED_CONVERSATIONS);
+  return Object.freeze({
+    ...filtered,
+    conversations: Object.freeze(conversations),
+  });
+}
+
+function storedIndexSnapshot(raw: unknown): ShisoConversationIndex {
+  const rows = readStoredIndex(raw);
+  return Object.freeze({
+    version: 1,
+    conversations: Object.freeze([...rows.values()]),
+    indexedAt: '',
+  });
+}
+
+function startIndexWriter(settings: SettingsAdapter, state: IndexAuthorityState): void {
+  if (state.writerActive || state.pending.length === 0) return;
+  state.writerActive = true;
+  const loop = (async () => {
+    try {
+      while (state.pending.length > 0) {
+        const publication = state.pending.shift()!;
+        const currentDeletion = shisoConversationDeletionRevision(settings);
+        const stale = publication.kind === 'refresh'
+          && (publication.mutationBase !== state.mutationRevision
+            || publication.deletionBase !== currentDeletion);
+        if (stale) {
+          // A deletion/rename/create superseded this refresh. Never publish the
+          // old snapshot, even if it was collected before the mutation.
+          settleIndexWaitersUpTo(
+            state,
+            publication.revision,
+            mergeMutationMetadata(settings, state.latestIndex ?? publication.index, state.latestMutationIndex),
+          );
+          continue;
+        }
+        let next: ShisoConversationIndex;
+        if (publication.kind === 'mutation') {
+          // Apply the mutation to the latest authoritative rows at its ordered
+          // boundary. Concurrent renames/creates therefore compose instead of
+          // replacing one another with snapshots built from the same old index.
+          const base = state.latestIndex
+            ?? storedIndexSnapshot(await settings.get<unknown>(SHISO_CONVERSATION_INDEX_KEY).catch(() => undefined));
+          const candidate = publication.mutate ? publication.mutate(base) : base;
+          next = filterDeletedRows(settings, candidate);
+          state.latestMutationIndex = next;
+        } else {
+          next = mergeMutationMetadata(
+            settings,
+            publication.index ?? state.latestIndex ?? EMPTY_INDEX,
+            state.latestMutationIndex,
+          );
+        }
+        // The logical index advances even if the physical write rejects; a
+        // later ordered mutation/refresh composes on the latest intent.
+        state.latestIndex = next;
+        try {
+          await settings.set(SHISO_CONVERSATION_INDEX_KEY, next);
+        } catch {
+          // Metadata remains best-effort. The immutable index object is still
+          // returned to the caller; it is not represented as durable metadata.
+        }
+        settleIndexWaitersUpTo(
+          state,
+          publication.revision,
+          mergeMutationMetadata(settings, state.latestIndex ?? next, state.latestMutationIndex),
+        );
+      }
+    } finally {
+      state.writerActive = false;
+      if (state.pending.length > 0) startIndexWriter(settings, state);
+    }
+  })();
+  void loop.catch(() => undefined);
+}
+
+async function publishIndex(
+  settings: SettingsAdapter,
+  index: ShisoConversationIndex,
+  mutationBase: number,
+  deletionBase: number,
+): Promise<ShisoConversationIndex> {
+  const state = indexStateFor(settings);
+  const currentDeletion = shisoConversationDeletionRevision(settings);
+  if (mutationBase !== state.mutationRevision || deletionBase !== currentDeletion) {
+    // The refresh was superseded while it was reading. Return the newest
+    // authoritative index instead of publishing a stale row set.
+    return mergeMutationMetadata(settings, state.latestIndex ?? index, state.latestMutationIndex);
+  }
+  const revision = state.publicationRevision + 1;
+  state.publicationRevision = revision;
+  const publication: IndexPublication = {
+    index: mergeMutationMetadata(settings, index, state.latestMutationIndex),
+    revision,
+    kind: 'refresh',
+    mutationBase,
+    deletionBase,
+  };
+  const last = state.pending[state.pending.length - 1];
+  if (last !== undefined && last.kind === 'refresh') state.pending[state.pending.length - 1] = publication;
+  else state.pending.push(publication);
+  const settled = new Promise<ShisoConversationIndex>((resolve) => {
+    state.waiters.push({ revision, resolve });
+  });
+  startIndexWriter(settings, state);
+  return settled;
+}
+
+/**
+ * Stages a semantic metadata mutation. The writer applies `mutate` to the
+ * latest authoritative rows at execution time, so concurrent legitimate
+ * mutations compose rather than replacing each other with stale snapshots.
+ */
+async function publishMutation(
+  settings: SettingsAdapter,
+  mutate: (current: ShisoConversationIndex) => ShisoConversationIndex,
+): Promise<ShisoConversationIndex> {
+  const state = indexStateFor(settings);
+  const revision = state.publicationRevision + 1;
+  state.publicationRevision = revision;
+  state.pending.push({
+    index: null,
+    mutate,
+    revision,
+    kind: 'mutation',
+    mutationBase: state.mutationRevision,
+    deletionBase: shisoConversationDeletionRevision(settings),
+  });
+  const settled = new Promise<ShisoConversationIndex>((resolve) => {
+    state.waiters.push({ revision, resolve });
+  });
+  startIndexWriter(settings, state);
+  return settled;
 }
 
 /**
@@ -140,6 +409,9 @@ async function writeIndex(settings: SettingsAdapter, index: ShisoConversationInd
  * bounded loader; this function never calls saveShisoConversation.
  */
 export async function buildConversationIndex(settings: SettingsAdapter): Promise<ShisoConversationIndex> {
+  const state = indexStateFor(settings);
+  const mutationBase = state.mutationRevision;
+  const deletionBase = shisoConversationDeletionRevision(settings);
   const existing = readStoredIndex(await settings.get<unknown>(SHISO_CONVERSATION_INDEX_KEY).catch(() => undefined));
   const discovered = await discoverConversationKeys(settings);
   const keys = [...new Set([...existing.keys(), ...discovered])].slice(0, MAX_INDEXED_CONVERSATIONS * 2);
@@ -169,8 +441,7 @@ export async function buildConversationIndex(settings: SettingsAdapter): Promise
     conversations: Object.freeze(conversations.slice(0, MAX_INDEXED_CONVERSATIONS)),
     indexedAt: new Date().toISOString(),
   });
-  await writeIndex(settings, index);
-  return index;
+  return publishIndex(settings, index, mutationBase, deletionBase);
 }
 
 export function defaultNewConversationKey(contextKey = 'global'): string {
@@ -184,6 +455,9 @@ export function defaultNewConversationKey(contextKey = 'global'): string {
 
 /** Adds a named conversation record. No transcript is created or rewritten. */
 export async function createConversationRecord(settings: SettingsAdapter, contextKey = 'global'): Promise<{ index: ShisoConversationIndex; key: string }> {
+  // A new record is a metadata mutation. Any refresh that began earlier must
+  // not publish a row set without it.
+  beginIndexMutation(settings);
   const key = defaultNewConversationKey(contextKey);
   const source = conversationSource(key);
   const index = await buildConversationIndex(settings);
@@ -195,38 +469,125 @@ export async function createConversationRecord(settings: SettingsAdapter, contex
     updatedAt: new Date().toISOString(),
     preview: '',
   });
-  const next: ShisoConversationIndex = Object.freeze({
+  void index;
+  const published = await publishMutation(settings, (current) => Object.freeze({
     version: 1,
-    conversations: Object.freeze([meta, ...index.conversations].slice(0, MAX_INDEXED_CONVERSATIONS)),
+    conversations: Object.freeze([
+      meta,
+      ...current.conversations.filter((entry) => entry.key !== meta.key),
+    ].slice(0, MAX_INDEXED_CONVERSATIONS)),
     indexedAt: new Date().toISOString(),
-  });
-  await writeIndex(settings, next);
-  return { index: next, key };
+  }));
+  return { index: published, key };
 }
 
 export async function renameConversation(settings: SettingsAdapter, key: string, rawTitle: string): Promise<ShisoConversationIndex> {
+  beginIndexMutation(settings);
   const title = bounded(rawTitle, MAX_TITLE_CHARS) || 'Conversation';
   const index = await buildConversationIndex(settings);
-  const next: ShisoConversationIndex = Object.freeze({
+  void index;
+  return publishMutation(settings, (current) => Object.freeze({
     version: 1,
-    conversations: Object.freeze(index.conversations.map((meta) => meta.key === key ? Object.freeze({ ...meta, title }) : meta)),
+    conversations: Object.freeze(current.conversations.map((meta) => meta.key === key ? Object.freeze({ ...meta, title }) : meta)),
     indexedAt: new Date().toISOString(),
-  });
-  await writeIndex(settings, next);
-  return next;
+  }));
 }
 
-/** Deletes both the transcript and its metadata record. Requires caller confirmation. */
-export async function deleteConversation(settings: SettingsAdapter, key: string): Promise<ShisoConversationIndex> {
-  await clearShisoConversation(settings, key);
-  const index = await buildConversationIndex(settings);
-  const next: ShisoConversationIndex = Object.freeze({
+export interface ShisoConversationDeletionResult {
+  readonly ok: boolean;
+  readonly index: ShisoConversationIndex;
+  readonly transcriptRemoved: boolean;
+  readonly metadataRemoved: boolean;
+  readonly failure?: 'transcript_removal_failed' | 'metadata_removal_failed';
+  readonly error?: unknown;
+}
+
+/**
+ * Deletes the transcript and its metadata, returning the ACTUAL physical
+ * outcome. A rejected transcript removal is never reported as successful
+ * deletion; the transcript remains readable and the operation can be retried.
+ */
+export async function deleteConversationWithOutcome(
+  settings: SettingsAdapter,
+  key: string,
+): Promise<ShisoConversationDeletionResult> {
+  // Invalidate every in-flight refresh BEFORE removing the transcript. A
+  // refresh that already collected the row must not publish it back.
+  beginIndexMutation(settings);
+  const removal = await clearShisoConversation(settings, key);
+  if (!removal.ok) {
+    // Restore the history row from the still-present transcript bytes.
+    const index = await buildConversationIndex(settings);
+    return Object.freeze({
+      ok: false,
+      index,
+      transcriptRemoved: false,
+      metadataRemoved: false,
+      failure: 'transcript_removal_failed' as const,
+      ...(removal.error !== undefined ? { error: removal.error } : {}),
+    });
+  }
+  await buildConversationIndex(settings);
+  const published = await publishMutation(settings, (current) => Object.freeze({
     version: 1,
-    conversations: Object.freeze(index.conversations.filter((meta) => meta.key !== key)),
+    conversations: Object.freeze(current.conversations.filter((meta) => meta.key !== key)),
     indexedAt: new Date().toISOString(),
+  }));
+  const read = await readConversationIndex(settings);
+  const metadataRemoved = read.ok && !read.rows.has(key);
+  return Object.freeze({
+    ok: metadataRemoved,
+    index: published,
+    transcriptRemoved: true,
+    metadataRemoved,
+    ...(metadataRemoved ? {} : {
+      failure: 'metadata_removal_failed' as const,
+      ...(read.ok ? {} : { error: read.error }),
+    }),
   });
-  await writeIndex(settings, next);
-  return next;
+}
+
+export interface ShisoConversationCleanupResult {
+  readonly ok: boolean;
+  readonly index: ShisoConversationIndex;
+  readonly metadataRemoved: boolean;
+  readonly failure?: 'metadata_removal_failed';
+  readonly error?: unknown;
+}
+
+/**
+ * Retries ONLY the residual history-row cleanup for a key whose transcript was
+ * already physically removed. It never touches the transcript, the active
+ * pointer, or the newly selected conversation.
+ */
+export async function retryConversationMetadataCleanup(
+  settings: SettingsAdapter,
+  key: string,
+): Promise<ShisoConversationCleanupResult> {
+  beginIndexMutation(settings);
+  await buildConversationIndex(settings);
+  const published = await publishMutation(settings, (current) => Object.freeze({
+    version: 1,
+    conversations: Object.freeze(current.conversations.filter((meta) => meta.key !== key)),
+    indexedAt: new Date().toISOString(),
+  }));
+  const read = await readConversationIndex(settings);
+  const metadataRemoved = read.ok && !read.rows.has(key);
+  return Object.freeze({
+    ok: metadataRemoved,
+    index: published,
+    metadataRemoved,
+    ...(metadataRemoved ? {} : {
+      failure: 'metadata_removal_failed' as const,
+      ...(read.ok ? {} : { error: read.error }),
+    }),
+  });
+}
+
+/** Backwards-compatible index-only deletion wrapper. */
+export async function deleteConversation(settings: SettingsAdapter, key: string): Promise<ShisoConversationIndex> {
+  const result = await deleteConversationWithOutcome(settings, key);
+  return result.index;
 }
 
 /** Builds a bounded search corpus once; searching itself is pure and offline. */
