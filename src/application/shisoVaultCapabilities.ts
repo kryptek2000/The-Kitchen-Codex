@@ -24,6 +24,13 @@ export interface ShisoVaultStatus {
   readonly recipe_count: number;
   readonly note_count: number;
   readonly connected: boolean;
+  /**
+   * Optional live lifecycle identity. It changes when a Vault transition is
+   * initiated and when it completes, so an in-flight Vault-dependent operation
+   * can prove it still targets the same live authority. Falls back to
+   * `vault_id` when the shell does not provide a broader lifecycle identity.
+   */
+  readonly lifecycle_id?: string;
 }
 
 export interface ShisoVaultRecipeSummary {
@@ -122,6 +129,12 @@ export interface ShisoVaultCapabilitySource {
   readonly getRecipes: () => readonly ObsidianRecipe[];
   readonly getNoteCount: () => number;
   readonly getIdentity: () => ShisoVaultIdentity;
+  /**
+   * Optional live transition/session lifecycle identity. The shell should
+   * include both the committed session and any pending transition so a stale
+   * Vault-dependent completion cannot publish after either boundary.
+   */
+  readonly getLifecycleId?: () => string;
   /** Optional shell handoff for later write/review ports. */
   readonly onSelectRecipe?: (recipe: ObsidianRecipe) => void;
   /**
@@ -280,6 +293,7 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
         recipe_count: currentRecipes().length,
         note_count: Math.max(0, Math.floor(source.getNoteCount())),
         connected: identity.source !== 'starter',
+        lifecycle_id: source.getLifecycleId?.() ?? identity.id,
       });
     },
     searchRecipes: (request: ShisoVaultSearchRequest, signal?: AbortSignal): ShisoVaultSearchResult => {

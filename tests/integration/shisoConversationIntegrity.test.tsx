@@ -16,8 +16,10 @@ import { getStarterVaultRecipes } from '../../src/data/starterVault';
 import { recipeIdentityOf } from '../../src/core/shiso/saveAuthorization';
 import {
   SHISO_CONVERSATION_STORAGE_VERSION,
+  resetShisoConversationPersistenceForTests,
   shisoConversationStorageKey,
 } from '../../src/application/shisoConversationPersistence';
+import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 
 function OpenShiso({ source = 'global' }: { readonly source?: 'global' | 'recipe' | 'create' }) {
   const { open } = useShiso();
@@ -75,6 +77,24 @@ function seedRecipeConversation(recipe: ReturnType<typeof getStarterVaultRecipes
   }));
 }
 
+function seedConversation(key: string, question: string, answer: string) {
+  window.localStorage.setItem(shisoConversationStorageKey(key), JSON.stringify({
+    version: SHISO_CONVERSATION_STORAGE_VERSION,
+    conversationKey: key,
+    messages: [
+      { role: 'user', text: question },
+      { role: 'assistant', text: answer },
+    ],
+    entries: [
+      { key: 'u1', role: 'user', text: question, tools: [] },
+      { key: 'a1', role: 'assistant', text: answer, tools: [] },
+    ],
+    findings: [],
+    nextSeq: 2,
+    updatedAt: '2026-11-24T00:00:00.000Z',
+  }));
+}
+
 async function openRecipe(recipe: ReturnType<typeof getStarterVaultRecipes>[number]) {
   if (screen.queryByRole('heading', { level: 1, name: recipe.title }) === null) {
     const cardHeading = (await screen.findAllByRole('heading', { name: recipe.title }))
@@ -99,6 +119,10 @@ async function openGlobalWorkspaceFromVault() {
 
 describe('PR #66 conversation integrity at the App composition boundary', () => {
   beforeEach(() => {
+    // The authority intentionally lives for the lifetime of the shared jsdom
+    // Storage object; clear that in-memory scope alongside localStorage.
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
     window.localStorage.clear();
     window.history.replaceState(null, '', '#/');
     vi.spyOn(window, 'fetch').mockImplementation(async (_input, init) => {
@@ -434,5 +458,25 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
     expect(await screen.findByText('owner sequence question')).toBeTruthy();
     expect(screen.getByText('owner sequence answer')).toBeTruthy();
+  }, 30000);
+
+  it('C1: general Chat never adopts the bare Create transcript after a Create history resume', async () => {
+    seedConversation('create', 'create-only question', 'create-only reply');
+
+    const first = renderApp();
+    await openFullWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume Recipe creation' }));
+    expect(await screen.findByText('create-only reply')).toBeTruthy();
+
+    first.unmount();
+    renderApp();
+    await openFullWorkspace();
+    // The stored active pointer is the bare Create key, but the global surface
+    // must reject it. Only the history rail may mention the create record.
+    expect(screen.queryByText('create-only reply')).toBeNull();
+
+    // The Create transcript remains recoverable in its proper context.
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume Recipe creation' }));
+    expect(await screen.findByText('create-only reply')).toBeTruthy();
   }, 30000);
 });

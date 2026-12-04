@@ -25,4 +25,28 @@ export interface SettingsAdapter {
   set<T = unknown>(key: string, value: T): Promise<void>;
   /** Removes a setting value. */
   remove(key: string): Promise<void>;
+  /**
+   * OPTIONAL supported-backing-store identity.
+   *
+   * Coordinated conversation and metadata persistence use this identity to
+   * share ordering, ownership and deletion state across adapter wrappers that
+   * address the SAME store. Adapters that omit it are isolated to their own
+   * instance (the safe default for disposable test stores, hosted adapters and
+   * unknown implementations).
+   *
+   * The returned object must be stable for the adapter's lifetime and must be
+   * the same object for every wrapper over the same supported store. It must
+   * NOT be a serialized path or other value that can collide across unrelated
+   * stores.
+   */
+  storageScope?(): object;
+  /**
+   * OPTIONAL synchronous-write declaration.
+   *
+   * `true` means `set`/`remove` perform the physical write synchronously before
+   * returning (localStorage-shaped adapters). Conversation teardown flushes use
+   * this to preserve immediate-remount durability. Omitted/false means writes
+   * may settle asynchronously and must be ordered by the persistence authority.
+   */
+  readonly synchronousWrites?: boolean;
 }

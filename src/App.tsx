@@ -170,13 +170,18 @@ import {
   conversationRecipeIdentity,
   createConversationRecord,
   defaultNewConversationKey,
-  deleteConversation,
+  deleteConversationWithOutcome,
   renameConversation,
+  retryConversationMetadataCleanup,
   searchConversations,
   type ShisoConversationCorpusEntry,
   type ShisoConversationIndex,
 } from './application/shisoConversationIndex';
 import { SHISO_ACTIVE_CONVERSATION_KEY } from './application/shisoConversationPersistence';
+import {
+  resolveShisoConversationKey,
+  shisoConversationContextKeyOf,
+} from './application/shisoConversationIdentity';
 import { applyShisoIngredientEdits } from './core/shiso/recipeEditing';
 import {
   extendWorkingRecipe,
@@ -518,29 +523,6 @@ function reconcileWorkingCopyAfterCommit(
     }),
     kind: 'retained',
   };
-}
-
-function conversationKeyBelongsToContext(conversationKey: string, contextKey: string): boolean {
-  if (contextKey === 'global') {
-    // Preserve legacy named/global records, but never let a create or recipe
-    // instance leak into the global workspace.
-    return conversationKey === 'global'
-      || conversationKey.startsWith('global:')
-      || (!conversationKey.startsWith('recipe:') && !conversationKey.startsWith('create:'));
-  }
-  if (contextKey === 'create') {
-    return conversationKey === 'create' || conversationKey.startsWith('create:');
-  }
-  return conversationKey === contextKey || conversationKey.startsWith(`${contextKey}::`);
-}
-
-function conversationContextKey(conversationKey: string): string {
-  if (conversationKey === 'global' || conversationKey.startsWith('global:')) return 'global';
-  if (conversationKey === 'create' || conversationKey.startsWith('create:')) return 'create';
-  if (conversationKey.startsWith('recipe:')) {
-    return `recipe:${conversationKey.slice('recipe:'.length).split('::', 1)[0]}`;
-  }
-  return conversationKey;
 }
 
 /**
@@ -1221,6 +1203,10 @@ export default function App({
   const [conversationCorpus, setConversationCorpus] = useState<readonly ShisoConversationCorpusEntry[]>([]);
   const [activeConversationKeyOverride, setActiveConversationKeyOverride] = useState<string | null>(null);
   const [conversationReloadToken, setConversationReloadToken] = useState(0);
+  const [historyDeleteError, setHistoryDeleteError] = useState<string | null>(null);
+  const [historyCleanupKey, setHistoryCleanupKey] = useState<string | null>(null);
+  const historyCleanupKeyRef = useRef<string | null>(null);
+  historyCleanupKeyRef.current = historyCleanupKey;
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [isGrabberOpen, setIsGrabberOpen] = useState(false);
   const [isVaultIntelligenceOpen, setIsVaultIntelligenceOpen] = useState(false);
@@ -1234,18 +1220,17 @@ export default function App({
   // the active SHISO context. Global and creation conversations retain their
   // instance pointer while another context is open, so returning to that
   // context restores the same transcript instead of silently losing it.
-  const shisoConversationContextKey = shiso.source === 'create'
-    ? 'create'
-    : shiso.source === 'global'
-      // A global conversation stays global when select_vault_recipe binds a
-      // recipe inside the same turn. The selection is an operation in that
-      // conversation, not a conversation-identity change.
-      ? 'global'
-      : recipeIdentityOf(selectedRecipe) === ''
-        ? 'global'
-        : `recipe:${recipeIdentityOf(selectedRecipe)}`;
-  const activeOverrideMatchesContext = activeConversationKeyOverride !== null &&
-    conversationKeyBelongsToContext(activeConversationKeyOverride, shisoConversationContextKey);
+  // ONE identity resolver for the shell and the conversation surface. A global
+  // conversation stays global when select_vault_recipe binds a recipe inside
+  // the same turn: the selection is an operation in that conversation, not a
+  // conversation-identity change.
+  const resolvedShisoConversationKey = resolveShisoConversationKey({
+    source: shiso.source,
+    stableRecipeIdentity: recipeIdentityOf(selectedRecipe),
+    overrideKey: activeConversationKeyOverride,
+  });
+  const shisoConversationContextKey = resolvedShisoConversationKey.contextKey;
+  const activeOverrideMatchesContext = resolvedShisoConversationKey.usesOverride;
   const activeConversationKeyForContext = activeOverrideMatchesContext ? activeConversationKeyOverride : null;
   const shouldClearMismatchedRecipeOverride = shiso.isOpen
     && shiso.source === 'recipe'
@@ -1306,6 +1291,7 @@ export default function App({
     const previous = previousShisoSourceRef.current;
     if (previous === shiso.source) return;
     previousShisoSourceRef.current = shiso.source;
+    if (historyCleanupKeyRef.current === null) setHistoryDeleteError(null);
     if (shiso.source === 'global' || shiso.source === 'create') {
       shisoSelectedRecipeForReviewRef.current = null;
       shisoNutritionReviewRef.current = null;
@@ -1330,6 +1316,9 @@ export default function App({
   }, [shiso, shisoConversationContextKey]);
 
   const handleNewConversation = useCallback(async () => {
+    // An outstanding metadata cleanup is independent of the active selection.
+    // Clear only an unrelated transient conversation error.
+    if (historyCleanupKeyRef.current === null) setHistoryDeleteError(null);
     try {
       const { key } = await createConversationRecord(settingsAdapter, shisoConversationContextKey);
       setActiveConversationKeyOverride(key);
@@ -1342,7 +1331,10 @@ export default function App({
   }, [settingsAdapter, refreshConversations, shisoConversationContextKey, rememberActiveConversation, resetShisoAmbientBinding]);
 
   const handleResumeConversation = useCallback((key: string) => {
-    const conversationContext = conversationContextKey(key);
+    // Resuming another conversation must not discard an outstanding physical
+    // metadata cleanup or retarget it to the newly selected conversation.
+    if (historyCleanupKeyRef.current === null) setHistoryDeleteError(null);
+    const conversationContext = shisoConversationContextKeyOf(key);
     if (conversationContext.startsWith('recipe:')) {
       const recipeIdentity = conversationRecipeIdentity(key);
       const recipe = recipeIdentity === null
@@ -1390,10 +1382,24 @@ export default function App({
   }, [settingsAdapter, refreshConversations]);
 
   const handleDeleteConversation = useCallback(async (key: string) => {
+    setHistoryDeleteError(null);
+    setHistoryCleanupKey(null);
     const deletingActiveConversation = activeConversationKeyForContext === key ||
       (activeConversationKeyForContext === null && shisoConversationContextKey === key);
     try {
-      setConversationIndex(await deleteConversation(settingsAdapter, key));
+      const result = await deleteConversationWithOutcome(settingsAdapter, key);
+      setConversationIndex(result.index);
+      if (!result.transcriptRemoved) {
+        // Physical removal failed. Keep the transcript, history row and active
+        // pointer intact so the owner can retry without losing access.
+        setHistoryDeleteError('The conversation could not be removed from storage. It is still available; try deleting it again.');
+        await refreshConversations();
+        return;
+      }
+      if (!result.metadataRemoved) {
+        setHistoryCleanupKey(key);
+        setHistoryDeleteError('The transcript was removed, but its history entry could not be cleaned up. Use Retry cleanup to finish removing it.');
+      }
       // A deleted active transcript gets a fresh key. The old key is tombstoned
       // by the persistence layer, so any late save cannot resurrect it, while
       // the new conversation remains eligible for normal persistence.
@@ -1406,15 +1412,41 @@ export default function App({
         // The deleted key may be retained for another context. Replace both
         // pointer layers with a fresh key in that context so returning there
         // cannot resume a tombstoned transcript or fall back to one.
-        const nextKey = defaultNewConversationKey(conversationContextKey(key));
+        const nextKey = defaultNewConversationKey(shisoConversationContextKeyOf(key));
         setActiveConversationKeyOverride(nextKey);
         rememberActiveConversation(nextKey);
       }
       await refreshConversations();
     } catch {
-      // Deletion is best effort and the persistence layer remains fail-closed.
+      setHistoryDeleteError('The conversation could not be deleted. It is still available; try again.');
     }
   }, [settingsAdapter, refreshConversations, activeConversationKeyForContext, shisoConversationContextKey, activeConversationKeyOverride, rememberActiveConversation, resetShisoAmbientBinding]);
+
+  const handleRetryCleanup = useCallback(async () => {
+    const key = historyCleanupKey;
+    if (key === null) return;
+    try {
+      const result = await retryConversationMetadataCleanup(settingsAdapter, key);
+      setConversationIndex(result.index);
+      if (historyCleanupKeyRef.current !== key) {
+        // A newer cleanup target or deletion owns the banner now. This stale
+        // completion must not clear or overwrite it.
+        await refreshConversations();
+        return;
+      }
+      if (result.ok) {
+        setHistoryDeleteError(null);
+        setHistoryCleanupKey(null);
+      } else {
+        setHistoryDeleteError('The history entry still could not be removed. Restore index persistence and use Retry cleanup again.');
+      }
+      await refreshConversations();
+    } catch {
+      if (historyCleanupKeyRef.current === key) {
+        setHistoryDeleteError('The history entry still could not be removed. Restore index persistence and use Retry cleanup again.');
+      }
+    }
+  }, [historyCleanupKey, settingsAdapter, refreshConversations]);
 
   const historySearchResults = useMemo(
     () => searchConversations(conversationCorpus, historySearchQuery),
@@ -1431,6 +1463,8 @@ export default function App({
     onResume: handleResumeConversation,
     onRename: (key, title) => void handleRenameConversation(key, title),
     onDelete: (key) => void handleDeleteConversation(key),
+    deleteError: historyDeleteError,
+    onRetryCleanup: historyCleanupKey === null ? undefined : () => void handleRetryCleanup(),
   };
 
   // Recheck the CURRENT handle permission whenever the Vault modal opens. This
@@ -4385,6 +4419,15 @@ export default function App({
           ? 'personal'
           : 'starter',
     }),
+    // Lifecycle identity changes at transition initiation AND completion. It is
+    // read live from the existing Vault session authority, never cached in a
+    // render closure, so an in-flight Vault-dependent operation can revalidate
+    // the exact live context before publication.
+    getLifecycleId: () => {
+      const session = activeVaultRef.current.session;
+      const transition = vaultAuthority.pendingTransition();
+      return `vault-session:${session.id}:transition:${transition?.id ?? 0}`;
+    },
     onSelectRecipe: (recipe) => {
       selectedRecipeRef.current = recipe;
       shisoSelectedRecipeForReviewRef.current = recipe;

@@ -43,7 +43,14 @@ import {
 import type { ShisoToolContext } from '../application/shisoTools';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import type { SettingsAdapter } from '../application/adapters/SettingsAdapter';
-import { loadShisoConversation, saveShisoConversation } from '../application/shisoConversationPersistence';
+import {
+  createShisoConversationOwner,
+  flushShisoConversation,
+  loadShisoConversation,
+  saveShisoConversation,
+  type ShisoConversationOwner,
+} from '../application/shisoConversationPersistence';
+import { shisoConversationContextKeyFor } from '../application/shisoConversationIdentity';
 import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4';
 import type { LiveRowState } from '../core/nutritionV2/phase4/liveRow';
 import type { Phase4Row } from '../core/nutritionV2/phase4';
@@ -205,7 +212,11 @@ export interface ShisoModalProps {
   readonly onReturnToCompact?: () => void;
   /** Full-page navigation back to the owning Recipe Vault surface. */
   readonly onBackToVault?: () => void;
-  /** C1.7 S3: resume a different stored conversation in this same engine. */
+  /**
+   * C1.7 S3: resume a different stored conversation in this same engine. The
+   * application shell is the authority for this pointer and validates that it
+   * belongs to the current surface context before passing it.
+   */
   readonly activeConversationKeyOverride?: string | null;
   /** H-3A: selecting an already-active history item must rehydrate it again. */
   readonly conversationReloadToken?: number;
@@ -253,10 +264,16 @@ interface ImageWorkflowSession {
   state: RecipeImageRecoveryState;
 }
 
+const CREATED_SAVE_SEPARATE_NOTICE = 'Your earlier recipe was saved to My Recipe Vault. Your newer edits are still unsaved. Saving this draft will create a separate recipe. To update the original, open it from your Recipe Vault and use Edit.';
+
 interface CreatedSaveOutcome {
   readonly saved: boolean;
   readonly recipe: ObsidianRecipe | null;
   readonly report: string | null;
+  /** A newer task/draft or conversation superseded this completion's UI work. */
+  readonly superseded?: boolean;
+  /** The captured snapshot saved, but newer form edits remain unsaved. */
+  readonly newerEditsPreserved?: boolean;
 }
 
 const SERVING_WORDS: Readonly<Record<string, number>> = Object.freeze({
@@ -380,6 +397,11 @@ export function ShisoModal({
   const [createdSaveBusy, setCreatedSaveBusy] = useState(false);
   const [createdSaveMessage, setCreatedSaveMessage] = useState<string | null>(null);
   const [createdSaveError, setCreatedSaveError] = useState<string | null>(null);
+  const [createdSaveAsNewRecipe, setCreatedSaveAsNewRecipe] = useState(false);
+  const createdDraftRef = useRef(createdDraft);
+  createdDraftRef.current = createdDraft;
+  const createdEditGenerationRef = useRef(0);
+  const createdSaveOperationRef = useRef(0);
   const shiso = useShiso();
   const creationMode = shiso.source === 'create';
   const seqRef = useRef(0);
@@ -391,6 +413,25 @@ export function ShisoModal({
     vaultScope: '',
   });
   const activeTurnControllerRef = useRef<AbortController | null>(null);
+  // One non-revivable transcript owner per mounted surface. Compact/full
+  // presentation changes reuse this owner. A replacement application instance
+  // creates a newer owner and takes over the conversation; the old instance may
+  // no longer publish stale teardown/close snapshots.
+  const conversationOwnerRef = useRef<ShisoConversationOwner | null>(null);
+  if (conversationOwnerRef.current === null) {
+    conversationOwnerRef.current = createShisoConversationOwner();
+  }
+  const conversationOwner = conversationOwnerRef.current;
+  // A turn belongs to the exact conversation generation that started it. A
+  // stale load, a key switch, or a history resume advances this generation so a
+  // late provider completion can never paint into the next transcript.
+  const conversationGenerationRef = useRef(0);
+  // The active turn's live Vault binding. It is marked only when a tool
+  // actually invokes the Vault capability, so a purely conversational turn is
+  // not cancelled by an unrelated Vault transition.
+  const activeTurnVaultRef = useRef<{ lifecycle: string; used: boolean; stale: boolean } | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
   const entriesRef = useRef(entries);
@@ -435,13 +476,24 @@ export function ShisoModal({
   // identity (or the global/create surface). Changing recipes switches the
   // ACTIVE transcript without erasing the previous one. Live authority still
   // comes from the current recipe/context on every turn.
-  const stableRecipeIdentity = recipeIdentityOf(recipe) || 'none';
-  const derivedConversationKey = creationMode
-    ? 'create'
-    : stableRecipeIdentity === 'none'
-      ? 'global'
-      : `recipe:${stableRecipeIdentity}`;
-  const conversationKey = activeConversationKeyOverride || derivedConversationKey;
+  // The SAME context mapping the application shell uses. The shell is the
+  // owner of the override: it resolves and validates the key against the live
+  // surface before passing `activeConversationKeyOverride`. The surface derives
+  // only the canonical fallback here and never invents a recipe key of its own.
+  const conversationContextKey = shisoConversationContextKeyFor(
+    shiso.source,
+    recipeIdentityOf(recipe),
+  );
+  const conversationKey = activeConversationKeyOverride ?? conversationContextKey;
+  const liveVaultLifecycle = useCallback((): string => {
+    if (vaultCapabilities === undefined) return '';
+    try {
+      const status = vaultCapabilities.getStatus();
+      return status.lifecycle_id ?? status.vault_id;
+    } catch {
+      return '';
+    }
+  }, [vaultCapabilities]);
   const boundImageRecipe = getImageRecipe?.() ?? null;
   const boundImageRecipeIdentity = recipeIdentityOf(boundImageRecipe);
   const boundImageRecipeRef = useRef<ObsidianRecipe | null>(boundImageRecipe);
@@ -652,10 +704,13 @@ export function ShisoModal({
 
   useEffect(() => {
     // A recipe/context switch supersedes the turn in flight and invalidates any
-    // outstanding save authorization. The previous transcript is persisted
-    // before the new one is loaded.
+    // outstanding save authorization. The previous transcript is flushed before
+    // the new one is loaded; the generation invalidates every late async result.
+    const generation = conversationGenerationRef.current + 1;
+    conversationGenerationRef.current = generation;
     activeTurnControllerRef.current?.abort();
     activeTurnControllerRef.current = null;
+    activeTurnVaultRef.current = null;
     setBusy(false);
     setStatus(null);
     setProgressSteps([]);
@@ -668,12 +723,12 @@ export function ShisoModal({
 
     const previousKey = loadedConversationKeyRef.current;
     if (settings !== undefined && previousKey !== null && previousKey !== conversationKey) {
-      void saveShisoConversation(settings, previousKey, {
+      void flushShisoConversation(settings, previousKey, {
         messages: conversationRef.current.messages,
         entries: entriesRef.current,
         findings: conversationRef.current.findings,
         nextSeq: seqRef.current,
-      });
+      }, conversationOwner);
     }
     loadedConversationKeyRef.current = null;
     setConversation(initialShisoConversation());
@@ -688,8 +743,8 @@ export function ShisoModal({
 
     let cancelled = false;
     setConversationLoading(true);
-    void loadShisoConversation(settings, conversationKey).then((stored) => {
-      if (cancelled) return;
+    void loadShisoConversation(settings, conversationKey, conversationOwner).then((stored) => {
+      if (cancelled || conversationGenerationRef.current !== generation) return;
       if (stored !== null) {
         setConversation({
           messages: stored.messages,
@@ -716,7 +771,7 @@ export function ShisoModal({
       loadedConversationKeyRef.current = conversationKey;
       setConversationLoading(false);
     }).catch(() => {
-      if (cancelled) return;
+      if (cancelled || conversationGenerationRef.current !== generation) return;
       loadedConversationKeyRef.current = conversationKey;
       setConversationLoading(false);
     });
@@ -724,6 +779,28 @@ export function ShisoModal({
       cancelled = true;
     };
   }, [conversationKey, conversationReloadToken, settings]);
+
+  const liveVaultLifecycleId = liveVaultLifecycle();
+  useEffect(() => {
+    if (!busyRef.current) return;
+    const active = activeTurnVaultRef.current;
+    if (active === null || (!active.used && !active.stale)) return;
+    if (!active.stale && active.lifecycle === liveVaultLifecycleId) return;
+    // A Vault-dependent turn belongs to the exact live Vault lifecycle that its
+    // first Vault operation observed. A transition (initiation or completion)
+    // supersedes it; its late reply, progress, error or proposal is never
+    // published into the new context.
+    activeTurnControllerRef.current?.abort();
+    activeTurnControllerRef.current = null;
+    activeTurnVaultRef.current = null;
+    seqRef.current += 1;
+    setBusy(false);
+    setCompletionPulse(false);
+    setProgressSteps([]);
+    setRetryMessage(null);
+    setStatus('The live Vault changed before this reply completed. The previous result was not used. You can retry in the current Vault.');
+    shisoRef.current.clearSaveAuthorization();
+  }, [liveVaultLifecycleId]);
 
   // Persist the visible transcript and model memory locally after each change.
   // This is a best-effort device-local save; it confers no authority and stores
@@ -735,17 +812,25 @@ export function ShisoModal({
       entries,
       findings: conversation.findings,
       nextSeq: seqRef.current,
-    }).then(() => onConversationsChanged?.());
+    }, conversationOwner).then((result) => {
+      // A failed physical write is not durable and must not advertise a new
+      // history row as if it had been successfully persisted.
+      if (result.ok) onConversationsChanged?.();
+    });
   }, [conversation, entries, conversationLoading, settings, conversationKey, onConversationsChanged]);
 
+  // Teardown/key-switch durability barrier: the transcript that is on screen is
+  // committed through the adapter immediately, so a new application mount (or
+  // the next conversation) cannot load an older queued snapshot. A synchronous
+  // adapter persists it before this cleanup returns.
   useEffect(() => () => {
     if (settings !== undefined && loadedConversationKeyRef.current === conversationKey) {
-      void saveShisoConversation(settings, conversationKey, {
+      void flushShisoConversation(settings, conversationKey, {
         messages: conversationRef.current.messages,
         entries: entriesRef.current,
         findings: conversationRef.current.findings,
         nextSeq: seqRef.current,
-      });
+      }, conversationOwner);
     }
   }, [settings, conversationKey]);
 
@@ -755,18 +840,19 @@ export function ShisoModal({
     if (!isOpen) {
       activeTurnControllerRef.current?.abort();
       activeTurnControllerRef.current = null;
+      activeTurnVaultRef.current = null;
       seqRef.current += 1;
       setBusy(false);
       setStatus(null);
       setProgressSteps([]);
       shisoRef.current.clearSaveAuthorization();
       if (settings !== undefined && loadedConversationKeyRef.current === conversationKey) {
-        void saveShisoConversation(settings, conversationKey, {
+        void flushShisoConversation(settings, conversationKey, {
           messages: conversationRef.current.messages,
           entries: entriesRef.current,
           findings: conversationRef.current.findings,
           nextSeq: seqRef.current,
-        });
+        }, conversationOwner);
       }
     }
   }, [isOpen, settings, conversationKey]);
@@ -1385,10 +1471,18 @@ export function ShisoModal({
       : 'The image save did not complete. Nothing was reported as saved.';
   }, []);
 
-  const saveCreatedDraftNow = useCallback(async (): Promise<CreatedSaveOutcome> => {
+  const saveCreatedDraftNow = useCallback(async (
+    canPublish?: () => boolean,
+  ): Promise<CreatedSaveOutcome> => {
     if (!createdProvenance || !onSaveCreatedDraft || createdSaveBusy) {
       return { saved: false, recipe: null, report: null };
     }
+    const operation = createdSaveOperationRef.current + 1;
+    createdSaveOperationRef.current = operation;
+    const draftAtStart = createdDraftRef.current;
+    const taskAtStart = creationTaskRef.current;
+    const editGeneration = createdEditGenerationRef.current;
+    const mayPublish = () => canPublish === undefined || canPublish();
     setCreatedSaveBusy(true);
     setCreatedSaveError(null);
     setCreatedSaveMessage(null);
@@ -1405,6 +1499,45 @@ export function ShisoModal({
       }
       const savedResult = await onSaveCreatedDraft(draft, createdProvenance);
       const savedRecipe = (savedResult as ObsidianRecipe | undefined) ?? null;
+      // The save crossed its canonical persistence boundary. From here on, it
+      // is never represented as cancelled. It may only publish into the exact
+      // conversation/creation task that initiated it. A newer draft/task or a
+      // context switch keeps its own state and transcript untouched.
+      const newerCreationTask = createdDraftRef.current !== draftAtStart
+        || creationTaskRef.current !== taskAtStart;
+      const newerEdits = createdEditGenerationRef.current !== editGeneration;
+      if (newerCreationTask) {
+        // A newer task/draft owns the creation surface. The saved recipe is
+        // real, but this completion must not clear or announce over it.
+        return { saved: true, recipe: savedRecipe, report: null, superseded: true };
+      }
+      if (newerEdits) {
+        // The captured snapshot was persisted. Newer enabled form edits are a
+        // different unsaved revision and must never be discarded or silently
+        // represented as part of that save. Saving this preserved draft is an
+        // explicitly separate recipe; the existing editor updates the original.
+        setCreatedSaveAsNewRecipe(true);
+        setCreatedSaveMessage(CREATED_SAVE_SEPARATE_NOTICE);
+        return {
+          saved: true,
+          recipe: savedRecipe,
+          report: null,
+          newerEditsPreserved: true,
+          ...(mayPublish() ? {} : { superseded: true }),
+        };
+      }
+      if (!mayPublish()) {
+        // The originating conversation/presentation no longer owns the
+        // transcript. The save is real; retire its creation draft so it is not
+        // offered for saving again, but never publish a success bubble into the
+        // unrelated conversation.
+        setCreatedDraft(null);
+        setCreatedProvenance(null);
+        setPriorCreatedDraft(null);
+        setCreatedSaveAsNewRecipe(false);
+        setCreatedSaveMessage('Recipe saved successfully to the Vault.');
+        return { saved: true, recipe: savedRecipe, report: null, superseded: true };
+      }
       const imageRequested = creationImageRequestedRef.current;
       setCreatedDraft(null);
       setCreatedProvenance(null);
@@ -1414,10 +1547,14 @@ export function ShisoModal({
           ? await beginCreatedImageWorkflow(savedRecipe)
           : 'Recipe saved, but the application could not confirm the canonical recipe needed for the requested image. No image was generated; the saved recipe is complete without one.'
         : null;
+      if (!mayPublish()) {
+        return { saved: true, recipe: savedRecipe, report: null, superseded: true };
+      }
       // The image panel owns the live image status. This current status must
       // not duplicate a stale "awaiting confirmation" message after the panel
       // has already reached preview/saved/cancelled.
       const imageWorkflowInPanel = imageRequested && savedRecipe !== null && report !== null && /image panel/i.test(report);
+      setCreatedSaveAsNewRecipe(false);
       setCreatedSaveMessage(
         imageWorkflowInPanel
           ? 'Recipe saved successfully to the Vault. The image workflow status is shown in the image panel below.'
@@ -1425,13 +1562,17 @@ export function ShisoModal({
       );
       return { saved: true, recipe: savedRecipe, report };
     } catch (error) {
-      setCreatedSaveError(error instanceof GeneratedRecipePathCollisionError
-        ? GENERATED_RECIPE_COLLISION_MESSAGE
-        : error instanceof Error && error.message ? error.message : 'The recipe could not be saved. Your unsaved draft is still available.');
+      if (mayPublish()) {
+        setCreatedSaveError(error instanceof GeneratedRecipePathCollisionError
+          ? GENERATED_RECIPE_COLLISION_MESSAGE
+          : error instanceof Error && error.message ? error.message : 'The recipe could not be saved. Your unsaved draft is still available.');
+      }
       return { saved: false, recipe: null, report: null };
     } finally {
-      setCreatedSaveBusy(false);
-      setStatus(null);
+      if (createdSaveOperationRef.current === operation) {
+        setCreatedSaveBusy(false);
+        if (mayPublish()) setStatus(null);
+      }
     }
   }, [createdProvenance, onSaveCreatedDraft, createdSaveBusy, editableCreatedDraft, beginCreatedImageWorkflow]);
 
@@ -1446,6 +1587,40 @@ export function ShisoModal({
     activeTurnControllerRef.current = controller;
     const seq = seqRef.current + 1;
     seqRef.current = seq;
+    // Bind this turn to the exact conversation generation that started it. A
+    // key switch, a reload, or a history resume advances the generation, so a
+    // late provider completion can never be appended to the next transcript.
+    const turnGeneration = conversationGenerationRef.current;
+    const turnKey = conversationKey;
+    const turnVaultState = { lifecycle: liveVaultLifecycle(), used: false, stale: false };
+    activeTurnVaultRef.current = turnVaultState;
+    const noteTurnVaultUse = (): boolean => {
+      if (turnVaultState.stale) return false;
+      const live = liveVaultLifecycle();
+      if (live !== turnVaultState.lifecycle) {
+        // The send-time lifecycle is immutable. A first Vault operation after
+        // any transition (pending or committed) must not read either the old
+        // or the replacement Vault under this turn.
+        turnVaultState.stale = true;
+        turnVaultState.used = true;
+        controller.abort();
+        return false;
+      }
+      // Bind at the FIRST Vault-dependent operation, before it reads live
+      // state. An old tool that completes after a newer turn starts marks this
+      // turn only, never the newer turn.
+      turnVaultState.used = true;
+      return true;
+    };
+    const isCurrentConversationTurn = () => seqRef.current === seq
+      && conversationGenerationRef.current === turnGeneration
+      && loadedConversationKeyRef.current === turnKey;
+    const isCurrentVaultTurn = () => {
+      const active = activeTurnVaultRef.current;
+      return active === null
+        || (!active.stale && (!active.used || active.lifecycle === liveVaultLifecycle()));
+    };
+    const isCurrentTurn = () => isCurrentConversationTurn() && isCurrentVaultTurn();
     if (requestedMessage === undefined) setDraft('');
     // Application-boundary image authorization: only the user's exact message
     // can create this turn's grant; the model never controls it.
@@ -1599,11 +1774,14 @@ export function ShisoModal({
       if (saveAuthorized && createdDraft && createdProvenance && onSaveCreatedDraft) {
         setStatus('Saving the reviewed recipe through the normal Vault path…');
         try {
-          const outcome = await saveCreatedDraftNow();
+          const outcome = await saveCreatedDraftNow(isCurrentTurn);
+          if (!isCurrentTurn() || outcome.superseded) return;
           if (outcome.saved) setCompletionPulse(true);
-          const savedText = outcome.saved
-            ? outcome.report ?? 'The reviewed recipe was saved successfully. You can create another recipe whenever you are ready.'
-            : 'The recipe was not saved. Your draft remains available for review.';
+          const savedText = outcome.newerEditsPreserved
+            ? CREATED_SAVE_SEPARATE_NOTICE
+            : outcome.saved
+              ? outcome.report ?? 'The reviewed recipe was saved successfully. You can create another recipe whenever you are ready.'
+              : 'The recipe was not saved. Your draft remains available for review.';
           setEntries((prev) => [...prev, {
             key: `a${seq}`,
             role: 'assistant',
@@ -1611,13 +1789,14 @@ export function ShisoModal({
             tools: outcome.saved ? ['explicit recipe save', ...(outcome.report?.includes('image') ? ['image workflow'] : [])] : [],
           }]);
         } catch (error) {
+          if (!isCurrentTurn()) return;
           const message = error instanceof GeneratedRecipePathCollisionError
             ? GENERATED_RECIPE_COLLISION_MESSAGE
             : error instanceof Error && error.message ? error.message : 'The recipe could not be saved. Your unsaved draft is still available.';
           setCreatedSaveError(message);
           setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: `${message} Your draft remains unsaved.`, tools: [] }]);
         } finally {
-          if (seqRef.current === seq) {
+          if (isCurrentTurn()) {
             setBusy(false);
             setStatus(null);
           }
@@ -1713,7 +1892,7 @@ export function ShisoModal({
         if (requestedServings !== undefined && result.draft.servings !== requestedServings) {
           throw new Error(`The selected model did not return a draft for ${requestedServings} servings. Your existing draft was kept unchanged; try stating the serving count again.`);
         }
-        if (seqRef.current !== seq) return;
+        if (!isCurrentTurn()) return;
         if (createdDraft && createdProvenance) {
           setPriorCreatedDraft({ draft: previous!, provenance: createdProvenance, task: taskBeforeRefinement });
         }
@@ -1724,6 +1903,7 @@ export function ShisoModal({
         setCreatedServings(result.draft.servings === undefined ? '' : String(result.draft.servings));
         setCreatedIngredients(result.draft.ingredients.map((i) => `${i.amount ?? ''} ${i.unit ?? ''} ${i.name}${i.preparation ? `, ${i.preparation}` : ''}`.trim()).join('\n'));
         setCreatedSteps(result.draft.steps.map((step) => step.text).join('\n'));
+        createdEditGenerationRef.current += 1;
         setCreatedSaveError(null);
         setCreatedSaveMessage(null);
         const imageNote = creationClassification.imageRequested
@@ -1744,7 +1924,7 @@ export function ShisoModal({
         setRetryMessage(null);
         setCompletionPulse(true);
       } catch (error) {
-        if (seqRef.current !== seq) return;
+        if (!isCurrentTurn()) return;
         setCompletionPulse(false);
         if (controller.signal.aborted) {
           setStatus('The recipe request was cancelled. Your draft is unchanged; send the instruction again when you are ready.');
@@ -1777,7 +1957,7 @@ export function ShisoModal({
         setStatus(failureMessage);
         setRetryMessage(message);
       } finally {
-        if (seqRef.current === seq) setBusy(false);
+        if (isCurrentTurn()) setBusy(false);
       }
       return;
     }
@@ -1819,6 +1999,95 @@ export function ShisoModal({
       workingStateNote,
       imageGrantTarget !== null ? `Authorized image target for this user turn: ${imageGrantTarget.title}.` : '',
     ].filter(Boolean).join(' ');
+    const turnVaultCapability = vaultCapabilities === undefined
+      ? undefined
+      : {
+          getStatus: () => {
+            if (!noteTurnVaultUse()) {
+              return {
+                vault_id: '',
+                source: 'starter' as const,
+                recipe_count: 0,
+                note_count: 0,
+                connected: false,
+                lifecycle_id: turnVaultState.lifecycle,
+              };
+            }
+            return vaultCapabilities.getStatus();
+          },
+          searchRecipes: (
+            request: Parameters<ShisoVaultCapability['searchRecipes']>[0],
+            signal?: AbortSignal,
+          ) => {
+            if (!noteTurnVaultUse()) {
+              return {
+                query: request.query,
+                field: request.field ?? 'all',
+                results: [],
+                total_matches: 0,
+                truncated: false,
+              };
+            }
+            return vaultCapabilities.searchRecipes(request, signal);
+          },
+          getRecipe: (recipeId: string) => {
+            if (!noteTurnVaultUse()) return null;
+            return vaultCapabilities.getRecipe(recipeId);
+          },
+          selectRecipe: (recipeId: string) => {
+            if (!noteTurnVaultUse()) return null;
+            return vaultCapabilities.selectRecipe(recipeId);
+          },
+          getSelectedRecipe: () => {
+            if (!noteTurnVaultUse()) return null;
+            return vaultCapabilities.getSelectedRecipe();
+          },
+          ...(vaultCapabilities.inventoryImages !== undefined
+            ? {
+                inventoryImages: (
+                  request: Parameters<NonNullable<ShisoVaultCapability['inventoryImages']>>[0],
+                  signal?: AbortSignal,
+                ) => {
+                  if (!noteTurnVaultUse()) {
+                    return Promise.resolve({
+                      entries: [],
+                      counts: { missing: 0, broken: 0, valid: 0, unknown: 0 },
+                      total_recipes: 0,
+                      total_matches: 0,
+                      offset: request.offset ?? 0,
+                      limit: request.limit ?? 0,
+                      has_more: false,
+                      truncated: false,
+                      cancelled: true as const,
+                    });
+                  }
+                  return vaultCapabilities.inventoryImages!(request, signal);
+                },
+              }
+            : {}),
+        };
+    // A Proxy preserves every live getter of the shared tool context (the
+    // deterministic nutrition shortcuts spread it) while substituting a
+    // per-turn Vault capability that records the exact live lifecycle at its
+    // first Vault operation.
+    const turnToolContext = new Proxy(toolContext, {
+      get(target, property, receiver) {
+        if (property === 'vault') return turnVaultCapability;
+        return Reflect.get(target, property, receiver);
+      },
+      getOwnPropertyDescriptor(target, property) {
+        if (property === 'vault') {
+          return {
+            value: turnVaultCapability,
+            enumerable: true,
+            configurable: true,
+            writable: false,
+          };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, property);
+      },
+    }) as ShisoToolContext;
+
     const outcome = await runShisoConversationTurn(
       {
         network,
@@ -1843,7 +2112,7 @@ export function ShisoModal({
           recipeKey,
           sessionIdentity,
         },
-        toolContext,
+        toolContext: turnToolContext,
         signal: controller.signal,
         retry,
         ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
@@ -1851,7 +2120,7 @@ export function ShisoModal({
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
         onProgress: (progress) => {
-          if (seqRef.current === seq) {
+          if (isCurrentTurn()) {
             setProgressSteps((prev) => [...prev, progress].slice(-12));
           }
         },
@@ -1860,9 +2129,22 @@ export function ShisoModal({
       message,
     );
 
-    // A superseded turn can never paint over a newer one.
-    if (seqRef.current !== seq) return;
+    // A superseded turn can never paint over a newer one, and a turn can never
+    // cross into another conversation generation or Vault lifecycle.
+    if (!isCurrentTurn()) {
+      if (isCurrentConversationTurn() && activeTurnVaultRef.current === turnVaultState) {
+        activeTurnVaultRef.current = null;
+        setBusy(false);
+        setCompletionPulse(false);
+        setProgressSteps([]);
+        setStatus('The live Vault changed before this reply completed. The previous result was not used. You can retry in the current Vault.');
+        setRetryMessage(message);
+        shisoRef.current.clearSaveAuthorization();
+      }
+      return;
+    }
     if (outcome.cancelled) {
+      if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
       setBusy(false);
       setCompletionPulse(false);
       // A cancelled tool step may already have changed the working copy. Do not
@@ -1874,6 +2156,7 @@ export function ShisoModal({
     }
     setConversation(outcome.state);
     setBusy(false);
+    if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
     if (outcome.ok && outcome.message !== null) {
       const launchedNutritionAnalysis = requestedMessage?.startsWith(
         'Analyze the complete nutrition for this recipe.',
@@ -1899,6 +2182,7 @@ export function ShisoModal({
       setRetryMessage(null);
       setCompletionPulse(true);
     } else {
+      if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
       setCompletionPulse(false);
       setStatus(outcome.status ?? 'Shiso could not complete that request.');
       // No successful mutation can be present on this failure path: a turn with
@@ -1915,7 +2199,7 @@ export function ShisoModal({
     nutritionCoverage, effectiveNutritionSummary, workingStateNote, conversationLoading,
     getSaveAuthorizationRecipe, getImageRecipe, getImageRecipeById, conversationKey,
     ensureImageSessionForTarget, currentImageRefFor, readCurrentImageRevision, saveActiveImagePreview, imageState.phase,
-    nutritionAuthority.enabled, nutritionAuthority.vaultScope,
+    nutritionAuthority.enabled, nutritionAuthority.vaultScope, liveVaultLifecycle,
   ]);
 
   /**
@@ -1929,6 +2213,7 @@ export function ShisoModal({
     if (!activeTurnControllerRef.current) return;
     activeTurnControllerRef.current.abort();
     activeTurnControllerRef.current = null;
+    activeTurnVaultRef.current = null;
     seqRef.current += 1;
     setBusy(false);
     setCompletionPulse(false);
@@ -2392,19 +2677,19 @@ export function ShisoModal({
                 </div>
               </div>
               <label className="block text-[11px] text-gray-400">Title
-                <input value={createdTitle} onChange={(event) => { setCreatedTitle(event.target.value); setPriorCreatedDraft(null); }} maxLength={120} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100" />
+                <input value={createdTitle} onChange={(event) => { setCreatedTitle(event.target.value); setPriorCreatedDraft(null); createdEditGenerationRef.current += 1; }} maxLength={120} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100" />
               </label>
               <label className="block text-[11px] text-gray-400">Description
-                <textarea value={createdDescription} onChange={(event) => { setCreatedDescription(event.target.value); setPriorCreatedDraft(null); }} maxLength={600} rows={2} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100 resize-y" />
+                <textarea value={createdDescription} onChange={(event) => { setCreatedDescription(event.target.value); setPriorCreatedDraft(null); createdEditGenerationRef.current += 1; }} maxLength={600} rows={2} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100 resize-y" />
               </label>
               <label className="block text-[11px] text-gray-400">Servings
-                <input type="number" min={1} max={100} step={1} value={createdServings} onChange={(event) => { setCreatedServings(event.target.value); setPriorCreatedDraft(null); }} className="mt-1 w-28 rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100" />
+                <input type="number" min={1} max={100} step={1} value={createdServings} onChange={(event) => { setCreatedServings(event.target.value); setPriorCreatedDraft(null); createdEditGenerationRef.current += 1; }} className="mt-1 w-28 rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100" />
               </label>
               <label className="block text-[11px] text-gray-400">Ingredients · one per line
-                <textarea value={createdIngredients} onChange={(event) => { setCreatedIngredients(event.target.value); setPriorCreatedDraft(null); }} rows={Math.min(12, Math.max(4, createdDraft.ingredients.length))} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm font-mono text-gray-100 resize-y" />
+                <textarea value={createdIngredients} onChange={(event) => { setCreatedIngredients(event.target.value); setPriorCreatedDraft(null); createdEditGenerationRef.current += 1; }} rows={Math.min(12, Math.max(4, createdDraft.ingredients.length))} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm font-mono text-gray-100 resize-y" />
               </label>
               <label className="block text-[11px] text-gray-400">Instructions · one step per line
-                <textarea value={createdSteps} onChange={(event) => { setCreatedSteps(event.target.value); setPriorCreatedDraft(null); }} rows={Math.min(12, Math.max(4, createdDraft.steps.length))} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100 resize-y" />
+                <textarea value={createdSteps} onChange={(event) => { setCreatedSteps(event.target.value); setPriorCreatedDraft(null); createdEditGenerationRef.current += 1; }} rows={Math.min(12, Math.max(4, createdDraft.steps.length))} className="mt-1 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-2.5 py-2 text-sm text-gray-100 resize-y" />
               </label>
               <p className="text-[10px] text-gray-500">Nutrition is not generated or verified here. The draft remains local until an explicit save.</p>
               {createdImageRequested && (
@@ -2413,7 +2698,7 @@ export function ShisoModal({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" data-testid="shiso-created-save" disabled={createdSaveBusy || busy} onClick={() => void saveCreatedDraftNow()} className="kc-shiso-created-save rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40">{createdSaveBusy ? 'Saving…' : 'Save to Vault'}</button>
+                <button type="button" data-testid="shiso-created-save" disabled={createdSaveBusy || busy} onClick={() => void saveCreatedDraftNow()} className="kc-shiso-created-save rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40">{createdSaveBusy ? 'Saving…' : createdSaveAsNewRecipe ? 'Save as New Recipe' : 'Save to Vault'}</button>
                 <button type="button" disabled={!priorCreatedDraft || busy || createdSaveBusy} onClick={() => {
                   if (!priorCreatedDraft) return;
                   setCreatedDraft(priorCreatedDraft.draft);
@@ -2425,14 +2710,16 @@ export function ShisoModal({
                   setCreatedServings(priorCreatedDraft.draft.servings === undefined ? '' : String(priorCreatedDraft.draft.servings));
                   setCreatedIngredients(priorCreatedDraft.draft.ingredients.map((i) => `${i.amount ?? ''} ${i.unit ?? ''} ${i.name}${i.preparation ? `, ${i.preparation}` : ''}`.trim()).join('\n'));
                   setCreatedSteps(priorCreatedDraft.draft.steps.map((step) => step.text).join('\n'));
+                  createdEditGenerationRef.current += 1;
                   setPriorCreatedDraft(null);
                 }} className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-gray-300 disabled:opacity-40"><Undo2 className="h-3 w-3" />Undo refinement</button>
                 <button type="button" disabled={busy || createdSaveBusy} onClick={() => {
                   setCreatedDraft(null); setCreatedProvenance(null); setPriorCreatedDraft(null);
                   setCreatedTitle(''); setCreatedDescription(''); setCreatedServings(''); setCreatedIngredients(''); setCreatedSteps('');
+                  createdEditGenerationRef.current += 1;
                   setCreatedImageRequested(false); creationImageRequestedRef.current = false;
                   creationTaskRef.current = null; setCreationTaskName('');
-                  setCreatedSaveError(null); setCreatedSaveMessage('Draft discarded. Nothing was written to the Vault.');
+                  setCreatedSaveAsNewRecipe(false); setCreatedSaveError(null); setCreatedSaveMessage('Draft discarded. Nothing was written to the Vault.');
                 }} className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-gray-300 disabled:opacity-40">Discard draft</button>
               </div>
               {createdSaveError && <p role="alert" className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{createdSaveError}</p>}

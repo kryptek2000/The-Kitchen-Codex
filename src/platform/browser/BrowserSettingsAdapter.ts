@@ -49,10 +49,26 @@ function defaultStorage(): StorageLike {
 }
 
 export class BrowserSettingsAdapter implements SettingsAdapter {
+  /**
+   * localStorage setItem/removeItem complete synchronously inside the async
+   * method body. Conversation persistence uses this to keep immediate-remount
+   * durability without deferring the physical write behind a promise boundary.
+   */
+  readonly synchronousWrites = true;
+
   private readonly storage: StorageLike;
 
   constructor(storage?: StorageLike) {
     this.storage = storage ?? defaultStorage();
+  }
+
+  /**
+   * Wrappers over the same localStorage/StorageLike object share conversation
+   * ordering, ownership, deletion and metadata publication. Separate stores
+   * remain isolated.
+   */
+  storageScope(): object {
+    return this.storage;
   }
 
   async get<T = unknown>(key: string): Promise<T | undefined> {
