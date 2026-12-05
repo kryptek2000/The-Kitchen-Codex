@@ -6,6 +6,7 @@ import { RecipeNutritionCard } from './RecipeNutritionCard';
 import {
   AdvancedNutritionCard,
   type AdvancedNutritionAiEstimateHandler,
+  type AdvancedNutritionNutrientEstimateHandler,
   type AdvancedNutritionRecipeContextReviewHandler,
   type AdvancedNutritionAiResolveHandler,
   type AdvancedNutritionResearchHandler,
@@ -53,6 +54,7 @@ interface RecipeNutritionSectionProps {
    * dispatches an estimate selection.
    */
   onEstimateMassesWithAi?: AdvancedNutritionAiEstimateHandler;
+  onEstimateNutrientsWithAi?: AdvancedNutritionNutrientEstimateHandler;
   /**
    * Optional AI-4D2 recipe-context REVIEW port (injected by the shell).
    * Injection-only: this component never calls a provider, never accepts anything
@@ -93,6 +95,7 @@ export const RecipeNutritionSection: React.FC<RecipeNutritionSectionProps> = ({
   onResearchAdvancedNutritionAi,
   onSearchBrandedFoods,
   onEstimateMassesWithAi,
+  onEstimateNutrientsWithAi,
   onReviewRecipeContextWithAi,
 }) => {
   if (readOnly) {
@@ -264,6 +267,7 @@ export const RecipeNutritionSection: React.FC<RecipeNutritionSectionProps> = ({
         onResearchNutritionWithAi={onResearchAdvancedNutritionAi}
         onSearchBrandedFoods={onSearchBrandedFoods}
         onEstimateMassesWithAi={onEstimateMassesWithAi}
+        onEstimateNutrientsWithAi={onEstimateNutrientsWithAi}
         onReviewRecipeContextWithAi={onReviewRecipeContextWithAi}
       />
     </section>

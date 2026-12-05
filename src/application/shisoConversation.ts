@@ -98,6 +98,63 @@ async function tryDeterministicEdit(
   });
 }
 
+/**
+ * NUT-INTEL-01-F3 — exact affirmative correction intent.
+ *
+ * Only a direct correction sentence in the CURRENT user message can authorize
+ * an authored-text mutation. Explanatory/quoting language, unrelated mentions,
+ * and model arguments cannot create or widen this authorization.
+ */
+function exactCorrectionIntents(
+  userMessage: string,
+  context: { readonly recipe: { readonly ingredients: ReadonlyArray<{ readonly text: string; readonly line_ref?: string | null }> } | null },
+): ReadonlyArray<import('../core/shiso/protocol').ShisoNutritionCorrectionIntent> {
+  const normalize = (value: string): string => value
+    .toLowerCase()
+    .replace(/[\u2019']/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const message = userMessage.trim();
+  if (message.length === 0) return [];
+  if (/^\s*(?:please\s+)?(?:explain|describe|what|why|how|tell|show|quote|example|for example)\b/i.test(message)) return [];
+  if (/\b(?:leave|keep)\b.{0,70}\b(?:unchanged|as written|as is|intact|same)\b/i.test(message)) return [];
+  // A later withdrawal or contradiction in the SAME current request must
+  // prevent authorization even when an earlier sentence is a recognized
+  // correction command. This remains a closed, conservative rejection list;
+  // it is not a general natural-language authorization framework.
+  if (/\b(?:do not|don't|dont|never|without)\s+(?:[a-z0-9]+\s+){0,4}(?:correct(?:ion|ing)?|change|changing|modify|modifying|edit|editing|rewrite|rewriting|apply|applying|update|updating|replace|replacing|make|making)\b/i.test(message)) return [];
+  if (/\b(?:no\s+(?:correction|change|modification|edit)|not\s+(?:correct|change|modify|edit))\b/i.test(message)) return [];
+  if (/\b(?:cancel|withdraw|revoke|scratch|forget|ignore|disregard)\b.{0,60}\b(?:that|this|it|the\s+(?:correction|change|edit|request)|correction|change|edit|request)\b/i.test(message)) return [];
+  if (/\b(?:actually|instead|rather)\b.{0,80}\b(?:do not|don't|dont|never|leave|keep|cancel|withdraw|revoke|ignore|revert)\b/i.test(message)) return [];
+  const recipe = context.recipe;
+  if (recipe === null) return [];
+  const intents: import('../core/shiso/protocol').ShisoNutritionCorrectionIntent[] = [];
+  const pattern = /(?:^|[.!?]\s+)(?:please\s+)?(?:correct|change|replace|update)\s+([^.!?]+?)\s+(?:to|with|into)\s+([^.!?]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(message)) !== null) {
+    const before = match[1]
+      .replace(/^the\s+/i, '')
+      .replace(/^(?:recipe\s+)?ingredient\s+(?:from\s+)?/i, '')
+      .replace(/^the\s+/i, '')
+      .replace(/^[\s'"]+|[\s'"]+$/g, '')
+      .trim();
+    const after = match[2]
+      .replace(/\s+(?:and\s+)?(?:recalculate|then|also|please)\b.*$/i, '')
+      .replace(/^[\s'"]+|[\s'"]+$/g, '')
+      .trim();
+    if (before.length === 0 || after.length === 0) continue;
+    const targets = recipe.ingredients.filter((entry) => normalize(entry.text) === normalize(before));
+    if (targets.length !== 1 || typeof targets[0].line_ref !== 'string') continue;
+    intents.push(Object.freeze({
+      line_ref: targets[0].line_ref,
+      before_text: targets[0].text.trim(),
+      after_text: after,
+    }));
+  }
+  return intents;
+}
+
 /** Estimate requests go to the nutrition owner directly, never the recipe-edit model path. */
 function requestsEstimatedNutrition(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
@@ -601,6 +658,9 @@ const USDA_DEPENDENT_TOOLS: ReadonlySet<string> = new Set([
   // H-2: the deterministic correction pass reads the authenticated review, so it
   // shares the same prerequisite. Editing/saving the RECIPE does not.
   'apply_nutrition_corrections',
+  // NUT-INTEL-01-F1: a nutrition-specific authored-line correction must be able
+  // to recalculate against an authenticated review.
+  'correct_nutrition_ingredient',
 ]);
 
 /**
@@ -685,6 +745,7 @@ export async function runShisoConversationTurn(
   ]);
   const STATE_CHANGING_TOOLS: ReadonlySet<string> = new Set([
     'apply_ingredient_edits',
+    'correct_nutrition_ingredient',
     'apply_nutrition_corrections',
     'select_usda_nutrition_source',
     'run_nutrition_analysis',
@@ -785,7 +846,11 @@ export async function runShisoConversationTurn(
   if (
     requestsEstimatedNutrition(trimmed) &&
     deps.toolContext.nutrition !== null &&
-    !classifySaveIntent(trimmed).authorized
+    !classifySaveIntent(trimmed).authorized &&
+    // Explicit authored-text preservation is a hard user instruction. Let the
+    // normal (guarded) tool path handle any model correction request so it can
+    // be refused and reported, rather than silently bypassing the request.
+    !/\b(?:leave|keep)\b.{0,60}\b(?:ingredients?|recipe)\b.{0,30}\b(?:unchanged|as written|as is|intact|same)\b/i.test(trimmed)
   ) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     const identityFirst = /\b(?:remaining|unresolved)\b/i.test(trimmed) && /\bnutrition\b/i.test(trimmed);
@@ -1132,6 +1197,7 @@ export async function runShisoConversationTurn(
    */
   const EDITING_TOOLS: ReadonlySet<string> = new Set([
     'apply_ingredient_edits',
+    'correct_nutrition_ingredient',
     'apply_nutrition_corrections',
     'select_usda_nutrition_source',
     'apply_nutrition_review',
@@ -1420,7 +1486,37 @@ export async function runShisoConversationTurn(
       }
       toolCalls += 1;
       let executed: ShisoObservation;
-      try {
+      let correctionGrantId: string | undefined;
+      if (turn.tool === 'correct_nutrition_ingredient') {
+        const args = turn.args as { readonly line_ref: string; readonly corrected_text: string };
+        const normalize = (value: string): string => value
+          .toLowerCase().replace(/[\u2019']/g, '').replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ').trim();
+        const intents = exactCorrectionIntents(trimmed, deps.toolContext);
+        const intent = intents.find((entry) =>
+          entry.line_ref === args.line_ref && normalize(entry.after_text) === normalize(args.corrected_text)
+        );
+        correctionGrantId = intent !== undefined && deps.toolContext.issueCorrectionAuthorization !== undefined
+          ? deps.toolContext.issueCorrectionAuthorization(intent) ?? undefined
+          : undefined;
+        if (correctionGrantId === undefined) {
+          executed = {
+            ok: false,
+            tool: turn.tool,
+            code: 'correction_not_authorized',
+            message: 'The current user request does not authorize changing that exact authored ingredient line. No ingredient was changed.',
+          };
+        } else {
+          deps.toolContext.trustedCorrectionGrantId = correctionGrantId;
+          try {
+            executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
+          } catch {
+            executed = { ok: false, tool: turn.tool, code: 'unsupported', message: 'That capability could not be completed.' };
+          } finally {
+            deps.toolContext.trustedCorrectionGrantId = undefined;
+          }
+        }
+      } else try {
         executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
       } catch {
         executed = {

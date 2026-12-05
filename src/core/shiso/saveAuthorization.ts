@@ -158,6 +158,14 @@ export interface ShisoSaveGrant {
   readonly vault_scope?: string;
   /** Defense in depth: the trusted surface confirms nutrition Apply succeeded first. */
   readonly nutrition_applied?: true;
+  /**
+   * NUT-INTEL-01-F2: the exact intelligent operation that authorized this
+   * standing save. The trusted Save surface supplies a live validator; the App
+   * calls it during asynchronous preparation and again at the adapter's last
+   * reversible commit check. The model cannot supply either field.
+   */
+  readonly operation_id?: string;
+  readonly is_operation_current?: () => boolean;
 }
 
 export type ShisoSaveGrantRejection = 'not_authorized' | 'stale_recipe' | 'stale_vault';

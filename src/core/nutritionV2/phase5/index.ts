@@ -13,4 +13,5 @@ export { authorizeNutritionPersistence } from './authorize';
 export {
   authorizeNutritionPersistenceForApply,
   previewNutritionApplyEligibility,
+  previewNutritionApplyEligibilityResult,
 } from './authorize';

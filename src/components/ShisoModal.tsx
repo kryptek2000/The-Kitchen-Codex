@@ -186,6 +186,21 @@ export interface ShisoModalProps {
     readonly applied: boolean;
     readonly message: string;
   }>;
+  /**
+   * NUT-INTEL-01-F1. Trusted nutrition-specific ingredient correction, owned by
+   * the App. It captures the exact old line, creates the immutable pre-Apply
+   * snapshot, updates only the working copy and recalculates the review.
+   */
+  readonly correctIndependentNutritionIngredient?: (input: {
+    readonly line_ref: string;
+    readonly corrected_text: string;
+    readonly authorization_id?: string;
+  }) => Promise<import('../core/shiso/protocol').ShisoNutritionIngredientCorrectionOutcome>;
+  readonly issueCorrectionAuthorization?: (
+    intent: import('../core/shiso/protocol').ShisoNutritionCorrectionIntent,
+  ) => string | null;
+  /** F2-F: a pending correction must use its own recalculated review owner. */
+  readonly hasPendingNutritionCorrection?: () => boolean;
   readonly applyIndependentNutritionSourceSelection?: (input: {
     readonly lineRef: string;
     readonly fdcId: number;
@@ -316,6 +331,9 @@ export function ShisoModal({
   acceptIndependentNutrition,
   applyIndependentNutritionReview,
   applyIndependentNutritionSourceSelection,
+  correctIndependentNutritionIngredient,
+  issueCorrectionAuthorization,
+  hasPendingNutritionCorrection,
   nutritionRows,
   nutritionAiContributions = [],
   nutritionReviewRows,
@@ -1228,9 +1246,16 @@ export function ShisoModal({
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionReview;
         if (!cardOwnerAvailable && applyIndependentNutritionReview === undefined) return undefined;
         return async (): Promise<ShisoNutritionReviewApplyResult> => {
-          let result: ShisoNutritionReviewApplyResult = cardOwnerAvailable
-            ? await shisoRef.current.applyNutritionReview()
-            : await applyIndependentNutritionReview!();
+          // A correction owns a freshly recalculated independent review. The
+          // mounted card may still hold the pre-correction saved review; using it
+          // here was the stale-review registration failure.
+          const correctionOwnsReview = hasPendingNutritionCorrection?.() === true
+            && applyIndependentNutritionReview !== undefined;
+          let result: ShisoNutritionReviewApplyResult = correctionOwnsReview
+            ? await applyIndependentNutritionReview!()
+            : cardOwnerAvailable
+              ? await shisoRef.current.applyNutritionReview()
+              : await applyIndependentNutritionReview!();
           // The card is mounted for the recipe detail, but its review may not be
           // the review that this global-chat turn prepared. A card owner that has
           // no current eligible review must not shadow an eligible independent
@@ -1249,6 +1274,19 @@ export function ShisoModal({
           }
           return result;
         };
+      },
+      get correctNutritionIngredient() {
+        if (correctIndependentNutritionIngredient === undefined) return undefined;
+        return async (input: {
+          readonly line_ref: string;
+          readonly corrected_text: string;
+          readonly authorization_id?: string;
+        }) => correctIndependentNutritionIngredient(input);
+      },
+      get issueCorrectionAuthorization() {
+        if (issueCorrectionAuthorization === undefined) return undefined;
+        return (intent: import('../core/shiso/protocol').ShisoNutritionCorrectionIntent) =>
+          issueCorrectionAuthorization(intent);
       },
       // R2 stabilization: remember ONLY the authoritative inventory result for
       // this conversation. A later pronoun follows this record, not prose.
@@ -1381,7 +1419,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI

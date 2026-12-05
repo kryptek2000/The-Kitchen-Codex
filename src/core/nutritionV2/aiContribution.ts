@@ -13,6 +13,8 @@ import {
   type BrandedApplyAuthentication,
 } from './brandedEvidenceTrust';
 import type { AdvisoryNutritionPreview, NutrientTotalResult } from './calculation/types';
+import { parseIngredient } from './matching/parse';
+import { projectIngredientAlternatives } from './matching/query';
 
 export const AI_NUTRITION_CONTRIBUTION_VERSION = 'ai_nutrition_contribution_v1' as const;
 export const MAX_AI_NUTRITION_LINES = 200;
@@ -128,10 +130,245 @@ function boundedString(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 }
 
+const MASS_TO_GRAMS: Readonly<Record<string, number>> = Object.freeze({
+  g: 1,
+  kg: 1000,
+  oz: 28.349523125,
+  lb: 453.59237,
+});
+
+function normalizedBasisText(row: Record<string, unknown>): string {
+  const assumptions = Array.isArray(row.assumptions)
+    ? row.assumptions.filter((value): value is string => typeof value === 'string')
+    : [];
+  return `${String(row.quantity_basis ?? '')} ${assumptions.join(' ')}`.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function branchMentioned(text: string, branch: string): boolean {
+  const normalized = branch.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (normalized.length === 0) return false;
+  const tokens = normalized.split(' ').filter(Boolean);
+  return tokens.every((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`, 'i').test(text));
+}
+
+function mentionedMasses(text: string): number[] {
+  const masses: number[] = [];
+  const pattern = /(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lb|pounds?)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    const grams = unit.startsWith('kg') || unit.startsWith('kilogram')
+      ? amount * 1000
+      : unit === 'oz' || unit === 'ounce'
+        ? amount * 28.349523125
+        : unit === 'lb' || unit === 'pound'
+          ? amount * 453.59237
+          : amount;
+    if (Number.isFinite(grams)) masses.push(grams);
+  }
+  return masses;
+}
+
+function mentionedPercents(text: string): number[] {
+  const values: number[] = [];
+  const pattern = /(\d+(?:\.\d+)?)\s*%/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) values.push(value);
+  }
+  return values;
+}
+
+const VAGUE_IDENTITY_WORDS = new Set([
+  'a', 'an', 'the', 'of', 'and', 'or', 'with', 'some', 'any', 'bit', 'little', 'few',
+  'usual', 'stuff', 'thing', 'things', 'ingredient', 'ingredients', 'mystery',
+  'unknown', 'unidentified', 'unspecified', 'whatever', 'cook', 'cooks', 'chef', 'chefs',
+  'batch', 'mixture', 'mix', 'fresh', 'packed', 'loosely', 'about', 'approx', 'approximately',
+  'house', 'special', 'signature', 'usual', 'regular', 'standard',
+  'cup', 'cups', 'tbsp', 'tablespoon', 'tablespoons', 'tsp', 'teaspoon', 'teaspoons',
+  'g', 'gram', 'grams', 'kg', 'oz', 'lb', 'ml', 'l', 'handful', 'pinch', 'dash',
+  'piece', 'pieces', 'slice', 'slices', 'serving', 'servings', 'portion', 'portions',
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+]);
+
+function hasMeaningfulFoodIdentity(lineText: string): boolean {
+  const tokens = lineText
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.some((token) => token.length >= 3 && !/^\d+$/.test(token) && !VAGUE_IDENTITY_WORDS.has(token));
+}
+
+/**
+ * NUT-INTEL-01-F1 — physical/semantic plausibility for untrusted AI estimates.
+ *
+ * This is deliberately a REJECTION contract, not a clamp. It only applies to
+ * `ai_estimate` rows; authenticated source-backed/branded evidence is unchanged.
+ * The check is shared by the server response boundary, the client adapter and
+ * Phase 5 Apply/reopen validation because every path calls
+ * `validateAiNutrientContributions`.
+ */
+function aiEstimateBasisFailure(
+  row: Record<string, unknown>,
+  lineText: string,
+  nutrients: Readonly<Partial<Record<NutrientId, { readonly amount: number; readonly unit: CanonicalUnit }>>>,
+): string | null {
+  if (row.classification !== 'ai_estimate' || row.disposition === 'excluded') return null;
+  const assumptions = Array.isArray(row.assumptions)
+    ? row.assumptions.filter((value): value is string => typeof value === 'string')
+    : [];
+  if (assumptions.length === 0) return 'estimate_assumptions_required';
+
+  if (!hasMeaningfulFoodIdentity(lineText)) {
+    return 'indistinct_food_identity';
+  }
+  const basis = normalizedBasisText(row);
+  const structuredNormalized = row['basis_normalized'] === true;
+  // A reference basis is not a whole-line basis. Explicit "unchanged"/"not
+  // converted" language is a rejection even when it also says "whole line".
+  if (!structuredNormalized && /(?:per\s*100\s*(?:g|grams?)\b|\b100\s*g\s*(?:reference|basis|values?)\b)/i.test(basis)) {
+    if (/(?:unchanged|not\s+converted|unconverted|without\s+conversion|no\s+conversion)/i.test(basis)) {
+      return 'per_100g_basis_without_conversion';
+    }
+    if (!/(?:converted|scaled|recalculated|from\s+(?:the\s+)?100\s*g|per\s*100\s*g\s+to)/i.test(basis)) {
+      return 'per_100g_basis_without_conversion';
+    }
+  }
+
+  const alternatives = projectIngredientAlternatives(lineText);
+  if (alternatives !== null) {
+    const mentioned = alternatives.alternatives.filter((branch) => branchMentioned(basis, branch));
+    if (mentioned.length === 0) return 'ambiguous_alternative';
+    if (/(?:both|combined|added\s+together|all\s+(?:the\s+)?alternatives?)/i.test(basis)) {
+      return 'ambiguous_alternative';
+    }
+    if (mentioned.length > 1
+      && !/(?:not\s+(?:added|included|used)|substitut|instead|omit|excluded|primary\s+branch)/i.test(basis)) {
+      return 'ambiguous_alternative';
+    }
+  }
+
+  const parsed = parseIngredient(lineText);
+  const vagueAmount = /\b(?:a\s+bit|a\s+little|some|a\s+few|whatever|as\s+needed)\b/i.test(lineText);
+  if (vagueAmount && parsed.ok && parsed.parsed.amount === null) {
+    return 'insufficient_quantity_basis';
+  }
+  if (!structuredNormalized && parsed.ok && parsed.parsed.container !== undefined && /\bdrain(?:ed|ing)?\b/i.test(lineText)) {
+    if (!/(?:drain|yield|assum|estimated|about|approx)/i.test(basis)) {
+      return 'container_yield_unsupported';
+    }
+    const net = parsed.parsed.package_net_mass;
+    const netGrams = net !== undefined && net !== null
+      ? net.amount * (MASS_TO_GRAMS[net.unit] ?? Number.NaN)
+      : Number.NaN;
+    const weight = typeof row.weight_grams === 'number' && Number.isFinite(row.weight_grams)
+      ? row.weight_grams
+      : null;
+    if (weight !== null && Number.isFinite(netGrams) && netGrams > 0 && weight >= netGrams * 0.95) {
+      return 'container_net_mass_not_drained';
+    }
+    const masses = mentionedMasses(basis);
+    const percents = mentionedPercents(basis);
+    if (weight !== null && weight > 0) {
+      const tolerance = Math.max(5, weight * 0.15);
+      const hasEdibleMass = masses.some((mass) => Math.abs(mass - weight) <= tolerance);
+      if (Number.isFinite(netGrams) && netGrams > 0) {
+        // Known net mass: the stated edible mass (or a percentage yield) must
+        // appear, rather than merely naming the container size.
+        if (!hasEdibleMass && !percents.some((percent) => percent > 0 && percent < 100)) {
+          return 'container_yield_unsupported';
+        }
+      } else {
+        // Unknown net mass: require BOTH an edible mass matching the row and an
+        // explicit container size or percentage yield. "Exactly 400 g" alone is
+        // not a defensible estimate.
+        const hasContainerSize = masses.some((mass) => mass > weight * 1.05);
+        if (!hasEdibleMass || (!hasContainerSize && !percents.some((percent) => percent > 0 && percent < 100))) {
+          return 'container_yield_unsupported';
+        }
+      }
+    }
+  }
+
+  const weight = typeof row.weight_grams === 'number' && Number.isFinite(row.weight_grams) && row.weight_grams > 0
+    ? row.weight_grams
+    : null;
+  if (weight === null) return null;
+
+  const calories = nutrients.calories?.amount;
+  // The absolute allowance covers authored-amount rounding on tiny lines; it is
+  // far too small to admit an impossible 10,000 kcal per gram claim.
+  if (typeof calories === 'number' && calories > weight * 9.5 + 25) return 'energy_density_impossible';
+
+  const protein = nutrients.protein?.amount;
+  const fat = nutrients.fat?.amount;
+  const carbs = nutrients.carbohydrates?.amount;
+  const macroValues = [protein, fat, carbs].filter((value): value is number => typeof value === 'number');
+  for (const value of macroValues) {
+    if (value > weight * 1.05 + 1) return 'macronutrient_mass_impossible';
+  }
+  if (macroValues.length === 3) {
+    const total = (protein as number) + (fat as number) + (carbs as number);
+    if (total > weight * 1.15 + 2) return 'macronutrient_mass_impossible';
+  }
+  if (typeof protein === 'number' && typeof fat === 'number' && typeof carbs === 'number' && typeof calories === 'number') {
+    const computed = 4 * protein + 4 * carbs + 9 * fat;
+    const tolerance = Math.max(50, calories * 0.5, computed * 0.5);
+    if (Math.abs(calories - computed) > tolerance) return 'energy_macronutrient_mismatch';
+  }
+
+  const fiber = nutrients.fiber?.amount;
+  if (typeof fiber === 'number' && typeof carbs === 'number' && fiber > carbs * 1.1 + 1) return 'fiber_exceeds_carbohydrate';
+  const sugars = nutrients.total_sugars?.amount;
+  if (typeof sugars === 'number' && typeof carbs === 'number' && sugars > carbs * 1.1 + 1) return 'sugar_exceeds_carbohydrate';
+  const saturated = nutrients.saturated_fat?.amount;
+  if (typeof saturated === 'number' && typeof fat === 'number' && saturated > fat * 1.1 + 1) return 'saturated_fat_exceeds_fat';
+  const trans = nutrients.trans_fat?.amount;
+  if (typeof trans === 'number' && typeof fat === 'number' && trans > fat * 1.1 + 1) return 'trans_fat_exceeds_fat';
+  const addedSugars = nutrients.added_sugars?.amount;
+  if (typeof addedSugars === 'number' && typeof sugars === 'number' && addedSugars > sugars * 1.1 + 1) return 'added_sugar_exceeds_total_sugar';
+
+  return null;
+}
+
+export interface ValidateAiNutrientContributionsOptions {
+  /**
+   * Historical decode/reopen keeps the persisted structural contract. New
+   * intake, Apply and standing Save use the strict default (`true`).
+   */
+  readonly enforceEstimateBasis?: boolean;
+  /**
+   * F2: preview eligibility may re-mint a signed Branded assertion at the real
+   * Apply boundary. The canonical contribution digest, review identity and exact
+   * authored target remain checked; only the whole-preview digest is allowed to
+   * refresh because unrelated line masses may have resolved since acceptance.
+   * The actual Apply path never sets this.
+   */
+  readonly allowBrandedRecipeDigestRefresh?: boolean;
+  /**
+   * Preview-only: a Branded offer accepted in the review may not carry its
+   * server-issued assertion until the real Apply verifies it. Apply never sets
+   * this; evidence_id and the exact authored target are still required.
+   */
+  readonly allowPendingBranded?: boolean;
+  /**
+   * F3: new-estimate intake requires a machine-readable numerical basis when the
+   * row claims a reference composition, container yield or authored alternative.
+   * Persisted/reopened blocks and normalized server results do not set this.
+   */
+  readonly enforceStructuredEstimateBasis?: boolean;
+}
+
 /** Validates untrusted provider output against the current recipe's exact lines. */
 export function validateAiNutrientContributions(
   raw: unknown,
   binding: AiContributionRecipeBinding,
+  options?: ValidateAiNutrientContributionsOptions,
 ): { readonly ok: true; readonly contributions: readonly AiNutrientContribution[] } | { readonly ok: false; readonly code: string } {
   if (!boundedString(binding.recipe_digest, 128) || !Array.isArray(binding.line_refs) || binding.line_refs.length > MAX_AI_NUTRITION_LINES) return { ok: false, code: 'invalid_binding' };
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_AI_NUTRITION_LINES) return { ok: false, code: 'invalid_contributions' };
@@ -141,7 +378,7 @@ export function validateAiNutrientContributions(
   const result: AiNutrientContribution[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false, code: 'invalid_contribution' };
-    const row = item as Record<string, unknown>;
+    let row = item as Record<string, unknown>;
     const ref = row.line_ref;
     if (!boundedString(ref, 500)) return { ok: false, code: 'missing_line_ref' };
     if (!allowed.has(ref)) return { ok: false, code: 'unknown_line_ref' };
@@ -149,6 +386,11 @@ export function validateAiNutrientContributions(
     if (!boundedString(row.ingredient, 200) || !boundedString(row.quantity_basis, 200)) return { ok: false, code: 'invalid_identity_or_basis' };
     const authoredLine = binding.line_text_by_ref?.[ref];
     if (authoredLine !== undefined && row.ingredient.trim() !== authoredLine.trim()) return { ok: false, code: 'line_text_mismatch' };
+    if (options?.enforceStructuredEstimateBasis === true) {
+      const structured = applyStructuredBasis(row, authoredLine ?? String(row.ingredient));
+      if (structured.ok !== true) return { ok: false, code: structured.code };
+      row = structured.row;
+    }
     // Legacy positive-weight AI rows predate the explicit disposition fields;
     // they remain edible. A zero weight never receives this compatibility default.
     const disposition = row.disposition ?? (row.weight_grams === 0 ? undefined : 'edible');
@@ -180,6 +422,10 @@ export function validateAiNutrientContributions(
     }
     const unknown = new Set(row.unknown_nutrients as NutrientId[]);
     if (Object.keys(nutrients).some((id) => unknown.has(id as NutrientId))) return { ok: false, code: 'known_and_unknown_overlap' };
+    if (options?.enforceEstimateBasis !== false) {
+      const basisFailure = aiEstimateBasisFailure(row, authoredLine ?? String(row.ingredient), nutrients);
+      if (basisFailure !== null) return { ok: false, code: basisFailure };
+    }
     if (!Array.isArray(row.sources) || row.sources.length > MAX_SOURCES) return { ok: false, code: 'invalid_sources' };
     const sources: { title: string; url: string }[] = [];
     for (const source of row.sources) {
@@ -225,7 +471,8 @@ export function validateAiNutrientContributions(
         !/^sha256:[0-9a-f]{64}$/.test(branded.snapshot_digest) ||
         !boundedString(evidenceIdRaw, 80) ||
         !targetRaw || typeof targetRaw !== 'object' || Array.isArray(targetRaw) ||
-        !verificationRaw || typeof verificationRaw !== 'object' || Array.isArray(verificationRaw)
+        (!options?.allowPendingBranded && (!verificationRaw || typeof verificationRaw !== 'object' || Array.isArray(verificationRaw))) ||
+        (verificationRaw !== undefined && (typeof verificationRaw !== 'object' || Array.isArray(verificationRaw)))
       ) {
         return { ok: false, code: 'invalid_branded_source' };
       }
@@ -245,7 +492,9 @@ export function validateAiNutrientContributions(
       ) {
         return { ok: false, code: 'invalid_branded_target' };
       }
-      const verificationValue = verificationRaw as Record<string, unknown>;
+      let verificationValue: Record<string, unknown> | null = null;
+      if (verificationRaw !== undefined) {
+        verificationValue = verificationRaw as Record<string, unknown>;
       if (
         verificationValue.version !== BRANDED_ASSERTION_VERSION ||
         !boundedString(verificationValue.key_id, 64) ||
@@ -259,6 +508,7 @@ export function validateAiNutrientContributions(
         !boundedString(verificationValue.expires_at, 40)
       ) {
         return { ok: false, code: 'invalid_branded_verification' };
+      }
       }
       usdaBranded = Object.freeze({
         fdc_id: branded.fdc_id,
@@ -279,28 +529,32 @@ export function validateAiNutrientContributions(
           ...(targetValue.quantity_grams !== undefined ? { quantity_grams: targetValue.quantity_grams as number } : {}),
           ...(targetValue.quantity_ml !== undefined ? { quantity_ml: targetValue.quantity_ml as number } : {}),
         }),
-        verification: Object.freeze({
-          version: BRANDED_ASSERTION_VERSION,
-          key_id: verificationValue.key_id as string,
-          signature: verificationValue.signature as string,
-          canonical_digest: verificationValue.canonical_digest as string,
-          recipe_digest: verificationValue.recipe_digest as string,
-          review_identity: verificationValue.review_identity as string,
-          issued_at: verificationValue.issued_at as string,
-          expires_at: verificationValue.expires_at as string,
-        }),
+        ...(verificationValue !== null
+          ? {
+              verification: Object.freeze({
+                version: BRANDED_ASSERTION_VERSION,
+                key_id: verificationValue.key_id as string,
+                signature: verificationValue.signature as string,
+                canonical_digest: verificationValue.canonical_digest as string,
+                recipe_digest: verificationValue.recipe_digest as string,
+                review_identity: verificationValue.review_identity as string,
+                issued_at: verificationValue.issued_at as string,
+                expires_at: verificationValue.expires_at as string,
+              }),
+            }
+          : {}),
       });
     } else if (row.usda_branded !== undefined) {
       return { ok: false, code: 'invalid_branded_source' };
     }
     seen.add(ref);
     const contribution: AiNutrientContribution = Object.freeze({
-      line_ref: ref, ingredient: row.ingredient, quantity_basis: row.quantity_basis,
+      line_ref: ref, ingredient: row.ingredient as string, quantity_basis: row.quantity_basis as string,
       ...(row.weight_grams !== undefined ? { weight_grams: row.weight_grams as number } : {}),
       disposition,
       exclusion_role: exclusionRole,
       exclusion_assumption: exclusionAssumption,
-      classification: row.classification,
+      classification: row.classification as AiNutrientContribution['classification'],
       ...(usdaBranded !== undefined
         ? { source_kind: 'usda_branded' as const, usda_branded: usdaBranded }
         : {}),
@@ -314,7 +568,8 @@ export function validateAiNutrientContributions(
         if (computeBrandedContributionDigest(contribution) !== usdaBranded.verification.canonical_digest) {
           return { ok: false, code: 'branded_evidence_tampered' };
         }
-        if (usdaBranded.verification.recipe_digest !== binding.recipe_digest) {
+        if (usdaBranded.verification.recipe_digest !== binding.recipe_digest
+          && options?.allowBrandedRecipeDigestRefresh !== true) {
           return { ok: false, code: 'branded_evidence_context_mismatch' };
         }
       }
@@ -332,6 +587,387 @@ export function validateAiNutrientContributions(
     result.push(contribution);
   }
   return { ok: true, contributions: Object.freeze(result) };
+}
+
+const ROW_LOCAL_PLAUSIBILITY_FAILURES = new Set([
+  'estimate_assumptions_required',
+  'indistinct_food_identity',
+  'insufficient_quantity_basis',
+  'structured_basis_required',
+  'basis_conflict',
+  'alternative_binding_required',
+  'alternative_binding_invalid',
+  'container_yield_contradiction',
+  'invalid_structured_basis',
+  'per_100g_basis_without_conversion',
+  'ambiguous_alternative',
+  'container_yield_unsupported',
+  'container_net_mass_not_drained',
+  'energy_density_impossible',
+  'macronutrient_mass_impossible',
+  'energy_macronutrient_mismatch',
+  'fiber_exceeds_carbohydrate',
+  'sugar_exceeds_carbohydrate',
+  'saturated_fat_exceeds_fat',
+  'trans_fat_exceeds_fat',
+  'added_sugar_exceeds_total_sugar',
+]);
+
+/**
+ * NUT-INTEL-01-F1 — bounded, row-local validation for the unresolved-line
+ * estimate transport.
+ *
+ * Structural, identity, unit, duplicate and authority failures remain fatal for
+ * the whole response. A row that is structurally valid but physically or
+ * semantically implausible is DROPPED, leaving that line unresolved; it can
+ * never be accepted, and it can never poison a defensible estimate for another
+ * line in the same provider reply. The real server keeps its strict whole-batch
+ * contract; this adapter-level rule exists for a response that is already past
+ * authentication but contains one unsupported row outside the requested set.
+ */
+export function validateAiNutrientContributionsSkippingImplausible(
+  raw: unknown,
+  binding: AiContributionRecipeBinding,
+  options?: ValidateAiNutrientContributionsOptions,
+): { readonly ok: true; readonly contributions: readonly AiNutrientContribution[] } | { readonly ok: false; readonly code: string } {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_AI_NUTRITION_LINES) {
+    return { ok: false, code: 'invalid_contributions' };
+  }
+  const refs = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false, code: 'invalid_contribution' };
+    const ref = (item as Record<string, unknown>).line_ref;
+    if (typeof ref !== 'string' || ref.length === 0 || refs.has(ref)) return { ok: false, code: 'duplicate_line_ref' };
+    refs.add(ref);
+  }
+  const accepted: AiNutrientContribution[] = [];
+  for (const item of raw) {
+    const checked = validateAiNutrientContributions([item], binding, options);
+    if (checked.ok === true) {
+      accepted.push(...checked.contributions);
+      continue;
+    }
+    if (!ROW_LOCAL_PLAUSIBILITY_FAILURES.has(checked.code)) return { ok: false, code: checked.code };
+  }
+  if (accepted.length === 0) return { ok: false, code: 'invalid_contributions' };
+  return { ok: true, contributions: Object.freeze(accepted) };
+}
+
+const STRUCTURED_MASS_LIMIT = 1_000_000;
+const STRUCTURED_BLEND_PATTERN = /\b(?:blend(?:ed)?|mixture|mix(?:ed)?|combine[ds]?|combination|both|together|half(?:\s+and\s+half)?)\b/i;
+
+function validStructuredMass(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= STRUCTURED_MASS_LIMIT;
+}
+
+function structuredMassesAgree(left: number, right: number): boolean {
+  return Math.abs(left - right) <= Math.max(2, Math.max(left, right) * 0.02);
+}
+
+function normalizedBranch(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function claimedMassGrams(amount: string, unit: string): number | null {
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const normalized = unit.toLowerCase();
+  if (normalized.startsWith('kg') || normalized.startsWith('kilogram')) return value * 1000;
+  if (normalized === 'g' || normalized.startsWith('gram')) return value;
+  if (normalized.startsWith('oz') || normalized.startsWith('ounce')) return value * 28.349523125;
+  if (normalized.startsWith('lb') || normalized.startsWith('pound')) return value * 453.59237;
+  return null;
+}
+
+function claimedContainerNetMassGrams(text: string): number | null {
+  const before = /(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lb|pounds?)\s*net\s+(?:mass|weight)\b/i.exec(text);
+  if (before !== null) return claimedMassGrams(before[1], before[2]);
+  const after = /net\s+(?:mass|weight)\s*(?:of|is|:)?\s*(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lb|pounds?)\b/i.exec(text);
+  return after === null ? null : claimedMassGrams(after[1], after[2]);
+}
+
+interface LabeledYieldEvidence {
+  readonly declared: boolean;
+  readonly values: readonly number[];
+  readonly malformed: boolean;
+}
+
+/**
+ * NUT-INTEL-01-F6 — parse labeled yield evidence without a word boundary after
+ * the nonword `%` symbol. A recognized `yield:` declaration that cannot be
+ * parsed is malformed, and every explicitly supplied yield is retained so
+ * multiple conflicting values cannot hide behind the first one.
+ */
+function labeledContainerYieldEvidence(text: string): LabeledYieldEvidence {
+  const values: number[] = [];
+  let malformed = false;
+  const collect = (raw: string): void => {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0 || value > 100) {
+      malformed = true;
+      return;
+    }
+    values.push(value);
+  };
+  const patterns = [
+    /(\d+(?:\.\d+)?)\s*%(?=$|[^0-9A-Za-z])\s*(?:yield|drained|edible)\b/gi,
+    /(?:yield|drained|edible)\s*(?:of|is|:)?\s*(\d+(?:\.\d+)?)\s*%(?=$|[^0-9A-Za-z])/gi,
+    /(\d+(?:\.\d+)?)\s*percent\b\s*(?:yield|drained|edible)\b/gi,
+    /(?:yield|drained|edible)\s*(?:of|is|:)?\s*(\d+(?:\.\d+)?)\s*percent\b/gi,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) collect(match[1]);
+  }
+  if (/\byield\s*:\s*(?!\s*\d+(?:\.\d+)?\s*(?:%|percent)(?=$|[^0-9A-Za-z]))[^;,.()]+/i.test(text)) malformed = true;
+  if (/\byield\s*:\s*(?:$|[;,.()])/i.test(text)) malformed = true;
+  if (/\byield\s*:\s*\d+(?:\.\d+)?\s*%[0-9A-Za-z]/i.test(text)) malformed = true;
+  if (/\byield\s+(?:of|is)\s+(?!\s*\d+(?:\.\d+)?\s*(?:%|percent)(?=$|[^0-9A-Za-z]))[a-z][a-z-]*/i.test(text)) malformed = true;
+  if (/\byield\s*(?:of|is|:)?\s*\d+(?:\.\d+)?(?!\d)\s*(?!%|percent\b)/i.test(text)) malformed = true;
+  return {
+    declared: values.length > 0 || malformed,
+    values: Object.freeze(values),
+    malformed,
+  };
+}
+
+function claimedDrainedMassGrams(text: string): number | null {
+  const before = /(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lb|pounds?)\s*(?:drained|edible(?:\s+mass)?)\b/i.exec(text);
+  if (before !== null) return claimedMassGrams(before[1], before[2]);
+  const after = /(?:drained|edible)\s+(?:mass|weight)?\s*(?:of|is|:)?\s*(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lb|pounds?)\b/i.exec(text);
+  return after === null ? null : claimedMassGrams(after[1], after[2]);
+}
+
+interface StructuredBasisAssessment {
+  readonly kind: 'whole_line' | 'per_100g' | 'container_yield' | null;
+  readonly edibleMass: number | null;
+  readonly scale: number;
+  readonly normalized: boolean;
+}
+
+/**
+ * NUT-INTEL-01-F4 — reconcile the COMPLETE structured row before a calculation
+ * branch is selected. `whole_line` is not an escape hatch: if reference or
+ * container evidence is present it must agree with the authored weight and with
+ * every other supplied numeric constraint. Accepted structured values are
+ * normalized exactly once by `applyStructuredBasis`.
+ */
+function assessStructuredBasis(
+  row: Record<string, unknown>,
+  lineText: string,
+): { readonly ok: true; readonly assessment: StructuredBasisAssessment } | { readonly ok: false; readonly code: string } {
+  const rawKind = row['nutrient_basis'];
+  if (rawKind !== undefined && rawKind !== null
+    && rawKind !== 'whole_line' && rawKind !== 'per_100g' && rawKind !== 'container_yield') {
+    return { ok: false, code: 'invalid_structured_basis' };
+  }
+  const kind = rawKind === undefined || rawKind === null ? null : rawKind as StructuredBasisAssessment['kind'];
+  const basis = normalizedBasisText(row);
+  const referenceClaim = /(?:per\s*100\s*(?:g|grams?)\b|\b100\s*g\s*(?:reference|basis|values?)\b)/i.test(basis);
+  const containerClaim = /\bdrain(?:ed|ing)?\b/i.test(lineText)
+    && /(?:yield|net\s+mass|\d+\s*%)/i.test(basis);
+
+  // An authored alternative is a single-branch contract. A valid token is not
+  // permission to describe another branch or a blend in the same contribution.
+  const alternatives = projectIngredientAlternatives(lineText);
+  const selected = row['selected_alternative'];
+  if (alternatives === null) {
+    if (selected !== undefined && selected !== null
+      && (typeof selected !== 'string' || selected.trim().length > 0)) {
+      return { ok: false, code: 'alternative_binding_invalid' };
+    }
+  } else {
+    if (typeof selected !== 'string' || selected.trim().length === 0) {
+      return { ok: false, code: 'alternative_binding_required' };
+    }
+    const selectedNormalized = normalizedBranch(selected);
+    const selectedBranch = alternatives.alternatives.find((branch) => normalizedBranch(branch) === selectedNormalized);
+    if (selectedBranch === undefined) return { ok: false, code: 'alternative_binding_invalid' };
+    if (!branchMentioned(basis, selectedBranch)) return { ok: false, code: 'ambiguous_alternative' };
+    const anotherBranchMentioned = alternatives.alternatives.some((branch) =>
+      normalizedBranch(branch) !== selectedNormalized && branchMentioned(basis, branch)
+    );
+    if (anotherBranchMentioned || STRUCTURED_BLEND_PATTERN.test(basis)) {
+      return { ok: false, code: 'ambiguous_alternative' };
+    }
+  }
+
+  const rawEdible = row['edible_mass_grams'];
+  const rawNet = row['container_net_mass_grams'];
+  const rawYield = row['yield_percent'];
+  const rawWeight = row['weight_grams'];
+  const hasEdible = rawEdible !== undefined && rawEdible !== null;
+  const hasNet = rawNet !== undefined && rawNet !== null;
+  const hasYield = rawYield !== undefined && rawYield !== null;
+  const hasWeight = rawWeight !== undefined;
+  if (hasEdible && !validStructuredMass(rawEdible)) return { ok: false, code: 'invalid_structured_basis' };
+  if (hasNet && !validStructuredMass(rawNet)) return { ok: false, code: 'invalid_structured_basis' };
+  if (hasYield && (typeof rawYield !== 'number' || !Number.isFinite(rawYield) || rawYield <= 0 || rawYield > 100)) {
+    return { ok: false, code: 'invalid_structured_basis' };
+  }
+  if (hasWeight && (typeof rawWeight !== 'number' || !Number.isFinite(rawWeight) || rawWeight < 0 || rawWeight > STRUCTURED_MASS_LIMIT)) {
+    return { ok: false, code: 'invalid_structured_basis' };
+  }
+  if (hasNet !== hasYield) return { ok: false, code: 'invalid_structured_basis' };
+
+  const edibleMass = hasEdible ? rawEdible as number : null;
+  const netMass = hasNet ? rawNet as number : null;
+  const yieldPercent = hasYield ? rawYield as number : null;
+  const weightGrams = hasWeight ? rawWeight as number : null;
+
+  let derivedEdible: number | null = null;
+  if (netMass !== null && yieldPercent !== null) {
+    derivedEdible = netMass * (yieldPercent / 100);
+    if (!validStructuredMass(derivedEdible)) return { ok: false, code: 'invalid_structured_basis' };
+    if (edibleMass !== null && !structuredMassesAgree(edibleMass, derivedEdible)) {
+      return { ok: false, code: 'container_yield_contradiction' };
+    }
+  }
+  const effectiveEdible = derivedEdible ?? edibleMass;
+  const textualNetMass = claimedContainerNetMassGrams(basis);
+  const textualYieldEvidence = labeledContainerYieldEvidence(basis);
+  const textualYield = textualYieldEvidence.values.length > 0 ? textualYieldEvidence.values[0] : null;
+  const textualDrainedMass = claimedDrainedMassGrams(basis);
+  const textualContainerClaim = textualNetMass !== null || textualYieldEvidence.declared;
+  const claimsContainerEvidence = containerClaim || textualContainerClaim;
+
+  if ((kind === 'container_yield' || kind === 'whole_line') && claimsContainerEvidence) {
+    // A claimed container yield must be backed by machine-readable net/yield
+    // evidence. Prose alone is not enough, and the prose may not contradict the
+    // structured fields or the derived (or directly established) edible mass.
+    if (textualYieldEvidence.malformed) return { ok: false, code: 'container_yield_unsupported' };
+    if (textualYieldEvidence.values.length > 1) {
+      const first = textualYieldEvidence.values[0];
+      if (textualYieldEvidence.values.some((value) => Math.abs(value - first) > 0.5)) {
+        return { ok: false, code: 'container_yield_contradiction' };
+      }
+    }
+    if (!hasNet || !hasYield) return { ok: false, code: 'container_yield_unsupported' };
+    if (textualNetMass !== null && netMass !== null && !structuredMassesAgree(textualNetMass, netMass)) {
+      return { ok: false, code: 'container_yield_contradiction' };
+    }
+    if (textualYield !== null && yieldPercent !== null && Math.abs(textualYield - yieldPercent) > 0.5) {
+      return { ok: false, code: 'container_yield_contradiction' };
+    }
+  }
+  if ((kind === 'container_yield' || kind === 'whole_line')
+    && textualDrainedMass !== null && effectiveEdible !== null
+    && !structuredMassesAgree(textualDrainedMass, effectiveEdible)) {
+    return { ok: false, code: 'container_yield_contradiction' };
+  }
+
+  if (kind === 'per_100g') {
+    if (edibleMass === null) return { ok: false, code: 'invalid_structured_basis' };
+    if (hasNet || hasYield || containerClaim || textualContainerClaim) return { ok: false, code: 'basis_conflict' };
+    if (weightGrams !== null && !structuredMassesAgree(weightGrams, edibleMass)) {
+      return { ok: false, code: 'basis_conflict' };
+    }
+    return { ok: true, assessment: { kind, edibleMass, scale: edibleMass / 100, normalized: true } };
+  }
+
+  if (kind === 'container_yield') {
+    if (effectiveEdible === null) return { ok: false, code: 'invalid_structured_basis' };
+    if (referenceClaim) return { ok: false, code: 'basis_conflict' };
+    if (weightGrams !== null && !structuredMassesAgree(weightGrams, effectiveEdible)) {
+      return { ok: false, code: 'container_yield_contradiction' };
+    }
+    return { ok: true, assessment: { kind, edibleMass: effectiveEdible, scale: 1, normalized: true } };
+  }
+
+  if (kind === 'whole_line') {
+    if (referenceClaim) return { ok: false, code: 'basis_conflict' };
+    if (hasNet || hasYield) {
+      if (effectiveEdible === null) return { ok: false, code: 'invalid_structured_basis' };
+      if (weightGrams !== null && !structuredMassesAgree(weightGrams, effectiveEdible)) {
+        return { ok: false, code: 'container_yield_contradiction' };
+      }
+      return { ok: true, assessment: { kind, edibleMass: effectiveEdible, scale: 1, normalized: true } };
+    }
+    if (edibleMass !== null) {
+      if (weightGrams !== null && !structuredMassesAgree(weightGrams, edibleMass)) {
+        return { ok: false, code: 'basis_conflict' };
+      }
+      return { ok: true, assessment: { kind, edibleMass, scale: 1, normalized: true } };
+    }
+    return { ok: true, assessment: { kind, edibleMass: null, scale: 1, normalized: false } };
+  }
+
+  if (hasEdible || hasNet || hasYield || referenceClaim || containerClaim || textualContainerClaim) {
+    return { ok: false, code: 'structured_basis_required' };
+  }
+  return { ok: true, assessment: { kind: null, edibleMass: null, scale: 1, normalized: false } };
+}
+
+function applyStructuredBasis(
+  row: Record<string, unknown>,
+  lineText: string,
+): { readonly ok: true; readonly row: Record<string, unknown> } | { readonly ok: false; readonly code: string } {
+  const assessed = assessStructuredBasis(row, lineText);
+  if (assessed.ok !== true) return { ok: false, code: assessed.code };
+  const { kind, edibleMass, scale, normalized } = assessed.assessment;
+  if (kind === null || kind === 'whole_line') {
+    if (edibleMass === null) return { ok: true, row };
+    return {
+      ok: true,
+      row: {
+        ...row,
+        weight_grams: edibleMass,
+        ...(normalized ? { basis_normalized: true } : {}),
+      },
+    };
+  }
+  const rawNutrients = row['nutrients'];
+  if (!rawNutrients || typeof rawNutrients !== 'object' || Array.isArray(rawNutrients) || edibleMass === null) {
+    return { ok: false, code: 'invalid_structured_basis' };
+  }
+  const scaled: Record<string, unknown> = {};
+  for (const [id, value] of Object.entries(rawNutrients as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, code: 'invalid_structured_basis' };
+    const nutrient = value as Record<string, unknown>;
+    if (typeof nutrient['amount'] !== 'number' || !Number.isFinite(nutrient['amount'])) {
+      return { ok: false, code: 'invalid_structured_basis' };
+    }
+    scaled[id] = { ...nutrient, amount: nutrient['amount'] * scale };
+  }
+  return {
+    ok: true,
+    row: {
+      ...row,
+      weight_grams: edibleMass,
+      nutrients: scaled,
+      // Mark the normalized whole-line result for the client intake boundary.
+      nutrient_basis: 'whole_line',
+      basis_normalized: true,
+    },
+  };
+}
+
+function contributionEvidenceRank(entry: AiNutrientContribution): number {
+  if (entry.source_kind === 'usda_branded' || entry.classification === 'source_backed') return 2;
+  return 1;
+}
+
+/**
+ * Merges incoming contributions with existing accepted evidence.
+ *
+ * SOURCE PRECEDENCE: an incoming contribution can replace an existing entry for
+ * the same line only when it carries strictly stronger evidence. Tier-C AI
+ * estimates therefore can never overwrite accepted research (source_backed) or
+ * signed USDA Branded evidence, and no other line is touched.
+ */
+export function mergeNutritionIntelligenceContributions(
+  existing: ReadonlyArray<AiNutrientContribution>,
+  incoming: ReadonlyArray<AiNutrientContribution>,
+): ReadonlyArray<AiNutrientContribution> {
+  const merged = new Map(existing.map((entry) => [entry.line_ref, entry]));
+  for (const entry of incoming) {
+    const previous = merged.get(entry.line_ref);
+    if (previous !== undefined && contributionEvidenceRank(previous) >= contributionEvidenceRank(entry)) {
+      continue;
+    }
+    merged.set(entry.line_ref, entry);
+  }
+  return Object.freeze([...merged.values()]);
 }
 
 export const AI_NUTRIENT_SUPPLEMENT_VERSION = 'ai_nutrient_supplement_v1' as const;

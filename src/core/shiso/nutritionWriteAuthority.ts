@@ -269,6 +269,12 @@ export function createNutritionWriteAuthority(input: {
   readonly vaultScope: string;
   readonly operationId: string;
   readonly authorizedIngredientLineRefs?: readonly string[];
+  /**
+   * NUT-INTEL-01-F1: an immutable reviewed-snapshot digest captured BEFORE
+   * Apply. When supplied it must still equal the applied nutrition-free recipe;
+   * it is never silently replaced by a digest derived from the applied result.
+   */
+  readonly reviewedRecipeDigest?: string;
   readonly createdAt?: string;
 }): NutritionWriteAuthorityCreation {
   if (
@@ -285,7 +291,9 @@ export function createNutritionWriteAuthority(input: {
   ) {
     return { ok: false, reason: 'invalid_input' };
   }
-  const reviewedDigest = semanticRecipeDigest(input.reviewed, { includeNutrition: false });
+  const reviewedDigest = input.reviewedRecipeDigest
+    ?? semanticRecipeDigest(input.reviewed, { includeNutrition: false });
+  if (!/^sha256:[0-9a-f]{64}$/.test(reviewedDigest)) return { ok: false, reason: 'invalid_input' };
   const appliedWithoutNutrition = semanticRecipeDigest(input.applied, { includeNutrition: false });
   if (reviewedDigest !== appliedWithoutNutrition) {
     // Apply must not alter ingredients or other recipe fields.

@@ -195,7 +195,7 @@ export function hydrateWorkingReview(
         // Read-only reopen trusts the persisted verification written by Apply;
         // the digest is recomputed, but the session registry is not available.
         requireTrustedBranded: false,
-      });
+      }, { enforceEstimateBasis: false });
       contributionsOk = validated.ok && validated.contributions.every((entry) => lineRefs.includes(entry.line_ref));
       if (contributionsOk && validated.ok) contributions = validated.contributions;
     }

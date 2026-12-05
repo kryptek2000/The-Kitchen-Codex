@@ -209,4 +209,33 @@ describe('Cochinita structured nutrition boundary', () => {
     expect(message).toContain(fragment);
     expect(message).not.toContain('response content');
   });
+
+  it('normalizes a structured per-100 g basis and rejects text-only reference claims', async () => {
+    const rows = contributions();
+    harness.response = { contributions: [{
+      ...rows[0],
+      quantity_basis: 'Reference composition scaled from 100 g to the authored edible mass',
+      weight_grams: 100,
+      nutrient_basis: 'per_100g',
+      edible_mass_grams: 100,
+      nutrients: { calories: { amount: 200, unit: 'kcal' } },
+      unknown_nutrients: [],
+    }] };
+    const scaled = await estimateRecipeNutrientsWithAi(request);
+    expect(scaled.ok).toBe(true);
+    if (scaled.ok) {
+      expect((scaled.contributions[0].nutrients.calories as { amount: number }).amount).toBeCloseTo(200);
+      expect(scaled.contributions[0].weight_grams).toBe(100);
+    }
+
+    harness.response = { contributions: [{
+      ...rows[0],
+      quantity_basis: '200 kcal per 100 g reference, scaled to the authored line',
+      weight_grams: 25,
+      nutrients: { calories: { amount: 200, unit: 'kcal' } },
+      unknown_nutrients: [],
+    }] };
+    const textOnly = await estimateRecipeNutrientsWithAi(request);
+    expect(textOnly).toMatchObject({ ok: false, code: 'invalid_response', reason: 'no_defensible_estimate' });
+  });
 });

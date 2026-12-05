@@ -28,6 +28,8 @@ import {
   SHISO_LIMITS,
   type ShisoAnalysisOutcome,
   type ShisoNutritionCorrectionsOutcome,
+  type ShisoNutritionCorrectionIntent,
+  type ShisoNutritionIngredientCorrectionOutcome,
   type ShisoNutritionSourceSelectionOutcome,
   type ShisoObservation,
   type ShisoObservationFailureCode,
@@ -198,6 +200,25 @@ export interface ShisoToolContext {
   readonly applyIngredientEdits?:
     | ((edits: readonly ShisoIngredientEditArgs[]) => Promise<ShisoRecipeEditOutcome>)
     | undefined;
+  /**
+   * NUT-INTEL-01-F1. Trusted NUTRITION-specific ingredient correction. The owner
+   * captures the exact before text, creates the immutable pre-Apply operation,
+   * writes only the corrected working copy and recalculates the nutrition review.
+   * It never applies or saves.
+   */
+  readonly correctNutritionIngredient?:
+    | ((input: {
+        readonly line_ref: string;
+        readonly corrected_text: string;
+        readonly authorization_id?: string;
+      }) => Promise<ShisoNutritionIngredientCorrectionOutcome>)
+    | undefined;
+  /** F3: issue a one-use grant for an exact user-affirmed correction. */
+  readonly issueCorrectionAuthorization?:
+    | ((intent: ShisoNutritionCorrectionIntent) => string | null)
+    | undefined;
+  /** Internal per-turn grant id injected by the conversation runner, not the model. */
+  trustedCorrectionGrantId?: string | undefined;
   /**
    * H-2. Applies every supported AUTHENTICATED nutrition correction to the
    * working review through the component that owns the Phase 4 reducer, then
@@ -2699,6 +2720,77 @@ async function runNutritionAnalysis(ctx: ShisoToolContext, signal?: AbortSignal)
 }
 
 /**
+ * NUT-INTEL-01-F1 — one trusted nutrition-specific ingredient correction.
+ *
+ * The application owner, not the model, captures the exact old line identity,
+ * rejects unrelated working-copy changes, creates the immutable pre-Apply
+ * reviewed snapshot and recalculates the existing nutrition review. This tool
+ * never applies or saves; the ordinary Apply and explicit Save boundaries remain
+ * the only persistence authority.
+ */
+async function correctNutritionIngredient(
+  ctx: ShisoToolContext,
+  lineRef: string,
+  correctedText: string,
+): Promise<ShisoObservation> {
+  if (ctx.recipe === null) {
+    return fail('correct_nutrition_ingredient', 'no_active_recipe', 'No recipe is currently open.');
+  }
+  if (typeof lineRef !== 'string' || lineRef.trim().length === 0 || lineRef.length > 500) {
+    return fail('correct_nutrition_ingredient', 'invalid_arguments', 'An exact ingredient line_ref is required.');
+  }
+  if (typeof correctedText !== 'string'
+    || correctedText.trim().length === 0
+    || correctedText.trim().length > 1000
+    || /[\r\n]/.test(correctedText)) {
+    return fail('correct_nutrition_ingredient', 'invalid_arguments', 'The corrected ingredient must be one bounded, non-empty authored line.');
+  }
+  if (ctx.correctNutritionIngredient === undefined) {
+    return fail(
+      'correct_nutrition_ingredient',
+      'no_correction_owner',
+      'The nutrition correction owner is not available right now. Nothing was changed.',
+    );
+  }
+  let outcome: ShisoNutritionIngredientCorrectionOutcome;
+  try {
+    outcome = await ctx.correctNutritionIngredient({
+      line_ref: lineRef.trim(),
+      corrected_text: correctedText.trim(),
+      ...(ctx.trustedCorrectionGrantId !== undefined
+        ? { authorization_id: ctx.trustedCorrectionGrantId }
+        : {}),
+    });
+  } catch {
+    return fail('correct_nutrition_ingredient', 'correction_rejected', 'The nutrition correction could not be applied.');
+  }
+  if (!outcome.ok) {
+    return fail(
+      'correct_nutrition_ingredient',
+      outcome.code === 'stale_recipe'
+        || outcome.code === 'mixed_working_copy'
+        || outcome.code === 'no_nutrition_review'
+        || outcome.code === 'no_active_recipe'
+        || outcome.code === 'invalid_arguments'
+        ? outcome.code
+        : 'correction_rejected',
+      outcome.summary,
+    );
+  }
+  return ok('correct_nutrition_ingredient', outcome.summary, {
+    line_ref: outcome.line_ref,
+    before_text: outcome.before_text,
+    after_text: outcome.after_text,
+    operation_id: outcome.operation_id,
+    recalculation: outcome.recalculation,
+    working_unsaved: true,
+    honesty_note:
+      'The correction exists ONLY in the UNSAVED working copy. The nutrition review was recalculated. ' +
+      'Nothing is applied or saved until the user explicitly uses Apply and Save. State this plainly.',
+  });
+}
+
+/**
  * H-2. Applies structured ingredient edits to the UNSAVED working recipe
  * through the application owner. The capability itself validates nothing about
  * authority: the OWNER re-derives every line reference against live recipe
@@ -3240,6 +3332,8 @@ export function executeShisoTool(
         return getCapabilityStatus(ctx);
       case 'apply_ingredient_edits':
         return applyIngredientEdits(ctx, args.edits);
+      case 'correct_nutrition_ingredient':
+        return correctNutritionIngredient(ctx, args.line_ref, args.corrected_text);
       case 'apply_nutrition_corrections':
         return applyNutritionCorrections(ctx, args.line_refs);
       case 'apply_nutrition_review':
