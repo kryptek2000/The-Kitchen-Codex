@@ -2,9 +2,15 @@ import { createHash } from 'node:crypto';
 import { isPlainObject, toInertValue } from '../../src/core/nutritionV2/schema.js';
 import { validateAiNutrientContributionsSkippingImplausible, type AiContributionRecipeBinding } from '../../src/core/nutritionV2/aiContribution.js';
 import { resolveExecutableTextCandidates } from '../ai/effectiveSelection.js';
+import {
+  generateNativePlanNutritionJson,
+  isNativePlanNutritionSelection,
+  resolveNativePlanNutritionCandidate,
+} from '../ai/nativePlanNutrition.js';
 import { getRegisteredProviders, runWithAiFallback } from '../ai/providerRegistry.js';
 import { normalizeProviderError, throwIfCallerCancelled } from '../ai/providerErrors.js';
 import { logModelAttempt } from '../providerDiagnostics.js';
+import { MODEL_CONFIG } from '../modelConfig.js';
 import { CULINARY_EXPERTISE_INSTRUCTIONS } from '../ai/culinaryExpertise.js';
 import type { SelectionInput } from '../ai/effectiveSelection.js';
 import { NUTRIENT_IDS, NUTRIENT_REGISTRY } from '../../src/core/nutritionV2/nutrients.js';
@@ -90,10 +96,21 @@ export async function estimateRecipeNutrientsWithAi(raw: unknown, selection?: Se
     requireExclusionContext: true,
   };
   // One selected provider/model, one request; no fallback or retry spending.
-  const candidates = resolveExecutableTextCandidates('nutrition', getRegisteredProviders(), selection)
-    .slice(0, 1)
-    .map((candidate) => ({ ...candidate, singleAttempt: true, terminalOnFailure: true }));
-  if (!candidates.length) return failure('unavailable');
+  // NUT-INTEL-01-LA1: the exact native ChatGPT plan selection uses the narrow
+  // validated text adapter. It remains one terminal attempt and never changes
+  // the generic structured-output capability contract.
+  const nativePlanRequested = isNativePlanNutritionSelection(selection);
+  let nativePlanCandidate: Awaited<ReturnType<typeof resolveNativePlanNutritionCandidate>> = null;
+  let candidates: Array<ReturnType<typeof resolveExecutableTextCandidates>[number]> = [];
+  if (nativePlanRequested) {
+    nativePlanCandidate = await resolveNativePlanNutritionCandidate(selection, getRegisteredProviders());
+    if (!nativePlanCandidate) return failure('unavailable');
+  } else {
+    candidates = resolveExecutableTextCandidates('nutrition', getRegisteredProviders(), selection)
+      .slice(0, 1)
+      .map((candidate) => ({ ...candidate, singleAttempt: true, terminalOnFailure: true }));
+    if (!candidates.length) return failure('unavailable');
+  }
   if (signal?.aborted) return failure('cancelled');
   const prompt = [
     ...CULINARY_EXPERTISE_INSTRUCTIONS,
@@ -117,10 +134,23 @@ export async function estimateRecipeNutrientsWithAi(raw: unknown, selection?: Se
     'Recipe data:', canonical,
   ].join('\n');
   try {
-    const { result } = await runWithAiFallback<unknown>({ candidates, requiredCapabilities: ['structuredOutput'], run: (candidate) => {
-      throwIfCallerCancelled(signal, { providerId: candidate.provider.id, model: candidate.model });
-      return candidate.provider.generateStructured(prompt, responseSchema, { model: candidate.model, temperature: 0, providerOptions: { singleRequest: true }, ...(signal ? { signal } : {}) });
-    } });
+    let result: unknown;
+    if (nativePlanCandidate) {
+      const native = await generateNativePlanNutritionJson({
+        prompt,
+        schema: responseSchema,
+        candidate: nativePlanCandidate,
+        timeoutMs: MODEL_CONFIG.wholeRecipeSemanticTimeoutMs,
+        ...(signal ? { signal } : {}),
+      });
+      result = native.value;
+    } else {
+      const outcome = await runWithAiFallback<unknown>({ candidates, requiredCapabilities: ['structuredOutput'], run: (candidate) => {
+        throwIfCallerCancelled(signal, { providerId: candidate.provider.id, model: candidate.model });
+        return candidate.provider.generateStructured(prompt, responseSchema, { model: candidate.model, temperature: 0, providerOptions: { singleRequest: true }, ...(signal ? { signal } : {}) });
+      } });
+      result = outcome.result;
+    }
     throwIfCallerCancelled(signal);
     if (!isPlainObject(result) || !Array.isArray(result.contributions)) return failure('invalid_response', 'response_shape');
     if (result.contributions.length === 0) return failure('invalid_response', 'invalid_contributions');

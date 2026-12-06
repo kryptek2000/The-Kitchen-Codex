@@ -44,6 +44,9 @@ import {
   SessionSecretError,
   MAX_SESSION_SECRET_BYTES,
 } from "./sessionSecrets.js";
+import { getTextSelection } from "./providerSelection.js";
+import { getRegisteredProviders } from "./providerRegistry.js";
+import { resolveExecutableTextCandidates } from "./effectiveSelection.js";
 
 /** Bounded identifier lengths (rejected, never truncated). */
 const PROVIDER_ID_MAX_LENGTH = 64;
@@ -51,11 +54,41 @@ const EXPECTED_VERSION_MAX_LENGTH = 128;
 /** Reject C0 control characters and DEL in the key (never trim into a valid key). */
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
-/** The bounded unsupported-deployment response. */
-function sessionByokUnavailable(res: Response) {
+/**
+ * The effective operator pin, described with the SAME execution authority the
+ * nutrition readiness path uses. This grants no session storage and is only a
+ * non-secret provider id + boolean.
+ */
+function effectivePinnedSelection():
+  | { readonly providerId: string; readonly ready: boolean }
+  | undefined {
+  const pinned = getTextSelection();
+  if (pinned.selectionMode !== "server_managed") return undefined;
+  return {
+    providerId: pinned.selectedProviderId ?? "server_managed",
+    ready: pinned.valid && resolveExecutableTextCandidates(
+      "nutrition",
+      getRegisteredProviders(),
+    ).length > 0,
+  };
+}
+
+/**
+ * The bounded unsupported-deployment response.
+ *
+ * Session storage remains disabled. When an independent operator pin is
+ * executable, its non-secret readiness is included so the status surface can
+ * still describe the effective provider. No providers, credentials or session
+ * capabilities are added.
+ */
+function sessionByokUnavailable(
+  res: Response,
+  selection?: { readonly providerId: string; readonly ready: boolean },
+) {
   return res.status(503).json({
     error: "Session-only BYOK is not available in this deployment.",
     code: "BYOK_SESSION_UNAVAILABLE",
+    ...(selection !== undefined ? { selection } : {}),
   });
 }
 
@@ -290,7 +323,15 @@ export function registerSessionKeyRoutes(app: Express): void {
     requireAiAccessTokenIfConfigured,
     sessionKeyStatusRateLimiter,
     (_req: Request, res: Response) => {
-      if (!isSessionByokSupportedDeployment()) return sessionByokUnavailable(res);
+      // A server-managed operator pin overrides a session credential at
+      // execution. Expose the SAME effective selection authority here so the
+      // session-only readiness path can honor that precedence without a second
+      // status surface or a parallel selection algorithm. Non-secret ids and a
+      // boolean only; no provider call, no inference.
+      const selection = effectivePinnedSelection();
+      // Session storage remains disabled in this deployment. The pin block is
+      // still truthful and does not enable any session capability.
+      if (!isSessionByokSupportedDeployment()) return sessionByokUnavailable(res, selection);
       // Allowlisted providers only; non-secret status; never refreshes idle TTL.
       const providers = sessionSecretProviderAllowlist().map((providerId) => getSessionSecretStatus(providerId));
       const persistence = getSessionSecretPersistenceStatus();
@@ -300,6 +341,7 @@ export function registerSessionKeyRoutes(app: Express): void {
           enabled: persistence.enabled,
           error: persistence.error,
         },
+        ...(selection !== undefined ? { selection } : {}),
       });
     }
   );

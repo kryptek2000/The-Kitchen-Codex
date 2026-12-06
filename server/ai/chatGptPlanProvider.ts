@@ -25,12 +25,22 @@ import {
   isValidChatGptPlanAccountKey,
 } from "./chatGptPlanBridge.js";
 
-/** Plain text reasoning only; no schema/tool contract is claimed. */
+/**
+ * Plain text reasoning only; no generic schema/tool contract is claimed.
+ *
+ * `nutritionTextAdapter` is an OPERATION-SPECIFIC, validated text capability. It
+ * allows the supported Intelligent Nutrition stages to ask this provider for one
+ * strict JSON object over the existing plain-text transport and then run the
+ * EXISTING inert-data/schema validators. It never changes `structuredOutput`,
+ * never authorizes an unrelated structured operation, and never implements a
+ * fake `generateStructured`.
+ */
 const CHATGPT_PLAN_CAPABILITIES: AiCapabilities = {
   reasoning: true,
   structuredOutput: false,
   recipeGeneration: false,
   webSearch: false,
+  nutritionTextAdapter: true,
 };
 
 export interface ChatGptPlanProviderOptions {

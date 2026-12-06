@@ -11,7 +11,10 @@
  */
 
 import type { NetworkAdapter } from './adapters/NetworkAdapter';
-import { buildAiSelectionRequestOptions } from './aiSelection';
+import {
+  buildAiSelectionRequestOptions,
+  type SavedSelection,
+} from './aiSelection';
 import {
   AI_RESOLUTION_VERSION,
   buildAiResolutionRequestRows,
@@ -255,34 +258,143 @@ function buildCanonicalRequestRows(
  * any error, non-2xx, unknown shape, or missing signal yields Basic Nutrition, so
  * the deterministic/manual workflow is never gated behind an AI probe.
  */
+interface ProviderStatusRow {
+  readonly providerId?: unknown;
+  readonly configured?: unknown;
+  readonly available?: unknown;
+  readonly enabled?: unknown;
+  readonly capabilities?: unknown;
+}
+
+function statusRow(entry: unknown): ProviderStatusRow | null {
+  return entry !== null && typeof entry === 'object'
+    ? (entry as ProviderStatusRow)
+    : null;
+}
+
+function rowCapabilities(row: ProviderStatusRow): Record<string, unknown> | null {
+  return row.capabilities !== null && typeof row.capabilities === 'object'
+    ? (row.capabilities as Record<string, unknown>)
+    : null;
+}
+
+function effectiveSelectionReadyFromServer(raw: unknown): boolean | null {
+  if (raw === undefined) return null;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const row = raw as Record<string, unknown>;
+  // The server block names the EFFECTIVE provider. It may be the exact native
+  // plan or an authoritative operator pin; either way `ready` is the executable
+  // answer the server would use for this request.
+  if (typeof row['providerId'] !== 'string' || typeof row['ready'] !== 'boolean') return false;
+  return row['ready'];
+}
+
+
+
+/**
+ * Resolves readiness for the EFFECTIVE text selection, not a pooled union of
+ * unrelated provider rows.
+ *
+ * - effective server selection block: when present, it is authoritative. It
+ *   names the exact native account/model or the valid operator pin that wins
+ *   over every client preference, and already includes the bounded cold-catalog
+ *   refresh when native;
+ * - explicit native without that block: only the exact native row/account/model
+ *   may satisfy readiness (legacy/isolated fallback);
+ * - explicit server-environment BYOK without that block: only the selected
+ *   provider row may satisfy readiness;
+ * - session-only BYOK: the separate session-key status path owns readiness and
+ *   carries the same pin override when one is configured;
+ * - server-default without a pin: the native provider is EXCLUDED because
+ *   generic nutrition execution excludes it and the native adapter requires an
+ *   explicit selection.
+ *
+ * `selection` is non-secret metadata only. The server remains the execution
+ * authority; this is a truthful readiness projection, never a grant.
+ */
 export async function resolveNutritionAiCapabilities(
-  network: NetworkAdapter
+  network: NetworkAdapter,
+  selection?: SavedSelection
 ): Promise<NutritionCapabilities> {
   try {
-    const response = await network.get<{ providers?: unknown }>(NUTRITION_AI_STATUS_ENDPOINT);
+    // Only an explicit user selection needs the non-secret selection header.
+    // Server-default readiness must not fail merely because selection hydration
+    // is still in flight; no header is the correct server-default request.
+    const requestOptions = selection?.mode === 'user_selected'
+      ? await buildAiSelectionRequestOptions()
+      : {};
+    const response = await network.get<{ providers?: unknown; selection?: unknown }>(
+      NUTRITION_AI_STATUS_ENDPOINT,
+      requestOptions
+    );
     if (!response || response.ok !== true) return BASIC_NUTRITION_CAPABILITIES;
     const providers = Array.isArray(response.data?.providers)
       ? (response.data?.providers as ReadonlyArray<unknown>)
       : [];
+
+    // The server's effective-selection block is authoritative whenever it is
+    // present. It covers an exact native account/model, a valid operator pin
+    // overriding any client preference, and a pin that fails closed. An absent
+    // block is the legacy/no-pin path and falls through to the selection-scoped
+    // provider rows below.
+    const serverReady = effectiveSelectionReadyFromServer(response.data?.selection);
+    if (serverReady !== null) {
+      return serverReady
+        ? resolveNutritionCapabilities({ aiConfigured: true, aiReachable: true })
+        : BASIC_NUTRITION_CAPABILITIES;
+    }
+
+    const explicit = selection?.mode === 'user_selected' && typeof selection.providerId === 'string'
+      ? selection
+      : undefined;
+    const selectedProviderId = explicit?.providerId;
+    const nativeSelected = selectedProviderId === 'chatgpt-plan';
+
+    if (nativeSelected) {
+      // Legacy/isolated fallback: without a server selection block the exact
+      // native credential source + model still have to be present.
+      if (explicit?.credentialSource !== 'native_plan' || !explicit.modelId) {
+        return BASIC_NUTRITION_CAPABILITIES;
+      }
+      for (const entry of providers) {
+        const row = statusRow(entry);
+        if (!row || row.providerId !== 'chatgpt-plan' || row.enabled === false) continue;
+        const capabilities = rowCapabilities(row);
+        const adapter = capabilities?.nutritionTextAdapter === true;
+        const ready = adapter && row.configured === true && row.available === true;
+        return ready
+          ? resolveNutritionCapabilities({ aiConfigured: true, aiReachable: true })
+          : BASIC_NUTRITION_CAPABILITIES;
+      }
+      return BASIC_NUTRITION_CAPABILITIES;
+    }
+
+    if (explicit && selectedProviderId) {
+      // Explicit server-environment BYOK is scoped to the exact selected
+      // provider. A different available provider must not make it look ready.
+      for (const entry of providers) {
+        const row = statusRow(entry);
+        if (!row || row.providerId !== selectedProviderId || row.enabled === false) continue;
+        const capabilities = rowCapabilities(row);
+        const structuredOutput = capabilities?.structuredOutput === true;
+        const ready = structuredOutput && row.configured === true && row.available === true;
+        return ready
+          ? resolveNutritionCapabilities({ aiConfigured: true, aiReachable: true })
+          : BASIC_NUTRITION_CAPABILITIES;
+      }
+      return BASIC_NUTRITION_CAPABILITIES;
+    }
+
+    // Server-default: native is never part of the generic nutrition chain.
     let aiConfigured = false;
     let aiReachable = false;
     for (const entry of providers) {
-      if (entry === null || typeof entry !== 'object') continue;
-      const status = entry as {
-        readonly configured?: unknown;
-        readonly available?: unknown;
-        readonly enabled?: unknown;
-        readonly capabilities?: unknown;
-      };
-      if (status.enabled === false) continue;
-      const capabilities = status.capabilities;
-      const structuredOutput =
-        capabilities !== null &&
-        typeof capabilities === 'object' &&
-        (capabilities as Record<string, unknown>).structuredOutput === true;
-      if (!structuredOutput) continue;
-      if (status.configured === true) aiConfigured = true;
-      if (status.available === true) aiReachable = true;
+      const row = statusRow(entry);
+      if (!row || row.providerId === 'chatgpt-plan' || row.enabled === false) continue;
+      const capabilities = rowCapabilities(row);
+      if (capabilities?.structuredOutput !== true) continue;
+      if (row.configured === true) aiConfigured = true;
+      if (row.available === true) aiReachable = true;
     }
     return resolveNutritionCapabilities({ aiConfigured, aiReachable });
   } catch {

@@ -239,20 +239,41 @@ export function validateUserTextSelection(
 }
 
 /**
- * True when the request explicitly selects the native ChatGPT plan for the
- * dedicated Create for Me plain-text adapter. A server-managed pin always wins;
- * a disconnected/unavailable account is still considered "selected" so
- * Create for Me can return a clear reconnect error instead of the generic
+ * True when the request explicitly selects the native ChatGPT plan with its
+ * exact non-secret account/model metadata. A server-managed pin always wins; a
+ * disconnected/unavailable account is still considered "selected" so the
+ * operation can return a clear reconnect error instead of the generic
  * no-capable-provider message.
+ *
+ * This is the shared selection predicate for the dedicated native plain-text
+ * adapters (Create for Me and Intelligent Nutrition). It grants no capability
+ * and does not alter any generic structured-output gate.
  */
-export function isNativePlanRecipeSelection(userSelection?: SelectionInput): boolean {
+export function isNativePlanRequested(userSelection?: SelectionInput): boolean {
   const coerced = coerceSelectionInput(userSelection);
   const meta = coerced.metadata;
   if (coerced.invalid || !coerced.explicit || !meta) return false;
   if (meta.providerId !== CHATGPT_PLAN_PROVIDER_ID) return false;
   if (meta.credentialSource !== "native_plan") return false;
-  if (!meta.modelId) return false;
-  return getTextSelection().selectionMode === "server_default";
+  return Boolean(meta.modelId);
+}
+
+/**
+ * True when the native request is also the EFFECTIVE selection: a
+ * server-managed operator pin always wins, so a native request is inert while a
+ * valid pin exists.
+ */
+export function isNativePlanSelection(userSelection?: SelectionInput): boolean {
+  return isNativePlanRequested(userSelection) && getTextSelection().selectionMode === "server_default";
+}
+
+/**
+ * True when the request explicitly selects the native ChatGPT plan for the
+ * dedicated Create for Me plain-text adapter. Retained as the operation-specific
+ * name for existing callers; it shares the exact generic selection predicate.
+ */
+export function isNativePlanRecipeSelection(userSelection?: SelectionInput): boolean {
+  return isNativePlanSelection(userSelection);
 }
 
 /**

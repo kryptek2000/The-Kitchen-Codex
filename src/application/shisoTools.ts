@@ -39,6 +39,7 @@ import {
   type ShisoIngredientEditArgs,
 } from '../core/shiso/protocol';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
+import { normalizeCanonicalPath } from '../core/recipeIdentity';
 
 import {
   adaptRecipe,
@@ -60,6 +61,12 @@ import { bestEffortDiscoveryCandidates, completionLookupTarget } from '../core/n
 import { sumNutrientSupplements, validateAiNutrientSupplements, type AiNutrientContribution, type AiNutrientSupplement } from '../core/nutritionV2/aiContribution';
 import { NUTRIENT_REGISTRY, type NutrientId } from '../core/nutritionV2/nutrients';
 import { deriveNutritionCoverage, nutritionCoverageSummary, type EffectiveNutritionLine, type NutritionCoverage, type ShisoNutrientCoverageEntry } from '../core/shiso/nutritionCoverage';
+import {
+  buildSavedNutritionObservation,
+  buildWorkingNutritionObservation,
+  compactNutritionObservation,
+  type ShisoNutritionObservation,
+} from './shisoNutritionObservation';
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { ShisoVaultCapability } from './shisoVaultCapabilities';
 
@@ -111,6 +118,11 @@ export interface ShisoToolContext {
   readonly catalogueStatus?: 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported';
   readonly session: AdvancedNutritionSession | null;
   readonly recipe: {
+    /**
+     * Canonical recipe/Vault identity, distinct from the ingredient-content
+     * revision represented by each ingredient `line_ref`.
+     */
+    readonly identity?: string;
     readonly title: string;
     readonly description?: string;
     readonly servings: number | null;
@@ -139,6 +151,8 @@ export interface ShisoToolContext {
     readonly aiContributions?: ReadonlyArray<AiNutrientContribution>;
     readonly summary: string | null;
     readonly unsaved: boolean;
+    /** True when this review has been applied to the unsaved working recipe. */
+    readonly workingCopyApplied?: boolean;
     /** Canonical ingredient digest of the open review, when available. */
     readonly recipeDigest?: string | null;
     /** Current review/session identity (same canonical binding as Apply). */
@@ -147,7 +161,25 @@ export interface ShisoToolContext {
     readonly nutrientCoverage?: ReadonlyArray<ShisoNutrientCoverageEntry>;
     /** Accepted supplemental AI estimates for source-backed nutrient gaps. */
     readonly nutrientSupplements?: ReadonlyArray<AiNutrientSupplement>;
+    /** The EXISTING calculated preview; totals are projected, never recalculated. */
+    readonly preview?: import('../core/nutritionV2/calculation/types').AdvisoryNutritionPreview | null;
   } | null;
+  /**
+   * Live canonical COMMITTED recipe owner for SAVED nutrition. This reads the
+   * application's committed state at tool-call time, so a save completed earlier
+   * in the SAME conversation turn is visible immediately. It must never return
+   * the applied working draft. Absent means no live saved-nutrition owner; the
+   * tool falls back to the bounded recipe view (never to invented values).
+   */
+  readonly getSavedNutritionRecipe?: (() => unknown | null) | undefined;
+  /**
+   * Canonical identity of the committed recipe returned by
+   * `getSavedNutritionRecipe`. The identity is stable across ingredient-content
+   * revisions, so a saved nutrition block for the same bound recipe remains
+   * readable after an authorized correction. Absent on legacy/isolated
+   * surfaces; the tool then retains the stricter line-handle check.
+   */
+  readonly getSavedNutritionRecipeIdentity?: (() => string | null) | undefined;
   /**
    * SINC-3 ports. They are supplied by the surface that owns the live review
    * and the existing Advanced Nutrition transports. Absent means the
@@ -318,6 +350,7 @@ function getCurrentRecipe(
   const returned = page.length;
   const nextOffset = offset + returned;
   const instructionsComplete = nextOffset >= totalSteps;
+  const nutrition = activeNutritionForContext(ctx);
   return ok('get_current_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients, ${totalSteps} step(s)`, {
     title: recipe.title,
     ...(recipe.description !== undefined ? { description: recipe.description } : {}),
@@ -342,6 +375,12 @@ function getCurrentRecipe(
     })),
     ingredients_total: recipe.ingredients.length,
     ingredients_truncated: recipe.ingredients.length > 80,
+    // Canonical nutrition summary. Detailed 34-nutrient totals are returned by
+    // get_nutrition_review; this compact block is enough for ordinary questions
+    // and remains absent when no nutrition is recorded.
+    nutrition: compactNutritionObservation(nutrition.active),
+    saved_nutrition_state: nutrition.saved?.state ?? null,
+    working_nutrition_state: nutrition.working?.state ?? null,
     instructions: page,
     instructions_total: totalSteps,
     instructions_offset: offset,
@@ -431,6 +470,232 @@ function nutritionMatchesActiveRecipe(ctx: ShisoToolContext): boolean {
   if (recipeRefs.length !== ctx.nutrition.rows.length || recipeRefs.some((ref) => typeof ref !== 'string')) return false;
   const recipeSet = new Set(recipeRefs as string[]);
   return recipeSet.size === recipeRefs.length && ctx.nutrition.rows.every((row) => recipeSet.has(row.line_ref));
+}
+
+function currentRecipeLineRefs(ctx: ShisoToolContext): string[] {
+  return (ctx.recipe?.ingredients ?? [])
+    .map((line) => line.line_ref)
+    .filter((ref): ref is string => typeof ref === 'string' && ref.length > 0);
+}
+
+function sameLineRefSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = new Set(a);
+  if (left.size !== a.length) return false;
+  return b.every((ref) => left.has(ref));
+}
+
+const SAVED_REVISION_CHANGED_NOTE =
+  'These saved values belong to the previous ingredient revision; the current working ingredients have changed.';
+
+/**
+ * A committed observation remains readable as saved nutrition, but it is no
+ * longer CURRENT for a changed working revision. State, provenance, and notes
+ * all say so; totals are never discarded.
+ */
+function markSavedObservationStale(
+  observation: ShisoNutritionObservation,
+  reason: string,
+): ShisoNutritionObservation {
+  if (!observation.available || observation.provenance.stale) return observation;
+  const state: ShisoNutritionObservation['state'] =
+    observation.state === 'saved' || observation.state === 'legacy'
+      ? 'saved_stale'
+      : observation.state;
+  return Object.freeze({
+    ...observation,
+    state,
+    current: false,
+    provenance: Object.freeze({
+      ...observation.provenance,
+      stale: true,
+      stale_reasons: Object.freeze([...observation.provenance.stale_reasons, reason]),
+    }),
+    notes: Object.freeze([...observation.notes, reason]),
+  });
+}
+
+function detailedNutrientRowsEqual(
+  saved: ShisoNutritionObservation['nutrients']['entire_recipe'],
+  working: ShisoNutritionObservation['nutrients']['entire_recipe'],
+): boolean {
+  if (saved.length !== working.length) return false;
+  for (let index = 0; index < saved.length; index += 1) {
+    const a = saved[index];
+    const b = working[index];
+    if (
+      a.id !== b.id ||
+      a.amount !== b.amount ||
+      a.coverage !== b.coverage ||
+      a.explicit_zero !== b.explicit_zero
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * True only when a calculated working review is demonstrably the SAME
+ * authoritative nutrition revision as the saved result.
+ *
+ * The six compact totals are NOT sufficient: they can hide a newly calculated
+ * partial nutrient (for example calcium) and they cannot establish revision
+ * identity. Equivalence requires both sides to carry the advanced saved/working
+ * evidence, the same non-empty ingredient digest and line refs, the same serving
+ * denominator, the same detailed nutrient amounts/coverage, and compatible
+ * coverage truth. Missing evidence fails closed (the working review stays
+ * visible).
+ */
+function workingNutritionMatchesSaved(
+  saved: ShisoNutritionObservation | null,
+  working: ShisoNutritionObservation | null,
+): boolean {
+  if (saved === null || working === null) return false;
+  if (
+    saved.provenance.kind !== 'advanced_saved' ||
+    working.provenance.kind !== 'advanced_working'
+  ) {
+    return false;
+  }
+  const savedDigest = saved.provenance.ingredient_digest;
+  const workingDigest = working.provenance.ingredient_digest;
+  if (
+    savedDigest === null ||
+    workingDigest === null ||
+    savedDigest !== workingDigest ||
+    saved.line_refs.length === 0 ||
+    working.line_refs.length === 0 ||
+    !sameLineRefSet(saved.line_refs, working.line_refs)
+  ) {
+    return false;
+  }
+  if (
+    saved.servings.base !== working.servings.base ||
+    saved.servings.current_recipe !== working.servings.current_recipe ||
+    saved.coverage.complete !== working.coverage.complete ||
+    saved.coverage.unresolved !== working.coverage.unresolved ||
+    saved.coverage.source_backed !== working.coverage.source_backed ||
+    saved.coverage.ai_estimated !== working.coverage.ai_estimated ||
+    saved.coverage.excluded !== working.coverage.excluded ||
+    saved.coverage.reconciled !== working.coverage.reconciled
+  ) {
+    return false;
+  }
+  if (JSON.stringify(saved.totals) !== JSON.stringify(working.totals)) return false;
+  return detailedNutrientRowsEqual(saved.nutrients.entire_recipe, working.nutrients.entire_recipe) &&
+    detailedNutrientRowsEqual(saved.nutrients.per_serving, working.nutrients.per_serving);
+}
+
+/**
+ * Live COMMITTED nutrition owner. A successful Save earlier in the SAME
+ * conversation turn updates the application's committed recipe synchronously, so
+ * this getter exposes the newly saved block instead of a stale turn-start view.
+ * It never decodes the applied working draft.
+ *
+ * The committed block belongs to the SAVED recipe revision. Its validity is
+ * therefore established against the committed recipe's canonical
+ * recipe/Vault identity, not against the working draft's potentially corrected
+ * ingredient handles. When a surface does not expose canonical identity, the
+ * stricter original line-handle check is retained so an unrelated revision can
+ * never leak.
+ */
+function savedNutritionForContext(ctx: ShisoToolContext): ShisoNutritionObservation | null {
+  if (ctx.getSavedNutritionRecipe === undefined) return null;
+  let recipe: unknown;
+  try {
+    recipe = ctx.getSavedNutritionRecipe();
+  } catch {
+    return null;
+  }
+  if (recipe === null || recipe === undefined) return null;
+  let observation: ShisoNutritionObservation | null;
+  try {
+    observation = buildSavedNutritionObservation(recipe, ctx.recipe?.servings ?? null);
+  } catch {
+    return null;
+  }
+  if (observation === null) return null;
+  // A saved observation must still belong to an adaptable recipe revision.
+  if (observation.line_refs.length === 0) return null;
+
+  let committedIdentity: string | null = null;
+  if (ctx.getSavedNutritionRecipeIdentity !== undefined) {
+    try {
+      const identity = ctx.getSavedNutritionRecipeIdentity();
+      committedIdentity = typeof identity === 'string' && identity.length > 0 ? identity : null;
+    } catch {
+      return null;
+    }
+  }
+  const workingIdentity = typeof ctx.recipe?.identity === 'string' && ctx.recipe.identity.length > 0
+    ? ctx.recipe.identity
+    : null;
+
+  if (committedIdentity !== null && workingIdentity !== null) {
+    // Identity is stable across ingredient revisions. A different canonical
+    // recipe/Vault binding must never expose this committed block. Canonical
+    // path normalization matches the app's own recipe-identity policy.
+    const committedKey = normalizeCanonicalPath(committedIdentity);
+    const workingKey = normalizeCanonicalPath(workingIdentity);
+    if (committedKey.length === 0 || committedKey !== workingKey) return null;
+
+    // The block is from the same recipe/Vault, but its ingredient revision may
+    // differ from the working draft. Keep it readable as SAVED nutrition and
+    // make the revision relationship explicit instead of calling it current.
+    const workingRefs = currentRecipeLineRefs(ctx);
+    if (
+      ctx.recipe !== null &&
+      (workingRefs.length === 0 || !sameLineRefSet(observation.line_refs, workingRefs))
+    ) {
+      return markSavedObservationStale(observation, SAVED_REVISION_CHANGED_NOTE);
+    }
+    return observation;
+  }
+
+  // Legacy/isolated surface: no canonical identity is available. Keep the
+  // stricter content-revision check.
+  const expected = currentRecipeLineRefs(ctx);
+  if (expected.length === 0 || !sameLineRefSet(observation.line_refs, expected)) {
+    return null;
+  }
+  return observation;
+}
+
+function workingNutritionForContext(ctx: ShisoToolContext): ShisoNutritionObservation | null {
+  const preview = ctx.nutrition?.preview;
+  if (!preview) return null;
+  const coverage = ctx.nutrition
+    ? deriveNutritionCoverage(ctx.nutrition.rows, ctx.nutrition.aiContributions ?? [])
+    : null;
+  return buildWorkingNutritionObservation({
+    preview,
+    currentRecipeServings: ctx.recipe?.servings ?? null,
+    applied: ctx.nutrition?.workingCopyApplied === true,
+    coverage,
+  });
+}
+
+function activeNutritionForContext(ctx: ShisoToolContext): {
+  active: ShisoNutritionObservation | null;
+  saved: ShisoNutritionObservation | null;
+  working: ShisoNutritionObservation | null;
+  liveReviewCurrent: boolean;
+  workingMatchesSaved: boolean;
+} {
+  // ONE revision-validity authority for BOTH the compact and detailed tools.
+  // A working review is usable only while its rows still match the working
+  // recipe. A calculated review that exactly matches the saved revision is not
+  // pending work and is not duplicated in the response.
+  const liveReviewCurrent = ctx.nutrition !== null && nutritionMatchesActiveRecipe(ctx);
+  const saved = savedNutritionForContext(ctx);
+  const working = liveReviewCurrent ? workingNutritionForContext(ctx) : null;
+  const workingMatchesSaved = workingNutritionMatchesSaved(saved, working);
+  const visibleWorking = workingMatchesSaved ? null : working;
+  const active = visibleWorking?.state === 'working_applied'
+    ? visibleWorking
+    : saved ?? visibleWorking;
+  return { active, saved, working: visibleWorking, liveReviewCurrent, workingMatchesSaved };
 }
 
 function authenticatedAlternativeScenarios(ctx: ShisoToolContext): readonly Record<string, unknown>[] {
@@ -581,43 +846,86 @@ function authenticatedAlternativeScenarios(ctx: ShisoToolContext): readonly Reco
 
 function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean): ShisoObservation {
   const n = ctx.nutrition;
-  if (n === null) {
+  const nutrition = activeNutritionForContext(ctx);
+  const { active, saved, working, liveReviewCurrent, workingMatchesSaved } = nutrition;
+
+  // No live review and no saved nutrition. A modern shell with the live saved
+  // owner still gets a truthful "none" answer; legacy isolated surfaces retain
+  // the historical no-review failure.
+  if (n === null && saved === null) {
+    if (ctx.getSavedNutritionRecipe !== undefined) {
+      return ok(
+        'get_nutrition_review',
+        'No nutrition is recorded for the current recipe.',
+        {
+          nutrition_state: 'none',
+          review_open: false,
+          review_current: false,
+          active_nutrition: null,
+          saved_nutrition: null,
+          working_review: null,
+          canonical_totals: null,
+        },
+      );
+    }
     return fail(
       'get_nutrition_review',
       'no_nutrition_review',
       'Advanced Nutrition is not currently open for this recipe.',
     );
   }
-  if (!nutritionMatchesActiveRecipe(ctx)) {
+  if (n !== null && !liveReviewCurrent && saved === null) {
     return fail('get_nutrition_review', 'stale_recipe', 'This nutrition review no longer matches the open recipe. Re-analyse the current recipe before reviewing coverage.');
   }
+
   // H-1F: the counts now reconcile. The previous summary counted
   // `review_suggested` inside `unresolved_count` but displayed it nowhere, so
   // the visible categories summed to one less than the total and the human test
   // reported 3 + 5 + 3 = 11 for a 12-ingredient recipe.
-  const contributions = n.aiContributions ?? [];
-  const coverage = deriveNutritionCoverage(n.rows, contributions);
-  const linesByRef = new Map(coverage.lines.map((line) => [line.line_ref, line]));
+  const contributions = liveReviewCurrent && n !== null ? n.aiContributions ?? [] : [];
+  const coverage = liveReviewCurrent && n !== null ? deriveNutritionCoverage(n.rows, contributions) : null;
+  const savedCoverage = saved?.coverage;
+  const linesByRef = new Map(coverage?.lines.map((line) => [line.line_ref, line]) ?? []);
   const data: Record<string, unknown> = {
-    summary: nutritionCoverageSummary(coverage),
-    unsaved_working_review: n.unsaved,
-    total_ingredient_lines: coverage.total,
-    resolved: coverage.resolved,
-    unresolved_count: coverage.unresolved,
-    source_backed: coverage.source_backed,
-    ai_estimated: coverage.ai_estimated,
-    source_backed_contributions: coverage.source_backed_contributions,
-    excluded: coverage.excluded,
-    partial_known: coverage.partial_known,
-    needs_attention: coverage.unresolved,
-    needs_amount: coverage.needs_amount,
-    needs_match: coverage.needs_match,
-    review_suggested: coverage.review_suggested,
-    counts_reconcile: coverage.reconciled,
-    coverage_summary: nutritionCoverageSummary(coverage),
-    alternative_scenarios: authenticatedAlternativeScenarios(ctx),
+    // Canonical state separation. `active_nutrition` is what the current recipe
+    // actually presents; `working_review` is a calculated review that may or may
+    // not have been applied; `saved_nutrition` is the persisted authority.
+    nutrition_state: active?.state ?? 'none',
+    review_open: n !== null,
+    review_current: liveReviewCurrent,
+    review_stale: n !== null && !liveReviewCurrent,
+    active_nutrition: active,
+    saved_nutrition: saved,
+    working_review: working,
+    canonical_totals: active?.totals ?? null,
+    summary: coverage !== null
+      ? nutritionCoverageSummary(coverage)
+      : saved !== null
+        ? `Saved Advanced Nutrition: ${saved.coverage.resolved ?? 0} of ${saved.coverage.total ?? 0} ingredient lines accounted for.`
+        : 'No nutrition is recorded for the current recipe.',
+    unsaved_working_review: (n?.unsaved ?? false) && !workingMatchesSaved,
+    working_copy_applied: n?.workingCopyApplied === true,
+    total_ingredient_lines: coverage?.total ?? savedCoverage?.total ?? null,
+    resolved: coverage?.resolved ?? savedCoverage?.resolved ?? null,
+    unresolved_count: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
+    source_backed: coverage?.source_backed ?? null,
+    ai_estimated: coverage?.ai_estimated ?? null,
+    source_backed_contributions: coverage?.source_backed_contributions ?? null,
+    excluded: coverage?.excluded ?? savedCoverage?.excluded ?? null,
+    partial_known: coverage?.partial_known ?? savedCoverage?.partial_known ?? null,
+    needs_attention: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
+    needs_amount: coverage?.needs_amount ?? null,
+    needs_match: coverage?.needs_match ?? null,
+    review_suggested: coverage?.review_suggested ?? null,
+    counts_reconcile: coverage?.reconciled ?? (saved !== null ? true : null),
+    coverage_summary: coverage !== null
+      ? nutritionCoverageSummary(coverage)
+      : saved !== null
+        ? `Saved coverage: ${saved.coverage.resolved ?? 0}/${saved.coverage.total ?? 0} accounted for; ${saved.coverage.unresolved ?? 0} unresolved.`
+        : null,
+    alternative_scenarios: liveReviewCurrent ? authenticatedAlternativeScenarios(ctx) : [],
   };
-  if (includeIngredients) {
+  if (includeIngredients && liveReviewCurrent && n !== null) {
     data['ingredients'] = n.rows.slice(0, 60).map((r) => {
       const effective = linesByRef.get(r.line_ref);
       const contribution = effective?.contribution ?? effective?.candidate_contribution ??
@@ -652,9 +960,13 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
   }
   return ok(
     'get_nutrition_review',
-    coverage.total === 0
+    coverage?.total === 0
       ? 'No ingredient lines in this recipe yet.'
-      : nutritionCoverageSummary(coverage),
+      : coverage !== null
+        ? nutritionCoverageSummary(coverage)
+        : saved !== null
+          ? `Saved Advanced Nutrition: ${saved.coverage.resolved ?? 0} of ${saved.coverage.total ?? 0} ingredient lines accounted for.`
+          : 'No nutrition is recorded for the current recipe.',
     data,
   );
 }
@@ -3102,9 +3414,20 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
       message: outcome.message,
     });
   }
+  // NUT-INTEL-01-LA1: read the canonical saved block through the LIVE owner
+  // immediately after the successful write. The app commits this recipe to its
+  // canonical collection synchronously, so a same-turn question must not fall
+  // back to the pre-Apply snapshot captured at turn start.
+  const savedNutrition = savedNutritionForContext(ctx);
   return ok('save_working_recipe', outcome.message, {
     saved: true,
     message: outcome.message,
+    ...(savedNutrition !== null
+      ? {
+          saved_nutrition: savedNutrition,
+          canonical_totals: savedNutrition.totals,
+        }
+      : {}),
   });
 }
 

@@ -289,6 +289,9 @@ describe('ChatGPT plan selection', () => {
           structuredOutput: false,
           recipeGeneration: false,
           webSearch: false,
+          // LA1: a NARROW operation-specific nutrition text capability. The
+          // generic structured-output contract remains false.
+          nutritionTextAdapter: true,
         },
         displayName: 'ChatGPT Plan Test',
       },

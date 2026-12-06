@@ -4047,6 +4047,54 @@ export default function App({
       : null;
   }, []);
 
+  /**
+   * NUT-INTEL-01-LA1-F2 — LIVE COMMITTED source for SHISO saved nutrition.
+   *
+   * An applied Advanced block lives only in the SHISO working copy until Save
+   * succeeds. This helper therefore reads the synchronously committed collection
+   * (falling back to the canonical bound recipe when the collection does not
+   * carry it), never the working draft. It returns the canonical
+   * recipe/Vault identity alongside the recipe so the observation layer can
+   * keep committed nutrition bound to the SAVED revision while the working
+   * draft carries a different ingredient revision.
+   */
+  const resolveShisoSavedNutritionSource = useCallback((): {
+    readonly recipe: unknown;
+    readonly identity: string;
+  } | null => {
+    // COMMITTED authority only. An applied Advanced block lives in the
+    // SHISO working copy until Save succeeds; it must never be decoded here as
+    // evidence of a persistent write.
+    const bound = resolveShisoBoundRecipe(
+      shisoSourceRef.current,
+      shisoSelectedRecipeForReviewRef.current,
+      selectedRecipeRef.current,
+    );
+    if (bound === null) return null;
+    const recipe = committedRecipesRef.current.find((candidate) =>
+      sameCanonicalRecipeIdentity(candidate, bound)
+    ) ?? bound;
+    const identity = recipeIdentityOf(recipe);
+    return identity.length > 0 ? { recipe, identity } : null;
+  }, []);
+
+  const getShisoSavedNutritionRecipe = useCallback(
+    () => resolveShisoSavedNutritionSource()?.recipe ?? null,
+    [resolveShisoSavedNutritionSource],
+  );
+
+  const getShisoSavedNutritionRecipeIdentity = useCallback(
+    () => resolveShisoSavedNutritionSource()?.identity ?? null,
+    [resolveShisoSavedNutritionSource],
+  );
+
+  const isShisoNutritionWorkingCopyApplied = useCallback(() => {
+    const working = shisoWorkingRecipeRef.current;
+    return working !== null &&
+      JSON.stringify(working.working.codexNutrition ?? null) !==
+        JSON.stringify(working.base.codexNutrition ?? null);
+  }, []);
+
   const applyIndependentShisoNutritionSourceSelection = useCallback((input: {
     readonly lineRef: string;
     readonly fdcId: number;
@@ -6677,6 +6725,9 @@ export default function App({
         }}
         runIndependentNutritionAnalysis={runIndependentShisoNutritionAnalysis}
         getIndependentNutritionSnapshot={getIndependentShisoNutritionSnapshot}
+        getSavedNutritionRecipe={getShisoSavedNutritionRecipe}
+        getSavedNutritionRecipeIdentity={getShisoSavedNutritionRecipeIdentity}
+        isNutritionWorkingCopyApplied={isShisoNutritionWorkingCopyApplied}
         acceptIndependentNutrition={acceptIndependentShisoNutrition}
         applyIndependentNutritionReview={applyIndependentShisoNutritionReview}
         applyIndependentNutritionSourceSelection={applyIndependentShisoNutritionSourceSelection}

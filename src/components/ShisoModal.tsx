@@ -177,6 +177,17 @@ export interface ShisoModalProps {
   ) => Promise<import('../core/shiso/protocol').ShisoAnalysisOutcome>;
   /** F3. General-chat review owner, backed by the same Phase 4 state as the card. */
   readonly getIndependentNutritionSnapshot?: () => ShisoNutritionSnapshot | null;
+  /**
+   * NUT-INTEL-01-LA1-F1. Live canonical COMMITTED recipe owner for SHISO saved
+   * nutrition reads. It must read the current committed state at call time so a
+   * save completed earlier in the same conversation turn is visible, and it must
+   * never return the applied working draft.
+   */
+  readonly getSavedNutritionRecipe?: (() => unknown | null) | undefined;
+  /** Canonical identity of the committed recipe owner above, when available. */
+  readonly getSavedNutritionRecipeIdentity?: (() => string | null) | undefined;
+  /** Live truth: the unsaved working copy currently carries applied nutrition. */
+  readonly isNutritionWorkingCopyApplied?: (() => boolean) | undefined;
   readonly acceptIndependentNutrition?: (
     contributions: readonly AiNutrientContribution[],
     supplements?: readonly AiNutrientSupplement[],
@@ -328,6 +339,9 @@ export function ShisoModal({
   loadNutritionBundle,
   runIndependentNutritionAnalysis,
   getIndependentNutritionSnapshot,
+  getSavedNutritionRecipe,
+  getSavedNutritionRecipeIdentity,
+  isNutritionWorkingCopyApplied,
   acceptIndependentNutrition,
   applyIndependentNutritionReview,
   applyIndependentNutritionSourceSelection,
@@ -981,6 +995,8 @@ export function ShisoModal({
     nutritionAiContributions,
     nutritionSummary,
     nutritionUnsaved,
+    nutritionPreview: shiso.snapshot?.preview ?? null,
+    nutritionWorkingApplied: shiso.workingRecipe?.nutrition_unsaved === true,
     recipeDigest: shiso.snapshot?.recipeDigest ?? null,
     reviewIdentity: shiso.snapshot?.reviewIdentity,
     researchEligibleRefs: shiso.snapshot?.researchEligibleRefs ?? [],
@@ -1002,6 +1018,8 @@ export function ShisoModal({
     nutritionAiContributions,
     nutritionSummary,
     nutritionUnsaved,
+    nutritionPreview: shiso.snapshot?.preview ?? null,
+    nutritionWorkingApplied: shiso.workingRecipe?.nutrition_unsaved === true,
     recipeDigest: shiso.snapshot?.recipeDigest ?? null,
     reviewIdentity: shiso.snapshot?.reviewIdentity,
     researchEligibleRefs: shiso.snapshot?.researchEligibleRefs ?? [],
@@ -1053,8 +1071,27 @@ export function ShisoModal({
       get nutrition() {
         const current = latest.current;
         const independent = getIndependentNutritionSnapshot?.();
-        if (independentReviewActiveRef.current && independent !== null && independent !== undefined) return independent;
-        if (!current.nutritionAvailable && independent !== null && independent !== undefined) return independent;
+        const workingApplied =
+          isNutritionWorkingCopyApplied?.() ?? current.nutritionWorkingApplied;
+        const independentWithApplyState = independent !== null && independent !== undefined
+          ? { ...independent, workingCopyApplied: workingApplied }
+          : null;
+        // The applied working draft is the authority while it exists. The
+        // independent review owner is the live projection of that draft; a
+        // card snapshot can still describe the pre-correction revision, or it
+        // can have matching rows without the calculated preview. Either way it
+        // must not shadow the independent review's working nutrition.
+        if (
+          independentWithApplyState !== null &&
+          (
+            workingApplied ||
+            independentReviewActiveRef.current ||
+            !current.nutritionAvailable ||
+            current.nutritionPreview == null
+          )
+        ) {
+          return independentWithApplyState;
+        }
         return current.nutritionAvailable
           ? {
               rows: current.nutritionRows,
@@ -1064,13 +1101,34 @@ export function ShisoModal({
                 ? nutritionCoverageSummary(deriveNutritionCoverage(current.nutritionRows, current.nutritionAiContributions))
                 : null,
               unsaved: current.nutritionUnsaved,
+              workingCopyApplied: workingApplied,
               recipeDigest: current.recipeDigest,
               reviewIdentity: current.reviewIdentity,
               nutrientCoverage: current.nutrientCoverage,
               nutrientSupplements: current.nutrientSupplements,
+              preview: current.nutritionPreview,
             }
           : null;
       },
+      // NUT-INTEL-01-LA1-F1: the live canonical COMMITTED recipe. The applied
+      // working draft is projected separately by the working-review path; the
+      // application still owns every write. The port is
+      // absent — not a null-returning stub — on surfaces that do not own it, so
+      // the legacy no-review behavior remains intact there.
+      ...(getSavedNutritionRecipe !== undefined
+        ? {
+            getSavedNutritionRecipe() {
+              return getSavedNutritionRecipe();
+            },
+          }
+        : {}),
+      ...(getSavedNutritionRecipeIdentity !== undefined
+        ? {
+            getSavedNutritionRecipeIdentity() {
+              return getSavedNutritionRecipeIdentity();
+            },
+          }
+        : {}),
       // Lets Shiso run the REAL Advanced Nutrition analysis through its owner.
       // Recipe-detail/nutrition surfaces register the card owner. Global SHISO
       // has no mounted card, so the application shell supplies the same Phase 4
@@ -1419,7 +1477,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI

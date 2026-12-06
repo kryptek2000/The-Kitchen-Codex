@@ -1,0 +1,181 @@
+/**
+ * The Kitchen Codex — operation-specific native ChatGPT plan nutrition adapter.
+ *
+ * NUT-INTEL-01-LA1 defect A:
+ *   The native subscription provider honestly advertises `structuredOutput:
+ *   false`; the nutrition stages require schema-constrained output, so a
+ *   connected native account previously resolved ZERO executable candidates.
+ *
+ * This module adds the narrow adaptation the native architecture already uses
+ * for Create for Me:
+ *
+ *   trusted operation prompt + closed JSON schema
+ *     -> ONE plain-text provider request
+ *     -> exact object boundary + bounded parse
+ *     -> the operation's EXISTING inert-data/schema validator
+ *
+ * It is deliberately NOT a generic structured-output claim:
+ *   - `structuredOutput` stays false;
+ *   - `generateStructured` still refuses for this provider;
+ *   - only the supported nutrition operations call this adapter;
+ *   - the operation-specific validators remain the authority, and the native
+ *     text response is untrusted proposal data, never authenticated nutrition
+ *     or a USDA identity;
+ *   - there is exactly one selected account/model, one attempt, and no
+ *     cross-provider fallback or retry.
+ */
+
+import type { AiCandidate, RegisteredProvider } from "./providerRegistry.js";
+import { getRegisteredProviders } from "./providerRegistry.js";
+import {
+  coerceSelectionInput,
+  validateUserTextSelection,
+  type SelectionInput,
+} from "./effectiveSelection.js";
+import { getTextSelection } from "./providerSelection.js";
+import { refreshChatGptPlanCatalog } from "./chatGptPlanBridge.js";
+import { createChatGptPlanProvider } from "./chatGptPlanProvider.js";
+import { ProviderOperationError, throwIfCallerCancelled } from "./providerErrors.js";
+import type { AiJsonSchema } from "./types.js";
+
+/** Bounds the adapter response independently of the 512 KiB bridge ceiling. */
+export const MAX_NATIVE_PLAN_NUTRITION_RESPONSE_CHARS = 256 * 1024;
+
+/**
+ * True when the request explicitly selects the native ChatGPT plan for a
+ * supported nutrition stage. A server-managed pin wins, so this remains false in
+ * that case; a disconnected account remains "selected" so the caller can return
+ * a clear unavailable failure without any provider call.
+ */
+export function isNativePlanNutritionSelection(userSelection?: SelectionInput): boolean {
+  // Keep this predicate dependency-light: existing nutrition tests mock the
+  // candidate resolver in effectiveSelection, and a nutrition request without a
+  // native selection must not touch that mock at all. The full account/model
+  // validation still runs in resolveNativePlanNutritionCandidate below.
+  if (userSelection === undefined || userSelection === null) return false;
+  if (typeof userSelection !== "object") return false;
+  if (getTextSelection().selectionMode !== "server_default") return false;
+  const row = userSelection as Record<string, unknown>;
+  if (row["kind"] !== undefined) {
+    if (row["kind"] !== "EXPLICIT_SELECTED") return false;
+  } else {
+    const mode = row["mode"];
+    if (mode !== undefined && mode !== "user_selected") return false;
+    if (typeof row["providerId"] !== "string") return false;
+  }
+  return (
+    row["providerId"] === "chatgpt-plan" &&
+    row["credentialSource"] === "native_plan" &&
+    typeof row["modelId"] === "string" &&
+    row["modelId"].length > 0
+  );
+}
+
+/**
+ * Resolves the exact request-scoped native candidate. Refreshes the bridge-owned
+ * account/model truth immediately before validation so a cold or stale catalog
+ * cannot make a connected account look unavailable (or authorize a disconnected
+ * one). Returns null on any invalid/unavailable selection. Never falls back.
+ */
+export async function resolveNativePlanNutritionCandidate(
+  userSelection?: SelectionInput,
+  regs: RegisteredProvider[] = getRegisteredProviders(),
+): Promise<AiCandidate | null> {
+  if (!isNativePlanNutritionSelection(userSelection)) return null;
+  await refreshChatGptPlanCatalog({ maxAgeMs: 15_000 });
+  const meta = coerceSelectionInput(userSelection).metadata;
+  if (!meta) return null;
+  const validated = validateUserTextSelection(meta, regs, "native_plan");
+  if (!validated?.modelId) return null;
+  const provider = createChatGptPlanProvider(meta.accountKey);
+  if (!provider) return null;
+  return {
+    provider,
+    model: validated.modelId,
+    credentialSource: "native_plan",
+    singleAttempt: true,
+    terminalOnFailure: true,
+  };
+}
+
+/**
+ * Appends the strict JSON response contract to the operation's trusted prompt.
+ * The model receives the complete schema because the native transport has no
+ * schema parameter. The response is still revalidated by the operation.
+ */
+export function buildNativePlanNutritionPrompt(prompt: string, schema: AiJsonSchema): string {
+  return `${prompt}
+
+STRICT RESPONSE FORMAT:
+Return exactly ONE JSON object and no Markdown, code fence, prose, or commentary.
+The object MUST match this JSON schema exactly. Unknown fields are rejected.
+${JSON.stringify(schema)}`;
+}
+
+function invalidResponse(candidate: AiCandidate, message: string): ProviderOperationError {
+  return new ProviderOperationError("INVALID_RESPONSE", message, {
+    providerId: candidate.provider.id,
+    model: candidate.model,
+  });
+}
+
+/**
+ * Runs ONE native plain-text nutrition request and parses exactly one bounded
+ * JSON object. It does not sanitize or authorize the payload: the caller's
+ * existing operation-specific validator owns that boundary.
+ */
+export async function generateNativePlanNutritionJson(args: {
+  readonly prompt: string;
+  readonly schema: AiJsonSchema;
+  readonly candidate: AiCandidate;
+  readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
+  readonly temperature?: number;
+}): Promise<{ readonly value: unknown; readonly providerId: string; readonly modelId: string }> {
+  throwIfCallerCancelled(args.signal, {
+    providerId: args.candidate.provider.id,
+    model: args.candidate.model,
+  });
+  const text = await args.candidate.provider.generate(
+    buildNativePlanNutritionPrompt(args.prompt, args.schema),
+    {
+      model: args.candidate.model,
+      temperature: args.temperature ?? 0,
+      timeoutMs: args.timeoutMs,
+      ...(args.signal ? { signal: args.signal } : {}),
+    },
+  );
+  throwIfCallerCancelled(args.signal, {
+    providerId: args.candidate.provider.id,
+    model: args.candidate.model,
+  });
+  if (typeof text !== "string") {
+    throw invalidResponse(args.candidate, "The selected model returned no nutrition data.");
+  }
+  const trimmed = text.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_NATIVE_PLAN_NUTRITION_RESPONSE_CHARS ||
+    !trimmed.startsWith("{") ||
+    !trimmed.endsWith("}")
+  ) {
+    throw invalidResponse(
+      args.candidate,
+      "The selected model returned nutrition data outside the required JSON object contract.",
+    );
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(trimmed);
+  } catch {
+    throw invalidResponse(args.candidate, "The selected model returned unreadable nutrition JSON.");
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidResponse(args.candidate, "The selected model returned a non-object nutrition response.");
+  }
+  return {
+    value,
+    providerId: args.candidate.provider.id,
+    modelId: args.candidate.model,
+  };
+}

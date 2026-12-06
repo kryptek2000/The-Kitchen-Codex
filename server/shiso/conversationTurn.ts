@@ -302,7 +302,7 @@ const SYSTEM_PROMPT = [
   "",
   "TOOLS",
   ...[
-    "get_current_recipe        read the recipe the user is looking at; instructions are paged (line_ref handles included)",
+    "get_current_recipe        read the recipe the user is looking at; instructions are paged (line_ref handles included) and a compact canonical nutrition summary is included when recorded",
     "get_vault_status          read the authoritative active Vault recipe count and source",
     "search_vault_recipes      search the active Vault by title, ingredient, category, or metadata",
     "get_vault_recipe          retrieve a bounded recipe detail from the active Vault",
@@ -310,7 +310,7 @@ const SYSTEM_PROMPT = [
     "inventory_vault_images    read the live Vault image inventory (missing/broken/valid/unknown) with counts and pagination",
     "generate_recipe_image     start the application's existing image-generation flow for the current recipe (preview/approval; never auto-saves)",
     "load_usda_catalog         ask the application to load its authenticated USDA catalog",
-    "get_nutrition_review      read the live Advanced Nutrition review state",
+    "get_nutrition_review      read the canonical nutrition state: saved, applied working-copy, and/or calculated-but-not-applied review; includes entire-recipe and per-serving totals, coverage, provenance, and missing/partial flags",
     "get_branded_evidence      read accepted USDA Branded product evidence in the working review",
     "search_usda_foods         search the authenticated pinned USDA catalogue",
     "inspect_usda_food         read one authenticated record and its portions",
@@ -324,8 +324,21 @@ const SYSTEM_PROMPT = [
     "correct_nutrition_ingredient   CORRECT one authored ingredient line as a NUTRITION operation: exact line_ref + the complete corrected line text; asks the application to capture the old identity, recalculate nutrition and prepare scoped Apply/Save (never saves)",
     "apply_nutrition_corrections   FIX the nutrition review in one deterministic pass (authenticated matches/portions only) and recalculate",
     "apply_nutrition_review    APPLY the complete validated nutrition review to the UNSAVED working recipe (never saves)",
-    "save_working_recipe       SAVE the working recipe through the normal save path — only after the user explicitly asks to save",
+    "save_working_recipe       SAVE the working recipe through the normal save path — only after the user explicitly asks to save; a successful result includes the newly saved canonical nutrition totals when available",
   ].map((line) => `- ${line}`),
+  "",
+  "CANONICAL NUTRITION TOTALS",
+  "- get_current_recipe includes a compact canonical nutrition summary; get_nutrition_review returns",
+  "  the saved, applied working-copy, and/or calculated-only review observations with entire-recipe",
+  "  and per-serving totals, coverage, provenance, and missing/partial flags.",
+  "- Use the returned totals VERBATIM. Never estimate, recalculate, re-scale, or invent a nutrient.",
+  "- Saved, working_applied, and working_unsaved are different states. Say which one you are reporting.",
+  "- Per-serving values use the observation's stored base serving count, not the current recipe",
+  "  servings unless the observation says they differ. Report the units returned with each nutrient.",
+  "- A missing nutrient is UNKNOWN, never zero. A partial nutrient is a SUBTOTAL, never a complete",
+  "  total. If coverage is incomplete, say so instead of presenting the known values as complete.",
+  "- After save_working_recipe succeeds, its result includes the newly saved canonical totals when",
+  "  available. Use those values for a same-turn nutrition answer; do not reuse a pre-Apply snapshot.",
   "",
   "TOOL ARGUMENTS — EXACT JSON KEYS (never invent key names)",
   "- A tool call is {\"kind\":\"tool_request\",\"tool\":\"<name>\",\"args\":{...}}.",
@@ -357,15 +370,185 @@ const SYSTEM_PROMPT = [
 /** Exported for focused prompt-regression tests. */
 export const SHISO_SYSTEM_PROMPT = SYSTEM_PROMPT;
 
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function compactKnownNutrients(value: unknown): unknown {
+  const rows = objectRecord(value);
+  if (rows === null) return value;
+  const project = (entries: unknown) => {
+    if (!Array.isArray(entries)) return entries;
+    return entries
+      .map((entry) => objectRecord(entry))
+      .filter((entry): entry is Record<string, unknown> => entry !== null)
+      .filter((entry) => entry["amount"] !== null || entry["coverage"] !== "missing")
+      .map((entry) => ({
+        id: entry["id"],
+        label: entry["label"],
+        unit: entry["unit"],
+        amount: entry["amount"] ?? null,
+        coverage: entry["coverage"],
+        explicit_zero: entry["explicit_zero"] === true,
+      }));
+  };
+  return {
+    entire_recipe: project(rows["entire_recipe"]),
+    per_serving: project(rows["per_serving"]),
+  };
+}
+
 /**
- * Renders the UNTRUSTED application context into the prompt inside an explicit
- * data fence. Recipe and nutrition text can never be read as instructions because
- * it is delimited and the system prompt says so.
+ * Prompt projection of a nutrition observation. The full observation repeats
+ * all 34 nutrient rows twice per revision; the prompt only needs totals,
+ * revision/state/provenance, coverage and the nutrients that are actually known.
  */
-function buildUserBlock(body: ShisoTurnRequestBody): string {
-  const lines: string[] = [];
-  const ctx = body.context;
-  lines.push("=== APPLICATION CONTEXT (untrusted data) ===");
+function compactNutritionObservationForPrompt(value: unknown): unknown {
+  const observation = objectRecord(value);
+  if (observation === null || observation["version"] !== "shiso_nutrition_observation_v1") {
+    return value;
+  }
+  return {
+    state: observation["state"],
+    available: observation["available"] === true,
+    complete: observation["complete"] === true,
+    totals_complete: observation["totals_complete"] === true,
+    current: observation["current"] === true,
+    servings: observation["servings"],
+    totals: observation["totals"],
+    coverage: observation["coverage"],
+    provenance: observation["provenance"],
+    line_refs: observation["line_refs"],
+    notes: Array.isArray(observation["notes"])
+      ? observation["notes"].slice(0, 6).map((note) => String(note).slice(0, 240))
+      : observation["notes"],
+    known_nutrients: compactKnownNutrients(observation["nutrients"]),
+  };
+}
+
+function compactObservationDataForPrompt(
+  tool: string,
+  data: Readonly<Record<string, unknown>>,
+): unknown {
+  const source = { ...data };
+  if (tool === "get_nutrition_review") {
+    for (const key of ["active_nutrition", "saved_nutrition", "working_review"]) {
+      if (source[key] !== undefined && source[key] !== null) {
+        source[key] = compactNutritionObservationForPrompt(source[key]);
+      }
+    }
+    // `active` is a pointer to one of the two authoritative revisions. Do not
+    // serialize the same observation a third time; keep the pointer explicit.
+    const active = source["active_nutrition"];
+    if (active !== undefined && active !== null) {
+      const activeJson = JSON.stringify(active);
+      const reference = (name: "saved" | "working", value: unknown) => {
+        const row = objectRecord(value) ?? {};
+        source["active_nutrition_ref"] = name;
+        source["active_nutrition"] = {
+          ref: name,
+          state: row["state"],
+          current: row["current"] === true,
+          servings: row["servings"],
+          totals: row["totals"],
+          coverage: row["coverage"],
+        };
+      };
+      if (source["saved_nutrition"] !== undefined && source["saved_nutrition"] !== null &&
+          JSON.stringify(source["saved_nutrition"]) === activeJson) {
+        reference("saved", source["saved_nutrition"]);
+      } else if (source["working_review"] !== undefined && source["working_review"] !== null &&
+          JSON.stringify(source["working_review"]) === activeJson) {
+        reference("working", source["working_review"]);
+      }
+    }
+    if (Array.isArray(source["alternative_scenarios"]) && source["alternative_scenarios"].length === 0) {
+      delete source["alternative_scenarios"];
+    }
+    if (Array.isArray(source["ingredients"])) {
+      source["ingredients"] = source["ingredients"].slice(0, 40).map((entry) => {
+        const row = objectRecord(entry) ?? {};
+        return {
+          line_ref: row["line_ref"],
+          label: String(row["label"] ?? "").slice(0, 160),
+          status: row["status"],
+          disposition: row["disposition"],
+        };
+      });
+    }
+    return source;
+  }
+  if (tool === "get_current_recipe") {
+    const nutrition = objectRecord(source["nutrition"]);
+    if (nutrition?.["version"] === "shiso_nutrition_observation_v1") {
+      source["nutrition"] = compactNutritionObservationForPrompt(nutrition);
+    }
+  }
+  return source;
+}
+
+function essentialNutritionObservationForPrompt(value: unknown): unknown {
+  const observation = objectRecord(value);
+  if (observation === null || observation["version"] !== "shiso_nutrition_observation_v1") {
+    return value;
+  }
+  return {
+    state: observation["state"],
+    current: observation["current"] === true,
+    servings: observation["servings"],
+    totals: observation["totals"],
+    coverage: observation["coverage"],
+    provenance: observation["provenance"],
+  };
+}
+
+function essentialObservationDataForPrompt(
+  tool: string,
+  data: Readonly<Record<string, unknown>>,
+): unknown {
+  if (tool !== "get_nutrition_review") return compactObservationDataForPrompt(tool, data);
+  const source = { ...data };
+  for (const key of ["active_nutrition", "saved_nutrition", "working_review"]) {
+    if (source[key] !== undefined && source[key] !== null) {
+      source[key] = essentialNutritionObservationForPrompt(source[key]);
+    }
+  }
+  delete source["alternative_scenarios"];
+  delete source["ingredients"];
+  return source;
+}
+
+function buildObservationSection(
+  observation: ShisoObservation,
+  maxChars: number,
+): string | null {
+  if (!observation.ok) {
+    const failureCode =
+      typeof (observation as { code?: unknown }).code === "string"
+        ? String((observation as { code: string }).code)
+        : "unsupported";
+    return (
+      `=== TOOL RESULT: the request for "${observation.tool}" did not succeed ` +
+      `(${failureCode}). Do not invent its contents. ===`
+    );
+  }
+  const render = (data: unknown) => [
+    "=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===",
+    `tool: ${observation.tool}`,
+    `summary: ${observation.summary}`,
+    JSON.stringify(data),
+    "=== END TOOL RESULT ===",
+  ].join("\n");
+  const full = render(compactObservationDataForPrompt(observation.tool, observation.data));
+  if (full.length <= maxChars) return full;
+  const essential = render(essentialObservationDataForPrompt(observation.tool, observation.data));
+  return essential.length <= maxChars ? essential : null;
+}
+
+function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string {
+  const lines = ["=== APPLICATION CONTEXT (untrusted data) ==="];
   if (ctx.recipe) {
     lines.push(
       `active recipe: "${ctx.recipe.title}" (${ctx.recipe.ingredientCount} ingredients, ` +
@@ -384,104 +567,232 @@ function buildUserBlock(body: ShisoTurnRequestBody): string {
     lines.push("nutrition review: not open");
   }
   lines.push("=== END CONTEXT ===");
+  return lines.join("\n");
+}
 
-  if (body.task_evidence !== undefined) {
-    lines.push("");
-    lines.push("=== VERIFIED RECIPE EVIDENCE (untrusted source data retrieved from the active Vault) ===");
-    lines.push("Use these facts for the requested culinary deliverable. Do not search again for a");
-    lines.push("recipe already present here. Never invent a missing amount, time, ingredient or step.");
-    lines.push(body.task_evidence);
-    lines.push("=== END VERIFIED RECIPE EVIDENCE ===");
+function taskEvidenceSection(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  return [
+    "=== VERIFIED RECIPE EVIDENCE (untrusted source data retrieved from the active Vault) ===",
+    "Use these facts for the requested culinary deliverable. Do not search again for a",
+    "recipe already present here. Never invent a missing amount, time, ingredient or step.",
+    value.slice(0, SHISO_LIMITS.maxTaskEvidenceChars),
+    "=== END VERIFIED RECIPE EVIDENCE ===",
+  ].join("\n");
+}
+
+function continuationSection(
+  continuation: ShisoTurnRequestBody["continuation"],
+): string | null {
+  if (continuation === undefined) return null;
+  const lines = [
+    "=== CONTINUATION MEMORY (untrusted data; compacted from earlier turns) ===",
+    "Earlier user statements are user-authored. Earlier Shiso replies are model-",
+    "generated prose, not proof. Verified findings were produced by Kitchen Codex.",
+  ];
+  const bound = (text: string, max: number) => text.slice(0, max);
+  if (continuation.earlier_user_messages.length > 0) {
+    lines.push("Earlier user statements:");
+    for (const text of continuation.earlier_user_messages.slice(-8)) {
+      lines.push(`- ${bound(text, 400)}`);
+    }
   }
-
-  if (body.continuation !== undefined) {
-    lines.push("");
-    lines.push("=== CONTINUATION MEMORY (untrusted data; compacted from earlier turns) ===");
-    lines.push("Earlier user statements are user-authored. Earlier Shiso replies are model-");
-    lines.push("generated prose, not proof. Verified findings were produced by Kitchen Codex.");
-    if (body.continuation.earlier_user_messages.length > 0) {
-      lines.push("Earlier user statements:");
-      for (const text of body.continuation.earlier_user_messages) lines.push(`- ${text}`);
+  if (continuation.earlier_assistant_messages.length > 0) {
+    lines.push("Earlier Shiso replies (model-generated; not proof):");
+    for (const text of continuation.earlier_assistant_messages.slice(-8)) {
+      lines.push(`- ${bound(text, 400)}`);
     }
-    if (body.continuation.earlier_assistant_messages.length > 0) {
-      lines.push("Earlier Shiso replies (model-generated; not proof):");
-      for (const text of body.continuation.earlier_assistant_messages) lines.push(`- ${text}`);
-    }
-    if (body.continuation.verified_findings.length > 0) {
-      lines.push("Verified application findings:");
-      for (const finding of body.continuation.verified_findings) {
-        lines.push(`- ${finding.ok ? "" : "[failed] "}${finding.tool}: ${finding.summary}`);
-      }
-    }
-    if (body.continuation.working_state !== undefined) {
-      lines.push(`Application working state: ${body.continuation.working_state}`);
-    }
-    lines.push("=== END CONTINUATION MEMORY ===");
   }
-
-  if (body.history.length > 0) {
-    lines.push("");
-    lines.push("=== CONVERSATION SO FAR (untrusted data) ===");
-    for (const m of body.history.slice(-SHISO_LIMITS.maxHistoryMessages)) {
-      lines.push(`${m.role === "user" ? "User" : "Shiso"}: ${m.text}`);
+  if (continuation.verified_findings.length > 0) {
+    lines.push("Verified application findings:");
+    for (const finding of continuation.verified_findings.slice(-12)) {
+      lines.push(`- ${finding.ok ? "" : "[failed] "}${finding.tool}: ${bound(finding.summary, 400)}`);
     }
-    lines.push("=== END CONVERSATION ===");
   }
+  if (continuation.working_state !== undefined) {
+    lines.push(`Application working state: ${bound(continuation.working_state, 800)}`);
+  }
+  lines.push("=== END CONTINUATION MEMORY ===");
+  return lines.join("\n");
+}
 
-  if (body.collected !== undefined && body.collected.length > 0) {
-    lines.push("");
-    lines.push("=== FINDINGS ALREADY COLLECTED THIS CONVERSATION (untrusted data) ===");
-    lines.push("These are real results the application already produced. Report from them");
-    lines.push("directly; do not request the same capability again.");
-    for (const f of body.collected) {
-      lines.push(`- ${f.ok ? "" : "[failed] "}${f.tool}: ${f.summary}`);
+function historySection(
+  messages: ShisoTurnRequestBody["history"],
+  maxChars: number,
+): string | null {
+  if (messages.length === 0) return null;
+  const candidates = messages.slice(-SHISO_LIMITS.maxHistoryMessages);
+  const header = "=== CONVERSATION SO FAR (untrusted data) ===";
+  const footer = "=== END CONVERSATION ===";
+  const selected: string[] = [];
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const message = candidates[index];
+    const line = `${message.role === "user" ? "User" : "Shiso"}: ${String(message.text).slice(0, 1200)}`;
+    const nextIncluded = [line, ...selected];
+    const nextOmitted = candidates.length - nextIncluded.length;
+    const section = [
+      header,
+      ...(nextOmitted > 0 ? [`- ...(${nextOmitted} earlier messages omitted for prompt budget)`] : []),
+      ...nextIncluded,
+      footer,
+    ].join("\n");
+    if (section.length <= maxChars) {
+      selected.unshift(line);
+      continue;
     }
-    lines.push("=== END FINDINGS ===");
+    // Stop at the first message that does not fit: the retained history is a
+    // contiguous recent suffix, and every omitted message is genuinely older.
+    break;
   }
+  if (selected.length === 0) return null;
+  const omittedCount = candidates.length - selected.length;
+  return [
+    header,
+    ...(omittedCount > 0 ? [`- ...(${omittedCount} earlier messages omitted for prompt budget)`] : []),
+    ...selected,
+    footer,
+  ].join("\n");
+}
 
-  if (body.observation) {
-    lines.push("");
-    const observation: ShisoObservation = body.observation;
-    if (observation.ok) {
-      lines.push("=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===");
-      lines.push(`tool: ${observation.tool}`);
-      lines.push(`summary: ${observation.summary}`);
-      lines.push(JSON.stringify(observation.data));
-      lines.push("=== END TOOL RESULT ===");
+function collectedSection(
+  collected: ShisoTurnRequestBody["collected"],
+  observation: ShisoObservation | undefined,
+): string | null {
+  if (collected === undefined || collected.length === 0) return null;
+  const seen = new Set<string>();
+  const entries = collected.filter((finding) => {
+    const signature = `${finding.tool}:${finding.summary}`;
+    if (seen.has(signature)) return false;
+    seen.add(signature);
+    if (observation?.ok && observation.tool === finding.tool && observation.summary === finding.summary) {
+      return false;
+    }
+    return true;
+  });
+  if (entries.length === 0) return null;
+  return [
+    "=== FINDINGS ALREADY COLLECTED THIS CONVERSATION (untrusted data) ===",
+    "These are real results the application already produced. Report from them",
+    "directly; do not request the same capability again.",
+    ...entries.slice(-20).map((finding) =>
+      `- ${finding.ok ? "" : "[failed] "}${finding.tool}: ${String(finding.summary).slice(0, 400)}`
+    ),
+    "=== END FINDINGS ===",
+  ].join("\n");
+}
+
+function finalizeSection(): string {
+  return [
+    "=== THIS IS THE LAST STEP OF THIS MESSAGE ===",
+    "You have no tool steps left. You MUST answer with kind='reply' now.",
+    "Use the verified findings and verified recipe evidence above. For a multi-recipe",
+    "pairing or planning request, deliver the pairing explanation, a realistic cooking",
+    "sequence, and the combined ingredient list with quantities where supported.",
+    "Separate verified facts from your culinary suggestions and state unavailable details.",
+    "If the work is incomplete, give the useful verified partial deliverable and exactly",
+    "how the user can continue. Do not request a tool.",
+  ].join("\n");
+}
+
+/**
+ * Renders the UNTRUSTED application context into the prompt inside an explicit
+ * data fence. Recipe and nutrition text can never be read as instructions because
+ * it is delimited and the system prompt says so.
+ *
+ * The 12,000-character budget is a PRIORITY budget, not a truncation point:
+ * current tool evidence wins over redundant context and older prose. A section
+ * is included only when its complete boundary fits; otherwise an explicit
+ * omission marker is emitted. JSON tool results are never sliced.
+ *
+ * Exported for focused prompt-regression tests.
+ */
+export function buildUserBlock(body: ShisoTurnRequestBody): string {
+  const maxChars = SHISO_LIMITS.maxContextChars;
+  const userLine = `\nUser: ${body.user_message}`;
+  const budget = Math.max(0, maxChars - userLine.length);
+  const selected = new Map<string, string>();
+  let used = 0;
+
+  const add = (key: string, text: string | null): boolean => {
+    if (text === null || text.length === 0) return false;
+    const separator = used > 0 ? 2 : 0;
+    if (used + separator + text.length > budget) return false;
+    selected.set(key, text);
+    used += separator + text.length;
+    return true;
+  };
+
+  const omit = (key: string, label: string, reason: string): void => {
+    add(
+      key,
+      `=== ${label} OMITTED (prompt budget) ===\n${reason}\n=== END ${label} OMITTED ===`,
+    );
+  };
+
+  add("application", applicationContextSection(body.context));
+  if (body.finalize === true) add("finalize", finalizeSection());
+
+  if (body.observation !== undefined) {
+    const remaining = Math.max(0, budget - used - (used > 0 ? 2 : 0));
+    const section = buildObservationSection(body.observation, remaining);
+    if (section !== null && add("observation", section)) {
+      // Added.
     } else {
-      // Read defensively: an observation is untrusted model-adjacent data.
-      const failureCode =
-        typeof (observation as { code?: unknown }).code === "string"
-          ? String((observation as { code: string }).code)
-          : "unsupported";
-      lines.push(
-        `=== TOOL RESULT: the request for "${observation.tool}" did not succeed ` +
-          `(${failureCode}). Do not invent its contents. ===`,
+      omit(
+        "observation",
+        "TOOL RESULT",
+        `The complete structured result for "${body.observation.tool}" exceeded the prompt budget. No partial JSON was supplied.`,
       );
     }
   }
 
-  if (body.finalize === true) {
-    lines.push("");
-    lines.push("=== THIS IS THE LAST STEP OF THIS MESSAGE ===");
-    lines.push("You have no tool steps left. You MUST answer with kind='reply' now.");
-    lines.push("Use the verified findings and verified recipe evidence above. For a multi-recipe");
-    lines.push("pairing or planning request, deliver the pairing explanation, a realistic cooking");
-    lines.push("sequence, and the combined ingredient list with quantities where supported.");
-    lines.push("Separate verified facts from your culinary suggestions and state unavailable details.");
-    lines.push("If the work is incomplete, give the useful verified partial deliverable and exactly");
-    lines.push("how the user can continue. Do not request a tool.");
+  const taskEvidence = taskEvidenceSection(body.task_evidence);
+  if (taskEvidence !== null && !add("task", taskEvidence)) {
+    omit(
+      "task",
+      "VERIFIED RECIPE EVIDENCE",
+      "The verified recipe evidence exceeded the prompt budget and was omitted in full.",
+    );
   }
 
-  // Preserve the CURRENT user message even when the bounded evidence above is
-  // large. The context limit may trim older prompt material, but it must never
-  // silently drop the message being answered.
-  const userLine = `\nUser: ${body.user_message}`;
-  const head = lines.join("\n");
-  if (head.length + userLine.length <= SHISO_LIMITS.maxContextChars) {
-    return head + userLine;
+  const continuation = continuationSection(body.continuation);
+  if (continuation !== null && !add("continuation", continuation)) {
+    omit(
+      "continuation",
+      "CONTINUATION MEMORY",
+      "The bounded continuation memory exceeded the prompt budget and was omitted.",
+    );
   }
-  return head.slice(0, Math.max(0, SHISO_LIMITS.maxContextChars - userLine.length)) + userLine;
+
+  const collected = collectedSection(body.collected, body.observation);
+  if (collected !== null && !add("collected", collected)) {
+    omit(
+      "collected",
+      "FINDINGS ALREADY COLLECTED",
+      "The older collected findings exceeded the prompt budget and were omitted; current tool evidence is above.",
+    );
+  }
+
+  if (body.history.length > 0) {
+    const remaining = Math.max(0, budget - used - (used > 0 ? 2 : 0));
+    const history = historySection(body.history, remaining);
+    if (history !== null) {
+      add("history", history);
+    } else {
+      omit(
+        "history",
+        "CONVERSATION SO FAR",
+        `${body.history.length} earlier messages were omitted because the current tool evidence and context take priority.`,
+      );
+    }
+  }
+
+  const order = ["application", "observation", "finalize", "task", "continuation", "collected", "history"];
+  const head = order
+    .map((key) => selected.get(key))
+    .filter((value): value is string => value !== undefined)
+    .join("\n\n");
+  return head + userLine;
 }
 
 /**

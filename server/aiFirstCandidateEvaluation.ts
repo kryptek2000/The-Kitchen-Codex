@@ -34,6 +34,11 @@
 
 import { runWithAiFallback } from './ai/providerRegistry.js';
 import { resolveExecutableTextCandidates } from './ai/effectiveSelection.js';
+import {
+  generateNativePlanNutritionJson,
+  isNativePlanNutritionSelection,
+  resolveNativePlanNutritionCandidate,
+} from './ai/nativePlanNutrition.js';
 import { normalizeProviderError } from './ai/providerErrors.js';
 import { resolveThinkingProviderOptions } from './ai/thinkingPolicy.js';
 import { MODEL_CONFIG } from './modelConfig.js';
@@ -505,11 +510,29 @@ export async function evaluateAiFirstCandidates(
   }
 
   const registry = options.registry;
-  const candidates =
-    options.candidates ??
-    resolveExecutableTextCandidates('nutrition', registry, options.userSelection);
-  if (candidates.length === 0) {
-    return { ok: false, code: 'unavailable', aiAttempted: false };
+  // NUT-INTEL-01-LA1: exact native selection is executed through the narrow
+  // validated text adapter. Test-injected candidates continue to use the
+  // released structured chain. No server pin can enter the native branch.
+  const nativePlanRequested =
+    options.candidates === undefined &&
+    isNativePlanNutritionSelection(options.userSelection);
+  let nativePlanCandidate: AiCandidate | null = null;
+  let candidates: AiCandidate[] = [];
+  if (nativePlanRequested) {
+    nativePlanCandidate = await resolveNativePlanNutritionCandidate(
+      options.userSelection,
+      registry ?? undefined
+    );
+    if (!nativePlanCandidate) {
+      return { ok: false, code: 'unavailable', aiAttempted: false };
+    }
+  } else {
+    candidates =
+      options.candidates ??
+      resolveExecutableTextCandidates('nutrition', registry, options.userSelection);
+    if (candidates.length === 0) {
+      return { ok: false, code: 'unavailable', aiAttempted: false };
+    }
   }
 
   const prompt = buildAiFirstCandidateEvaluationPrompt(context, candidateByRef);
@@ -523,28 +546,41 @@ export async function evaluateAiFirstCandidates(
   let providerId: string;
   let modelId: string;
   try {
-    const outcome = await runWithAiFallback<unknown>({
-      candidates,
-      requiredCapabilities: ['structuredOutput'],
-      ...(registry !== undefined ? { registry } : {}),
-      run: (candidate) =>
-        candidate.provider.generateStructured(prompt, schema, {
-          model: candidate.model,
-          temperature: 0,
-          // Operation-specific, server-owned deadline. Never read from the
-          // request, candidate text or client headers.
-          timeoutMs: MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs,
-          // Caller cancellation stays immediate and distinct from a timeout.
-          ...(options.signal !== undefined ? { signal: options.signal } : {}),
-          providerOptions: resolveThinkingProviderOptions(
-            candidate.provider.id,
-            candidate.model
-          ),
-        }),
-    });
-    raw = outcome.result;
-    providerId = outcome.providerId;
-    modelId = outcome.model;
+    if (nativePlanCandidate) {
+      const native = await generateNativePlanNutritionJson({
+        prompt,
+        schema,
+        candidate: nativePlanCandidate,
+        timeoutMs: MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      raw = native.value;
+      providerId = native.providerId;
+      modelId = native.modelId;
+    } else {
+      const outcome = await runWithAiFallback<unknown>({
+        candidates,
+        requiredCapabilities: ['structuredOutput'],
+        ...(registry !== undefined ? { registry } : {}),
+        run: (candidate) =>
+          candidate.provider.generateStructured(prompt, schema, {
+            model: candidate.model,
+            temperature: 0,
+            // Operation-specific, server-owned deadline. Never read from the
+            // request, candidate text or client headers.
+            timeoutMs: MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs,
+            // Caller cancellation stays immediate and distinct from a timeout.
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+            providerOptions: resolveThinkingProviderOptions(
+              candidate.provider.id,
+              candidate.model
+            ),
+          }),
+      });
+      raw = outcome.result;
+      providerId = outcome.providerId;
+      modelId = outcome.model;
+    }
   } catch (error) {
     const normalized = normalizeProviderError(error);
     logModelAttempt('aiFirstCandidateEvaluation', normalized.model ?? '', normalized);

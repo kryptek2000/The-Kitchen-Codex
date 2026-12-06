@@ -38,6 +38,12 @@ export interface SessionKeyStatusView {
   version?: string;
 }
 
+/** Non-secret effective provider readiness, including an operator-pin override. */
+export interface EffectiveSelectionStatusView {
+  providerId: string;
+  ready: boolean;
+}
+
 /** A bounded session-key mutation result (never a secret). */
 export interface SessionKeyMutationResult {
   ok: boolean;
@@ -93,6 +99,28 @@ export function normalizeSessionKeyStatus(payload: unknown): SessionKeyStatusVie
   return rows;
 }
 
+/**
+ * Normalizes the optional effective-selection block. `undefined` means no
+ * operator override applies; a malformed present block fails the whole status
+ * read closed rather than silently falling back to a session credential.
+ */
+function normalizeEffectiveSelection(raw: unknown): EffectiveSelectionStatusView | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('Session key status effective selection was not an object.');
+  }
+  const row = raw as Record<string, unknown>;
+  if (
+    typeof row['providerId'] !== 'string' ||
+    row['providerId'].length === 0 ||
+    row['providerId'].length > MAX_PROVIDER_ID_LENGTH ||
+    typeof row['ready'] !== 'boolean'
+  ) {
+    throw new Error('Session key status effective selection was unusable.');
+  }
+  return { providerId: row['providerId'], ready: row['ready'] };
+}
+
 function boundedError(data: unknown): { code?: string; message?: string } {
   if (typeof data !== 'object' || data === null) return {};
   const row = data as Record<string, unknown>;
@@ -109,11 +137,39 @@ function boundedError(data: unknown): { code?: string; message?: string } {
  */
 export async function fetchSessionKeyStatus(
   network: NetworkAdapter
-): Promise<{ ok: true; providers: SessionKeyStatusView[]; persistence?: { enabled: boolean; error: string | null } } | { ok: false; status: number; code?: string; message?: string }> {
+): Promise<{
+  ok: true;
+  providers: SessionKeyStatusView[];
+  persistence?: { enabled: boolean; error: string | null };
+  selection?: EffectiveSelectionStatusView;
+} | {
+  ok: false;
+  status: number;
+  code?: string;
+  message?: string;
+  /** Present only when an executable operator pin is independent of the disabled session store. */
+  selection?: EffectiveSelectionStatusView;
+}> {
   const res = await network.get(SESSION_KEY_STATUS_API_PATH);
   if (res.ok === false) {
     const err = boundedError(res.data);
-    return { ok: false, status: res.status, code: err.code, message: err.message };
+    let selection: EffectiveSelectionStatusView | undefined;
+    try {
+      selection = normalizeEffectiveSelection(
+        res.data && typeof res.data === 'object'
+          ? (res.data as { selection?: unknown }).selection
+          : undefined,
+      );
+    } catch {
+      selection = undefined;
+    }
+    return {
+      ok: false,
+      status: res.status,
+      code: err.code,
+      message: err.message,
+      ...(selection !== undefined ? { selection } : {}),
+    };
   }
   try {
     const payload = res.data as { persistence?: unknown } | undefined;
@@ -126,7 +182,17 @@ export async function fetchSessionKeyStatus(
             : null,
         }
       : undefined;
-    return { ok: true, providers: normalizeSessionKeyStatus(res.data), ...(persistence ? { persistence } : {}) };
+    const selection = normalizeEffectiveSelection(
+      payload && typeof payload === 'object'
+        ? (payload as { selection?: unknown }).selection
+        : undefined,
+    );
+    return {
+      ok: true,
+      providers: normalizeSessionKeyStatus(res.data),
+      ...(persistence ? { persistence } : {}),
+      ...(selection !== undefined ? { selection } : {}),
+    };
   } catch {
     return { ok: false, status: res.status, code: 'INVALID_RESPONSE', message: 'Session key status was unusable.' };
   }

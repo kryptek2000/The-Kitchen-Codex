@@ -173,6 +173,7 @@ export function createShisoNutritionReviewController(
       recipeDigest: state.preview?.ingredient_digest ?? null,
       reviewIdentity: `${identity}|${recipeKey}|${state.baseServings}`,
       nutrientCoverage,
+      preview: state.preview,
     };
   };
 

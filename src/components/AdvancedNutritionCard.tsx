@@ -1742,6 +1742,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       brandedEligibleRefs: shisoBrandedEligibleRefs,
       nutrientCoverage: shisoNutrientCoverage,
       nutrientSupplements: acceptedShisoSupplements,
+      preview,
     });
     return () => shisoPublishNutrition(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps

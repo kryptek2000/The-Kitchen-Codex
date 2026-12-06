@@ -46,6 +46,11 @@ export const OPERATION_REQUIRED_CAPABILITIES: Record<AiOperation, AiCapabilityKe
   // Shiso can use schema-constrained output when available, or its validated
   // JSON-over-text adapter for ordinary conversational text models.
   shisoConversation: [],
+  // UNCHANGED generic gate. The native ChatGPT plan does NOT advertise
+  // structuredOutput and is never made a generic nutrition candidate here.
+  // NUT-INTEL-01-LA1 adds a separate, operation-specific validated text adapter
+  // inside the supported nutrition operations, selected only by the exact native
+  // account/model metadata.
   nutrition: ["structuredOutput"],
   metadataRecovery: ["structuredOutput"],
   recipeGrabber: ["structuredOutput"],

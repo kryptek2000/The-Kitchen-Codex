@@ -79,6 +79,11 @@
 
 import { runWithAiFallback } from './ai/providerRegistry.js';
 import { resolveExecutableTextCandidates } from './ai/effectiveSelection.js';
+import {
+  generateNativePlanNutritionJson,
+  isNativePlanNutritionSelection,
+  resolveNativePlanNutritionCandidate,
+} from './ai/nativePlanNutrition.js';
 import { normalizeProviderError, ProviderOperationError } from './ai/providerErrors.js';
 import type { ProviderDiagnostic, ProviderErrorCode } from './ai/providerErrors.js';
 import { resolveThinkingProviderOptions } from './ai/thinkingPolicy.js';
@@ -694,11 +699,31 @@ export async function interpretWholeRecipeSemantics(
   // A caller may supply pre-resolved candidates (test seam only); execution still
   // runs through the same `runWithAiFallback`, so the actual-identity contract
   // below is the real one either way.
-  const candidates =
-    options.candidates ??
-    resolveExecutableTextCandidates('nutrition', registry, options.userSelection);
-  if (candidates.length === 0) {
-    return { ok: false, code: 'unavailable', aiAttempted: false };
+  // NUT-INTEL-01-LA1: the native ChatGPT plan is an OPERATION-SPECIFIC
+  // validated text adapter. It is selected only by the exact native account
+  // selection and only when the caller did not inject test candidates. A
+  // server-managed pin wins; a disconnected account returns unavailable with
+  // ZERO provider calls and no cross-provider fallback.
+  const nativePlanRequested =
+    options.candidates === undefined &&
+    isNativePlanNutritionSelection(options.userSelection);
+  let nativePlanCandidate: AiCandidate | null = null;
+  let candidates: AiCandidate[] = [];
+  if (nativePlanRequested) {
+    nativePlanCandidate = await resolveNativePlanNutritionCandidate(
+      options.userSelection,
+      registry ?? undefined
+    );
+    if (!nativePlanCandidate) {
+      return { ok: false, code: 'unavailable', aiAttempted: false };
+    }
+  } else {
+    candidates =
+      options.candidates ??
+      resolveExecutableTextCandidates('nutrition', registry, options.userSelection);
+    if (candidates.length === 0) {
+      return { ok: false, code: 'unavailable', aiAttempted: false };
+    }
   }
 
   // --- the prompt ------------------------------------------------------------
@@ -711,44 +736,57 @@ export async function interpretWholeRecipeSemantics(
   // --- F-04: mint the operation id INTERNALLY, immediately before dispatch ----
   const operationId = createWholeRecipeSemanticOperationId();
 
-  // --- ONE fallback-chain execution ------------------------------------------
+  // --- ONE execution, either the native text adapter or the released chain ---
   let raw: unknown;
   let providerId: string;
   let modelId: string;
   try {
-  const outcome = await runWithAiFallback<unknown>({
-      candidates,
-      requiredCapabilities: ['structuredOutput'],
-      ...(registry !== undefined ? { registry } : {}),
-      run: (candidate) =>
-        candidate.provider.generateStructured(prompt, schema, {
-          model: candidate.model,
-          temperature: 0,
-          // Operation-specific server-owned deadline. Ordinary text operations
-          // retain MODEL_CONFIG.requestTimeoutMs.
-          timeoutMs: MODEL_CONFIG.wholeRecipeSemanticTimeoutMs,
-          // Caller cancellation is forwarded to the ACTUAL provider transport,
-          // independently of the trusted 45-second timeout above.
-          ...(options.signal !== undefined ? { signal: options.signal } : {}),
-          // Phase 9B-P1: resolved from the EXECUTING candidate (see
-          // `server/ai/thinkingPolicy.ts`). The 9B-2C smoke proved the primary
-          // Gemini 3.7 Flash candidate rejects a hard-coded `MINIMAL` with HTTP
-          // 400; this keeps the Flash-Lite fallback on `MINIMAL` while giving
-          // the primary the `LOW` it actually supports. Candidate-aware, so a
-          // fallback candidate is configured for ITSELF.
-          providerOptions: resolveThinkingProviderOptions(
-            candidate.provider.id,
-            candidate.model
-          ),
-        }),
-    });
-    raw = outcome.result;
-    // The ACTUAL successful candidate's identity, NOT the first/preferred one.
-    providerId = outcome.providerId;
-    modelId = outcome.model;
+    if (nativePlanCandidate) {
+      const native = await generateNativePlanNutritionJson({
+        prompt,
+        schema,
+        candidate: nativePlanCandidate,
+        timeoutMs: MODEL_CONFIG.wholeRecipeSemanticTimeoutMs,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      raw = native.value;
+      providerId = native.providerId;
+      modelId = native.modelId;
+    } else {
+      const outcome = await runWithAiFallback<unknown>({
+        candidates,
+        requiredCapabilities: ['structuredOutput'],
+        ...(registry !== undefined ? { registry } : {}),
+        run: (candidate) =>
+          candidate.provider.generateStructured(prompt, schema, {
+            model: candidate.model,
+            temperature: 0,
+            // Operation-specific server-owned deadline. Ordinary text operations
+            // retain MODEL_CONFIG.requestTimeoutMs.
+            timeoutMs: MODEL_CONFIG.wholeRecipeSemanticTimeoutMs,
+            // Caller cancellation is forwarded to the ACTUAL provider transport,
+            // independently of the trusted 45-second timeout above.
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+            // Phase 9B-P1: resolved from the EXECUTING candidate (see
+            // `server/ai/thinkingPolicy.ts`). The 9B-2C smoke proved the primary
+            // Gemini 3.7 Flash candidate rejects a hard-coded `MINIMAL` with HTTP
+            // 400; this keeps the Flash-Lite fallback on `MINIMAL` while giving
+            // the primary the `LOW` it actually supports. Candidate-aware, so a
+            // fallback candidate is configured for ITSELF.
+            providerOptions: resolveThinkingProviderOptions(
+              candidate.provider.id,
+              candidate.model
+            ),
+          }),
+      });
+      raw = outcome.result;
+      // The ACTUAL successful candidate's identity, NOT the first/preferred one.
+      providerId = outcome.providerId;
+      modelId = outcome.model;
+    }
     // 9B-P2: a candidate RETURNED. Identity is read ONLY from the server-owned
-    // fallback outcome (`outcome.providerId` / `outcome.model`), never from the
-    // request or from any client-authored field. Both are log-sanitized.
+    // outcome/native candidate, never from the request or from any client-authored
+    // field. Both are log-sanitized.
     logSemanticStage('provider_returned', {
       provider: safeDiagnosticToken(providerId),
       model: safeDiagnosticToken(modelId),
