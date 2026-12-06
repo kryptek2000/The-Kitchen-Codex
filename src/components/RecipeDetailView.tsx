@@ -52,6 +52,7 @@ import {
   type AdvancedNutritionResearchHandler,
   type AdvancedNutritionBrandedLookupHandler,
   type AdvancedNutritionAiEstimateHandler,
+  type AdvancedNutritionNutrientEstimateHandler,
   type AdvancedNutritionRecipeContextReviewHandler,
   type AdvancedNutritionApplyHandler,
   type AdvancedNutritionBundleUiStatus,
@@ -134,6 +135,8 @@ interface RecipeDetailViewProps {
   onSearchBrandedFoods?: AdvancedNutritionBrandedLookupHandler;
   /** Optional AI-3 bounded mass-estimate port (injected by the shell). */
   onEstimateMassesWithAi?: AdvancedNutritionAiEstimateHandler;
+  /** NUT-INTEL-01 Tier-C unresolved-line estimate port. */
+  onEstimateNutrientsWithAi?: AdvancedNutritionNutrientEstimateHandler;
   /** Optional AI-4D2 recipe-context REVIEW port (injected by the shell). */
   onReviewRecipeContextWithAi?: AdvancedNutritionRecipeContextReviewHandler;
 }
@@ -172,6 +175,7 @@ export function RecipeDetailView({
   onResearchAdvancedNutritionAi,
   onSearchBrandedFoods,
   onEstimateMassesWithAi,
+  onEstimateNutrientsWithAi,
   onReviewRecipeContextWithAi,
 }: RecipeDetailViewProps) {
   const builtIn = recipe.isBuiltIn === true;
@@ -1114,6 +1118,7 @@ export function RecipeDetailView({
                 onResearchAdvancedNutritionAi={onResearchAdvancedNutritionAi}
                 onSearchBrandedFoods={onSearchBrandedFoods}
                 onEstimateMassesWithAi={onEstimateMassesWithAi}
+                onEstimateNutrientsWithAi={onEstimateNutrientsWithAi}
                 onReviewRecipeContextWithAi={onReviewRecipeContextWithAi}
                 advancedNutritionAiAvailability={advancedNutritionAiAvailability}
               />

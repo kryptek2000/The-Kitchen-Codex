@@ -454,10 +454,13 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
       expect(SHISO_TOOL_NAMES as readonly string[]).not.toContain(forbidden);
     }
     // R2 adds only the read-only inventory and the owner-delegated image flow.
+    // NUT-INTEL-01 adds the owner-delegated, trusted-authorization correction
+    // capability; it cannot write the Vault or persist independently.
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
-    expect(SHISO_TOOL_NAMES.length).toBe(22);
+    expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
+    expect(SHISO_TOOL_NAMES.length).toBe(23);
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {

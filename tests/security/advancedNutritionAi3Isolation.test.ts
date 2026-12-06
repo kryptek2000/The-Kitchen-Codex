@@ -327,10 +327,33 @@ describe('AI-3 isolation — accepted estimates cross only validated persistence
     expect(schema).toContain("provenance: 'ai_estimate'");
     expect(schema).toContain("'estimated_quantity'");
   });
-  it('keeps authorization pure and validates both contributions and the final block', () => {
+  it('keeps authorization pure and validates contributions before the final candidate', () => {
     const authorize = read('src/core/nutritionV2/phase5/authorize.ts');
+    // Contribution validation remains mandatory before candidate construction.
     expect(authorize).toContain('validateAiNutrientContributions');
-    expect(authorize).toContain('validateCodexNutrition(built.block)');
+    expect(authorize).toContain("requireTrustedBranded: options.mode === 'apply'");
+    // The final candidate schema validation is mandatory and precedes encoding.
+    // Preview-only Branded structural handling is explicit, not a write path.
+    expect(authorize).toContain('let blockForValidation = built.block;');
+    expect(authorize).toContain('const validation = validateCodexNutrition(blockForValidation, {');
+    expect(authorize).toContain("allowPendingBranded: options.mode === 'preview'");
+    expect(authorize).toContain("allowBrandedRecipeDigestRefresh: options.mode === 'preview'");
+    expect(authorize).toContain("if (!validation.ok || !validation.value) return fail('schema_invalid');");
+    expect(authorize).toContain('const canonical = validation.value;');
+    expect(authorize).toContain('encodeCodexNutrition(canonical)');
+    // Preview eligibility is a boolean/candidate-shaped structural check only.
+    // It never authenticates a branded assertion and never returns write authority.
+    expect(authorize).toContain('export function previewNutritionApplyEligibility');
+    expect(authorize).toContain("return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' }).ok;");
+    // The real Apply path re-authenticates branded evidence and re-authorizes in
+    // authoritative apply mode after the preview-only structural check.
+    expect(authorize).toContain('export async function authorizeNutritionPersistenceForApply');
+    expect(authorize).toContain("const structural = authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });");
+    expect(authorize).toContain('if (branded.length === 0) return structural;');
+    expect(authorize).toContain('const authentication = await authenticateBrandedContributionsForApply(branded, {');
+    expect(authorize).toContain("if (!authentication.ok) return fail('stale_preview');");
+    expect(authorize).toContain('authenticatedBranded: authentication.authentication');
+    expect(authorize).toContain("mode: 'apply'");
     for (const spec of importSpecifiers(authorize)) {
       expect(spec).not.toMatch(/server|provider|application|node:/);
     }

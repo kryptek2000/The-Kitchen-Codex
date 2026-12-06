@@ -295,7 +295,7 @@ const SYSTEM_PROMPT = [
   "- Never state a gram weight, nutrient value, or food identity as fact unless a tool",
   "  result you were shown states it.",
   "- You edit ONLY through the edit capabilities: apply_ingredient_edits,",
-  "  apply_nutrition_corrections, apply_nutrition_review and save_working_recipe. You cannot write to the vault",
+  "  correct_nutrition_ingredient, apply_nutrition_corrections, apply_nutrition_review and save_working_recipe. You cannot write to the vault",
   "  yourself; the application performs every change and every save.",
   "- If the authenticated data cannot answer the question, say exactly what is missing",
   "  and what the user could do instead. That is a good answer, not a failure.",
@@ -321,6 +321,7 @@ const SYSTEM_PROMPT = [
     "complete_nutrition        COMPLETE the missing nutrition: generic USDA first, then USDA Branded manufacturer evidence, then bounded external research, then validated AI estimates for what remains (unsaved review only)",
     "get_capability_status     say what is missing and the one action that fixes it",
     "apply_ingredient_edits    CHANGE ingredient names/amounts/units/preparation in the UNSAVED working recipe (line_ref + only the fields to change)",
+    "correct_nutrition_ingredient   CORRECT one authored ingredient line as a NUTRITION operation: exact line_ref + the complete corrected line text; asks the application to capture the old identity, recalculate nutrition and prepare scoped Apply/Save (never saves)",
     "apply_nutrition_corrections   FIX the nutrition review in one deterministic pass (authenticated matches/portions only) and recalculate",
     "apply_nutrition_review    APPLY the complete validated nutrition review to the UNSAVED working recipe (never saves)",
     "save_working_recipe       SAVE the working recipe through the normal save path — only after the user explicitly asks to save",
@@ -341,6 +342,7 @@ const SYSTEM_PROMPT = [
   "- {\"tool\":\"inventory_vault_images\",\"status\":\"missing\",\"limit\":20,\"offset\":0}",
   "- {\"tool\":\"generate_recipe_image\"}",
   "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<from get_current_recipe>\",\"new_name\":\"turkey\"}]}",
+  "- {\"tool\":\"correct_nutrition_ingredient\",\"line_ref\":\"<from get_current_recipe>\",\"corrected_text\":\"1 cup cooked rice\"}",
   "  Each edit object needs line_ref and AT LEAST ONE of: new_name (text), new_amount (number),",
   "  new_unit (text), new_preparation (text). Omit the fields you are not changing.",
   "- {\"tool\":\"apply_nutrition_corrections\"} (all actionable lines), optionally {\"line_refs\":[\"<ref>\"]}",
@@ -543,6 +545,8 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool };
     case 'apply_ingredient_edits':
       return { tool, edits: [] };
+    case 'correct_nutrition_ingredient':
+      return { tool, line_ref: '', corrected_text: '' };
     case 'apply_nutrition_corrections':
       // An explicitly EMPTY subset corrects nothing; it is never widened to
       // "apply everything" just because the request was malformed.
@@ -759,6 +763,15 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       }
       if (edits.length === 0) return null;
       return { tool, edits };
+    }
+    case 'correct_nutrition_ingredient': {
+      const lineRef = rec['line_ref'];
+      const corrected = rec['corrected_text'];
+      if (typeof lineRef !== 'string' || typeof corrected !== 'string') return null;
+      const trimmedRef = lineRef.trim().slice(0, 500);
+      const trimmedText = corrected.trim().slice(0, 1000);
+      if (trimmedRef.length === 0 || trimmedText.length === 0) return null;
+      return { tool, line_ref: trimmedRef, corrected_text: trimmedText };
     }
     case 'apply_nutrition_corrections': {
       const rawRefs = rec['line_refs'];

@@ -39,7 +39,7 @@ import {
   type UserMassChoice,
 } from '../core/nutritionV2/phase4';
 import type { QuarantinedSupplement } from '../core/nutritionV2/supplementVerification';
-import { previewNutritionApplyEligibility } from '../core/nutritionV2/phase5';
+import { previewNutritionApplyEligibility, previewNutritionApplyEligibilityResult } from '../core/nutritionV2/phase5';
 import {
   activeAiEstimatesForPreview,
 } from '../core/nutritionV2/phase4/aiEstimateApplyGate';
@@ -75,7 +75,12 @@ import {
   type AiEstimateOffer,
 } from '../core/nutritionV2/phase4/aiEstimateAccept';
 import { aiEstimateSnapshotBinding } from '../core/nutritionV2/phase4/aiEstimateValidation';
-import { combineAiContributionsWithPreview, type AiNutrientContribution } from '../core/nutritionV2/aiContribution';
+import {
+  combineAiContributionsWithPreview,
+  mergeNutritionIntelligenceContributions,
+  type AiNutrientContribution,
+} from '../core/nutritionV2/aiContribution';
+import { isQualitativeIngredientText } from '../utils/ingredientSemantics';
 import {
   brandedBrandAppearsInIngredient,
   buildBrandedContribution,
@@ -138,6 +143,27 @@ export interface AdvancedNutritionApplyHandlerArgs {
    * `no_match`. They never change nutrition or matching authority.
    */
   readonly reviewReasons?: Readonly<Record<string, 'needs_review'>>;
+  /**
+   * NUT-INTEL-01-F1: the immutable correction operation captured BEFORE Apply.
+   * The shell validates this snapshot instead of deriving it from the applied
+   * result, which is what makes the authority non-tautological.
+   */
+  readonly ingredientCorrectionOperation?: {
+    readonly version: 1;
+    readonly operation_id: string;
+    readonly recipe_identity: string;
+    readonly vault_scope: string;
+    readonly base_recipe_digest: string;
+    readonly reviewed_recipe_digest: string;
+    readonly reviewed_recipe: ObsidianRecipe;
+    readonly corrections: readonly {
+      readonly line_ref: string;
+      readonly index: number;
+      readonly before_text: string;
+      readonly after_text: string;
+    }[];
+    readonly created_at: string;
+  };
 }
 
 export interface AdvancedNutritionApplyUiResult {
@@ -215,6 +241,8 @@ interface AdvancedNutritionCardProps {
    * until the user performs a SECOND explicit click.
    */
   onEstimateMassesWithAi?: AdvancedNutritionAiEstimateHandler;
+  /** NUT-INTEL-01: validated Tier-C estimates for remaining unresolved lines. */
+  onEstimateNutrientsWithAi?: AdvancedNutritionNutrientEstimateHandler;
   /**
    * Optional AI-4D2 RECIPE-CONTEXT REVIEW port, injected by the shell for the same
    * reason as every other AI port: the UI never imports the application layer or
@@ -345,6 +373,26 @@ export type AdvancedNutritionAiEstimateHandler = (args: {
   }>;
   readonly refused: ReadonlyArray<{ readonly line_ref: string; readonly reason: string }>;
   readonly message?: string;
+}>;
+
+/**
+ * NUT-INTEL-01 Tier-C unresolved-line nutrient estimate port.
+ *
+ * The shell owns the network/provider boundary. This port returns ONLY already
+ * validated `ai_estimate` contributions for the exact unresolved refs the card
+ * requested. It grants no identity, mass, Apply or persistence authority.
+ */
+export type AdvancedNutritionNutrientEstimateHandler = (args: {
+  readonly recipe: ObsidianRecipe;
+  readonly unresolvedLineRefs: ReadonlyArray<string>;
+  readonly signal?: AbortSignal;
+}) => Promise<{
+  readonly ok: boolean;
+  readonly contributions?: ReadonlyArray<AiNutrientContribution>;
+  readonly recipeDigest?: string;
+  readonly servings?: number;
+  readonly message?: string;
+  readonly code?: string;
 }>;
 
 /** One accepted (confirmed) AI-2C line, ready for the existing match transition. */
@@ -502,6 +550,9 @@ interface AiResolveUiOutcome {
   readonly stillNeedReview: number;
   readonly interpretedCount: number;
   readonly message: string;
+  /** The exact post-operation state, for the Tier-C fallback pass. */
+  readonly state?: Phase4State;
+  readonly preview?: NonNullable<Phase4State['preview']>;
 }
 
 /**
@@ -539,6 +590,83 @@ type ShisoNutritionUiState =
   | { readonly kind: 'running'; readonly message: string }
   | { readonly kind: 'success'; readonly message: string }
   | { readonly kind: 'error'; readonly message: string };
+
+/**
+ * NUT-INTEL-01-F1 — the complete intelligent-analysis outcome. This is separate
+ * from nutritional coverage and from persistence: a completed partial review can
+ * be saved, while a cancelled or superseded operation must never schedule Apply.
+ */
+export type IntelligentAnalysisOutcome =
+  | 'running'
+  | 'completed'
+  | 'completed_partial'
+  | 'estimate_unavailable'
+  | 'no_defensible_estimate'
+  | 'failed'
+  | 'cancelled'
+  | 'superseded';
+
+interface IntelligentCoverage {
+  readonly total: number;
+  readonly resolved: number;
+  readonly unresolved: number;
+  readonly sourceBacked: number;
+  readonly aiEstimated: number;
+  readonly sourceContributions: number;
+  readonly excluded: number;
+  readonly partialKnown: number;
+}
+
+interface IntelligentOperation {
+  readonly id: string;
+  readonly recipeKey: string | null;
+  readonly sessionIdentity: string | null;
+  outcome: IntelligentAnalysisOutcome;
+  coverage?: IntelligentCoverage;
+  fallbackMessage?: string;
+}
+
+function intelligentOutcomeLabel(outcome: IntelligentAnalysisOutcome): string {
+  switch (outcome) {
+    case 'completed': return 'analysis complete';
+    case 'completed_partial': return 'analysis partial';
+    case 'estimate_unavailable': return 'analysis partial · estimate unavailable';
+    case 'no_defensible_estimate': return 'analysis partial · no defensible estimate';
+    case 'failed': return 'analysis failed';
+    case 'cancelled': return 'analysis cancelled';
+    case 'superseded': return 'analysis superseded';
+    default: return 'analysis running';
+  }
+}
+
+function intelligentCoverageText(coverage: IntelligentCoverage | undefined): string {
+  if (coverage === undefined) return '';
+  const parts = [
+    `${coverage.resolved} of ${coverage.total} ingredient lines have nutritional evidence`,
+    `${coverage.sourceBacked} USDA, ${coverage.sourceContributions} other source-backed, ${coverage.aiEstimated} AI-estimated`,
+  ];
+  if (coverage.unresolved > 0) parts.push(`${coverage.unresolved} still need review`);
+  if (coverage.excluded > 0) parts.push(`${coverage.excluded} non-edible excluded`);
+  if (coverage.partialKnown > 0) parts.push(`${coverage.partialKnown} with partial nutrient coverage`);
+  return `${parts.join('; ')}.`;
+}
+
+function standingEligibilityMessage(code: string | null): string {
+  switch (code) {
+    case 'explicit_choice_required':
+      return 'Standing nutrition authority is enabled, but an equal ingredient alternative still needs your choice.';
+    case 'stale_preview':
+      return 'Standing nutrition authority is enabled, but the review no longer matches the current recipe or evidence. Refresh the review before saving.';
+    case 'calculation_mismatch':
+      return 'Standing nutrition authority is enabled, but the recalculation no longer matches the reviewed totals. Refresh the review before saving.';
+    case 'applied_line_unresolved':
+      return 'Standing nutrition authority is enabled, but an applied line is still unresolved.';
+    case 'opaque_saved_block':
+      return 'Standing nutrition authority is enabled, but the saved nutrition block uses an unsupported schema and cannot be replaced automatically.';
+    default:
+      return 'Standing nutrition authority is enabled, but this review is not eligible for an automatic Apply.';
+  }
+}
 
 const NO_INGREDIENTS: ReadonlyArray<AdaptedIngredient> = Object.freeze([]);
 const NO_AI_CONTRIBUTIONS = Object.freeze([]);
@@ -590,7 +718,8 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   onSearchBrandedFoods,
   onPlanWithAi,
   onEstimateMassesWithAi,
-onReviewRecipeContextWithAi,
+  onEstimateNutrientsWithAi,
+  onReviewRecipeContextWithAi,
   advancedNutritionAiAvailability,
 }) => {
   const servingBasisAssumed = !(typeof recipe.servings === 'number' && Number.isFinite(recipe.servings) && recipe.servings > 0);
@@ -627,9 +756,52 @@ onReviewRecipeContextWithAi,
   const [appliedNutritionSaved, setAppliedNutritionSaved] = useState(false);
   const [analysisRuns, setAnalysisRuns] = useState(0);
   const [shisoNutritionState, setShisoNutritionState] = useState<ShisoNutritionUiState>({ kind: 'idle', message: null });
-  const [standingTransactionPending, setStandingTransactionPending] = useState(false);
+  /**
+   * The pending standing transaction is bound to ONE complete intelligent
+   * analysis operation, not to a boolean. Cancellation/supersession invalidates
+   * the operation before any Apply or Save can use it.
+   */
+  const [standingTransactionPending, setStandingTransactionPending] = useState<string | null>(null);
   const standingTransactionSeq = useRef(0);
+  const intelligentOperationSeq = useRef(0);
+  const intelligentOperationRef = useRef<IntelligentOperation | null>(null);
   const shisoNutritionRunningRef = useRef(false);
+  const beginIntelligentOperation = useCallback((): string => {
+    const id = `nutrition-intelligence-${intelligentOperationSeq.current += 1}`;
+    intelligentOperationRef.current = {
+      id,
+      recipeKey: identityRef.current.recipeKey,
+      sessionIdentity: identityRef.current.sessionIdentity,
+      outcome: 'running',
+    };
+    return id;
+  }, []);
+
+  const completeIntelligentOperation = useCallback((id: string, outcome: IntelligentAnalysisOutcome): boolean => {
+    const operation = intelligentOperationRef.current;
+    if (operation === null || operation.id !== id) return false;
+    operation.outcome = outcome;
+    return true;
+  }, []);
+
+  const isIntelligentOperationCurrent = useCallback((id: string): boolean => {
+    const operation = intelligentOperationRef.current;
+    if (operation === null || operation.id !== id) return false;
+    if (operation.outcome === 'cancelled' || operation.outcome === 'superseded' || operation.outcome === 'failed') {
+      return false;
+    }
+    const current = identityRef.current;
+    return operation.recipeKey === current.recipeKey
+      && operation.sessionIdentity === current.sessionIdentity;
+  }, []);
+
+  const invalidateIntelligentOperation = useCallback((outcome: 'cancelled' | 'superseded' = 'cancelled'): void => {
+    const operation = intelligentOperationRef.current;
+    if (operation !== null && operation.outcome === 'running') operation.outcome = outcome;
+    intelligentOperationRef.current = null;
+    setStandingTransactionPending(null);
+  }, []);
+
   const [state, dispatch] = useReducer(phase4Reducer, INITIAL_PHASE4_STATE);
   /**
    * Recipe-bound pending open intent. A Generate/Edit click that triggers a lazy
@@ -914,6 +1086,7 @@ onReviewRecipeContextWithAi,
    * initialization fails.
    */
   const cancelGenerateAiIntent = useCallback(() => {
+    invalidateIntelligentOperation('cancelled');
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
     researchAbortRef.current?.abort();
@@ -933,7 +1106,7 @@ onReviewRecipeContextWithAi,
     setBrandedCacheStatus(null);
     setBrandedRetrievedAt(null);
     setBrandedMessage(null);
-  }, []);
+  }, [invalidateIntelligentOperation]);
 
   // The saved report renders from this ALREADY-VALIDATED block alone; no USDA
   // session, catalog authentication, or matcher initialization is required.
@@ -961,6 +1134,7 @@ onReviewRecipeContextWithAi,
    * Nutrition and hydration state for the NEW recipe are untouched.
    */
   useEffect(() => {
+    invalidateIntelligentOperation('superseded');
     aiGeneration.current += 1;
     aiRequestSeq.current += 1;
     aiRunningRef.current = false;
@@ -1025,6 +1199,7 @@ onReviewRecipeContextWithAi,
    * Generate intent that is waiting for the SAME recipe's lazy load to finish.
    */
   useEffect(() => {
+    invalidateIntelligentOperation('superseded');
     aiGeneration.current += 1;
     aiRequestSeq.current += 1;
     aiRunningRef.current = false;
@@ -1252,15 +1427,23 @@ onReviewRecipeContextWithAi,
   // Phase 5A: report whether the current reviewed result is currently eligible
   // for an explicit Apply. This NEVER writes anything. An opaque/malformed
   // existing block is never eligible (Apply must not replace it).
-  const applyEligibility = useMemo(() => {
+  const applyEligibilityResult = useMemo(() => {
     if (!session || !adaptation.ok || state.status !== 'preview_current' || state.preview === null) {
       return null;
     }
-    if (stored.kind === 'opaque') return false;
+    if (stored.kind === 'opaque') return false as const;
     // Genuine reauthorization checks accepted estimates and their provenance
     // together with source-backed contributions before allowing Apply.
-    return previewNutritionApplyEligibility({ session, recipe, state });
+    return previewNutritionApplyEligibilityResult({ session, recipe, state });
   }, [session, recipe, adaptation, state, stored.kind]);
+  const applyEligibility = applyEligibilityResult === null
+    ? null
+    : applyEligibilityResult !== false && applyEligibilityResult.ok === true;
+  const applyEligibilityFailure = applyEligibilityResult === false
+    ? 'opaque_saved_block'
+    : applyEligibilityResult !== null && applyEligibilityResult.ok === false
+      ? applyEligibilityResult.failure.code
+      : null;
 
   // Keep accepted quantity estimates visible alongside Apply eligibility.
   const acceptedEstimates = activeAiEstimatesForPreview(state);
@@ -2120,6 +2303,17 @@ onReviewRecipeContextWithAi,
     return current;
   };
 
+  /**
+   * NUT-INTEL-01-F1 — deterministic recalculation is a NEW operation. It
+   * supersedes any in-flight intelligent analysis and must never inherit its
+   * pending standing authority.
+   */
+  const handleRecalculateWithoutAi = useCallback(() => {
+    invalidateIntelligentOperation('superseded');
+    return handleAnalyze();
+  }, [handleAnalyze, invalidateIntelligentOperation]);
+
+
   const compact = display
     ? (['calories', 'protein', 'carbohydrates', 'fat'] as const).map((id) => {
         const row = display.find((entry) => entry.nutrient === id);
@@ -2638,6 +2832,8 @@ onReviewRecipeContextWithAi,
           resolvedAutomatically,
           stillNeedReview,
           interpretedCount,
+          state: applied.state,
+          preview: applied.preview,
           message,
         };
       } catch {
@@ -2660,6 +2856,298 @@ onReviewRecipeContextWithAi,
     },
     [session, adaptation, onResolveWithAi, onResolveWithAiFirst, adapted, applyWorkingSelections, analyzedByRef, analysis]
   );
+
+  /**
+   * NUT-INTEL-01 Tier-C fallback: after the AI-first identity/mass pass, ask the
+   * existing AI nutrient-estimate route for the still-unresolved lines and
+   * accept only validated `ai_estimate` contributions. This never overwrites a
+   * source-resolved line, never estimates a qualitative line, and never grants
+   * Apply authority. The existing standing-authority effect decides whether the
+   * resulting review is applied and saved automatically.
+   */
+  const aiNutrientFallbackRunningRef = useRef(false);
+  const runUnresolvedNutrientEstimateFallback = useCallback(async (
+    baseState: Phase4State,
+    operationId: string,
+  ): Promise<{
+    readonly outcome: Extract<IntelligentAnalysisOutcome, 'completed' | 'completed_partial' | 'estimate_unavailable' | 'no_defensible_estimate' | 'failed' | 'cancelled' | 'superseded'>;
+    readonly message: string;
+    readonly state: Phase4State;
+  } | null> => {
+    if (!session || !adaptation.ok) return null;
+    const analyzedByRef = new Map(analysis?.rows.map((row) => [row.line_ref, row]) ?? []);
+    const afterLive = projectLiveRows(
+      baseState,
+      analyzedByRef,
+      adapted,
+      session,
+      baseState.preview ? ingredientEvidenceViews(baseState.preview) : null,
+      analysis?.portions,
+      analysis?.countPortions,
+    );
+    const existing = baseState.aiNutrition?.recipe_key === baseState.recipeKey
+      && baseState.aiNutrition.servings === baseState.baseServings
+      ? baseState.aiNutrition.contributions
+      : NO_AI_CONTRIBUTIONS;
+    // SOURCE PRECEDENCE AND COMPLETE WORKING REVIEW. Coverage is computed from
+    // the CURRENT rows AND every already-accepted contribution, so an accepted
+    // source-backed, branded or estimate line is never requested again. This is
+    // the same coverage owner used for the visible review.
+    const coverage = deriveNutritionCoverage(afterLive, existing);
+    const unresolvedLineRefs = coverage.lines
+      .filter((line) => !line.resolved && line.status !== 'excluded')
+      .filter((line) => {
+        const row = afterLive.find((candidate) => candidate.line_ref === line.line_ref);
+        if (row === undefined) return false;
+        return !isQualitativeIngredientText(row.original_text)
+          && !/^\s*(?:optional\s+)?garnish\s*$/i.test(row.original_text);
+      })
+      .map((line) => line.line_ref);
+    if (unresolvedLineRefs.length === 0) {
+      return {
+        outcome: 'completed',
+        message: 'The working review already has nutritional evidence for every eligible ingredient line.',
+        state: baseState,
+      };
+    }
+    if (!onEstimateNutrientsWithAi) {
+      return {
+        outcome: 'estimate_unavailable',
+        message: 'AI nutrient estimation is not available in this build. The deterministic review remains usable.',
+        state: baseState,
+      };
+    }
+    if (aiNutrientFallbackRunningRef.current) {
+      return {
+        outcome: 'superseded',
+        message: 'A newer nutrition analysis superseded this estimate request. Nothing further was added.',
+        state: baseState,
+      };
+    }
+
+    // The AI-first pass has just returned the exact applied state. Publish it
+    // synchronously so the mid-flight check below compares against THIS state,
+    // not a pre-dispatch render snapshot.
+    phase4StateRef.current = baseState;
+    const requestSeq = aiRequestSeq.current;
+    const requestGeneration = aiGeneration.current;
+    const requestRecipeKey = identityRef.current.recipeKey;
+    const requestSessionIdentity = identityRef.current.sessionIdentity;
+    const requestOperationSeq = baseState.operationSeq;
+    const controller = new AbortController();
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = controller;
+    aiNutrientFallbackRunningRef.current = true;
+    setShisoNutritionState({
+      kind: 'running',
+      message: 'SHISO is estimating the remaining unresolved ingredients…',
+    });
+    try {
+      const result = await onEstimateNutrientsWithAi({
+        recipe,
+        unresolvedLineRefs,
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        !isIntelligentOperationCurrent(operationId)
+      ) {
+        return {
+          outcome: controller.signal.aborted || !isOpenRef.current ? 'cancelled' : 'superseded',
+          message: 'The nutrition analysis was cancelled or superseded. Nothing further was added.',
+          state: baseState,
+        };
+      }
+      if (
+        aiRequestSeq.current !== requestSeq ||
+        aiGeneration.current !== requestGeneration ||
+        identityRef.current.recipeKey !== requestRecipeKey ||
+        identityRef.current.sessionIdentity !== requestSessionIdentity ||
+        phase4StateRef.current.operationSeq !== requestOperationSeq ||
+        !isOpenRef.current
+      ) {
+        return {
+          outcome: 'superseded',
+          message: 'A newer review superseded this estimate request. Nothing further was added.',
+          state: baseState,
+        };
+      }
+      if (!result.ok || result.contributions === undefined || result.contributions.length === 0) {
+        const cancelled = result.code === 'cancelled';
+        const message = cancelled
+          ? 'SHISO nutrition estimation was cancelled. The deterministic review is unchanged.'
+          : result.code === 'no_unresolved_lines'
+            ? 'No remaining ingredient has a defensible AI estimate basis. The deterministic review is unchanged.'
+            : result.code === 'no_defensible_estimate'
+              ? result.message
+              : result.message ?? 'SHISO could not estimate the remaining ingredients. The deterministic review is unchanged.';
+        setAiMessage(message);
+        return {
+          outcome: cancelled
+            ? 'cancelled'
+            : result.code === 'no_unresolved_lines' || result.code === 'no_defensible_estimate'
+              ? 'no_defensible_estimate'
+              : 'estimate_unavailable',
+          message,
+          state: baseState,
+        };
+      }
+      // The shell adapter already filters to the requested port payload. The
+      // card independently refuses any contribution that is not a citation-free
+      // AI estimate for a line that was unresolved at request time. This is the
+      // SOURCE-PRECEDENCE boundary: an authenticated/source-backed contribution
+      // for the same line can never be downgraded by Tier C.
+      const allowedRefs = new Set(unresolvedLineRefs);
+      const incoming = result.contributions.filter((entry) =>
+        allowedRefs.has(entry.line_ref)
+        && entry.classification === 'ai_estimate'
+        && entry.sources.length === 0
+      );
+      if (incoming.length === 0) {
+        const message = 'SHISO returned no defensible estimate for the unresolved lines. Nothing was added.';
+        setAiMessage(message);
+        return { outcome: 'no_defensible_estimate', message, state: baseState };
+      }
+
+      // F2-B: resolve against the LATEST accepted review, not the captured
+      // request snapshot. Research/Branded evidence may have been accepted while
+      // this estimate was held; a delayed estimate can never replace it.
+      const latest = phase4StateRef.current;
+      if (
+        latest.recipeKey !== baseState.recipeKey
+        || latest.baseServings !== baseState.baseServings
+      ) {
+        return {
+          outcome: 'superseded',
+          message: 'The review changed while the estimate was pending. Nothing further was added.',
+          state: latest,
+        };
+      }
+      const latestExisting = latest.aiNutrition?.recipe_key === latest.recipeKey
+        && latest.aiNutrition.servings === latest.baseServings
+        ? latest.aiNutrition.contributions
+        : NO_AI_CONTRIBUTIONS;
+      const contributions = mergeNutritionIntelligenceContributions(latestExisting, incoming);
+      if (contributions.length === latestExisting.length) {
+        const message = 'Existing authenticated or source-backed nutrition already covers these lines. No estimate was substituted.';
+        setAiMessage(message);
+        return { outcome: 'no_defensible_estimate', message, state: latest };
+      }
+      const supplements = latest.aiNutrition?.recipe_key === latest.recipeKey
+        && latest.aiNutrition.servings === latest.baseServings
+        ? latest.aiNutrition.supplements
+        : undefined;
+      const calculated = session.calculate(buildCalculationRequest(adapted, latest));
+      if (!calculated.ok) {
+        const message = 'SHISO estimated nutrition, but the working review could not be recalculated. Nothing was added.';
+        setAiMessage(message);
+        return { outcome: 'failed', message, state: latest };
+      }
+      const combined = combineAiContributionsWithPreview(calculated.preview, contributions, supplements);
+      let next = phase4Reducer(latest, {
+        type: 'accept_ai_nutrition',
+        recipeKey: latest.recipeKey!,
+        servings: latest.baseServings,
+        contributions,
+        ...(supplements !== undefined ? { supplements } : {}),
+      });
+      next = phase4Reducer(next, {
+        type: 'apply_analysis',
+        matches: latest.matches,
+        portions: latest.portions,
+        countPortions: latest.countPortions,
+        householdPortions: latest.householdPortions,
+        userMasses: latest.userMasses,
+        aiEstimates: latest.aiEstimates,
+        preview: combined,
+      });
+      phase4StateRef.current = next;
+      workingDispatch({
+        type: 'accept_ai_nutrition',
+        recipeKey: latest.recipeKey!,
+        servings: latest.baseServings,
+        contributions,
+        ...(supplements !== undefined ? { supplements } : {}),
+      });
+      dispatch({
+        type: 'apply_analysis',
+        matches: latest.matches,
+        portions: latest.portions,
+        countPortions: latest.countPortions,
+        householdPortions: latest.householdPortions,
+        userMasses: latest.userMasses,
+        aiEstimates: latest.aiEstimates,
+        preview: combined,
+      });
+      const accepted = incoming.filter((entry) => contributions.some((candidate) => candidate === entry)).length;
+      const finalCoverage = deriveNutritionCoverage(
+        projectLiveRows(
+          next,
+          analyzedByRef,
+          adapted,
+          session,
+          combined ? ingredientEvidenceViews(combined) : null,
+          analysis?.portions,
+          analysis?.countPortions,
+        ),
+        contributions,
+      );
+      const message = result.message ?? `SHISO added labeled estimates for ${accepted} unresolved ingredient${accepted === 1 ? '' : 's'}.`;
+      setAiMessage(message);
+      return {
+        outcome: finalCoverage.unresolved === 0 ? 'completed' : 'completed_partial',
+        message,
+        state: next,
+      };
+    } catch {
+      const message = 'SHISO could not estimate the remaining ingredients. The deterministic review is unchanged.';
+      setAiMessage(message);
+      return { outcome: 'failed', message, state: baseState };
+    } finally {
+      if (aiAbortRef.current === controller) aiAbortRef.current = null;
+      aiNutrientFallbackRunningRef.current = false;
+    }
+  }, [
+    onEstimateNutrientsWithAi,
+    session,
+    adaptation,
+    analysis,
+    adapted,
+    recipe,
+    workingDispatch,
+    isIntelligentOperationCurrent,
+  ]);
+
+  const intelligentCoverageForState = useCallback((phaseState: Phase4State): IntelligentCoverage => {
+    if (!session || !adaptation.ok) {
+      return { total: 0, resolved: 0, unresolved: 0, sourceBacked: 0, aiEstimated: 0, sourceContributions: 0, excluded: 0, partialKnown: 0 };
+    }
+    const analyzedByRef = new Map(analysis?.rows.map((row) => [row.line_ref, row]) ?? []);
+    const live = projectLiveRows(
+      phaseState,
+      analyzedByRef,
+      adapted,
+      session,
+      phaseState.preview ? ingredientEvidenceViews(phaseState.preview) : null,
+      analysis?.portions,
+      analysis?.countPortions,
+    );
+    const contributions = phaseState.aiNutrition?.recipe_key === phaseState.recipeKey
+      && phaseState.aiNutrition.servings === phaseState.baseServings
+      ? phaseState.aiNutrition.contributions
+      : NO_AI_CONTRIBUTIONS;
+    const coverage = deriveNutritionCoverage(live, contributions);
+    return {
+      total: coverage.total,
+      resolved: coverage.resolved,
+      unresolved: coverage.unresolved,
+      sourceBacked: coverage.source_backed,
+      aiEstimated: coverage.ai_estimated,
+      sourceContributions: coverage.source_backed_contributions,
+      excluded: coverage.excluded,
+      partialKnown: coverage.partial_known,
+    };
+  }, [session, adaptation, analysis, adapted]);
 
   /**
    * ANALYZE WITH SHISO — the ONE explicit intelligent Advanced Nutrition action.
@@ -2686,8 +3174,10 @@ onReviewRecipeContextWithAi,
       });
       return;
     }
+    if (shisoNutritionRunningRef.current) return;
+    const operationId = beginIntelligentOperation();
+
     if (onResolveWithAiFirst === undefined || !aiAvailabilityAvailable) {
-      if (shisoNutritionRunningRef.current) return;
       shisoNutritionRunningRef.current = true;
       setShisoNutritionState({ kind: 'running', message: 'SHISO is running the authenticated USDA-only review…' });
       const local = handleAnalyze();
@@ -2695,21 +3185,52 @@ onReviewRecipeContextWithAi,
         ? 'AI whole-recipe interpretation is not available in this build.'
         : 'The selected AI connection is unavailable.');
       const message = local
-        ? `${limitation} SHISO completed the authenticated USDA-only analysis instead. Review the source matches and unresolved lines below; nothing was applied or saved.`
+        ? `${limitation} SHISO completed the authenticated USDA-only analysis instead.`
         : `${limitation} The USDA-only analysis could not initialize. Load the authenticated USDA catalog and retry.`;
-      setGenerateAiFeedback({ kind: local ? 'partial' : 'error', message });
-      setShisoNutritionState({ kind: local ? 'success' : 'error', message });
-      if (local && standingNutritionEnabled) setStandingTransactionPending(true);
+      if (!local) {
+        completeIntelligentOperation(operationId, 'failed');
+        setGenerateAiFeedback({ kind: 'error', message });
+        setShisoNutritionState({ kind: 'error', message });
+        shisoNutritionRunningRef.current = false;
+        return;
+      }
+      const coverage = intelligentCoverageForState(stateRef.current);
+      const operation = intelligentOperationRef.current;
+      if (operation !== null && operation.id === operationId) {
+        operation.outcome = 'estimate_unavailable';
+        operation.coverage = coverage;
+        operation.fallbackMessage = limitation;
+      }
+      const honestMessage = `${message} ${intelligentCoverageText(coverage)} ${
+        standingNutritionEnabled
+          ? 'Standing nutrition authority will apply and save the eligible partial review.'
+          : 'Review before Apply. Nothing was saved.'
+      }`;
+      setGenerateAiFeedback({
+        kind: coverage.unresolved === 0 && coverage.partialKnown === 0 ? 'success' : 'partial',
+        message: honestMessage,
+      });
+      setShisoNutritionState({ kind: 'success', message: honestMessage });
+      if (standingNutritionEnabled && isIntelligentOperationCurrent(operationId)) {
+        setStandingTransactionPending(operationId);
+      }
       shisoNutritionRunningRef.current = false;
       return;
     }
-    if (shisoNutritionRunningRef.current) return;
+
     if (actionableRows.length === 0) {
-      const message = 'The deterministic review resolved every ingredient. No AI interpretation was needed.';
-      setGenerateAiFeedback({ kind: 'success', message });
-      if (standingNutritionEnabled) setStandingTransactionPending(true);
+      const coverage = intelligentCoverageForState(stateRef.current);
+      completeIntelligentOperation(operationId, 'completed');
+      const operation = intelligentOperationRef.current;
+      if (operation !== null && operation.id === operationId) operation.coverage = coverage;
+      const message = `The deterministic review resolved every ingredient. No AI interpretation was needed. ${intelligentCoverageText(coverage)} ${
+        standingNutritionEnabled ? 'Standing nutrition authority will apply and save the eligible review.' : 'Review before Apply. Nothing was saved.'
+      }`;
+      setGenerateAiFeedback({ kind: coverage.partialKnown === 0 ? 'success' : 'partial', message });
+      if (standingNutritionEnabled) setStandingTransactionPending(operationId);
       return;
     }
+
     shisoNutritionRunningRef.current = true;
     setShisoNutritionState({
       kind: 'running',
@@ -2726,38 +3247,174 @@ onReviewRecipeContextWithAi,
         orchestration: 'generate',
         aiFirst: true,
       });
-      if (identityRef.current.recipeKey !== recipeKey || !isOpenRef.current) return;
-      setGenerateAiFeedback(
-        outcome.ok
-          ? {
-              kind:
-                outcome.interpretedCount === 0
-                  ? 'insufficient'
-                  : outcome.stillNeedReview > 0
-                    ? 'partial'
-                    : 'success',
-              message: outcome.message,
-            }
-          : { kind: 'error', message: outcome.message }
-      );
-      setShisoNutritionState(
-        outcome.ok
-          ? { kind: 'success', message: `${outcome.message} Review before Apply. Nothing was saved.` }
-          : { kind: 'error', message: outcome.message }
-      );
-      if (outcome.ok && standingNutritionEnabled) setStandingTransactionPending(true);
-    } catch {
-      if (identityRef.current.recipeKey === recipeKey && isOpenRef.current) {
-        setGenerateAiFeedback({
-          kind: 'error',
-          message:
-            'AI assistance failed or timed out. Deterministic partial nutrition remains available.',
-        });
-        setShisoNutritionState({
-          kind: 'error',
-          message: 'SHISO could not complete the analysis. Your existing review is unchanged.',
-        });
+      if (identityRef.current.recipeKey !== recipeKey || !isOpenRef.current || !isIntelligentOperationCurrent(operationId)) {
+        // A cancellation/supersession invalidates the ENTIRE operation. No
+        // standing transaction may be scheduled from a late AI-first success.
+        setStandingTransactionPending(null);
+        return;
       }
+      // Branded evidence can carry a signed preview whose publication must be
+      // settled before the next combination. Ordinary estimate flows remain
+      // synchronous so their visible feedback is not delayed.
+      const needsBrandedPublication = phase4StateRef.current.aiNutrition?.contributions
+        .some((entry) => entry.source_kind === 'usda_branded') === true;
+      // Flush the AI-first reducer publication before deriving the fallback base
+      // or comparing its operation sequence.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (!isOpenRef.current || !isIntelligentOperationCurrent(operationId)) {
+        setStandingTransactionPending(null);
+        return;
+      }
+      // NUT-INTEL-01: one explicit "Analyze with SHISO" request owns the complete
+      // bounded intelligent pass. After AI-first identity/mass discovery, the
+      // remaining unresolved lines may receive validated Tier-C nutrient
+      // estimates. The existing Apply/standing-authority boundary still decides
+      // whether the resulting review is saved.
+      const fallbackBase = outcome.state !== undefined
+        && phase4StateRef.current.recipeKey === outcome.state.recipeKey
+        ? phase4StateRef.current
+        : outcome.state;
+      const fallback = outcome.ok && fallbackBase !== undefined
+        ? await runUnresolvedNutrientEstimateFallback(fallbackBase, operationId)
+        : null;
+      const operation = intelligentOperationRef.current;
+      if (operation === null || operation.id !== operationId) {
+        setStandingTransactionPending(null);
+        return;
+      }
+      if (!isOpenRef.current) {
+        operation.outcome = 'cancelled';
+        setStandingTransactionPending(null);
+        return;
+      }
+      if (fallback !== null && (fallback.outcome === 'cancelled' || fallback.outcome === 'superseded')) {
+        operation.outcome = fallback.outcome;
+        operation.fallbackMessage = fallback.message;
+        operation.coverage = intelligentCoverageForState(fallback.state);
+        if (recipeKey === identityRef.current.recipeKey) {
+          const message = `${fallback.message} Nothing was applied or saved.`;
+          setGenerateAiFeedback({ kind: 'partial', message });
+          setShisoNutritionState({ kind: 'error', message });
+        }
+        setStandingTransactionPending(null);
+        return;
+      }
+      if (!isIntelligentOperationCurrent(operationId)) {
+        setStandingTransactionPending(null);
+        return;
+      }
+      const finalOutcome: IntelligentAnalysisOutcome = !outcome.ok
+        ? 'failed'
+        : fallback !== null
+          ? fallback.outcome
+          : outcome.stillNeedReview > 0
+            ? 'completed_partial'
+            : 'completed';
+      // Final authoritative publication: recompute the preview from the state
+      // that actually holds the merged contributions. This closes the batched
+      // apply_analysis/fallback race so Apply eligibility and Save see the same
+      // reviewed digest.
+      if (needsBrandedPublication) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (!isOpenRef.current || !isIntelligentOperationCurrent(operationId)) {
+          setStandingTransactionPending(null);
+          return;
+        }
+      }
+      let publishedState = phase4StateRef.current;
+      if (needsBrandedPublication && session && adaptation.ok && publishedState.recipeKey !== null) {
+        const calculated = session.calculate(buildCalculationRequest(adapted, publishedState));
+        if (calculated.ok) {
+          const publishedContributions = publishedState.aiNutrition?.recipe_key === publishedState.recipeKey
+            && publishedState.aiNutrition.servings === publishedState.baseServings
+            ? publishedState.aiNutrition.contributions
+            : NO_AI_CONTRIBUTIONS;
+          const publishedPreview = combineAiContributionsWithPreview(
+            calculated.preview,
+            publishedContributions,
+            publishedState.aiNutrition?.supplements,
+          );
+          if (publishedPreview.ingredient_digest !== publishedState.preview?.ingredient_digest) {
+            publishedState = phase4Reducer(publishedState, {
+              type: 'apply_analysis',
+              matches: publishedState.matches,
+              portions: publishedState.portions,
+              countPortions: publishedState.countPortions,
+              householdPortions: publishedState.householdPortions,
+              userMasses: publishedState.userMasses,
+              aiEstimates: publishedState.aiEstimates,
+              preview: publishedPreview,
+            });
+            phase4StateRef.current = publishedState;
+            dispatch({
+              type: 'apply_analysis',
+              matches: publishedState.matches,
+              portions: publishedState.portions,
+              countPortions: publishedState.countPortions,
+              householdPortions: publishedState.householdPortions,
+              userMasses: publishedState.userMasses,
+              aiEstimates: publishedState.aiEstimates,
+              preview: publishedPreview,
+            });
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            publishedState = phase4StateRef.current;
+          }
+        }
+      }
+      const finalState = fallback?.state ?? publishedState ?? stateRef.current;
+      const coverage = intelligentCoverageForState(finalState);
+      operation.outcome = finalOutcome;
+      operation.coverage = coverage;
+      if (fallback?.message !== undefined) operation.fallbackMessage = fallback.message;
+
+      const finalMessage = [
+        outcome.message,
+        fallback?.message,
+        intelligentCoverageText(coverage),
+      ].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' ');
+      const analyzable = finalOutcome !== 'failed' && finalOutcome !== 'cancelled' && finalOutcome !== 'superseded';
+      const complete = finalOutcome === 'completed' && coverage.unresolved === 0 && coverage.partialKnown === 0;
+      const noUsableInterpretation = outcome.interpretedCount === 0
+        && (fallback === null
+          || fallback.outcome === 'estimate_unavailable'
+          || fallback.outcome === 'no_defensible_estimate'
+          || fallback.outcome === 'failed');
+      const persistentHint = analyzable
+        ? standingNutritionEnabled
+          ? 'Standing nutrition authority will apply and save the eligible review.'
+          : 'Review before Apply. Nothing was saved.'
+        : 'Nothing was applied or saved.';
+      const honestMessage = `${intelligentOutcomeLabel(finalOutcome)}. ${finalMessage} ${persistentHint}`.replace(/\s+/g, ' ').trim();
+      setGenerateAiFeedback({
+        kind: finalOutcome === 'failed'
+          ? 'error'
+          : complete
+            ? 'success'
+            : finalOutcome === 'cancelled' || finalOutcome === 'superseded'
+              ? 'partial'
+              : noUsableInterpretation
+                ? 'insufficient'
+                : 'partial',
+        message: honestMessage,
+      });
+      setShisoNutritionState({
+        kind: finalOutcome === 'failed' ? 'error' : 'success',
+        message: honestMessage,
+      });
+      if (analyzable && standingNutritionEnabled && isIntelligentOperationCurrent(operationId)) {
+        setStandingTransactionPending(operationId);
+      } else {
+        setStandingTransactionPending(null);
+      }
+    } catch {
+      const operation = intelligentOperationRef.current;
+      if (operation !== null && operation.id === operationId) operation.outcome = 'failed';
+      if (identityRef.current.recipeKey === recipeKey && isOpenRef.current) {
+        const message = 'AI assistance failed or timed out. Deterministic partial nutrition remains available. Nothing was applied or saved.';
+        setGenerateAiFeedback({ kind: 'error', message });
+        setShisoNutritionState({ kind: 'error', message });
+      }
+      setStandingTransactionPending(null);
     } finally {
       shisoNutritionRunningRef.current = false;
     }
@@ -2771,32 +3428,61 @@ onReviewRecipeContextWithAi,
     actionableRows.length,
     handleResolveWithAi,
     handleAnalyze,
+    runUnresolvedNutrientEstimateFallback,
     standingNutritionEnabled,
+    beginIntelligentOperation,
+    completeIntelligentOperation,
+    isIntelligentOperationCurrent,
+    intelligentCoverageForState,
   ]);
 
   // With standing nutrition authority enabled, the Analyze button owns the
-  // complete authorized transaction. This effect waits for the same reducer
-  // state and Phase 5 Apply owner used by the visible Apply control to publish
-  // after analysis has committed. Equal authored alternatives leave
-  // applyEligibility false and stop here, asking for the real user choice.
+  // complete authorized transaction. The pending value is the EXACT operation
+  // identity created by Analyze; cancellation and supersession clear it, so a
+  // late result can never schedule Apply or Save.
   useEffect(() => {
-    if (!standingTransactionPending || !standingNutritionEnabled) return undefined;
+    const operationId = standingTransactionPending;
+    if (operationId === null || !standingNutritionEnabled) return undefined;
+    const operation = intelligentOperationRef.current;
+    if (operation === null || operation.id !== operationId) {
+      setStandingTransactionPending(null);
+      return undefined;
+    }
+    if (operation.outcome === 'cancelled' || operation.outcome === 'superseded' || operation.outcome === 'failed') {
+      setStandingTransactionPending(null);
+      return undefined;
+    }
     if (!session || !adaptation.ok || applyEligibility === null) return undefined;
+    // Wait for the fallback/Apply preview dispatch to settle. Judging eligibility
+    // against a stale preview was clearing the pending operation too early.
+    if (state.status !== 'preview_current') return undefined;
     if (applyEligibility !== true) {
-      setStandingTransactionPending(false);
-      const message = 'Standing nutrition authority is enabled, but an equal ingredient alternative still needs your choice. Nothing was applied or saved.';
-      setShisoNutritionState({ kind: 'error', message });
-      setGenerateAiFeedback({ kind: 'partial', message });
+      operation.outcome = 'completed_partial';
+      setStandingTransactionPending(null);
+      const message = standingEligibilityMessage(applyEligibilityFailure);
+      const fullMessage = `${message} ${intelligentCoverageText(operation.coverage)} Nothing was applied or saved.`;
+      setShisoNutritionState({ kind: 'error', message: fullMessage });
+      setGenerateAiFeedback({ kind: 'partial', message: fullMessage });
       return undefined;
     }
     if (!shiso.canApplyNutritionReview) return undefined;
+    if (!isIntelligentOperationCurrent(operationId)) {
+      setStandingTransactionPending(null);
+      return undefined;
+    }
     const seq = standingTransactionSeq.current + 1;
     standingTransactionSeq.current = seq;
-    setStandingTransactionPending(false);
+    setStandingTransactionPending(null);
     void (async () => {
       setShisoNutritionState({ kind: 'running', message: 'SHISO is applying the verified review and saving it to the active Vault…' });
       const applied = await shiso.applyNutritionReview();
       if (standingTransactionSeq.current !== seq) return;
+      if (!isIntelligentOperationCurrent(operationId)) {
+        const message = 'The nutrition analysis was cancelled or superseded during Apply. Nothing was saved.';
+        setShisoNutritionState({ kind: 'error', message });
+        setGenerateAiFeedback({ kind: 'partial', message });
+        return;
+      }
       if (!applied.ok || !applied.applied) {
         const message = `Standing nutrition authority could not Apply this review: ${applied.message} Nothing was saved.`;
         setShisoNutritionState({ kind: 'error', message });
@@ -2811,23 +3497,37 @@ onReviewRecipeContextWithAi,
         setGenerateAiFeedback({ kind: 'error', message });
         return;
       }
+      if (!isIntelligentOperationCurrent(operationId)) {
+        const message = 'The nutrition analysis was cancelled or superseded before Save. The review is applied in the working copy but nothing was saved.';
+        setShisoNutritionState({ kind: 'error', message });
+        setGenerateAiFeedback({ kind: 'partial', message });
+        return;
+      }
       const saved = await shiso.saveWorkingRecipe({
         via: 'standing_nutrition',
         recipe_identity: recipeIdentity,
         vault_scope: vaultScope,
         nutrition_applied: true,
+        operation_id: operationId,
+        is_operation_current: () => isIntelligentOperationCurrent(operationId),
       });
       if (standingTransactionSeq.current !== seq) return;
+      const analysisSummary = `${intelligentOutcomeLabel(operation.outcome)}. ${intelligentCoverageText(operation.coverage)}`.replace(/\s+/g, ' ').trim();
+      const fallbackSummary = operation.fallbackMessage !== undefined ? ` ${operation.fallbackMessage}` : '';
       const message = saved.ok && saved.saved
-        ? `SHISO applied the verified nutrition review and saved it to the active Vault. ${saved.message}`
+        ? `${analysisSummary}${fallbackSummary} SHISO applied the verified review and saved it to the active Vault. ${saved.message}`
         : saved.reason_code === 'mixed_working_copy'
-          ? 'Nutrition updated. Other recipe changes are pending. Review and save your recipe.'
+          ? `${analysisSummary}${fallbackSummary} Nutrition updated. Other recipe changes are pending. Review and save your recipe.`
           : saved.reason_code === 'stale_nutrition_operation'
-            ? saved.message
-            : `SHISO applied the verified nutrition review, but it was not saved: ${saved.message}`;
+            ? `${analysisSummary}${fallbackSummary} ${saved.message}`
+            : `${analysisSummary}${fallbackSummary} SHISO applied the verified review, but it was not saved: ${saved.message}`;
+      const savedComplete = saved.ok && saved.saved
+        && operation.outcome === 'completed'
+        && operation.coverage?.unresolved === 0
+        && operation.coverage.partialKnown === 0;
       setShisoNutritionState({ kind: saved.ok && saved.saved ? 'success' : 'error', message });
       setGenerateAiFeedback({
-        kind: saved.ok && saved.saved ? 'success' : saved.reason_code === 'mixed_working_copy' ? 'partial' : 'error',
+        kind: savedComplete ? 'success' : saved.ok && saved.saved ? 'partial' : saved.reason_code === 'mixed_working_copy' ? 'partial' : 'error',
         message,
       });
     })().catch(() => {
@@ -2837,7 +3537,7 @@ onReviewRecipeContextWithAi,
       setGenerateAiFeedback({ kind: 'error', message });
     });
     return undefined;
-  }, [adaptation, applyEligibility, session, shiso, standingNutritionEnabled, standingNutritionRecipeIdentity, standingNutritionVaultScope, standingTransactionPending]);
+  }, [adaptation, applyEligibility, applyEligibilityFailure, session, shiso, standingNutritionEnabled, standingNutritionRecipeIdentity, standingNutritionVaultScope, standingTransactionPending, isIntelligentOperationCurrent]);
 
   /**
    * AN-WEB-1 — explicit external research for locally unresolved, non-ambiguous
@@ -2955,12 +3655,17 @@ onReviewRecipeContextWithAi,
       setResearchMessage('Researched nutrition could not be combined with the current review.');
       return;
     }
-    const combined = combineAiContributionsWithPreview(calculated.preview, researchContributions, state.aiNutrition?.supplements);
+    const existingContributions = current.aiNutrition?.recipe_key === current.recipeKey
+      && current.aiNutrition.servings === current.baseServings
+      ? current.aiNutrition.contributions
+      : NO_AI_CONTRIBUTIONS;
+    const researchMerged = mergeNutritionIntelligenceContributions(existingContributions, researchContributions);
+    const combined = combineAiContributionsWithPreview(calculated.preview, researchMerged, current.aiNutrition?.supplements);
     workingDispatch({
       type: 'accept_ai_nutrition',
       recipeKey: current.recipeKey,
       servings: current.baseServings,
-      contributions: researchContributions,
+      contributions: researchMerged,
     });
     dispatch({
       type: 'preview_succeeded',
@@ -3107,12 +3812,17 @@ onReviewRecipeContextWithAi,
       setBrandedMessage('USDA Branded nutrition could not be combined with the current review.');
       return;
     }
-    const combined = combineAiContributionsWithPreview(calculated.preview, [built.contribution], state.aiNutrition?.supplements);
+    const existingContributions = current.aiNutrition?.recipe_key === current.recipeKey
+      && current.aiNutrition.servings === current.baseServings
+      ? current.aiNutrition.contributions
+      : NO_AI_CONTRIBUTIONS;
+    const brandedMerged = mergeNutritionIntelligenceContributions(existingContributions, [built.contribution]);
+    const combined = combineAiContributionsWithPreview(calculated.preview, brandedMerged, current.aiNutrition?.supplements);
     workingDispatch({
       type: 'accept_ai_nutrition',
       recipeKey: current.recipeKey,
       servings: current.baseServings,
-      contributions: [built.contribution],
+      contributions: brandedMerged,
     });
     dispatch({
       type: 'preview_succeeded',

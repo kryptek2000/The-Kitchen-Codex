@@ -458,13 +458,15 @@ describe('H-1F — security invariants', () => {
   it('the vocabulary stays closed and non-mutating', () => {
     // H-2 added three AUTHORIZED EDITING capabilities (apply_ingredient_edits,
     // apply_nutrition_corrections, save_working_recipe). Agent Execution adds
-    // authenticated USDA source selection. They still cannot reach the
-    // filesystem, a shell, or the vault directly — every change is performed
-    // by the application owner of that state.
+    // authenticated USDA source selection. NUT-INTEL-01 adds the
+    // owner-delegated, trusted-authorization correction capability. They still
+    // cannot reach the filesystem, a shell, or the vault directly — every change
+    // is performed by the application owner of that state.
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
-    expect(SHISO_TOOL_NAMES.length).toBe(22);
+    expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
+    expect(SHISO_TOOL_NAMES.length).toBe(23);
     for (const forbidden of [
       'generate_image', 'create_image', 'edit_image', 'write_vault', 'save_recipe',
       'run_command', 'read_file', 'exec', 'spawn', 'apply_proposal', 'dispatch_action',

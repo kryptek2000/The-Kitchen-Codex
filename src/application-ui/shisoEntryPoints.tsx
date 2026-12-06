@@ -31,6 +31,7 @@ import type {
   ShisoBoundProposal,
   ShisoIngredientEditArgs,
   ShisoNutritionCorrectionsOutcome,
+  ShisoNutritionIngredientCorrectionOutcome,
   ShisoNutritionSourceSelectionOutcome,
   ShisoRecipeEditOutcome,
   ShisoRecipeSaveOutcome,
@@ -135,6 +136,9 @@ export interface ShisoSaveRequest {
   readonly vault_scope?: string;
   readonly turn?: number;
   readonly nutrition_applied?: true;
+  /** NUT-INTEL-01-F2 trusted cancellation binding for standing Save. */
+  readonly operation_id?: string;
+  readonly is_operation_current?: () => boolean;
 }
 
 export interface ShisoEntryPoints {
@@ -191,6 +195,15 @@ export interface ShisoEntryPoints {
   ) => Promise<ShisoRecipeEditOutcome>;
   readonly canApplyIngredientEdits: boolean;
   readonly registerRecipeEditApplier: (applier: ShisoRecipeEditApplier) => () => void;
+  /** NUT-INTEL-01-F1: trusted nutrition-specific ingredient correction. */
+  readonly correctNutritionIngredient: (input: {
+    readonly line_ref: string;
+    readonly corrected_text: string;
+  }) => Promise<ShisoNutritionIngredientCorrectionOutcome>;
+  readonly canCorrectNutritionIngredient: boolean;
+  readonly registerNutritionIngredientCorrectionApplier: (
+    applier: (input: { readonly line_ref: string; readonly corrected_text: string }) => Promise<ShisoNutritionIngredientCorrectionOutcome>,
+  ) => () => void;
   /**
    * Persists the UNSAVED working recipe through the existing save path.
    *
@@ -273,6 +286,16 @@ const INERT: ShisoEntryPoints = {
   }),
   canApplyIngredientEdits: false,
   registerRecipeEditApplier: () => () => {},
+  correctNutritionIngredient: async () => ({
+    ok: false,
+    line_ref: '',
+    summary: 'The nutrition correction owner is not available.',
+    recalculation: 'absent',
+    working_unsaved: false,
+    code: 'no_correction_owner',
+  }),
+  canCorrectNutritionIngredient: false,
+  registerNutritionIngredientCorrectionApplier: () => () => {},
   saveWorkingRecipe: async () => ({
     ok: false,
     saved: false,
@@ -326,6 +349,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
   const [nutritionReviewApplier, setNutritionReviewApplier] = useState<(() => Promise<ShisoNutritionReviewApplyResult>) | null>(null);
   const [nutritionAnalysisRunner, setNutritionAnalysisRunner] = useState<(() => Promise<ShisoNutritionAnalysisOutcome>) | null>(null);
   const [recipeEditApplier, setRecipeEditApplier] = useState<ShisoRecipeEditApplier | null>(null);
+  const [nutritionIngredientCorrectionApplier, setNutritionIngredientCorrectionApplier] = useState<
+    ((input: { readonly line_ref: string; readonly corrected_text: string }) => Promise<ShisoNutritionIngredientCorrectionOutcome>) | null
+  >(null);
   const [correctionsApplier, setCorrectionsApplier] = useState<
     ((lineRefs?: readonly string[]) => Promise<ShisoNutritionCorrectionsOutcome>) | null
   >(null);
@@ -395,6 +421,12 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
   const registerRecipeEditApplier = useCallback((next: ShisoRecipeEditApplier) => {
     setRecipeEditApplier(next);
     return () => setRecipeEditApplier(null);
+  }, []);
+  const registerNutritionIngredientCorrectionApplier = useCallback((
+    next: (input: { readonly line_ref: string; readonly corrected_text: string }) => Promise<ShisoNutritionIngredientCorrectionOutcome>,
+  ) => {
+    setNutritionIngredientCorrectionApplier(() => next);
+    return () => setNutritionIngredientCorrectionApplier((current) => current === next ? null : current);
   }, []);
   const registerCorrectionsApplier = useCallback(
     (next: (lineRefs?: readonly string[]) => Promise<ShisoNutritionCorrectionsOutcome>) => {
@@ -507,6 +539,10 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
             vault_scope: request.vault_scope,
             turn: request.turn ?? 0,
             nutrition_applied: true,
+            ...(request.operation_id !== undefined ? { operation_id: request.operation_id } : {}),
+            ...(request.is_operation_current !== undefined
+              ? { is_operation_current: request.is_operation_current }
+              : {}),
           });
         } catch {
           return { ok: false, saved: false, reason_code: 'write_failed', message: 'The recipe could not be saved.' };
@@ -577,6 +613,22 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     },
     [correctionsApplier],
   );
+  const correctNutritionIngredient = useCallback(
+    async (input: { readonly line_ref: string; readonly corrected_text: string }) => {
+      if (nutritionIngredientCorrectionApplier === null) {
+        return {
+          ok: false,
+          line_ref: input.line_ref,
+          summary: 'The nutrition correction owner is not available.',
+          recalculation: 'absent',
+          working_unsaved: false,
+          code: 'no_correction_owner',
+        } as ShisoNutritionIngredientCorrectionOutcome;
+      }
+      return nutritionIngredientCorrectionApplier(input);
+    },
+    [nutritionIngredientCorrectionApplier],
+  );
   const applyNutritionSourceSelection = useCallback(
     async (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => {
       if (nutritionSourceSelectionApplier === null) {
@@ -618,6 +670,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyIngredientEdits,
       canApplyIngredientEdits: recipeEditApplier !== null,
       registerRecipeEditApplier,
+      correctNutritionIngredient,
+      canCorrectNutritionIngredient: nutritionIngredientCorrectionApplier !== null,
+      registerNutritionIngredientCorrectionApplier,
       saveWorkingRecipe,
       canSaveWorkingRecipe: recipeEditApplier !== null,
       issueSaveAuthorization: issueSaveAuthorizationEntry,
@@ -641,7 +696,8 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyProposal, applier, registerApplier, runAnalysis, analysisApplier,
       registerAnalysisApplier, applyNutritionReview, nutritionReviewApplier, registerNutritionReviewApplier,
       applyIngredientEdits, recipeEditApplier,
-      registerRecipeEditApplier, saveWorkingRecipe, issueSaveAuthorizationEntry,
+      registerRecipeEditApplier, correctNutritionIngredient, nutritionIngredientCorrectionApplier,
+      registerNutritionIngredientCorrectionApplier, saveWorkingRecipe, issueSaveAuthorizationEntry,
       clearSaveAuthorizationEntry, discardWorkingRecipe,
       workingRecipe, publishWorkingRecipe, applyNutritionCorrections,
       correctionsApplier, registerCorrectionsApplier,

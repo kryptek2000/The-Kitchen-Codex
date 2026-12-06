@@ -394,9 +394,15 @@ function validateNutrientResult(id: NutrientId, raw: unknown, diag: Diagnostics)
  * evidence object, coupled to a resolved `direct_mass` line and coherent with
  * the stored canonical gram amount.
  */
+interface CodexNutritionValidationOptions {
+  readonly allowPendingBranded?: boolean;
+  readonly allowBrandedRecipeDigestRefresh?: boolean;
+}
+
 function validateInertCodexNutrition(
   raw: Record<string, unknown>,
-  version: 1 | 2 | 3 | 4 | 5 | 6
+  version: 1 | 2 | 3 | 4 | 5 | 6,
+  options?: CodexNutritionValidationOptions,
 ): AdvancedNutritionValidation {
   const isV2 = version === CODEX_NUTRITION_SCHEMA_V2;
   const isV6 = version === CODEX_NUTRITION_SCHEMA_V6;
@@ -996,6 +1002,12 @@ function validateInertCodexNutrition(
         // not required for read-only reopen. The canonical digest is still
         // recomputed and must match.
         requireTrustedBranded: false,
+      }, {
+        enforceEstimateBasis: false,
+        ...(options?.allowPendingBranded !== undefined ? { allowPendingBranded: options.allowPendingBranded } : {}),
+        ...(options?.allowBrandedRecipeDigestRefresh !== undefined
+          ? { allowBrandedRecipeDigestRefresh: options.allowBrandedRecipeDigestRefresh }
+          : {}),
       });
       if (!validated.ok || refs.some((ref) => !ref) || new Set(refs).size !== refs.length) diag.add('invalid_ai_contributions');
       else aiContributions = [...validated.contributions];
@@ -1320,7 +1332,8 @@ export function validateCodexNutritionV3(
  * is read, so no getter is ever invoked.
  */
 export function validateCodexNutrition(
-  raw: unknown
+  raw: unknown,
+  options?: CodexNutritionValidationOptions,
 ): AdvancedNutritionValidation {
   try {
     const materialized = toInertValue(raw);
@@ -1330,8 +1343,8 @@ export function validateCodexNutrition(
     }
     if (!isPlainObject(materialized.value)) return { ok: false, errors: ['not_an_object'] };
     const inert = materialized.value;
-    if (inert.schema === CODEX_NUTRITION_SCHEMA_V6) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6);
-    if (inert.schema === CODEX_NUTRITION_SCHEMA_V5) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V5);
+    if (inert.schema === CODEX_NUTRITION_SCHEMA_V6) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6, options);
+    if (inert.schema === CODEX_NUTRITION_SCHEMA_V5) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V5, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V4) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V4);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V3) {
       return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V3);

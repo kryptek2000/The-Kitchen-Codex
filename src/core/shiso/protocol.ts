@@ -222,6 +222,7 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   // through the EXISTING application save path. They can never write to the
   // vault directly and never carry nutrient/gram authority.
   'apply_ingredient_edits',
+  'correct_nutrition_ingredient',
   'apply_nutrition_corrections',
   'apply_nutrition_review',
   'save_working_recipe',
@@ -350,6 +351,18 @@ export type ShisoToolArgs =
     }
   | {
       /**
+       * NUT-INTEL-01-F1. Corrects ONE authored ingredient line as a trusted
+       * NUTRITION operation: exact line identity, immutable pre-Apply snapshot,
+       * recalculated working review, scoped Apply/Save and Restore. This is not
+       * a general recipe edit; ordinary nutritional interpretation must preserve
+       * the authored text.
+       */
+      readonly tool: 'correct_nutrition_ingredient';
+      readonly line_ref: string;
+      readonly corrected_text: string;
+    }
+  | {
+      /**
        * H-2. Applies every adequately supported, AUTHENTICATED nutrition
        * correction to the working review in ONE deterministic operation
        * (record alternatives + authenticated portions), then recalculates
@@ -452,6 +465,8 @@ export interface ShisoRecipeSaveOutcome {
     | 'no_owner'
     | 'write_failed'
     | 'mixed_working_copy'
+  | 'correction_not_authorized'
+    | 'correction_requires_apply'
     | 'stale_nutrition_operation';
 }
 
@@ -520,6 +535,26 @@ export interface ShisoNutritionSourceSelectionOutcome {
   readonly code?: string;
 }
 
+/** One exact affirmative correction intent derived from the current user turn. */
+export interface ShisoNutritionCorrectionIntent {
+  readonly line_ref: string;
+  readonly before_text: string;
+  readonly after_text: string;
+}
+
+/** Result of one trusted nutrition-specific ingredient-line correction. */
+export interface ShisoNutritionIngredientCorrectionOutcome {
+  readonly ok: boolean;
+  readonly line_ref: string;
+  readonly before_text?: string;
+  readonly after_text?: string;
+  readonly summary: string;
+  readonly recalculation: 'complete' | 'partial' | 'absent';
+  readonly working_unsaved: boolean;
+  readonly operation_id?: string;
+  readonly code?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Observations returned to the model. Bounded, verified, and free of authority.
 // ---------------------------------------------------------------------------
@@ -565,6 +600,11 @@ export type ShisoObservationFailureCode =
   // must say so rather than pretend a change happened.
   | 'no_edit_owner'
   | 'edit_rejected'
+  | 'no_correction_owner'
+  | 'correction_rejected'
+  | 'mixed_working_copy'
+  | 'correction_not_authorized'
+    | 'correction_requires_apply'
   | 'no_save_owner'
   | 'save_unavailable'
   // H-2 SECURITY: the user did not authorize saving the current recipe in the
@@ -703,6 +743,9 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
           },
         },
         line_refs: { type: 'array', items: { type: 'string' } },
+        // NUT-INTEL-01-F1: the replacement authored ingredient text. The
+        // application captures the exact old text and line identity itself.
+        corrected_text: { type: 'string' },
       },
     },
   },

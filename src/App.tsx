@@ -50,7 +50,7 @@ import { createSessionAssetRunner } from './utils/sessionAssets';
 import { VaultAssetScopeProvider } from './hooks/VaultAssetScopeContext';
 import { getRecipeImage } from './utils/imageHelper';
 import { assessRecipeImageHealth } from './core/recipeImage';
-import { cleanRecipeTitle, parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from './utils/markdownParser';
+import { cleanRecipeTitle, parseIngredientLine, parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from './utils/markdownParser';
 import {
   pickVaultDirectory,
   saveRecipeToVaultFile,
@@ -118,6 +118,7 @@ import {
 } from './application/nutritionAiResolve';
 import { AI_FIRST_GENERATE_ENABLED, resolveWithAiFirst } from './application/nutritionAiFirst';
 import { requestNutritionWebResearch } from './application/nutritionWebResearch';
+import { requestUnresolvedNutrientEstimates } from './application/nutritionUnresolvedEstimates';
 import {
   requestUsdaBrandedFoodLookup,
   verifyUsdaBrandedContributionsForApply,
@@ -194,9 +195,17 @@ import {
   type ShisoSaveGrant,
 } from './core/shiso/saveAuthorization';
 import { resolveShisoBoundRecipe, shisoAllowsAmbientRecipe } from './core/shiso/recipeBinding';
+import type { ShisoNutritionCorrectionIntent } from './core/shiso/protocol';
+import {
+  createNutritionIngredientCorrectionOperation,
+  validateNutritionIngredientCorrectionOperation,
+  type NutritionIngredientCorrectionOperation,
+} from './core/shiso/nutritionIngredientCorrection';
 import {
   createNutritionWriteAuthority,
   currentSavedRecipeForStandingWrite,
+  nutritionFingerprint,
+  recipeWithoutNutrition,
   validateNutritionWriteAuthority,
   semanticRecipeDigest,
   NutritionWriteAuthorityBlockedError,
@@ -256,6 +265,7 @@ import type {
   AdvancedNutritionResearchHandler,
   AdvancedNutritionBrandedLookupHandler,
   AdvancedNutritionAiEstimateHandler,
+  AdvancedNutritionNutrientEstimateHandler,
   AdvancedNutritionRecipeContextReviewHandler,
   AdvancedNutritionApplyHandler,
   AdvancedNutritionApplyHandlerArgs,
@@ -357,6 +367,14 @@ class NutritionApplyLifecycleStaleError extends Error {
     super('nutrition_apply_lifecycle_stale');
     this.name = 'NutritionApplyLifecycleStaleError';
   }
+}
+
+/** Parse one authored ingredient without materializing undefined own fields. */
+function authoredIngredientFromText(text: string): ParsedIngredient {
+  const parsed = parseIngredientLine(text) as unknown as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([, value]) => value !== undefined),
+  ) as unknown as ParsedIngredient;
 }
 
 function vaultSessionSupersededError(): Error {
@@ -890,6 +908,22 @@ export default function App({
   const shisoNutritionReviewRef = useRef<ShisoNutritionReviewController | null>(null);
   const shisoSelectedRecipeForReviewRef = useRef<ObsidianRecipe | null>(null);
   const ensureNutritionAccessForShisoRef = useRef<(() => Promise<void>) | null>(null);
+  /** NUT-INTEL-01-F1: immutable pre-Apply correction operation for the next Apply. */
+  const nutritionCorrectionOperationRef = useRef<NutritionIngredientCorrectionOperation | null>(null);
+  const nutritionCorrectionAppliedRef = useRef<{
+    readonly operation: NutritionIngredientCorrectionOperation;
+    readonly base_digest: string;
+    readonly reviewed_digest: string;
+    readonly nutrition_fingerprint: string;
+    readonly draft_generation: number;
+  } | null>(null);
+  const nutritionCorrectionSequenceRef = useRef(0);
+  const nutritionCorrectionGrantsRef = useRef(new Map<string, {
+    readonly intent: ShisoNutritionCorrectionIntent;
+    readonly recipe_identity: string;
+    readonly vault_scope: string;
+    readonly draft_generation: number;
+  }>());
 
   // Global SHISO is intentionally available before a recipe screen or the
   // Advanced Nutrition card is mounted. When it selects a Vault recipe and
@@ -1500,6 +1534,10 @@ export default function App({
   ) => {
     shisoWorkingRecipeRef.current = next;
     shisoDraftGenerationRef.current += 1;
+    if (next === null) {
+      nutritionCorrectionOperationRef.current = null;
+      nutritionCorrectionAppliedRef.current = null;
+    }
     if (next === null || (options?.invalidateOperation ?? true)) {
       nutritionWriteAuthorityRef.current = null;
     }
@@ -3023,6 +3061,12 @@ export default function App({
         currentWorking !== null && sameCanonicalRecipeIdentity(currentWorking.base, base)
           ? currentWorking
           : null;
+      // A successful unrelated edit invalidates an APPLIED correction result,
+      // but it does NOT erase the pending review-required transaction. Failed or
+      // refused edits preserve both.
+      if (nutritionCorrectionOperationRef.current !== null) {
+        nutritionCorrectionAppliedRef.current = null;
+      }
       const next = extendWorkingRecipe<ObsidianRecipe, ParsedIngredient>({
         current: sameWorking,
         base,
@@ -3049,6 +3093,174 @@ export default function App({
     },
     [selectedRecipe, updateShisoWorkingRecipe],
   );
+
+  /**
+   * NUT-INTEL-01-F1 — trusted, scoped SHISO nutrition ingredient correction.
+   *
+   * This is NOT the general recipe editor. It:
+   *   - requires the exact current authored line and an exact replacement;
+   *   - refuses to ride on unrelated working-copy changes;
+   *   - creates the immutable pre-Apply operation BEFORE touching state;
+   *   - changes only the WORKING copy and recalculates the existing Phase 4
+   *     review against the authenticated session;
+   *   - never applies or saves. The normal Apply and explicit Save remain the
+   *     only persistence boundaries, now carrying the operation's exact refs.
+   */
+  const applyIndependentNutritionIngredientCorrection = useCallback(async (input: {
+    readonly line_ref: string;
+    readonly corrected_text: string;
+    readonly authorization_id?: string;
+  }): Promise<import('./core/shiso/protocol').ShisoNutritionIngredientCorrectionOutcome> => {
+    const fail = (code: string, summary: string) => ({
+      ok: false as const,
+      line_ref: input.line_ref,
+      summary,
+      recalculation: 'absent' as const,
+      working_unsaved: shisoWorkingRecipeRef.current !== null,
+      code,
+    });
+    const grantId = typeof input.authorization_id === 'string' ? input.authorization_id : '';
+    const grant = grantId.length > 0 ? nutritionCorrectionGrantsRef.current.get(grantId) : undefined;
+    if (grantId.length > 0) nutritionCorrectionGrantsRef.current.delete(grantId);
+    if (grant === undefined) {
+      return fail('correction_not_authorized', 'No affirmative user authorization exists for this authored ingredient correction. No ingredient was changed.');
+    }
+    const grantRecipe = resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
+    if (grantRecipe === null
+      || recipeIdentityOf(grantRecipe) !== grant.recipe_identity
+      || nutritionAuthorityScope !== grant.vault_scope
+      || shisoDraftGenerationRef.current !== grant.draft_generation
+      || grant.intent.line_ref !== input.line_ref
+      || grant.intent.after_text.trim() !== input.corrected_text.trim()
+      || shisoWorkingRecipeRef.current !== null) {
+      return fail('correction_not_authorized', 'That correction authorization is stale or belongs to a different recipe, Vault or working revision. Nothing was changed.');
+    }
+    if (nutritionAiClientStateRef.current?.productAccessIsAiAdvanced !== true) {
+      return fail('unavailable', 'Advanced Nutrition editing is not enabled for this deployment.');
+    }
+    const currentWorking = shisoWorkingRecipeRef.current;
+    if (currentWorking !== null) {
+      return fail(
+        'mixed_working_copy',
+        'This recipe already has unsaved working-copy changes. Save or discard them before using a nutrition ingredient correction, so no unrelated edit is authorized.',
+      );
+    }
+    const boundRecipe = resolveShisoBoundRecipe(
+      shisoSourceRef.current,
+      shisoSelectedRecipeForReviewRef.current,
+      selectedRecipeRef.current,
+    );
+    if (boundRecipe === null) return fail('no_active_recipe', 'No recipe is bound to this nutrition correction.');
+    // Resolve the correction against the CURRENT authoritative saved revision,
+    // not a conversation snapshot captured before a just-completed save. The
+    // committed collection is the canonical post-write state; the digest checks
+    // themselves remain unchanged.
+    const base = committedRecipesRef.current.find((recipe) =>
+      sameCanonicalRecipeIdentity(recipe, boundRecipe)
+    ) ?? boundRecipe;
+    if (isBuiltInRecipe(base)) {
+      return fail('no_active_recipe', 'Signature Collection originals are read-only. Save a personal copy before correcting nutrition.');
+    }
+    const session = advancedNutritionBundle.session;
+    if (session === null) {
+      return fail('no_nutrition_review', 'The authenticated USDA catalogue is not loaded, so nutrition cannot be recalculated.');
+    }
+    const adapted = adaptRecipe(base);
+    if (!adapted.ok) return fail('stale_recipe', 'The current recipe could not be adapted for a nutrition correction.');
+    const index = adapted.recipe.adapted.findIndex((entry) => entry.line_ref === input.line_ref);
+    if (index < 0) return fail('stale_recipe', 'That ingredient line is no longer part of the current recipe.');
+    const beforeText = adapted.recipe.adapted[index].ingredient.original.trim();
+    const afterText = input.corrected_text.trim();
+    if (afterText.length === 0 || afterText.length > 1000 || /[\r\n]/.test(afterText)) {
+      return fail('invalid_arguments', 'The corrected ingredient must be one bounded, non-empty authored line.');
+    }
+    if (beforeText === afterText) {
+      return fail('invalid_arguments', 'The corrected ingredient is identical to the current authored line.');
+    }
+    const ingredients = Array.isArray(base.ingredients) ? base.ingredients : null;
+    if (ingredients === null || ingredients[index] === undefined) {
+      return fail('stale_recipe', 'The current recipe ingredients could not be read for correction.');
+    }
+    const correctedRecipe: ObsidianRecipe = {
+      ...recipeWithoutNutrition(base),
+      ingredients: [
+        ...ingredients.slice(0, index),
+        authoredIngredientFromText(afterText),
+        ...ingredients.slice(index + 1),
+      ],
+      rawMarkdown: '',
+    };
+    const correctedAdapted = adaptRecipe(correctedRecipe);
+    if (!correctedAdapted.ok) {
+      return fail('stale_recipe', 'The corrected recipe could not be adapted. Nothing was changed.');
+    }
+    const reviewedLineRef = correctedAdapted.recipe.adapted[index]?.line_ref;
+    if (reviewedLineRef === undefined) {
+      return fail('stale_recipe', 'The corrected ingredient line could not be identified. Nothing was changed.');
+    }
+    const corrections = [{
+      line_ref: reviewedLineRef,
+      before_text: beforeText,
+      after_text: afterText,
+    }];
+    const created = createNutritionIngredientCorrectionOperation({
+      base,
+      reviewed: correctedRecipe,
+      corrections,
+      vaultScope: nutritionAuthorityScope,
+      operationId: `nutrition-correction-${Date.now()}-${nutritionCorrectionSequenceRef.current += 1}`,
+    });
+    if (created.ok !== true) {
+      return fail(
+        created.reason === 'invalid_input' ? 'invalid_arguments' : 'stale_recipe',
+        'The correction could not be bound to the exact saved recipe and authored line. Nothing was changed.',
+      );
+    }
+    const controller = createShisoNutritionReviewController(correctedRecipe, session);
+    if (controller === null) {
+      return fail('stale_recipe', 'The corrected recipe could not be prepared for nutrition analysis. Nothing was changed.');
+    }
+    const analysis = controller.analyze();
+    if (!analysis.ok) {
+      return fail('no_nutrition_review', analysis.message ?? 'The corrected nutrition review could not be calculated. Nothing was changed.');
+    }
+    shisoNutritionReviewRef.current = controller;
+    shisoSelectedRecipeForReviewRef.current = correctedRecipe;
+    const next = extendWorkingRecipe<ObsidianRecipe, ParsedIngredient>({
+      current: null,
+      base,
+      working: correctedRecipe,
+      ledger: [{
+        index,
+        previous: ingredients[index] as ParsedIngredient,
+        editId: `nutrition-correction-${shisoEditSequenceRef.current += 1}`,
+      }],
+      changeLines: [`${beforeText} → ${afterText}`.slice(0, 300)],
+      maxChanges: 24,
+    });
+    updateShisoWorkingRecipe(next);
+    nutritionCorrectionOperationRef.current = created.operation;
+    nutritionCorrectionAppliedRef.current = null;
+    const snapshot = controller.getSnapshot();
+    return {
+      ok: true,
+      line_ref: reviewedLineRef,
+      before_text: beforeText,
+      after_text: afterText,
+      operation_id: created.operation.operation_id,
+      summary:
+        `Corrected "${beforeText}" to "${afterText}" in the UNSAVED working copy. ` +
+        `Nutrition was recalculated for the corrected authored line: ${snapshot?.summary ?? analysis.summary}. ` +
+        'Nothing was applied or saved.',
+      recalculation: analysis.preview_state === 'complete' ? 'complete' : 'partial',
+      working_unsaved: true,
+    };
+  }, [
+    advancedNutritionBundle.session,
+    isBuiltInRecipe,
+    nutritionAuthorityScope,
+    updateShisoWorkingRecipe,
+  ]);
 
   /**
    * H-2 — one-step undo: restores the ingredient a single edit replaced. This
@@ -3085,6 +3297,9 @@ export default function App({
   const saveShisoWorkingRecipe = useCallback(
     async (grant?: ShisoSaveGrant): Promise<ShisoRecipeSaveOutcome> => {
       const current = shisoWorkingRecipeRef.current;
+      // Capture the correction operation BEFORE the canonical writer clears the
+      // working copy, so the nutrition history can record the exact correction.
+      const pendingCorrectionOperation = nutritionCorrectionOperationRef.current;
       if (current === null) {
         return {
           ok: true,
@@ -3121,7 +3336,8 @@ export default function App({
           nutritionWriteAuthorityRef.current !== requestAuthority ||
           activeVaultRef.current.session !== requestVaultSession ||
           !vaultAuthority.isCurrent(requestVaultSession) ||
-          vaultAuthority.pendingTransition() !== null
+          vaultAuthority.pendingTransition() !== null ||
+          (grant?.is_operation_current !== undefined && grant.is_operation_current() !== true)
         ) {
           throw new NutritionWriteAuthorityBlockedError('stale_operation');
         }
@@ -3186,6 +3402,30 @@ export default function App({
           };
         }
       }
+      const correctionConsistencyFailure = (working: ObsidianRecipe, base: ObsidianRecipe): string | null => {
+        if (pendingCorrectionOperation === null) return null;
+        const appliedCorrection = nutritionCorrectionAppliedRef.current;
+        if (appliedCorrection === null
+          || appliedCorrection.operation.operation_id !== pendingCorrectionOperation.operation_id
+          || appliedCorrection.base_digest !== semanticRecipeDigest(base, { includeNutrition: true })
+          || appliedCorrection.reviewed_digest !== pendingCorrectionOperation.reviewed_recipe_digest
+          || semanticRecipeDigest(working, { includeNutrition: false }) !== pendingCorrectionOperation.reviewed_recipe_digest
+          || appliedCorrection.nutrition_fingerprint !== nutritionFingerprint(working)
+          || working.codexNutrition === undefined
+          || appliedCorrection.draft_generation !== shisoDraftGenerationRef.current) {
+          return 'The ingredient correction is waiting for a successful nutritional Apply. Nothing was saved. Apply the corrected review, then Save.';
+        }
+        return null;
+      };
+      const correctionStartFailure = correctionConsistencyFailure(current.working, current.base);
+      if (correctionStartFailure !== null) {
+        return {
+          ok: false,
+          saved: false,
+          reason_code: 'correction_requires_apply',
+          message: correctionStartFailure,
+        };
+      }
       if (current.historyConflict) {
         return {
           ok: false,
@@ -3195,16 +3435,34 @@ export default function App({
         };
       }
       const nutritionChanged = JSON.stringify(current.working.codexNutrition ?? null) !== JSON.stringify(current.base.codexNutrition ?? null);
+      const revalidateCorrectionWrite = (input: {
+        readonly latest: ObsidianRecipe | undefined;
+        readonly toWrite: ObsidianRecipe;
+      }) => {
+        if (pendingCorrectionOperation === null) return;
+        const currentSaved = currentSavedRecipeForStandingWrite({ latest: input.latest, base: current.base });
+        if (currentSaved === null) throw new NutritionWriteAuthorityBlockedError('stale_recipe');
+        if (correctionConsistencyFailure(input.toWrite, currentSaved) !== null) {
+          throw new NutritionWriteAuthorityBlockedError('stale_operation');
+        }
+      };
+      const guardWrite = grant?.via === 'standing_nutrition' || pendingCorrectionOperation !== null;
       let commitOutcome: RecipeCommitOutcome | null = null;
       try {
         commitOutcome = await commitRecipeWrite(current.working, current.base, {
           draft: current,
           draftIsComplete: true,
-          ...(grant?.via === 'standing_nutrition'
+          ...(guardWrite
             ? {
                 requireGuardedDestination: true,
-                beforeWrite: revalidateStandingWrite,
-                beforeCommit: revalidateStandingWrite,
+                beforeWrite: (input: { latest: ObsidianRecipe | undefined; toWrite: ObsidianRecipe }) => {
+                  if (grant?.via === 'standing_nutrition') revalidateStandingWrite(input);
+                  revalidateCorrectionWrite(input);
+                },
+                beforeCommit: (input: { latest: ObsidianRecipe | undefined; toWrite: ObsidianRecipe }) => {
+                  if (grant?.via === 'standing_nutrition') revalidateStandingWrite(input);
+                  revalidateCorrectionWrite(input);
+                },
               }
             : {}),
         });
@@ -3235,6 +3493,12 @@ export default function App({
         const sources = block && 'sources' in block && Array.isArray(block.sources)
           ? block.sources.join(', ')
           : 'reviewed nutrition evidence';
+        const correctionOperation = pendingCorrectionOperation;
+        const recordCorrections = correctionOperation !== null
+          && correctionOperation.recipe_identity === recipeIdentityOf(current.base)
+          && correctionOperation.vault_scope === nutritionAuthorityScope
+          ? correctionOperation.corrections
+          : undefined;
         const record: ShisoNutritionChangeRecord = {
           id: `${nutritionAuthorityScope}:${recipeIdentityOf(current.base)}:${Date.now()}`,
           vault_scope: nutritionAuthorityScope,
@@ -3244,9 +3508,12 @@ export default function App({
           reason: grant?.via === 'standing_nutrition'
             ? 'SHISO applied and saved a reviewed nutrition update under standing Vault authority.'
             : 'A reviewed Advanced Nutrition update was saved.',
-          evidence: `The saved nutrition block retained its own ingredient provenance and source identifiers (${sources}).`,
+          evidence: `The saved nutrition block retained its own ingredient provenance and source identifiers (${sources}).${recordCorrections === undefined ? '' : ' The save also carried one exact, scoped nutrition ingredient correction.'}`,
           previous: current.base.codexNutrition,
           next: current.working.codexNutrition,
+          ...(recordCorrections !== undefined
+            ? { corrections: Object.freeze(recordCorrections.map((correction) => Object.freeze({ ...correction }))) }
+            : {}),
         };
         const nextHistory = appendNutritionChange(nutritionChangeHistory, record);
         setNutritionChangeHistory(nextHistory);
@@ -3254,6 +3521,17 @@ export default function App({
           await settingsAdapter.set(SHISO_NUTRITION_HISTORY_SETTING, nextHistory);
         } catch {
           historyRecorded = false;
+        }
+      }
+      // A delayed completion may clear only the exact operation it completed.
+      // The canonical writer already owns draft completion; this scoped
+      // fallback handles a retained newer draft without erasing a correction
+      // that the user started after this Save crossed an asynchronous boundary.
+      if (pendingCorrectionOperation !== null
+        && nutritionCorrectionOperationRef.current?.operation_id === pendingCorrectionOperation.operation_id) {
+        nutritionCorrectionOperationRef.current = null;
+        if (nutritionCorrectionAppliedRef.current?.operation.operation_id === pendingCorrectionOperation.operation_id) {
+          nutritionCorrectionAppliedRef.current = null;
         }
       }
       return {
@@ -3277,6 +3555,51 @@ export default function App({
       discard: () => updateShisoWorkingRecipe(null),
     });
   }, [registerRecipeEditApplier, applyShisoEdits, saveShisoWorkingRecipe, updateShisoWorkingRecipe]);
+
+  // NUT-INTEL-01-F1: the same trusted correction operation is a first-class
+  // SHISO entry point as well as the chat tool port. It remains scoped to the
+  // working copy and never applies or saves on its own.
+  const correctIndependentNutritionIngredient = useCallback(async (input: {
+    readonly line_ref: string;
+    readonly corrected_text: string;
+  }): Promise<import('./core/shiso/protocol').ShisoNutritionIngredientCorrectionOutcome> =>
+    applyIndependentNutritionIngredientCorrection(input),
+  [applyIndependentNutritionIngredientCorrection]);
+
+  const issueCorrectionAuthorization = useCallback((intent: ShisoNutritionCorrectionIntent): string | null => {
+    if (shisoWorkingRecipeRef.current !== null) return null;
+    const recipe = resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
+    if (recipe === null) return null;
+    const identity = recipeIdentityOf(recipe);
+    if (identity.length === 0 || nutritionAuthorityScope.length === 0) return null;
+    const adapted = adaptRecipe(recipe);
+    if (!adapted.ok) return null;
+    const entry = adapted.recipe.adapted.find((candidate) => candidate.line_ref === intent.line_ref);
+    if (!entry || entry.ingredient.original.trim() !== intent.before_text.trim()) return null;
+    const id = `correction-grant-${Date.now()}-${nutritionCorrectionSequenceRef.current += 1}`;
+    const grants = nutritionCorrectionGrantsRef.current;
+    if (grants.size >= 8) grants.clear();
+    grants.set(id, Object.freeze({
+      intent: Object.freeze({ ...intent, before_text: entry.ingredient.original.trim(), after_text: intent.after_text.trim() }),
+      recipe_identity: identity,
+      vault_scope: nutritionAuthorityScope,
+      draft_generation: shisoDraftGenerationRef.current,
+    }));
+    return id;
+  }, [nutritionAuthorityScope]);
+
+  const hasPendingNutritionCorrection = useCallback(
+    () => nutritionCorrectionOperationRef.current !== null,
+    [],
+  );
+
+  const registerNutritionIngredientCorrectionApplier =
+    shiso.registerNutritionIngredientCorrectionApplier;
+  useEffect(() => {
+    return registerNutritionIngredientCorrectionApplier(
+      correctIndependentNutritionIngredient,
+    );
+  }, [registerNutritionIngredientCorrectionApplier, correctIndependentNutritionIngredient]);
 
   // Publish the bounded working-copy summary (the ONE visible banner account).
   const publishWorkingRecipe = shiso.publishWorkingRecipe;
@@ -3344,7 +3667,27 @@ export default function App({
       });
       return;
     }
-    const restoredBase = { ...recipe, codexNutrition: record.previous, rawMarkdown: '' };
+    let restoredIngredients = recipe.ingredients;
+    if (record.corrections !== undefined && record.corrections.length > 0) {
+      const ingredients = Array.isArray(recipe.ingredients) ? [...recipe.ingredients] : null;
+      if (ingredients === null) {
+        setVaultNotice({ tone: 'error', message: 'This recipe could not be restored because its ingredients are unavailable.' });
+        return;
+      }
+      for (const correction of record.corrections) {
+        const current = ingredients[correction.index];
+        if (current === undefined || current.original.trim() !== correction.after_text.trim()) {
+          setVaultNotice({
+            tone: 'error',
+            message: 'The corrected ingredient changed after this history entry was recorded, so Restore stopped without overwriting newer work.',
+          });
+          return;
+        }
+        ingredients[correction.index] = authoredIngredientFromText(correction.before_text);
+      }
+      restoredIngredients = ingredients;
+    }
+    const restoredBase = { ...recipe, ingredients: restoredIngredients, codexNutrition: record.previous, rawMarkdown: '' };
     const restored = record.previous === undefined
       ? (() => {
           const frontmatter = { ...(recipe.frontmatter ?? {}) };
@@ -3358,7 +3701,12 @@ export default function App({
       const remaining = nutritionChangeHistory.filter((item) => item.id !== record.id);
       setNutritionChangeHistory(remaining);
       await settingsAdapter.set(SHISO_NUTRITION_HISTORY_SETTING, remaining);
-      setVaultNotice({ tone: 'success', message: `Restored the previous nutrition values for "${recipe.title}".` });
+      setVaultNotice({
+        tone: 'success',
+        message: record.corrections !== undefined && record.corrections.length > 0
+          ? `Restored the previous nutrition values and the exact authored ingredient line for "${recipe.title}".`
+          : `Restored the previous nutrition values for "${recipe.title}".`,
+      });
     } catch (error) {
       setVaultNotice({
         tone: 'error',
@@ -3522,6 +3870,41 @@ export default function App({
         },
       };
     }
+    // NUT-INTEL-01-F1: validate the PRE-Apply correction operation against the
+    // saved base and the exact reviewed recipe. This happens before the Apply
+    // owner writes anything, and the captured reviewed digest is later reused
+    // instead of being derived from the applied result.
+    const requestedCorrectionOperation = args.ingredientCorrectionOperation
+      ?? nutritionCorrectionOperationRef.current;
+    let correctionOperation: NutritionIngredientCorrectionOperation | null = null;
+    if (requestedCorrectionOperation !== null) {
+      const existingWorking = shisoWorkingRecipeRef.current;
+      const validationBase = existingWorking !== null
+        && sameCanonicalRecipeIdentity(existingWorking.base, args.recipe)
+        ? existingWorking.base
+        : selectedRecipe !== null && sameCanonicalRecipeIdentity(selectedRecipe, args.recipe)
+          ? selectedRecipe
+          : args.recipe;
+      const validatedCorrection = validateNutritionIngredientCorrectionOperation({
+        operation: requestedCorrectionOperation,
+        base: validationBase,
+        working: args.recipe,
+        vaultScope: nutritionAuthorityScope,
+      });
+      if (validatedCorrection.ok !== true) {
+        // A stale review is not a terminal correction transaction. Keep the
+        // pending operation so Save still requires matching nutrition, but
+        // invalidate any obsolete applied authority. The draft remains available
+        // for a fresh review or explicit discard.
+        nutritionCorrectionAppliedRef.current = null;
+        return {
+          ok: false,
+          message: 'The exact pre-Apply ingredient correction snapshot no longer matches this review. Nothing was applied. Your corrected ingredient and newer edits remain unsaved; discard the draft or restore the reviewed edit state before saving.',
+        };
+      }
+      correctionOperation = validatedCorrection.operation;
+    }
+
     let appliedBase: ObsidianRecipe | null = null;
     let appliedWorking: ObsidianRecipe | null = null;
     const result = await applyAdvancedNutrition({
@@ -3568,14 +3951,41 @@ export default function App({
         // the nutrition block only; a future trusted operation must supply
         // explicit line refs here. Arbitrary SHISO ingredient edits must never
         // be retroactively authorized by the nutrition review.
+        // NUT-INTEL-01: a trusted nutrition operation may supply exact
+        // ingredient-line corrections. The pure validator proves the before/after
+        // text and the changed-ref set; an absent or invalid correction list
+        // yields no extra authority and preserves the existing mixed-save block.
+        const authorizedIngredientLineRefs = correctionOperation !== null
+          ? correctionOperation.corrections.map((correction) => correction.line_ref)
+          : [];
         const created = createNutritionWriteAuthority({
           base: appliedBase,
-          reviewed: args.recipe,
+          // A trusted correction uses the IMMUTABLE pre-Apply reviewed snapshot
+          // and digest. It is never rebuilt from appliedWorking. Without a
+          // correction operation this is the normal nutrition-only authority.
+          reviewed: correctionOperation !== null
+            ? correctionOperation.reviewed_recipe
+            : args.recipe,
           applied: appliedWorking,
           vaultScope: nutritionAuthorityScope,
           operationId: `nutrition-op-${Date.now()}-${nutritionWriteOperationSeqRef.current += 1}`,
+          ...(correctionOperation !== null
+            ? { reviewedRecipeDigest: correctionOperation.reviewed_recipe_digest }
+            : {}),
+          ...(authorizedIngredientLineRefs.length > 0
+            ? { authorizedIngredientLineRefs }
+            : {}),
         });
         if (created.ok) nutritionWriteAuthorityRef.current = created.authority;
+        if (correctionOperation !== null) {
+          nutritionCorrectionAppliedRef.current = {
+            operation: correctionOperation,
+            base_digest: semanticRecipeDigest(appliedBase, { includeNutrition: true }),
+            reviewed_digest: correctionOperation.reviewed_recipe_digest,
+            nutrition_fingerprint: nutritionFingerprint(appliedWorking),
+            draft_generation: shisoDraftGenerationRef.current,
+          };
+        }
       }
       return {
         ok: true,
@@ -3607,11 +4017,24 @@ export default function App({
     if (nutritionAiClientStateRef.current?.productAccessIsAiAdvanced !== true) {
       await ensureNutritionAccessForShisoRef.current?.();
     }
+    const correctionOperation = nutritionCorrectionOperationRef.current;
+    const priorBlock = selectedRecipeRef.current?.codexNutrition;
+    const priorFrontmatter = selectedRecipeRef.current?.frontmatter;
+    const applyRecipe = correctionOperation !== null && priorBlock !== undefined
+      ? {
+          ...controller.recipe,
+          codexNutrition: priorBlock,
+          ...(priorFrontmatter !== null && typeof priorFrontmatter === 'object'
+            ? { frontmatter: { ...priorFrontmatter, codex_nutrition: priorFrontmatter['codex_nutrition'] } }
+            : {}),
+        }
+      : controller.recipe;
     const result = await handleApplyAdvancedNutritionRef.current({
       session: controller.session,
-      recipe: currentRecipe,
+      recipe: applyRecipe,
       state: controller.getState(),
-      expectedMode: currentRecipe.codexNutrition ? 'replace' : 'create',
+      expectedMode: (priorBlock ?? currentRecipe.codexNutrition) ? 'replace' : 'create',
+      ...(correctionOperation !== null ? { ingredientCorrectionOperation: correctionOperation } : {}),
     });
     return { ok: result.ok, applied: result.ok, message: result.message };
   }, []);
@@ -4152,6 +4575,48 @@ export default function App({
       }
     },
     [advancedNutritionBundle.session, networkAdapter, resolveEffectiveNutritionCapabilitiesOnce],
+  );
+
+  /**
+   * NUT-INTEL-01 — Tier-C unresolved-line nutrient estimation.
+   *
+   * This is a thin shell adapter over the EXISTING whole-recipe AI estimate
+   * route. It gates on the SAME composed effective AI interpretation capability
+   * as the AI-first analysis, performs no direct fetch, receives no credential,
+   * and returns only validated `ai_estimate` contributions for the exact lines
+   * the review still reports unresolved. The card owns combination, review and
+   * the existing Apply/standing-save boundary.
+   */
+  const handleEstimateNutrientsWithAi: AdvancedNutritionNutrientEstimateHandler = useCallback(
+    async ({ recipe, unresolvedLineRefs, signal }) => {
+      const readiness = nutritionAiClientStateRef.current;
+      if (
+        nutritionRefreshingRef.current ||
+        readiness === null ||
+        readiness.effectiveCapabilities.aiInterpretation !== true
+      ) {
+        return {
+          ok: false,
+          code: 'unavailable',
+          message: 'SHISO nutrition estimation is unavailable. The deterministic review is unchanged.',
+        };
+      }
+      try {
+        return await requestUnresolvedNutrientEstimates({
+          network: networkAdapter,
+          recipe,
+          unresolvedLineRefs,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      } catch {
+        return {
+          ok: false,
+          code: 'unavailable',
+          message: 'SHISO nutrition estimation is unavailable. The deterministic review is unchanged.',
+        };
+      }
+    },
+    [networkAdapter],
   );
 
   /**
@@ -5561,6 +6026,7 @@ export default function App({
             onResearchAdvancedNutritionAi={handleResearchAdvancedNutritionAi}
             onSearchBrandedFoods={handleSearchBrandedFoods}
             onEstimateMassesWithAi={handleEstimateMassesWithAi}
+            onEstimateNutrientsWithAi={handleEstimateNutrientsWithAi}
             onReviewRecipeContextWithAi={handleReviewRecipeContextWithAi}
             advancedNutritionAiAvailability={{
               ...nutritionAiPresentation,
@@ -6214,6 +6680,9 @@ export default function App({
         acceptIndependentNutrition={acceptIndependentShisoNutrition}
         applyIndependentNutritionReview={applyIndependentShisoNutritionReview}
         applyIndependentNutritionSourceSelection={applyIndependentShisoNutritionSourceSelection}
+        correctIndependentNutritionIngredient={applyIndependentNutritionIngredientCorrection}
+        issueCorrectionAuthorization={issueCorrectionAuthorization}
+        hasPendingNutritionCorrection={hasPendingNutritionCorrection}
         nutritionRows={shiso.snapshot?.rows ?? []}
         nutritionAiContributions={shiso.snapshot?.aiContributions ?? []}
         nutritionReviewRows={shiso.snapshot?.reviewRows ?? []}

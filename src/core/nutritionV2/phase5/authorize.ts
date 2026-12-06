@@ -696,7 +696,7 @@ function authorizeNutritionPersistenceInternal(
           ...(options.mode === 'apply' && options.authenticatedBranded !== undefined
             ? { brandedAuthentication: options.authenticatedBranded }
             : {}),
-        });
+        }, { allowBrandedRecipeDigestRefresh: options.mode === 'preview', allowPendingBranded: options.mode === 'preview' });
         if (!validatedAi.ok) return fail('stale_preview');
         // SINC-2R2: a branded contribution is bound to the exact authored target
         // the server verified. Re-adapt the CURRENT recipe and require a full
@@ -711,15 +711,20 @@ function authorizeNutritionPersistenceInternal(
             const entry = adaptedByRef.get(contribution.line_ref);
             const target = contribution.usda_branded?.target;
             const verification = contribution.usda_branded?.verification;
-            if (!entry || !target || !verification) return fail('stale_preview');
+            if (!entry || !target) return fail('stale_preview');
+            if (verification === undefined && options.mode === 'preview') {
+              if (contribution.ingredient.trim() !== entry.ingredient.original.trim()) return fail('stale_preview');
+              continue;
+            }
+            if (!verification) return fail('stale_preview');
             const expectedReviewIdentity = brandedReviewIdentity(
               trusted.session_identity,
               trusted.recipe_key,
               trusted.servings
             );
             if (
-              verification.recipe_digest !== trusted.preview.ingredient_digest ||
-              verification.review_identity !== expectedReviewIdentity
+              verification.review_identity !== expectedReviewIdentity ||
+              (options.mode !== 'preview' && verification.recipe_digest !== trusted.preview.ingredient_digest)
             ) {
               return fail('stale_preview');
             }
@@ -813,7 +818,34 @@ function authorizeNutritionPersistenceInternal(
     // The schema discriminator selects the version-specific contract; a
     // household-bearing candidate is validated as v2, a non-household candidate
     // as canonical v1.
-    const validation = validateCodexNutrition(built.block);
+    // Preview eligibility may re-mint a signed Branded assertion at Apply. Use
+    // the current preview digest for the PREVIEW-ONLY schema check; the actual
+    // Apply mode keeps the persisted assertion and is validated strictly.
+    let blockForValidation = built.block;
+    if (options.mode === 'preview') {
+      const contributions = (blockForValidation as unknown as { readonly ai_contributions?: ReadonlyArray<import('../aiContribution').AiNutrientContribution> }).ai_contributions;
+      if (Array.isArray(contributions) && contributions.some((entry) => entry.source_kind === 'usda_branded')) {
+        blockForValidation = {
+          ...blockForValidation,
+          ai_contributions: contributions.map((entry) => entry.source_kind === 'usda_branded' && entry.usda_branded?.verification !== undefined
+            ? {
+                ...entry,
+                usda_branded: {
+                  ...entry.usda_branded,
+                  verification: {
+                    ...entry.usda_branded.verification,
+                    recipe_digest: trusted.preview.ingredient_digest,
+                  },
+                },
+              }
+            : entry),
+        } as typeof blockForValidation;
+      }
+    }
+    const validation = validateCodexNutrition(blockForValidation, {
+      allowPendingBranded: options.mode === 'preview',
+      allowBrandedRecipeDigestRefresh: options.mode === 'preview',
+    });
     if (!validation.ok || !validation.value) return fail('schema_invalid');
     const canonical = validation.value;
 
@@ -882,6 +914,17 @@ export function authorizeNutritionPersistence(
  */
 export function previewNutritionApplyEligibility(requestRaw: unknown): boolean {
   return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' }).ok;
+}
+
+/**
+ * NUT-INTEL-01-F2: the typed preview result, so the UI can explain the ACTUAL
+ * eligibility reason instead of inferring an equal-alternative conflict from a
+ * generic failure.
+ */
+export function previewNutritionApplyEligibilityResult(
+  requestRaw: unknown,
+): Phase5AuthorizationResult {
+  return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });
 }
 
 /**

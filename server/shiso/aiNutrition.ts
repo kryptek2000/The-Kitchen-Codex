@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isPlainObject, toInertValue } from '../../src/core/nutritionV2/schema.js';
-import { validateAiNutrientContributions, type AiContributionRecipeBinding } from '../../src/core/nutritionV2/aiContribution.js';
+import { validateAiNutrientContributionsSkippingImplausible, type AiContributionRecipeBinding } from '../../src/core/nutritionV2/aiContribution.js';
 import { resolveExecutableTextCandidates } from '../ai/effectiveSelection.js';
 import { getRegisteredProviders, runWithAiFallback } from '../ai/providerRegistry.js';
 import { normalizeProviderError, throwIfCallerCancelled } from '../ai/providerErrors.js';
@@ -24,6 +24,11 @@ const responseSchema: AiJsonSchema = {
       disposition: { type: 'string', enum: ['edible','excluded'] },
       exclusion_role: { type: 'string', enum: ['none','cooking_wrapper'] },
       exclusion_assumption: { type: 'string' },
+      nutrient_basis: { type: 'string', enum: ['whole_line', 'per_100g', 'container_yield'] },
+      edible_mass_grams: { type: 'number' },
+      container_net_mass_grams: { type: 'number' },
+      yield_percent: { type: 'number' },
+      selected_alternative: { type: 'string' },
       // A sparse list avoids strict providers expanding 34 nullable nutrient slots
       // for every ingredient. It is adapted into the existing contribution map.
       nutrients: { type: 'array', items: { type: 'object', required: ['id', 'amount', 'unit'], properties: {
@@ -100,6 +105,7 @@ export async function estimateRecipeNutrientsWithAi(raw: unknown, selection?: Se
     'Return nutrients as a sparse list of {id, amount, unit}, with each nutrient id appearing once. Omit unsupported nutrients from this list.',
     'Keep output concise: prioritize calories, protein, carbohydrates, fat, fiber and sodium; add detailed nutrients only when defensible. Unknown optional fields may be omitted or null. Never return a partial JSON document.',
     'For every estimate state quantity_basis, assumptions, confidence, and values you cannot support in unknown_nutrients. Omit unknown values; never encode unknown as zero. Zero is valid only when confidently known.',
+    'STRUCTURED BASIS. nutrient_basis must be whole_line, per_100g or container_yield. For per_100g, set edible_mass_grams for the whole authored line and provide nutrient amounts per 100 g; the application will scale them. For container_yield, set container_net_mass_grams and yield_percent, or edible_mass_grams; nutrient amounts must be whole-line totals for that edible mass. For an authored alternative such as "honey (or brown sugar)", set selected_alternative to exactly one branch and provide only that branch. Do not describe a blend. If identity or amount is not defensible, omit the row.',
     'Units must be canonical: kcal, g, mg, ug, ug_rae, mg_ne, ug_dfe. Return ingredient-level amounts for the full line quantity, not per 100 g.',
     `Canonical unit by nutrient id: ${NUTRIENT_IDS.map((id) => `${id}=${NUTRIENT_REGISTRY[id].unit}`).join(', ')}.`,
     ...(gapFocus.length > 0
@@ -141,8 +147,13 @@ export async function estimateRecipeNutrientsWithAi(raw: unknown, selection?: Se
           ? Object.fromEntries(Object.entries(values).filter(([id, value]) => value !== null || !NUTRIENT_IDS.includes(id as typeof NUTRIENT_IDS[number])))
           : values };
     });
-    const validated = validateAiNutrientContributions(normalized, binding);
-    if (validated.ok === false) return failure('invalid_response', validated.code);
+    const validated = validateAiNutrientContributionsSkippingImplausible(normalized, binding, { enforceStructuredEstimateBasis: true });
+    if (validated.ok === false) {
+      return failure(
+        'invalid_response',
+        validated.code === 'invalid_contributions' ? 'no_defensible_estimate' : validated.code,
+      );
+    }
     // This endpoint does not perform external research. Refuse source-backed
     // labels/citations from the model rather than treating its prose as proof.
     if (validated.contributions.some((line) => line.classification !== 'ai_estimate' || line.sources.length !== 0)) return failure('invalid_response', 'unsupported_source_claim');
