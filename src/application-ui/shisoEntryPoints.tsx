@@ -38,6 +38,7 @@ import type {
 } from '../core/shiso/protocol';
 import type { ShisoApplyResult } from '../core/shiso/proposalActions';
 import type { AiNutrientContribution, AiNutrientSupplement } from '../core/nutritionV2/aiContribution';
+import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
 import type { ShisoNutrientCoverageEntry } from '../core/shiso/nutritionCoverage';
 
 export interface ShisoNutritionAnalysisOutcome {
@@ -100,7 +101,7 @@ export interface ShisoNutritionSnapshot {
    * The EXISTING calculated preview. SHISO's canonical nutrition observation
    * projects totals from this preview; it is never a second calculation.
    */
-  readonly preview?: import('../core/nutritionV2/calculation/types').AdvisoryNutritionPreview | null;
+  readonly preview?: AdvisoryNutritionPreview | null;
 }
 
 /**

@@ -68,6 +68,7 @@ import {
   type ShisoNutritionObservation,
 } from './shisoNutritionObservation';
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
+import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
 import type { ShisoVaultCapability } from './shisoVaultCapabilities';
 
 export interface ShisoBrandedSearchOutcome {
@@ -162,7 +163,7 @@ export interface ShisoToolContext {
     /** Accepted supplemental AI estimates for source-backed nutrient gaps. */
     readonly nutrientSupplements?: ReadonlyArray<AiNutrientSupplement>;
     /** The EXISTING calculated preview; totals are projected, never recalculated. */
-    readonly preview?: import('../core/nutritionV2/calculation/types').AdvisoryNutritionPreview | null;
+    readonly preview?: AdvisoryNutritionPreview | null;
   } | null;
   /**
    * Live canonical COMMITTED recipe owner for SAVED nutrition. This reads the
