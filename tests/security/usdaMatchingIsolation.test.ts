@@ -26,6 +26,8 @@ const PHASE4_DIR = resolve(ROOT, 'src/core/nutritionV2/phase4');
 const CALCULATION_DIR = resolve(ROOT, 'src/core/nutritionV2/calculation');
 /** The audited Phase 5C presentation selector (reuses the canonical parser). */
 const PHASE5C_DIR = resolve(ROOT, 'src/core/nutritionV2/phase5c');
+/** Exact audited non-Phase-4 consumer: contribution interpretation only. */
+const AUDITED_AI_CONTRIBUTION = resolve(ROOT, 'src/core/nutritionV2/aiContribution.ts');
 
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
@@ -91,6 +93,35 @@ function resolveProjectSpecifier(fromFile: string, specifier: string): string | 
     if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
   return null;
+}
+
+/** The exact matching modules the audited contribution validator may import. */
+const AUDITED_MATCHING_MODULES: ReadonlySet<string> = new Set([
+  resolve(MATCHING_DIR, 'parse.ts'),
+  resolve(MATCHING_DIR, 'query.ts'),
+]);
+
+/** Shared import discovery: static, export-from, side-effect and literal dynamic. */
+const IMPORT_SPECIFIER_RE = /(?:from|import)\s*(?:\(\s*)?\s*['"]([^'"]+)['"]/g;
+
+function matchingImportSpecifiers(file: string, source: string): string[] {
+  const out: string[] = [];
+  IMPORT_SPECIFIER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = IMPORT_SPECIFIER_RE.exec(source)) !== null) {
+    const resolved = resolveProjectSpecifier(file, match[1]);
+    if (resolved && resolved.startsWith(MATCHING_DIR)) out.push(match[1]);
+  }
+  return out;
+}
+
+/** A matching import is allowed only for the exact audited consumer and modules. */
+function unauthorizedMatchingSpecifiers(file: string, source: string): string[] {
+  return matchingImportSpecifiers(file, source).filter((specifier) => {
+    if (file !== AUDITED_AI_CONTRIBUTION) return true;
+    const resolved = resolveProjectSpecifier(file, specifier);
+    return resolved === null || !AUDITED_MATCHING_MODULES.has(resolved);
+  });
 }
 
 /** Bounded transitive import-graph walk (static, export-from, dynamic, require). */
@@ -170,7 +201,6 @@ describe('phase 2 matching — isolation and purity', () => {
   it('is imported only by audited review/display boundaries and SHISO projections', () => {
     const productionRoots = [resolve(ROOT, 'src'), resolve(ROOT, 'server')];
     const offenders: string[] = [];
-    const importRe = /(?:from|import)\s*(?:\(\s*)?\s*['"]([^'"]+)['"]/g;
     for (const root of productionRoots) {
       for (const file of listFiles(root)) {
         if (file.startsWith(MATCHING_DIR)) continue;
@@ -187,32 +217,28 @@ describe('phase 2 matching — isolation and purity', () => {
           file === resolve(ROOT, 'src/application-ui/useShisoRecipeContext.ts')
         ) continue;
         const source = readFileSync(file, 'utf8');
-        let match: RegExpExecArray | null;
-        importRe.lastIndex = 0;
-        while ((match = importRe.exec(source)) !== null) {
-          const resolved = resolveProjectSpecifier(file, match[1]);
-          if (resolved && resolved.startsWith(MATCHING_DIR)) {
-            offenders.push(file.slice(ROOT.length + 1));
-            break;
-          }
+        // The contribution validator is the one exact audited non-Phase-4
+        // consumer; it may use only the canonical parse/query modules. Every
+        // other matching import remains an offender.
+        if (unauthorizedMatchingSpecifiers(file, source).length > 0) {
+          offenders.push(file.slice(ROOT.length + 1));
         }
       }
     }
     expect(offenders).toEqual([]);
 
+    // The exact audited consumer uses the SAME discovery mechanism and is
+    // limited to the two canonical interpretation modules. This catches single
+    // and double quotes, side-effect imports and literal dynamic imports.
+    const aiContributionSource = readFileSync(AUDITED_AI_CONTRIBUTION, 'utf8');
+    expect(matchingImportSpecifiers(AUDITED_AI_CONTRIBUTION, aiContributionSource).sort())
+      .toEqual(['./matching/parse', './matching/query']);
+    expect(unauthorizedMatchingSpecifiers(AUDITED_AI_CONTRIBUTION, aiContributionSource)).toEqual([]);
+
     // Positive control: the Phase 4 boundary DOES import Phase 2.
     let phase4Importers = 0;
     for (const file of listFiles(PHASE4_DIR)) {
-      const source = readFileSync(file, 'utf8');
-      let match: RegExpExecArray | null;
-      importRe.lastIndex = 0;
-      while ((match = importRe.exec(source)) !== null) {
-        const resolved = resolveProjectSpecifier(file, match[1]);
-        if (resolved && resolved.startsWith(MATCHING_DIR)) {
-          phase4Importers += 1;
-          break;
-        }
-      }
+      if (matchingImportSpecifiers(file, readFileSync(file, 'utf8')).length > 0) phase4Importers += 1;
     }
     expect(phase4Importers).toBeGreaterThan(0);
 
@@ -220,18 +246,47 @@ describe('phase 2 matching — isolation and purity', () => {
     // the canonical Phase 2 parser (never a private catalog/record surface).
     let phase5cImporters = 0;
     for (const file of listFiles(PHASE5C_DIR)) {
-      const source = readFileSync(file, 'utf8');
-      let match: RegExpExecArray | null;
-      importRe.lastIndex = 0;
-      while ((match = importRe.exec(source)) !== null) {
-        const resolved = resolveProjectSpecifier(file, match[1]);
-        if (resolved && resolved.startsWith(MATCHING_DIR)) {
-          phase5cImporters += 1;
-          break;
-        }
-      }
+      if (matchingImportSpecifiers(file, readFileSync(file, 'utf8')).length > 0) phase5cImporters += 1;
     }
     expect(phase5cImporters).toBeGreaterThan(0);
+  });
+
+  it('discovers matching imports consistently across quote and import forms', () => {
+    const source = [
+      "import { parseIngredient } from './matching/parse';",
+      'import { projectIngredientAlternatives } from "./matching/query";',
+      "import './matching/rank';",
+      'import("./matching/review");',
+      "export { projection } from './matching/types';",
+    ].join('\n');
+    expect(matchingImportSpecifiers(AUDITED_AI_CONTRIBUTION, source).sort()).toEqual([
+      './matching/parse',
+      './matching/query',
+      './matching/rank',
+      './matching/review',
+      './matching/types',
+    ].sort());
+  });
+
+  it('allows only parse/query for the exact consumer across both quote styles', () => {
+    const allowed = [
+      "import { parseIngredient } from './matching/parse';",
+      'import { projectIngredientAlternatives } from "./matching/query";',
+    ].join('\n');
+    expect(unauthorizedMatchingSpecifiers(AUDITED_AI_CONTRIBUTION, allowed)).toEqual([]);
+
+    for (const quote of ["'", '"']) {
+      const namedRank = `import { rankFoods } from ${quote}./matching/rank${quote};`;
+      const sideEffectRank = `import ${quote}./matching/rank${quote};`;
+      const dynamicReview = `await import(${quote}./matching/review${quote});`;
+      expect(unauthorizedMatchingSpecifiers(AUDITED_AI_CONTRIBUTION, namedRank)).toEqual(['./matching/rank']);
+      expect(unauthorizedMatchingSpecifiers(AUDITED_AI_CONTRIBUTION, sideEffectRank)).toEqual(['./matching/rank']);
+      expect(unauthorizedMatchingSpecifiers(AUDITED_AI_CONTRIBUTION, dynamicReview)).toEqual(['./matching/review']);
+    }
+
+    const otherConsumer = "import { parseIngredient } from './core/nutritionV2/matching/parse';";
+    expect(unauthorizedMatchingSpecifiers(resolve(ROOT, 'src/App.tsx'), otherConsumer))
+      .toEqual(['./core/nutritionV2/matching/parse']);
   });
 
   it('is not re-exported from the Phase 0 / core barrels', () => {
@@ -244,13 +299,12 @@ describe('phase 2 matching — isolation and purity', () => {
   it('never imports the test fixtures from production', () => {
     const productionRoots = [resolve(ROOT, 'src'), resolve(ROOT, 'server')];
     const offenders: string[] = [];
-    const importRe = /(?:from|import)\s*(?:\(\s*)?\s*['"]([^'"]+)['"]/g;
     for (const root of productionRoots) {
       for (const file of listFiles(root)) {
         const source = readFileSync(file, 'utf8');
         let match: RegExpExecArray | null;
-        importRe.lastIndex = 0;
-        while ((match = importRe.exec(source)) !== null) {
+        IMPORT_SPECIFIER_RE.lastIndex = 0;
+        while ((match = IMPORT_SPECIFIER_RE.exec(source)) !== null) {
           if (/tests\/fixtures|usdaMatchingFixtures|usdaRealFixtures/.test(match[1])) {
             offenders.push(file.slice(ROOT.length + 1));
             break;

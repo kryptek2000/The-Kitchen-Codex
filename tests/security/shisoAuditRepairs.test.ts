@@ -245,7 +245,36 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     // R2 adds image inventory + the existing image-generation controller handoff.
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
-    expect(SHISO_TOOL_NAMES).toHaveLength(22);
+    // NUT-INTEL-01 adds the owner-delegated, trusted-authorization nutritional
+    // ingredient correction capability. It may change only the unsaved working
+    // copy and cannot independently Apply or persist a recipe.
+    expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
+    expect(SHISO_TOOL_NAMES).toHaveLength(23);
+    expect([...SHISO_TOOL_NAMES].sort()).toEqual([
+      'apply_ingredient_edits',
+      'apply_nutrition_corrections',
+      'apply_nutrition_review',
+      'complete_nutrition',
+      'correct_nutrition_ingredient',
+      'generate_recipe_image',
+      'get_branded_evidence',
+      'get_capability_status',
+      'get_current_recipe',
+      'get_nutrition_review',
+      'get_vault_recipe',
+      'get_vault_status',
+      'inspect_usda_food',
+      'inventory_vault_images',
+      'investigate_ingredient_amount',
+      'investigate_unresolved_ingredients',
+      'load_usda_catalog',
+      'run_nutrition_analysis',
+      'save_working_recipe',
+      'search_usda_foods',
+      'search_vault_recipes',
+      'select_usda_nutrition_source',
+      'select_vault_recipe',
+    ].sort());
   });
 });
 
