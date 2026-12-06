@@ -18,8 +18,15 @@
 import { useMemo } from 'react';
 import { adaptRecipe } from '../core/nutritionV2/phase4';
 import { parseIngredient } from '../core/nutritionV2/matching/parse';
+import { recipeIdentityOf } from '../core/shiso/saveAuthorization';
 
 export interface ShisoRecipeView {
+  /**
+   * Canonical recipe/Vault identity, DISTINCT from the ingredient-content
+   * revision carried by each `line_ref`. It lets a committed nutrition block
+   * remain valid for the same bound recipe after an authorized ingredient edit.
+   */
+  readonly identity?: string;
   readonly title: string;
   readonly description?: string;
   readonly servings: number | null;
@@ -51,6 +58,10 @@ export interface ShisoRecipeView {
 
 export interface ShisoRecipeLike {
   readonly title: string;
+  /** Canonical identity fields supplied by an Obsidian recipe record. */
+  readonly id?: string;
+  readonly fileName?: string;
+  readonly filePath?: string;
   readonly description?: string;
   readonly servings?: number | string;
   readonly category?: string;
@@ -139,7 +150,9 @@ export function toShisoRecipeView(recipe: ShisoRecipeLike | null): ShisoRecipeVi
       line_ref: typeof lineRefs[index] === 'string' ? lineRefs[index] : null,
     };
   });
+  const identity = recipeIdentityOf(recipe);
   return {
+    ...(identity.length > 0 ? { identity } : {}),
     title: String(recipe.title ?? '').slice(0, 200),
     ...(typeof recipe.description === 'string' && recipe.description.trim().length > 0
       ? { description: recipe.description.trim().slice(0, 1200) }

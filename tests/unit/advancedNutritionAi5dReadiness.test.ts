@@ -79,11 +79,12 @@ const ok = (data: unknown): NetworkResponse<unknown> => ({ status: 200, ok: true
  * no test-only export is added to production code just to make a test possible.
  */
 async function selectText(
-  credentialSource: 'server_environment' | 'session_only',
-  providerId = 'openrouter',
+  credentialSource: 'server_environment' | 'session_only' | 'native_plan',
+  providerId = credentialSource === 'server_environment' ? 'gemini' : 'openrouter',
+  extra: { readonly modelId?: string; readonly accountKey?: string } = {},
 ): Promise<void> {
   const stored = {
-    textAi: { mode: 'user_selected', providerId, credentialSource },
+    textAi: { mode: 'user_selected', providerId, credentialSource, ...extra },
     imageAi: { mode: 'server_default' },
   };
   // A fresh adapter instance per hydration forces a real re-read.
@@ -171,6 +172,15 @@ describe('AI-5D — session-only BYOK readiness is represented truthfully', () =
     expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
   });
 
+  it('fails closed on a malformed effective selection block', async () => {
+    await selectText('session_only');
+    const { network } = makeAdapter(() => ok({
+      providers: [{ providerId: 'openrouter', storageScope: 'session_only', configured: true }],
+      selection: { providerId: 'gemini' },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+
   it('reports the selected text credential source truthfully', async () => {
     await selectText('session_only');
     expect(selectedTextCredentialSource()).toBe('session_only');
@@ -178,6 +188,163 @@ describe('AI-5D — session-only BYOK readiness is represented truthfully', () =
     expect(selectedTextCredentialSource()).toBe('server_environment');
     await selectNothing();
     expect(selectedTextCredentialSource()).not.toBe('session_only');
+  });
+});
+
+describe('NUT-INTEL-01-LA1 — native ChatGPT plan readiness', () => {
+  const NATIVE_READY_PROVIDER = {
+    providerId: 'chatgpt-plan',
+    enabled: true,
+    configured: true,
+    available: true,
+    storageScope: 'session_only',
+    capabilities: {
+      reasoning: true,
+      structuredOutput: false,
+      recipeGeneration: false,
+      webSearch: false,
+      nutritionTextAdapter: true,
+    },
+  };
+
+  it('uses /api/providers and reports AI Advanced for a connected native plan', async () => {
+    await selectText('native_plan', 'chatgpt-plan', { modelId: 'gpt-plan-test', accountKey: 'acct_0123456789abcdef0123456789abcdef' });
+    const { network, paths } = makeAdapter(() => ok({ providers: [NATIVE_READY_PROVIDER] }));
+    const readiness = await readNutritionOperationalReadiness(network);
+    expect(readiness.aiInterpretation).toBe(true);
+    expect(readiness.tier).toBe('ai_advanced');
+    expect(paths).toEqual(['/api/providers']);
+  });
+
+  it('reports Basic when the native account is disconnected', async () => {
+    await selectText('native_plan', 'chatgpt-plan', { modelId: 'gpt-plan-test', accountKey: 'acct_0123456789abcdef0123456789abcdef' });
+    const { network } = makeAdapter(() =>
+      ok({ providers: [{ ...NATIVE_READY_PROVIDER, available: false }] }),
+    );
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+    expect(nutritionAiUnavailableMessage('provider_unavailable')).toContain('Reconnect it in AI Studio');
+  });
+
+  it('does not pool an unrelated BYOK row into an explicit native readiness result', async () => {
+    await selectText('native_plan', 'chatgpt-plan', { modelId: 'gpt-plan-test', accountKey: 'acct_0123456789abcdef0123456789abcdef' });
+    const { network } = makeAdapter(() =>
+      ok({ providers: [{ ...NATIVE_READY_PROVIDER, available: false }, ENV_READY_PROVIDER] }),
+    );
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+
+  it('does not advertise executable nutrition for a server-default native-only catalog', async () => {
+    await selectNothing();
+    const { network } = makeAdapter(() => ok({ providers: [NATIVE_READY_PROVIDER] }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+
+  it('honors a server-validated native selection block, including account/model rejection', async () => {
+    await selectText('native_plan', 'chatgpt-plan', { modelId: 'gpt-plan-test', accountKey: 'acct_0123456789abcdef0123456789abcdef' });
+    const ready = await readNutritionOperationalReadiness(makeAdapter(() =>
+      ok({ providers: [{ ...NATIVE_READY_PROVIDER, available: false }], selection: { providerId: 'chatgpt-plan', ready: true } }),
+    ).network);
+    expect(ready.aiInterpretation).toBe(true);
+    const rejected = await readNutritionOperationalReadiness(makeAdapter(() =>
+      ok({ providers: [{ ...NATIVE_READY_PROVIDER, available: true }], selection: { providerId: 'chatgpt-plan', ready: false } }),
+    ).network);
+    expect(rejected.aiInterpretation).toBe(false);
+  });
+
+  it('follows the effective operator-pin readiness block for an inert native selection', async () => {
+    await selectText('native_plan', 'chatgpt-plan', { modelId: 'gpt-plan-test', accountKey: 'acct_0123456789abcdef0123456789abcdef' });
+    const { network } = makeAdapter(() =>
+      ok({
+        providers: [NATIVE_READY_PROVIDER],
+        selection: { providerId: 'gemini', ready: true },
+      }),
+    );
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(true);
+  });
+
+  it('scopes an explicit server-environment BYOK selection to its selected provider', async () => {
+    await selectText('server_environment', 'openrouter');
+    const { network } = makeAdapter(() => ok({
+      providers: [
+        { ...ENV_READY_PROVIDER, providerId: 'openrouter', available: false },
+        ENV_READY_PROVIDER,
+      ],
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+});
+
+describe('NUT-INTEL-01-LA1-F2 — effective selection authority', () => {
+  it('honors an operator-pin block for explicit environment BYOK', async () => {
+    await selectText('server_environment', 'openrouter');
+    const { network } = makeAdapter(() => ok({
+      providers: [ENV_READY_PROVIDER],
+      selection: { providerId: 'gemini', ready: true },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(true);
+  });
+
+  it('honors an operator-pin block for session-only BYOK without a session key', async () => {
+    await selectText('session_only', 'openrouter');
+    const { network, paths } = makeAdapter(() => ok({
+      providers: [{ providerId: 'openrouter', storageScope: 'session_only', configured: false }],
+      selection: { providerId: 'gemini', ready: true },
+    }));
+    const readiness = await readNutritionOperationalReadiness(network);
+    expect(readiness.aiInterpretation).toBe(true);
+    expect(paths).toEqual(['/api/providers/session-key/status']);
+  });
+
+  it('honors an executable pin carried by a disabled-session 503', async () => {
+    await selectText('session_only', 'openrouter');
+    const { network, paths } = makeAdapter(() => ({
+      status: 503,
+      ok: false,
+      data: {
+        code: 'BYOK_SESSION_UNAVAILABLE',
+        selection: { providerId: 'gemini', ready: true },
+      },
+    }));
+    const readiness = await readNutritionOperationalReadiness(network);
+    expect(readiness.aiInterpretation).toBe(true);
+    expect(paths).toEqual(['/api/providers/session-key/status']);
+  });
+
+  it('fails closed when a disabled-session 503 carries no usable pin', async () => {
+    await selectText('session_only', 'openrouter');
+    const { network } = makeAdapter(() => ({
+      status: 503,
+      ok: false,
+      data: { code: 'BYOK_SESSION_UNAVAILABLE' },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+
+  it('fails closed when the effective pin is not executable even if a preference row is ready', async () => {
+    await selectText('server_environment', 'gemini');
+    const { network } = makeAdapter(() => ok({
+      providers: [ENV_READY_PROVIDER],
+      selection: { providerId: 'openrouter', ready: false },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
+  });
+
+  it('uses the effective pin block for a server-default preference', async () => {
+    await selectNothing();
+    const { network } = makeAdapter(() => ok({
+      providers: [],
+      selection: { providerId: 'gemini', ready: true },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(true);
+  });
+
+  it('fails closed on a malformed effective selection block', async () => {
+    await selectText('server_environment', 'gemini');
+    const { network } = makeAdapter(() => ok({
+      providers: [ENV_READY_PROVIDER],
+      selection: { providerId: 'gemini' },
+    }));
+    expect((await readNutritionOperationalReadiness(network)).aiInterpretation).toBe(false);
   });
 });
 

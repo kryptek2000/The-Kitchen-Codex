@@ -38,6 +38,7 @@ import type {
 } from '../core/shiso/protocol';
 import type { ShisoApplyResult } from '../core/shiso/proposalActions';
 import type { AiNutrientContribution, AiNutrientSupplement } from '../core/nutritionV2/aiContribution';
+import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
 import type { ShisoNutrientCoverageEntry } from '../core/shiso/nutritionCoverage';
 
 export interface ShisoNutritionAnalysisOutcome {
@@ -82,6 +83,12 @@ export interface ShisoNutritionSnapshot {
   readonly recipeDigest?: string | null;
   /** Current review/session identity (same canonical binding as Apply). */
   readonly reviewIdentity?: string;
+  /**
+   * Live application truth: the current unsaved working draft carries applied
+   * nutrition. The review owner's preview is the calculation; this flag is the
+   * separate Apply state and must be merged from the App-owned working copy.
+   */
+  readonly workingCopyApplied?: boolean;
   /** Line refs the Advanced Nutrition owner currently permits for external research. */
   readonly researchEligibleRefs?: readonly string[];
   /** Line refs the Advanced Nutrition owner currently permits for branded lookup. */
@@ -90,6 +97,11 @@ export interface ShisoNutritionSnapshot {
   readonly nutrientCoverage?: readonly ShisoNutrientCoverageEntry[];
   /** Accepted supplemental AI estimates for source-backed nutrient gaps. */
   readonly nutrientSupplements?: readonly AiNutrientSupplement[];
+  /**
+   * The EXISTING calculated preview. SHISO's canonical nutrition observation
+   * projects totals from this preview; it is never a second calculation.
+   */
+  readonly preview?: AdvisoryNutritionPreview | null;
 }
 
 /**

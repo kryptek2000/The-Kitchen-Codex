@@ -77,7 +77,7 @@ import {
   type NutritionProductAccess,
 } from '../core/nutritionV2/nutritionProductAccess';
 import type { NetworkAdapter } from './adapters/NetworkAdapter';
-import { getCachedAiSelections } from './aiSelection';
+import { getCachedAiSelections, type SavedSelection } from './aiSelection';
 import { resolveNutritionAiCapabilities } from './nutritionAiResolve';
 import { fetchSessionKeyStatus } from '../application-ui/sessionKey';
 import {
@@ -315,6 +315,9 @@ export function nutritionAiUnavailableMessage(
     case 'product_not_enabled':
       return "AI Advanced Nutrition isn't enabled for this deployment. Basic manual review and correction are still available.";
     case 'provider_unavailable':
+      if (selectedTextCredentialSource() === 'native_plan') {
+        return 'AI Advanced Nutrition is enabled, but the selected ChatGPT plan is not connected or its plan usage is unavailable. Reconnect it in AI Studio. Basic manual review and correction are still available.';
+      }
       return 'AI Advanced Nutrition is enabled, but no compatible AI provider is currently available. Basic manual review and correction are still available.';
     case 'product_access_unverified':
       return "AI Advanced Nutrition access couldn't be verified. Basic manual review and correction are still available.";
@@ -447,18 +450,36 @@ export function selectedTextCredentialSource():
   }
 }
 
+/** Non-secret selected TEXT preference, or undefined when unavailable. */
+function selectedTextSelection(): SavedSelection | undefined {
+  try {
+    return getCachedAiSelections().textAi;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * True when the selected TEXT surface will resolve its credential from the
- * operator environment (the `/api/providers` path). Anything else — including a
- * `session_only` selection — means readiness must come from session status.
+ * True when the selected TEXT surface is described by the provider status
+ * surface (`/api/providers`): the operator environment, or the native desktop
+ * ChatGPT plan bridge. A `session_only` selection uses the separate session-key
+ * status surface.
+ *
+ * NUT-INTEL-01-LA1: the native plan must NOT be routed through the session-key
+ * status (it has no BYOK session key), otherwise a connected native account
+ * composes to Basic and the supported nutrition stages are unreachable.
  */
-function usesServerEnvironmentCredential(): boolean {
+function usesProviderStatusCredential(): boolean {
   const source = selectedTextCredentialSource();
-  return source === 'server_environment' || source === undefined;
+  return source === 'server_environment' || source === undefined || source === 'native_plan';
 }
 
 /**
  * Reads SESSION-ONLY operational readiness for the selected text provider.
+ *
+ * An operator pin overrides the session credential at execution. When the
+ * session-key status surface carries the server-owned effective-selection
+ * block, that block is used before the session key row.
  *
  * Fails SAFE to Basic in every failure mode: an auth failure, an unsupported
  * deployment (the status route reports it as unavailable), a malformed body, a
@@ -468,6 +489,19 @@ function usesServerEnvironmentCredential(): boolean {
 async function readSessionOnlyReadiness(
   network: NetworkAdapter
 ): Promise<NutritionCapabilities> {
+  const status = await fetchSessionKeyStatus(network);
+
+  // The same status surface carries the server-owned effective selection when
+  // an operator pin applies. A pin overrides the session credential at
+  // execution, so readiness must follow it rather than the session key row —
+  // including when session storage is disabled and the surface returns 503.
+  if (status.selection !== undefined) {
+    return status.selection.ready
+      ? resolveNutritionCapabilities({ aiConfigured: true, aiReachable: true })
+      : BASIC_NUTRITION_CAPABILITIES;
+  }
+  if (!status.ok) return BASIC_NUTRITION_CAPABILITIES;
+
   const selectedProviderId = (() => {
     try {
       return getCachedAiSelections().textAi.providerId;
@@ -478,9 +512,6 @@ async function readSessionOnlyReadiness(
   if (typeof selectedProviderId !== 'string' || selectedProviderId.length === 0) {
     return BASIC_NUTRITION_CAPABILITIES;
   }
-
-  const status = await fetchSessionKeyStatus(network);
-  if (!status.ok) return BASIC_NUTRITION_CAPABILITIES;
 
   let configured = false;
   for (const row of status.providers) {
@@ -512,8 +543,8 @@ export async function readNutritionOperationalReadiness(
   network: NetworkAdapter
 ): Promise<NutritionCapabilities> {
   try {
-    if (usesServerEnvironmentCredential()) {
-      return await resolveNutritionAiCapabilities(network);
+    if (usesProviderStatusCredential()) {
+      return await resolveNutritionAiCapabilities(network, selectedTextSelection());
     }
     return await readSessionOnlyReadiness(network);
   } catch {

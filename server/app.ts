@@ -91,7 +91,15 @@ import {
   GenerateRecipeImageValidationError,
 } from "./recipeImage.js";
 import { DeterministicImageProvider, type ImageProvider } from "./ai/imageProvider.js";
-import { resolveEffectiveImageSelection, textSelectionPricingBlock } from "./ai/effectiveSelection.js";
+import {
+  isNativePlanRequested,
+  resolveEffectiveImageSelection,
+  resolveExecutableTextCandidates,
+  textSelectionPricingBlock,
+} from "./ai/effectiveSelection.js";
+import { resolveNativePlanNutritionCandidate } from "./ai/nativePlanNutrition.js";
+import { getTextSelection } from "./ai/providerSelection.js";
+import { getRegisteredProviders } from "./ai/providerRegistry.js";
 import { findRegisteredImageProvider } from "./ai/imageProviderRegistry.js";
 import { imagePricingTruth } from "./ai/imagePricing.js";
 import type { CredentialSource } from "./ai/credentialResolver.js";
@@ -2409,8 +2417,42 @@ export function createApp(opts: CreateAppOptions): express.Express {
   // ONLY — never secrets, token values, or masked substrings). No network probe
   // is performed. Gated like the other AI endpoints so a public host requires a
   // bearer token; when unset (local) it is open.
-  app.get("/api/providers", requireAiAccessToken, (_req, res) => {
-    res.json({ providers: getAiProviderStatus() });
+  app.get("/api/providers", requireAiAccessToken, async (req, res) => {
+    // NUT-INTEL-01-LA1-F2: readiness is described by the SAME effective
+    // selection authority execution uses. A valid operator pin wins for every
+    // client preference. With no pin, an exact native request is validated
+    // against its account/model; a cold bridge catalog is refreshed through the
+    // existing bounded, authenticated, non-spending status path first. No
+    // inference occurs here.
+    const selection = parseTextSelectionHeader(req.headers);
+    const pinned = getTextSelection();
+    let selectionTruth: { providerId: string; ready: boolean } | undefined;
+
+    if (pinned.selectionMode === "server_managed") {
+      // Operator pin precedence is the SAME authority execution uses. Readiness
+      // must follow the effective pinned provider for every client preference
+      // (native, environment BYOK, session BYOK, or server-default), not only
+      // when the inert preference happens to be native.
+      const providerId = pinned.selectedProviderId ?? "server_managed";
+      const ready = pinned.valid && resolveExecutableTextCandidates(
+        "nutrition",
+        getRegisteredProviders(),
+        selection,
+      ).length > 0;
+      selectionTruth = { providerId, ready };
+    } else if (isNativePlanRequested(selection)) {
+      // With no pin, the exact native account/model is the effective selection.
+      // A cold catalog is refreshed through the bounded, authenticated,
+      // non-spending status path before readiness is reported.
+      await refreshChatGptPlanCatalog({ maxAgeMs: 15_000 });
+      const ready = (await resolveNativePlanNutritionCandidate(selection)) !== null;
+      selectionTruth = { providerId: "chatgpt-plan", ready };
+    }
+
+    res.json({
+      providers: getAiProviderStatus(),
+      ...(selectionTruth !== undefined ? { selection: selectionTruth } : {}),
+    });
   });
 
   // Read-only provider + model CATALOG (BYOK-1 / v0.8.0): the models each text

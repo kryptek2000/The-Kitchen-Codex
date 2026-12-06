@@ -23,6 +23,17 @@ export interface AiCapabilities {
   structuredOutput: boolean;
   recipeGeneration: boolean;
   webSearch: boolean;
+  /**
+   * True only when the provider can execute the nutrition structured contract
+   * through an operation-specific, validated JSON-over-text adapter.
+   *
+   * This is deliberately SEPARATE from `structuredOutput`: it does not claim a
+   * generic schema-constrained capability, does not authorize unrelated
+   * structured operations, and must never be treated as a fake
+   * `generateStructured` implementation. The native ChatGPT plan requires this
+   * narrow adaptation because its verified contract is plain text.
+   */
+  nutritionTextAdapter?: boolean;
 }
 
 /** Optional provider-neutral hint shared by every schema node. */
