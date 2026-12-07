@@ -31,7 +31,7 @@ an existing recipe folder, to begin.
 | Track | Status |
 |---|---|
 | **Published release** | **v0.9.0** — explicit AI recipe images, verified-free recipe generation, licensed representative images, and the v0.9 nutrition safety repair. |
-| **Current `main`** | Ahead of v0.9.0: Signature Edition design, SHISO Chat/Create, native Electron desktop work, Advanced Nutrition development, and SEC-1 security hardening. |
+| **Current `main`** | Ahead of v0.9.0: Signature Edition design, SHISO Chat/Create, native Electron desktop work, Advanced Nutrition development, SEC-1 security hardening and the independently verified PR #91 nutrition reliability repair. Live nutrition acceptance remains in progress. |
 | **Native Linux** | Owner-accepted development builds are produced from source. **No public desktop installer or download is currently offered.** |
 | **Future direction** | Public distribution, mobile/PWA, optional integrations and commercial readiness are separate, conditional milestones. No dates are promised. |
 
@@ -81,9 +81,13 @@ SHISO is designed around a clear trust boundary:
 - Missing facts stay missing. A fluent answer is not a substitute for verified
   data.
 
-SHISO Chat and Create are separate on purpose. Conversation, recipe creation,
-Vault state and nutrition review have different authorization and persistence
-rules.
+**Forward direction — Project Culinary Genius:** the current Chat/Create
+separation is scheduled to be replaced by one continuous SHISO conversation
+in ACI-02. The separate creation mode and Create recipe button in SHISO Chat
+will be removed while preserving recipe drafts, image generation, history and
+authorization boundaries. ACI-01 live nutrition intelligence is the active
+milestone. Spice Rack is retired from the roadmap; see [ROADMAP.md](ROADMAP.md).
+These are product decisions, not claims of already shipped changes.
 
 ![SHISO Chat workspace with an empty conversation](public/images/screenshots/shiso-chat.png)
 
