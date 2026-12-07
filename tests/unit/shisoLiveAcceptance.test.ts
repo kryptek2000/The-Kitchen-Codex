@@ -115,7 +115,10 @@ describe('SHISO live acceptance — self-initialized real-catalogue investigatio
     expect(outcome.toolsUsed).not.toContain('apply_nutrition_review');
     expect(outcome.toolsUsed).not.toContain('save_working_recipe');
     expect(outcome.message).toMatch(/initialized the unsaved nutrition review/i);
-    expect(outcome.message).toMatch(/Selected 2 authenticated source\(s\).*Butter, without salt.*Cheese, cheddar/i);
+    // The 2 tsp butter portion now resolves automatically through the
+    // material volume-portion tolerance, so only cheddar needs an explicit
+    // source selection in this turn. Both rows are still asserted below.
+    expect(outcome.message).toMatch(/Selected 1 authenticated source\(s\).*Cheese, cheddar/i);
     expect(outcome.message).toMatch(/consolidated choice set|which did you actually use|what measured amount/i);
     expect(outcome.message).toMatch(/chopped vegetables/i);
     expect(outcome.message).toMatch(/breakfast sausage/i);

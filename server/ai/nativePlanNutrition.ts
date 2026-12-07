@@ -185,31 +185,85 @@ export async function generateNativePlanNutritionJson(args: {
  * response before the unchanged canonical sanitizer runs.
  *
  * The native plan has no schema-constrained transport, so a model may emit
- * `unit_semantics.raw: ""` for a line with no authored unit. An empty optional
- * string carries no information and is equivalent to omitting the field. This
- * helper removes ONLY empty `raw`/`interpreted_unit` values; every non-empty
- * malformed value is still rejected whole by the canonical sanitizer.
+ * empty optional token arrays, empty ambiguity reasons/notes, or an empty
+ * `unit_semantics.raw` for a line with no authored unit. Those values carry no
+ * information and are equivalent to omitting the field. This helper removes
+ * ONLY empty/whitespace optional strings and explicitly bounded overlong
+ * optional string tokens. Non-string array entries and non-object alternatives
+ * are left in place, so the canonical sanitizer still rejects structurally
+ * malformed responses whole.
  */
 export function normalizeNativeSemanticOptionalStrings(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
   const envelope = raw as Record<string, unknown>;
   if (!Array.isArray(envelope.interpretations)) return raw;
+  // Only information-free empty/whitespace strings and explicitly bounded
+  // overlong optional tokens are dropped. Non-string entries are left in place
+  // so the UNCHANGED canonical sanitizer rejects them; this helper never turns a
+  // structurally invalid provider payload into a success.
+  const cleanStrings = (value: unknown, maxLength: number): unknown => {
+    if (!Array.isArray(value)) return value;
+    return value.filter((entry) => {
+      if (typeof entry !== "string") return true;
+      const trimmed = entry.trim();
+      if (trimmed.length === 0) return false;
+      return trimmed.length <= maxLength;
+    });
+  };
   const interpretations = envelope.interpretations.map((entry) => {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
     const row = entry as Record<string, unknown>;
-    const unit = row.unit_semantics;
-    if (typeof unit !== "object" || unit === null || Array.isArray(unit)) return row;
-    const unitRecord = unit as Record<string, unknown>;
-    let changed = false;
-    const cleaned: Record<string, unknown> = { ...unitRecord };
-    for (const key of ["raw", "interpreted_unit"] as const) {
-      const value = cleaned[key];
-      if (typeof value === "string" && value.trim().length === 0) {
-        delete cleaned[key];
-        changed = true;
+    const next: Record<string, unknown> = { ...row };
+    const semantic = row.semantic_food;
+    if (typeof semantic === "object" && semantic !== null && !Array.isArray(semantic)) {
+      const semanticRecord = semantic as Record<string, unknown>;
+      const cleaned: Record<string, unknown> = { ...semanticRecord };
+      for (const key of ["modifiers", "preparation", "state", "qualifiers"] as const) {
+        if (Array.isArray(cleaned[key])) cleaned[key] = cleanStrings(cleaned[key], 60);
       }
+      next.semantic_food = cleaned;
     }
-    return changed ? { ...row, unit_semantics: cleaned } : row;
+    if (Array.isArray(row.search_phrases)) next.search_phrases = cleanStrings(row.search_phrases, 120);
+    const ambiguity = row.ambiguity;
+    if (typeof ambiguity === "object" && ambiguity !== null && !Array.isArray(ambiguity)) {
+      const ambiguityRecord = ambiguity as Record<string, unknown>;
+      const cleaned: Record<string, unknown> = { ...ambiguityRecord };
+      if (Array.isArray(cleaned.reasons)) cleaned.reasons = cleanStrings(cleaned.reasons, 60);
+      next.ambiguity = cleaned;
+    }
+    if (Array.isArray(row.alternatives)) {
+      next.alternatives = row.alternatives.map((alternative) => {
+        if (typeof alternative !== "object" || alternative === null || Array.isArray(alternative)) {
+          // Leave malformed entries for the canonical sanitizer to reject.
+          return alternative;
+        }
+        const cleaned = { ...(alternative as Record<string, unknown>) };
+        if (typeof cleaned.notes === "string" && cleaned.notes.trim().length === 0) delete cleaned.notes;
+        return cleaned;
+      });
+    }
+    const unit = row.unit_semantics;
+    if (typeof unit === "object" && unit !== null && !Array.isArray(unit)) {
+      const unitRecord = unit as Record<string, unknown>;
+      const cleaned: Record<string, unknown> = { ...unitRecord };
+      // ACI-01 live finding: an empty optional unit token is information-free.
+      for (const key of ["raw", "interpreted_unit"] as const) {
+        const value = cleaned[key];
+        if (typeof value === "string" && value.trim().length === 0) delete cleaned[key];
+      }
+      next.unit_semantics = cleaned;
+    }
+    const count = row.count_semantics;
+    if (typeof count === "object" && count !== null && !Array.isArray(count)) {
+      const countRecord = count as Record<string, unknown>;
+      const cleaned: Record<string, unknown> = { ...countRecord };
+      for (const key of ["noun", "size", "state"] as const) {
+        const value = cleaned[key];
+        if (typeof value === "string" && value.trim().length === 0) delete cleaned[key];
+      }
+      next.count_semantics = cleaned;
+    }
+    return next;
   });
   return { ...envelope, interpretations };
 }

@@ -35,6 +35,8 @@ import {
   serializeRecipeToObsidianMarkdown,
 } from '../../src/utils/markdownParser';
 import { decodeCodexNutrition } from '../../src/core/nutritionV2/validate';
+import { resolveRecipeNutritionPresentation } from '../../src/core/nutritionV2/phase5c/presentation';
+import { savedReportMeta } from '../../src/core/nutritionV2/phase5c/savedReport';
 import type { AdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/types';
 import type { ObsidianRecipe } from '../../src/types';
 
@@ -176,6 +178,20 @@ describe('NUT-INTEL-01 — estimated nutrition uses the existing Apply path', ()
       expect(ai[0].assumptions.length).toBeGreaterThan(0);
       expect(markdown).toContain('ai_estimate');
       expect(markdown).not.toContain('fdc_id');
+
+      // The persisted AI contribution must be the SAME canonical result every
+      // surface reads after reopening: saved presentation/report resolve the
+      // estimated line and leave nothing unresolved.
+      const presentation = resolveRecipeNutritionPresentation(parsed);
+      expect(presentation.advanced_resolved_count).toBe(1);
+      expect(presentation.advanced_unresolved_count).toBe(0);
+      // Ingredient coverage is complete; nutrient coverage may remain partial
+      // because the estimate intentionally leaves some nutrients unknown.
+      expect(presentation.advanced_complete).toBe(false);
+      const meta = savedReportMeta(decoded.value);
+      expect(meta.resolved_count).toBe(1);
+      expect(meta.unresolved_count).toBe(0);
+      expect(meta.complete).toBe(true);
 
       // The same existing standing-authority boundary accepts the nutrition-only
       // AI-estimate block. This is the Save path the card's automatic standing

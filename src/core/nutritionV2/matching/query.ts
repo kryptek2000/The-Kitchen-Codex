@@ -1701,6 +1701,23 @@ function candidateHasEquivalent(tokens: ReadonlyArray<string>, wanted: string): 
   return false;
 }
 
+/**
+ * Removes ALL parenthetical groups, including nested author notes such as
+ * `2 large apples (finely chopped (I used gala apples))`. Identity tokens from
+ * those groups are re-added separately by `queryParentheticalIdentityTokens`.
+ * The existing single-level `stripParentheticals` remains unchanged for the
+ * closed ratio/annotation rules.
+ */
+export function stripNestedParentheticals(text: string): string {
+  let value = String(text);
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = value.replace(/\([^()]*\)/g, ' ');
+    if (next === value) break;
+    value = next;
+  }
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 /** Removes parenthetical asides (`(about 75 to 100 grams in total)`). */
 function stripParentheticals(text: string): string {
   // A parenthetical that is PURELY a numeric ratio (`(80/20)`, `(85 / 15)`) is a
@@ -2147,7 +2164,13 @@ export function queryDescriptorTokens(text: string): ReadonlyArray<string> {
  */
 export function queryParentheticalIdentityTokens(text: string): ReadonlyArray<string> {
   const quantityAside = /^\s*(?:about|approximately|approx\.?|around|roughly|circa|~)?\s*\d+(?:\.\d+)?(?:\s*(?:\/|-|to)\s*\d+(?:\.\d+)?)?\s*(?:g|grams?|kg|kilograms?|mg|milligrams?|oz|ounces?|lb|pounds?|ml|milliliters?|l|liters?|cup(?:s)?|tbsp|tablespoons?|tsp|teaspoons?|slice(?:s)?|clove(?:s)?|piece(?:s)?|can(?:s)?|package(?:s)?|packages?)\b/i;
-  const parentheticalProseTokens = new Set(['some', 'of', 'them']);
+  const parentheticalProseTokens = new Set([
+    'some', 'of', 'them',
+    // Author's own note about what they used/prefer. These are prose, never
+    // food identity; the identity after the phrase is retained.
+    'i', 'we', 'used', 'use', 'using', 'prefer', 'preferably', 'usually',
+    'typically', 'like', 'such', 'as', 'maybe', 'probably',
+  ]);
   const nonIdentityAside = (clause: string): boolean =>
     quantityAside.test(clause) || /%\s*dv\b|\bper\s+serving\b/i.test(clause);
   const identity: string[] = [];
@@ -2155,10 +2178,16 @@ export function queryParentheticalIdentityTokens(text: string): ReadonlyArray<st
     if (!identity.includes(token)) identity.push(token);
   };
 
+  const authorNotePrefix =
+    /^\s*(?:i|we)\s+(?:used|use|using|prefer|preferably|usually|typically)\s+/i;
+
   for (const match of text.matchAll(/\(([^()]*)\)/g)) {
     for (const clause of (match[1] ?? '').split(',')) {
       if (nonIdentityAside(clause)) continue;
-      const projection = projectQueryText(clause);
+      // `(I used gala apples)` -> identity `gala apples`, not `i used ...`.
+      const identityClause = clause.replace(authorNotePrefix, '');
+      if (identityClause.trim().length === 0) continue;
+      const projection = projectQueryText(identityClause);
       for (const token of projection.food_identity.split(/\s+/).filter(Boolean)) {
         if (!parentheticalProseTokens.has(token)) add(token);
       }
@@ -2496,6 +2525,21 @@ export function compoundPenaltyCount(
   for (const group of projection.anchor_groups) {
     for (const accepted of group.accepted) requested.add(accepted);
   }
+  // Explicitly authored variety/state/qualifier/form/preparation tokens are
+  // requested information, not compound-food modifiers. Without this, an
+  // explicit `gala apples` query penalized the candidate's `gala` neighbor as
+  // if it were an unrequested compound (`apple butter`).
+  for (const tokens of [
+    projection.variety_tokens,
+    projection.qualifier_tokens,
+    projection.state_tokens,
+    projection.form_tokens,
+    projection.refinement_tokens,
+    projection.size_qualifiers,
+    projection.preparation_qualifiers,
+  ]) {
+    for (const token of tokens) requested.add(token);
+  }
   const anchorTokens: string[] = [];
   for (const group of projection.anchor_groups) {
     for (const accepted of group.accepted) anchorTokens.push(accepted);
@@ -2512,7 +2556,12 @@ export function compoundPenaltyCount(
       // Numeric qualifiers (`Flour, 00`) are never compound modifiers.
       if (/^\d+(?:\.\d+)?$/.test(neighbor)) continue;
       if (tokenInSet([...requested], neighbor)) continue;
-      if (DESCRIPTOR_TOKENS.has(neighbor)) continue;
+      if (
+        DESCRIPTOR_TOKENS.has(neighbor) ||
+        GENERIC_TOKENS.has(neighbor) ||
+        NOISE_TOKENS.has(neighbor) ||
+        BENIGN_GRAMMAR_TOKENS.has(neighbor)
+      ) continue;
       // A category head BEFORE a NON-category anchor is a USDA category, not a
       // compound modifier (`Cheese, cheddar`, `Peppers, jalapenos`) — UNLESS it
       // is itself a known compound prefix (`Bread, rice`, `Apple butter`). When
@@ -2549,6 +2598,21 @@ export function compoundProductPenaltyCount(
   const requested = new Set(projection.food_tokens);
   for (const group of projection.anchor_groups) {
     for (const accepted of group.accepted) requested.add(accepted);
+  }
+  // Explicitly authored variety/state/qualifier/form/preparation tokens are
+  // requested information, not compound-food modifiers. Without this, an
+  // explicit `gala apples` query penalized the candidate's `gala` neighbor as
+  // if it were an unrequested compound (`apple butter`).
+  for (const tokens of [
+    projection.variety_tokens,
+    projection.qualifier_tokens,
+    projection.state_tokens,
+    projection.form_tokens,
+    projection.refinement_tokens,
+    projection.size_qualifiers,
+    projection.preparation_qualifiers,
+  ]) {
+    for (const token of tokens) requested.add(token);
   }
   const anchorTokens: string[] = [];
   for (const group of projection.anchor_groups) {

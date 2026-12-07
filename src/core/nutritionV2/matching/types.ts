@@ -346,6 +346,12 @@ interface ReviewCommon {
    * Bounded and additive; a `can` supplies the projection's `canned` state.
    */
   readonly container?: string | undefined;
+  /**
+   * Qualifiers removed solely to produce review-only fallback candidates.
+   * When present, the candidate set is manual-review evidence only and never
+   * grants automatic or best-effort authority.
+   */
+  readonly fallback_qualifiers?: ReadonlyArray<string>;
   readonly candidates: ReadonlyArray<RankedCandidate>;
   readonly review_digest: string | undefined;
 }
