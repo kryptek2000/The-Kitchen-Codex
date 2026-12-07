@@ -185,10 +185,17 @@ export async function requestUnresolvedNutrientEstimates(
           ingredients: ReadonlyArray<{ line_ref: string; text: string }>;
           instructions: ReadonlyArray<string>;
         };
+        target_line_refs: ReadonlyArray<string>;
       }
     >(
       NUTRITION_INTELLIGENCE_ESTIMATE_ENDPOINT,
-      { recipe: source },
+      {
+        recipe: source,
+        // ACI-01: the whole recipe remains context, but the estimate output is
+        // bounded to the exact lines still unresolved. This is the existing
+        // unresolved-line transport, not a second nutrition engine.
+        target_line_refs: [...requested],
+      },
       {
         ...(await buildAiSelectionRequestOptions(
           args.signal !== undefined ? { signal: args.signal } : undefined,

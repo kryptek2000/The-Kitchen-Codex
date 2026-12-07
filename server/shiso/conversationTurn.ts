@@ -332,6 +332,8 @@ const SYSTEM_PROMPT = [
   "  the saved, applied working-copy, and/or calculated-only review observations with entire-recipe",
   "  and per-serving totals, coverage, provenance, and missing/partial flags.",
   "- Use the returned totals VERBATIM. Never estimate, recalculate, re-scale, or invent a nutrient.",
+  "- For conversational answers, prefer the rounded `display_totals` projection (or the compact",
+  "  `nutrition` block) when present; do not quote raw internal decimals such as 186.0009115.",
   "- Saved, working_applied, and working_unsaved are different states. Say which one you are reporting.",
   "- Per-serving values use the observation's stored base serving count, not the current recipe",
   "  servings unless the observation says they differ. Report the units returned with each nutrient.",

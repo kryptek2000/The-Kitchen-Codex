@@ -19,6 +19,8 @@ import {
 import { interpretWholeRecipeSemantics } from '../../server/wholeRecipeSemanticInterpret';
 import { evaluateAiFirstCandidates } from '../../server/aiFirstCandidateEvaluation';
 import { estimateRecipeNutrientsWithAi } from '../../server/shiso/aiNutrition';
+import { interpretIngredientsOnServer } from '../../server/nutritionInterpret';
+import { resolveIngredientFoodsOnServer } from '../../server/nutritionResolve';
 import { isNativePlanNutritionSelection } from '../../server/ai/nativePlanNutrition';
 import { resolveRoleCandidates } from '../../server/ai/roleCandidates';
 import { getRegisteredProviders } from '../../server/ai/providerRegistry';
@@ -265,6 +267,116 @@ describe('NUT-INTEL-01-LA1 — native plan nutrition reachability', () => {
     expect(inferCount).toBe(1);
   });
 
+  it('reaches the native provider for individual ingredient Ask AI interpretation', async () => {
+    const ref = REFS[0];
+    inferTexts = [JSON.stringify({
+      contract_version: AI_ADVANCED_CONTRACT_VERSION,
+      interpretations: [{
+        contract_version: AI_ADVANCED_CONTRACT_VERSION,
+        line_ref: ref,
+        semantic_food: {
+          normalized_name: 'honey',
+          modifiers: [],
+          preparation: [],
+          state: [],
+          qualifiers: [],
+        },
+        search_phrases: ['honey'],
+        amount_semantics: { kind: 'unknown' },
+        unit_semantics: { family: 'unknown' },
+        count_semantics: {},
+        alternatives: [],
+        ambiguity: { ambiguous: false, reasons: [] },
+      }],
+    })];
+    const result = await interpretIngredientsOnServer(
+      [{ line_ref: ref, ingredient_text: '2 tbsp honey' }],
+      nativeSelection(),
+    );
+    expect(result.ok).toBe(true);
+    expect(inferCount).toBe(1);
+  });
+
+  it('reaches the native provider for individual ingredient Ask AI resolution', async () => {
+    const ref = REFS[0];
+    inferTexts = [JSON.stringify({
+      version: 1,
+      suggestions: [{
+        line_ref: ref,
+        interpreted_food_name: 'honey',
+        suggested_usda_queries: ['honey'],
+      }],
+    })];
+    const result = await resolveIngredientFoodsOnServer(
+      [{ line_ref: ref, ingredient_text: '2 tbsp honey' }],
+      nativeSelection(),
+    );
+    expect(result.ok).toBe(true);
+    expect(inferCount).toBe(1);
+  });
+
+  it('bounds a native nutrient estimate to the exact unresolved target lines', async () => {
+    inferTexts = [JSON.stringify({
+      contributions: [{
+        line_ref: REFS[0],
+        ingredient: '2 tbsp honey',
+        quantity_basis: 'Synthetic loopback fixture.',
+        weight_grams: 42,
+        classification: 'ai_estimate',
+        confidence: 'low',
+        disposition: 'edible',
+        exclusion_role: 'none',
+        exclusion_assumption: '',
+        nutrients: [{ id: 'calories', amount: 127, unit: 'kcal' }],
+        unknown_nutrients: ['protein', 'sodium'],
+        assumptions: ['Synthetic target-line fixture.'],
+        sources: [],
+      }],
+    })];
+    const result = await estimateRecipeNutrientsWithAi(
+      {
+        recipe: {
+          title: 'Honey Spinach',
+          servings: 2,
+          ingredients: REFS.map((line_ref, index) => ({
+            line_ref,
+            text: index === 0 ? '2 tbsp honey' : '1 cup baby spinach',
+          })),
+          instructions: INSTRUCTIONS.map((step) => step.text),
+        },
+        target_line_refs: [REFS[0]],
+      },
+      nativeSelection(),
+    );
+    expect(result.ok).toBe(true);
+    expect(inferCount).toBe(1);
+    expect(lastPrompt).toContain('TARGET LINES');
+    expect(lastPrompt).toContain(REFS[0]);
+    if (result.ok === true) expect(result.contributions).toHaveLength(1);
+  });
+
+  it('rejects a target-line focus outside the authored recipe with zero bridge calls', async () => {
+    inferTexts = [JSON.stringify(estimateResponse())];
+    const result = await estimateRecipeNutrientsWithAi(
+      {
+        recipe: {
+          title: 'Honey Spinach',
+          servings: 2,
+          ingredients: REFS.map((line_ref, index) => ({
+            line_ref,
+            text: index === 0 ? '2 tbsp honey' : '1 cup baby spinach',
+          })),
+          instructions: INSTRUCTIONS.map((step) => step.text),
+        },
+        target_line_refs: ['not-an-authored-line'],
+      },
+      nativeSelection(),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.code).toBe('invalid_request');
+    expect(inferCount).toBe(0);
+  });
+
   it('fails closed when the native account is disconnected, with zero bridge calls', async () => {
     connected = false;
     planEnabled = false;
@@ -282,6 +394,48 @@ describe('NUT-INTEL-01-LA1 — native plan nutrition reachability', () => {
     expect(result.ok).toBe(false);
     if (result.ok === false) expect(result.code).toBe('unavailable');
     expect(inferCount).toBe(0);
+  });
+
+  it('normalizes an empty optional native unit string without weakening the canonical sanitizer', async () => {
+    const response = semanticResponse();
+    (response.interpretations[0] as unknown as { unit_semantics: Record<string, unknown> }).unit_semantics = {
+      family: 'unknown',
+      raw: '',
+      interpreted_unit: '',
+    };
+    inferTexts = [JSON.stringify(response)];
+    const result = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(result.ok).toBe(true);
+    expect(inferCount).toBe(1);
+  });
+
+  it('still rejects a non-empty malformed native unit string', async () => {
+    const response = semanticResponse();
+    (response.interpretations[0] as unknown as { unit_semantics: Record<string, unknown> }).unit_semantics = {
+      family: 'unknown',
+      raw: 'x'.repeat(61),
+    };
+    inferTexts = [JSON.stringify(response)];
+    const result = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.code).toBe('invalid_response');
+    expect(inferCount).toBe(1);
   });
 
   it('rejects malformed native JSON without accepting a partial result', async () => {

@@ -65,21 +65,26 @@ export const MODEL_CONFIG = {
    * Whole-recipe Advanced Nutrition semantic interpretation has a larger,
    * operation-specific deadline. The model must read the complete bounded recipe
    * plus instructions and emit one canonical interpretation per target, which
-   * routinely exceeds the ordinary text-request ceiling. This value is
-   * server-owned and is passed to the actual provider request; it is never
-   * derived from recipe data, client headers, or user input. All unrelated text
-   * operations retain `requestTimeoutMs`.
+   * routinely exceeds the ordinary text-request ceiling. ACI-01 measured a
+   * 12-target first analysis at 43.9 s on the installed native provider; 45 s
+   * left only 1.1 s of headroom and produced live "AI assistance unavailable"
+   * failures. 60 s is the smallest bounded increase with real margin, still
+   * below the 130 s bridge transport ceiling. Server-owned, never derived from
+   * recipe data, client headers, or user input. All unrelated text operations
+   * retain `requestTimeoutMs`.
    */
-  wholeRecipeSemanticTimeoutMs: 45_000,
+  wholeRecipeSemanticTimeoutMs: 60_000,
   /**
    * AI-first Advanced Nutrition candidate evaluation (pass 2 of the Generate
    * workflow) reads the bounded whole-recipe context PLUS a bounded set of real
    * USDA candidate descriptions and emits one decision per target. Like pass 1,
    * this routinely exceeds the ordinary text-request ceiling, so it has its own
-   * server-owned deadline. It is never derived from recipe data, client headers,
-   * or candidate text, and unrelated text operations retain `requestTimeoutMs`.
+   * server-owned deadline. ACI-01 gives the same 60 s margin as pass 1: the
+   * candidate set is bounded but can still carry several real records per
+   * target. It is never derived from recipe data, client headers, or candidate
+   * text, and unrelated text operations retain `requestTimeoutMs`.
    */
-  aiFirstCandidateEvaluationTimeoutMs: 45_000,
+  aiFirstCandidateEvaluationTimeoutMs: 60_000,
   /**
    * Server-owned image-GENERATION timeout (milliseconds). Image generation is
    * routinely slower than a text model response (10-60s for real image models),

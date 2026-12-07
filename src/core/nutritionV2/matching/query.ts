@@ -2799,6 +2799,33 @@ export function impliedStateCompatibilityMismatchCount(
  * disqualifies it from automatic authority. Explicit compound queries still work
  * because an exact token-multiset match is authorized independently.
  */
+/**
+ * The trailing USDA source-provenance annotation is record metadata, not a
+ * second ingredient: `(Includes foods for USDA's Food Distribution Program)`.
+ * Normalization removes the apostrophe, so the canonical token suffix is
+ * `includes foods for usdas food distribution program`.
+ *
+ * The annotation must be ignored ONLY for family/authority analysis. It is
+ * deliberately NOT removed from the catalog's normalized description/tokens:
+ * doing that changed candidate ranking and the accepted AI-6A identities for
+ * unrelated foods. Keeping the tokens preserves existing rankings while the
+ * source record remains eligible as the SAME food family.
+ */
+const USDA_SOURCE_ANNOTATION_SUFFIX: ReadonlyArray<string> = Object.freeze([
+  'includes', 'foods', 'for', 'usdas', 'food', 'distribution', 'program',
+]);
+
+function isUsdaSourceAnnotationAt(
+  tokens: ReadonlyArray<string>,
+  index: number,
+): boolean {
+  if (index < 0 || index + USDA_SOURCE_ANNOTATION_SUFFIX.length > tokens.length) return false;
+  for (let offset = 0; offset < USDA_SOURCE_ANNOTATION_SUFFIX.length; offset += 1) {
+    if (tokens[index + offset] !== USDA_SOURCE_ANNOTATION_SUFFIX[offset]) return false;
+  }
+  return true;
+}
+
 export function familyMismatchCount(
   candidateTokens: ReadonlyArray<string>,
   projection: IngredientQueryProjection
@@ -2881,6 +2908,12 @@ export function familyMismatchCount(
       let j = i + 1;
       let fortification = false;
       while (j < candidateTokens.length) {
+        // Check the source-annotation suffix BEFORE benign-token skipping:
+        // `includes`/`foods`/`for` may themselves be generic/descriptor tokens.
+        if (isUsdaSourceAnnotationAt(candidateTokens, j)) {
+          j += USDA_SOURCE_ANNOTATION_SUFFIX.length;
+          break;
+        }
         const current = candidateTokens[j];
         if (FORTIFICATION_TOKENS.has(current)) {
           fortification = true;

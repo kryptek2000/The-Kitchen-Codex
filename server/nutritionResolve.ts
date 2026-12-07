@@ -19,7 +19,13 @@ import dotenv from "dotenv";
 import { runWithAiFallback, resolveRoleCandidates } from "./ai/provider.js";
 import { getRegisteredProviders } from "./ai/provider.js";
 import { resolveExecutableTextCandidates } from "./ai/effectiveSelection.js";
+import {
+  generateNativePlanNutritionJson,
+  isNativePlanNutritionSelection,
+  resolveNativePlanNutritionCandidate,
+} from "./ai/nativePlanNutrition.js";
 import { normalizeProviderError } from "./ai/providerErrors.js";
+import { MODEL_CONFIG } from "./modelConfig.js";
 import type { AiJsonSchema } from "./ai/types.js";
 import type { SelectionInput } from "./ai/effectiveSelection.js";
 import { logModelAttempt } from "./providerDiagnostics.js";
@@ -219,18 +225,44 @@ export async function resolveIngredientFoodsOnServer(
   const rows = sanitizeResolveRows(rawRows);
   if (!rows) return { ok: false, code: "invalid_request", aiAttempted: false, aiFailed: false };
 
-  const candidates = resolveExecutableTextCandidates(
-    "nutrition",
-    getRegisteredProviders(),
-    userSelection
-  );
-  if (candidates.length === 0) {
-    return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+  // ACI-01: the native ChatGPT plan is a supported nutrition stage. It uses the
+  // SAME bounded schema and validator as the generic structured path; the narrow
+  // text adapter only transports the ONE strict JSON object. Without this branch
+  // the individual "Ask AI for help" action failed closed (`aiAttempted:false`)
+  // merely because the native provider honestly does not advertise generic
+  // structuredOutput.
+  const nativeRequested = isNativePlanNutritionSelection(userSelection);
+  let nativeCandidate: Awaited<ReturnType<typeof resolveNativePlanNutritionCandidate>> = null;
+  let candidates: ReturnType<typeof resolveExecutableTextCandidates> = [];
+  if (nativeRequested) {
+    nativeCandidate = await resolveNativePlanNutritionCandidate(userSelection, getRegisteredProviders());
+    if (!nativeCandidate) {
+      return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+    }
+  } else {
+    candidates = resolveExecutableTextCandidates(
+      "nutrition",
+      getRegisteredProviders(),
+      userSelection
+    );
+    if (candidates.length === 0) {
+      return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+    }
   }
 
   let raw: unknown;
   try {
-    raw = await aiResolve(rows, userSelection);
+    if (nativeCandidate) {
+      const native = await generateNativePlanNutritionJson({
+        prompt: buildPrompt(rows),
+        schema: buildAiResolutionSchema() as unknown as AiJsonSchema,
+        candidate: nativeCandidate,
+        timeoutMs: MODEL_CONFIG.requestTimeoutMs,
+      });
+      raw = native.value;
+    } else {
+      raw = await aiResolve(rows, userSelection);
+    }
   } catch {
     return { ok: false, code: "provider_error", aiAttempted: true, aiFailed: true };
   }

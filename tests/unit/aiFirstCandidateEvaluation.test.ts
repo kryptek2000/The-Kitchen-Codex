@@ -168,7 +168,7 @@ describe('AI-first pass 2 — bounded real-record evaluation', () => {
     expect(prompt).not.toMatch(/"record_digest"/);
     // The operation-specific server-owned deadline reaches the provider, and the
     // caller cancellation signal is forwarded unchanged.
-    expect(rec.options[0]?.timeoutMs).toBe(45_000);
+    expect(rec.options[0]?.timeoutMs).toBe(60_000);
     expect(rec.options[0]?.temperature).toBe(0);
     expect(rec.options[0]?.signal).toBe(controller.signal);
   });

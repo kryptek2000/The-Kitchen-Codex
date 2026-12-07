@@ -193,7 +193,7 @@ describe('9B-2B — exactly ONE semantic operation per explicit resolve', () => 
     );
     expectOk(result);
     expect(rec.options).toHaveLength(1);
-    expect(rec.options[0].timeoutMs).toBe(45_000);
+    expect(rec.options[0].timeoutMs).toBe(60_000);
     expect(rec.options[0].timeoutMs).toBe(MODEL_CONFIG.wholeRecipeSemanticTimeoutMs);
   });
 

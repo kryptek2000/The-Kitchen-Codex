@@ -1159,6 +1159,9 @@ export function ShisoModal({
           '/api/shiso/nutrition',
           {
             recipe: { title: currentRecipe.title, servings: currentRecipe.servings, ingredients: currentRecipe.ingredients.map((i) => ({ line_ref: i.line_ref, text: i.text })), instructions: currentRecipe.instructions.map((i) => i.text) },
+            ...(options?.targetLineRefs && options.targetLineRefs.length > 0
+              ? { target_line_refs: options.targetLineRefs }
+              : {}),
             ...(options?.nutrientGapFocus && options.nutrientGapFocus.length > 0
               ? { nutrient_gap_focus: options.nutrientGapFocus }
               : {}),

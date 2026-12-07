@@ -137,19 +137,24 @@ describe('NUT-INTEL-01-LA1 — SHISO canonical saved totals', () => {
     const entire = totals['entire_recipe'] as Record<string, unknown>;
     const perServing = totals['per_serving'] as Record<string, unknown>;
     expect(entire['calories']).toBe(1667);
+    // Canonical tool observations keep exact precision; the compact
+    // conversational block is rounded separately below.
     expect(perServing['calories']).toBeCloseTo(416.75, 5);
     expect(perServing['protein']).toBeCloseTo(7.775, 5);
     expect(perServing['carbohydrates']).toBeCloseTo(48.6, 5);
     expect(perServing['fat']).toBeCloseTo(21.95, 5);
     expect(perServing['fiber']).toBeCloseTo(5.975, 5);
     expect(perServing['sodium']).toBeCloseTo(238.25, 5);
+    // Presentation projection is rounded without altering the canonical total.
+    const display = observation.data['display_totals'] as Record<string, unknown>;
+    expect((display['per_serving'] as Record<string, unknown>)['calories']).toBe(417);
 
     const current = await executeShisoTool({ tool: 'get_current_recipe' }, context());
     expect(current.ok).toBe(true);
     if (!current.ok) return;
     const compact = current.data['nutrition'] as Record<string, unknown>;
     expect(compact['state']).toBe('saved');
-    expect((compact['per_serving'] as Record<string, unknown>)['calories']).toBeCloseTo(416.75, 5);
+    expect((compact['per_serving'] as Record<string, unknown>)['calories']).toBe(417);
   });
 
   it('returns the newly saved totals from save_working_recipe in the same turn', async () => {
