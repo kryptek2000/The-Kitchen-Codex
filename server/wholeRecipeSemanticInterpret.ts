@@ -82,6 +82,7 @@ import { resolveExecutableTextCandidates } from './ai/effectiveSelection.js';
 import {
   generateNativePlanNutritionJson,
   isNativePlanNutritionSelection,
+  normalizeNativeSemanticOptionalStrings,
   resolveNativePlanNutritionCandidate,
 } from './ai/nativePlanNutrition.js';
 import { normalizeProviderError, ProviderOperationError } from './ai/providerErrors.js';
@@ -448,6 +449,7 @@ export const WHOLE_RECIPE_SEMANTIC_INSTRUCTIONS: readonly string[] = Object.free
   'The recipe line is AUTHORITY for its own amount: never turn an exact authored quantity into a range, never collapse an authored range into a single scalar, and never invent a quantity for a line that has none.',
   `The amount interpretation kind must be exactly one of: ${AI_ADVANCED_AMOUNT_KINDS.join(', ')}.`,
   `The unit family must be exactly one of: ${AI_ADVANCED_UNIT_FAMILIES.join(', ')}.`,
+  'Never emit an empty string. Omit an optional field entirely when it does not apply (for example unit_semantics.raw when the authored line has no unit). Unit tokens must be short (at most 60 characters).',
   `The confidence must be exactly one of: ${AI_ADVANCED_CONFIDENCE_VALUES.join(', ')} (advisory only).`,
   'You MUST NOT output any of: an FDC id or any food-database identifier, a USDA identifier, grams, mass, weight, density, portion gram weights, portion index, nutrient values, calories, macros, Daily Values, a schema or provenance field, a digest, a token, an authorization, a confirmation, a persistence value, a serving count, a context binding, an operation id, a provider id, a model id, or an origin receipt.',
   'Do NOT estimate mass, portions, servings or nutrition. Do NOT state any nutrition value. Do NOT decide which database record applies. Returning only the semantic contract below is the whole of your job.',
@@ -666,18 +668,6 @@ export function reconcileWholeRecipeSemantics(
 // The operation
 // ---------------------------------------------------------------------------
 
-/**
- * Interprets an authored whole-recipe request into a PROVEN canonical semantic
- * result.
- *
- * `rawRequest` is UNTRUSTED and is the ONLY thing the caller supplies. It must
- * be the released whole-recipe request shape; anything else — including a
- * caller-supplied context, binding, operation id, provider, model or receipt — is
- * refused by the server owner before any provider work.
- *
- * Never throws. Every failure is a bounded code, and no proof is issued on any
- * failure path.
- */
 export async function interpretWholeRecipeSemantics(
   rawRequest: unknown,
   options: WholeRecipeSemanticOperationOptions = {}
@@ -749,7 +739,7 @@ export async function interpretWholeRecipeSemantics(
         timeoutMs: MODEL_CONFIG.wholeRecipeSemanticTimeoutMs,
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
-      raw = native.value;
+      raw = normalizeNativeSemanticOptionalStrings(native.value);
       providerId = native.providerId;
       modelId = native.modelId;
     } else {

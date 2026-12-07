@@ -65,6 +65,7 @@ import {
   buildSavedNutritionObservation,
   buildWorkingNutritionObservation,
   compactNutritionObservation,
+  roundObservationTotalsForPresentation,
   type ShisoNutritionObservation,
 } from './shisoNutritionObservation';
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
@@ -87,6 +88,13 @@ export interface ShisoAiNutritionOptions {
   /** Default true. Gap-fill passes set false and let completeNutrition merge once. */
   readonly apply?: boolean;
   readonly nutrientGapFocus?: readonly ShisoNutrientGapFocus[];
+  /**
+   * ACI-01: exact still-unresolved line refs. The whole recipe remains the
+   * estimate context; the provider is asked to return contributions only for
+   * these lines, keeping the bounded response (and latency) proportional to
+   * the real gap instead of the full recipe size.
+   */
+  readonly targetLineRefs?: readonly string[];
 }
 
 export interface ShisoImageGenerationOutcome {
@@ -887,6 +895,10 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
   const coverage = liveReviewCurrent && n !== null ? deriveNutritionCoverage(n.rows, contributions) : null;
   const savedCoverage = saved?.coverage;
   const linesByRef = new Map(coverage?.lines.map((line) => [line.line_ref, line]) ?? []);
+  // Canonical saved/working observations keep EXACT internal precision so
+  // save/reopen, Apply and the change log remain byte-consistent. A separate
+  // rounded projection is provided for conversational presentation only.
+  const presentedActive = active === null ? null : roundObservationTotalsForPresentation(active);
   const data: Record<string, unknown> = {
     // Canonical state separation. `active_nutrition` is what the current recipe
     // actually presents; `working_review` is a calculated review that may or may
@@ -899,6 +911,7 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
     saved_nutrition: saved,
     working_review: working,
     canonical_totals: active?.totals ?? null,
+    display_totals: presentedActive?.totals ?? null,
     summary: coverage !== null
       ? nutritionCoverageSummary(coverage)
       : saved !== null
@@ -2963,9 +2976,27 @@ async function runNutritionAnalysis(ctx: ShisoToolContext, signal?: AbortSignal)
   let aiResult: Awaited<ReturnType<NonNullable<ShisoToolContext['runAiNutrition']>>> | undefined;
   // Avoid another provider request once every line already has usable nutrition.
   // Remaining unknown nutrients are reported for review instead of triggering
-  // the same estimate pass repeatedly.
+  // the same estimate pass repeatedly. When a real gap remains, name the exact
+  // unresolved lines so the provider response stays bounded to the work that is
+  // actually needed (ACI-01).
+  const pendingAiLineRefs = beforeAiCoverage
+    ? beforeAiCoverage.lines
+        .filter(
+          (line) =>
+            !line.resolved &&
+            line.status !== 'excluded' &&
+            line.status !== 'qualitative'
+        )
+        .map((line) => line.line_ref)
+    : [...outcome.unresolved_line_refs];
   if (ctx.runAiNutrition !== undefined && (beforeAiCoverage === null || beforeAiCoverage.unresolved > 0)) {
-    try { aiResult = await ctx.runAiNutrition(signal); } catch { aiResult = { ok: false, message: 'The AI estimate service could not be reached.' }; }
+    try {
+      aiResult = await ctx.runAiNutrition(signal, {
+        ...(pendingAiLineRefs.length > 0 ? { targetLineRefs: pendingAiLineRefs } : {}),
+      });
+    } catch {
+      aiResult = { ok: false, message: 'The AI estimate service could not be reached.' };
+    }
   }
   const currentNutrition = ctx.nutrition;
   const freshAiContributions = aiResult?.ok ? aiResult.contributions ?? [] : [];

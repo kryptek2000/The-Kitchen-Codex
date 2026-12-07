@@ -28,6 +28,7 @@ import type { IngredientReviewResult } from '../matching/types';
 import { candidatePortionCompatibility } from '../calculation/portionSemantics';
 import type { AdvisoryNutritionPreview } from '../calculation/types';
 import { buildPortionChoice, selectDeterministicVolumePortionIndex } from './portion';
+import { buildCountPortionChoice } from './countPortion';
 import { buildHouseholdPortionChoice } from './householdPortion';
 import { buildCalculationRequest, buildReviewRows } from './rows';
 import type {
@@ -162,6 +163,16 @@ function overlapCount(a: Set<string>, b: Set<string>): number {
   return count;
 }
 
+function sizeQualifiedUnknownMeasurement(
+  entry: AdaptedIngredient,
+  measurementKind: string
+): boolean {
+  if (measurementKind !== 'unknown') return false;
+  return /\b(?:small|medium|large|jumbo|mini|miniature|petite|xl|xlarge|xxl|extra\s+large)\b/i.test(
+    `${entry.ingredient.name ?? ''} ${entry.ingredient.original ?? ''}`
+  );
+}
+
 function chooseBestEffortFood(
   session: AdvancedNutritionSession,
   entry: AdaptedIngredient,
@@ -169,11 +180,17 @@ function chooseBestEffortFood(
   defaultFdcId: number,
   measurementKind: string
 ): number {
-  if (measurementKind !== 'volume' && measurementKind !== 'count') return defaultFdcId;
+  // An authored size-qualified count with no explicit unit (`2 large Gala
+  // apples`) is a count measurement for portion selection. Explicit count and
+  // volume measurements keep their existing behavior.
+  const portionKind = sizeQualifiedUnknownMeasurement(entry, measurementKind)
+    ? 'count'
+    : measurementKind;
+  if (portionKind !== 'volume' && portionKind !== 'count') return defaultFdcId;
   const tie = bestEffortPortionTieCandidates(review);
   if (tie.length === 0) return defaultFdcId;
   if (!tie.some((candidate) => candidate.fdc_id === defaultFdcId)) return defaultFdcId;
-  if (hasCompatibleAuthenticatedMass(session, entry, defaultFdcId, measurementKind)) {
+  if (hasCompatibleAuthenticatedMass(session, entry, defaultFdcId, portionKind)) {
     return defaultFdcId;
   }
   // The default cannot satisfy the measurement. Prefer the same-family sibling
@@ -187,7 +204,7 @@ function chooseBestEffortFood(
   let bestOverlap = -1;
   for (const candidate of tie) {
     if (candidate.fdc_id === defaultFdcId) continue;
-    if (!hasCompatibleAuthenticatedMass(session, entry, candidate.fdc_id, measurementKind)) continue;
+    if (!hasCompatibleAuthenticatedMass(session, entry, candidate.fdc_id, portionKind)) continue;
     const overlap = overlapCount(defaultTokens, tokenSet(candidate.normalized_description));
     if (overlap > bestOverlap) {
       bestOverlap = overlap;
@@ -202,25 +219,44 @@ function chooseBestEffortFood(
  * ONLY to prove two USDA records are the SAME food (identical description token
  * set), never to compare different foods.
  */
+const USDA_SOURCE_ANNOTATION_TOKENS: ReadonlyArray<string> = Object.freeze([
+  'includes', 'foods', 'for', 'usdas', 'food', 'distribution', 'program',
+]);
+
+/**
+ * Token key for an EQUIVALENT-DUPLICATE portion replacement. The trailing USDA
+ * source-provenance annotation is dataset metadata, not food identity, so
+ * `… (Includes foods for USDA's Food Distribution Program)` and the same
+ * description without it are the same food. No other token is removed.
+ */
 function descriptionTokenKey(description: unknown): string {
   if (typeof description !== 'string' || description.length === 0) return '';
-  return description.toLowerCase().split(/\s+/).filter(Boolean).sort().join(' ');
+  const tokens = description.toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length >= USDA_SOURCE_ANNOTATION_TOKENS.length) {
+    const start = tokens.length - USDA_SOURCE_ANNOTATION_TOKENS.length;
+    if (USDA_SOURCE_ANNOTATION_TOKENS.every((token, offset) => tokens[start + offset] === token)) {
+      tokens.length = start;
+    }
+  }
+  return tokens.sort().join(' ');
 }
 
 /**
- * STRICT-SELECTION PORTION EQUIVALENCE (VOLUME ONLY). A strict automatic
- * selection (unique exact / unambiguous specific match) is never reordered
- * toward a different food. When the strict record exposes NO compatible
- * authenticated VOLUME portion at all for the recipe's measurement, and
- * ANOTHER candidate carries the IDENTICAL normalized description token set (an
- * equivalent duplicate USDA record of the SAME food, e.g. two `Cream, heavy`
- * records), preferring the portion-bearing duplicate is a pure
- * measurement-resolution choice, not an identity change.
+ * STRICT-SELECTION PORTION EQUIVALENCE. A strict automatic selection (unique
+ * exact / unambiguous specific match) is never reordered toward a different
+ * food. When the strict record exposes NO compatible authenticated portion at
+ * all for the recipe's measurement, and ANOTHER candidate carries the IDENTICAL
+ * normalized description token set (an equivalent duplicate USDA record of the
+ * SAME food, e.g. two `Cream, heavy` records), preferring the portion-bearing
+ * duplicate is a pure measurement-resolution choice, not an identity change.
  *
- * Count/stalk-style interpretations are deliberately NOT reordered here: the
- * Phase 1/4/5/6 contract keeps size-specific count portions from binding an
- * unsized requirement, and an ambiguous-but-present portion set stays with the
- * strict default. The identity gate is never crossed.
+ * ACI-01: the trailing USDA source-provenance annotation is ignored for this
+ * equivalence ONLY. It is dataset metadata, so `Apples, gala, with skin, raw`
+ * and `Apples, raw, gala, with skin (Includes foods for USDA's Food
+ * Distribution Program)` are the same food. Count measurements are included
+ * because the duplicate must still satisfy the authored count/size requirement
+ * through the existing authenticated count-portion authority; an ambiguous or
+ * incompatible portion set can never bind.
  */
 function chooseDescriptionEquivalentPortionFood(
   session: AdvancedNutritionSession,
@@ -229,8 +265,13 @@ function chooseDescriptionEquivalentPortionFood(
   defaultFdcId: number,
   measurementKind: string
 ): number {
-  if (measurementKind !== 'volume') return defaultFdcId;
-  if (hasCompatibleAuthenticatedMass(session, entry, defaultFdcId, measurementKind)) {
+  // Volume keeps the original rule. `unknown` is allowed ONLY for a
+  // size-qualified bare count (`2 large Gala apples`); explicit count and
+  // unsized unknown lines keep their existing strict selection unchanged.
+  const sizeQualifiedUnknown = sizeQualifiedUnknownMeasurement(entry, measurementKind);
+  if (measurementKind !== 'volume' && !sizeQualifiedUnknown) return defaultFdcId;
+  const portionKind = sizeQualifiedUnknown ? 'count' : 'volume';
+  if (hasCompatibleAuthenticatedMass(session, entry, defaultFdcId, portionKind)) {
     return defaultFdcId;
   }
   const defaultCandidate = review.candidates.find((candidate) => candidate.fdc_id === defaultFdcId);
@@ -239,7 +280,7 @@ function chooseDescriptionEquivalentPortionFood(
   for (const candidate of review.candidates) {
     if (candidate.fdc_id === defaultFdcId) continue;
     if (descriptionTokenKey(candidate.normalized_description) !== defaultKey) continue;
-    if (hasCompatibleAuthenticatedMass(session, entry, candidate.fdc_id, measurementKind)) {
+    if (hasCompatibleAuthenticatedMass(session, entry, candidate.fdc_id, portionKind)) {
       return candidate.fdc_id;
     }
   }
@@ -404,6 +445,49 @@ export function analyzeRecipeFromRows(
           portions[row.line_ref] = Object.freeze({ ...choice.choice, automatic: true });
           autoPortion = true;
           autoPortions += 1;
+        }
+      }
+    }
+
+    // ACI-01: a size-qualified bare count (`2 large Gala apples`) can be
+    // resolved by exactly one authenticated count portion. Ambiguous sets stay
+    // unresolved: no average and no arbitrary first candidate is used. Explicit
+    // count measurements keep their previous behavior.
+    if (
+      entry &&
+      parsed &&
+      parsed.ok &&
+      sizeQualifiedUnknownMeasurement(entry, measurementKind) &&
+      // Only auto-bind when the deterministic identity was moved to an
+      // EQUIVALENT-DUPLICATE record specifically because the default record had
+      // no compatible portion. A line whose default record already carries the
+      // count portion keeps the existing user-confirmation behavior.
+      chosenFdcId !== automatic.fdc_id
+    ) {
+      const countReview = session.reviewCountPortions(entry.ingredient, chosenFdcId);
+      if (countReview.ok && countReview.review.candidates.length > 0) {
+        const first = countReview.review.candidates[0];
+        const equivalent = countReview.review.candidates.every(
+          (candidate) =>
+            candidate.amount === first.amount &&
+            candidate.gram_weight === first.gram_weight
+        );
+        if (equivalent) {
+          const choice = buildCountPortionChoice(session, {
+            lineRef: row.line_ref,
+            ingredient: entry.ingredient,
+            review: row.outcome === 'review_required' ? row.review : undefined,
+            selection:
+              row.outcome === 'review_required'
+                ? selectionForAuto(review, chosenFdcId)
+                : undefined,
+            automaticSelection: row.outcome === 'review_required',
+            fdcId: chosenFdcId,
+            portionIndex: first.index,
+          });
+          if (choice.ok) {
+            countPortions[row.line_ref] = Object.freeze({ ...choice.choice, automatic: true });
+          }
         }
       }
     }

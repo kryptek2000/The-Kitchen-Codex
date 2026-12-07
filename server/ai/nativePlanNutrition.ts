@@ -179,3 +179,37 @@ export async function generateNativePlanNutritionJson(args: {
     modelId: args.candidate.model,
   };
 }
+
+/**
+ * ACI-01 — normalize information-free optional strings in a native semantic
+ * response before the unchanged canonical sanitizer runs.
+ *
+ * The native plan has no schema-constrained transport, so a model may emit
+ * `unit_semantics.raw: ""` for a line with no authored unit. An empty optional
+ * string carries no information and is equivalent to omitting the field. This
+ * helper removes ONLY empty `raw`/`interpreted_unit` values; every non-empty
+ * malformed value is still rejected whole by the canonical sanitizer.
+ */
+export function normalizeNativeSemanticOptionalStrings(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const envelope = raw as Record<string, unknown>;
+  if (!Array.isArray(envelope.interpretations)) return raw;
+  const interpretations = envelope.interpretations.map((entry) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
+    const row = entry as Record<string, unknown>;
+    const unit = row.unit_semantics;
+    if (typeof unit !== "object" || unit === null || Array.isArray(unit)) return row;
+    const unitRecord = unit as Record<string, unknown>;
+    let changed = false;
+    const cleaned: Record<string, unknown> = { ...unitRecord };
+    for (const key of ["raw", "interpreted_unit"] as const) {
+      const value = cleaned[key];
+      if (typeof value === "string" && value.trim().length === 0) {
+        delete cleaned[key];
+        changed = true;
+      }
+    }
+    return changed ? { ...row, unit_semantics: cleaned } : row;
+  });
+  return { ...envelope, interpretations };
+}

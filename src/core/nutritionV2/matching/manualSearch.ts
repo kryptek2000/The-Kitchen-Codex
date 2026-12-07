@@ -51,6 +51,9 @@ export const MANUAL_SEARCH_VERSION = 'usda_manual_search_v1';
 const MANUAL_SYNONYMS: Readonly<Record<string, string>> = Object.freeze({
   burger: 'hamburger',
   burgers: 'hamburger',
+  // Common culinary abbreviation for the same food. `lite` -> `light` is
+  // normalized earlier by the shared query normalizer.
+  mayo: 'mayonnaise',
 });
 
 /**

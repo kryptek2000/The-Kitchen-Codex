@@ -117,7 +117,18 @@ function searchFoodsInAuthority(
     let portionSummary: string | undefined;
     const portions = reviewFoodPortions(authority.context, hit.fdc_id);
     if (portions.ok) {
-      const usable = portions.review.candidates.filter((entry) => entry.gram_weight > 0);
+      // A canonical portion may retain a positive raw source `gram_weight` while
+      // its normalized semantics are unusable (for example a USDA "Guideline
+      // amount" record with no stated amount/unit). The raw weight alone is NOT
+      // evidence of a usable conversion: only a normalized, compatible portion
+      // may be advertised here.
+      const usable = portions.review.candidates.filter(
+        (entry) =>
+          entry.kind !== 'unusable' &&
+          entry.effective_amount !== null &&
+          entry.effective_amount > 0 &&
+          entry.gram_weight > 0
+      );
       hasPortion = usable.length > 0;
       if (usable.length > 0) portionSummary = usable[0].display_label;
     }

@@ -34,16 +34,16 @@ describe("MODEL_CONFIG", () => {
     expect(MODEL_CONFIG.requestTimeoutMs).toBeLessThanOrEqual(120_000);
   });
 
-  it("gives whole-recipe semantic interpretation its own bounded 45s deadline", () => {
-    expect(MODEL_CONFIG.wholeRecipeSemanticTimeoutMs).toBe(45_000);
+  it("gives whole-recipe semantic interpretation its own bounded 60s deadline", () => {
+    expect(MODEL_CONFIG.wholeRecipeSemanticTimeoutMs).toBe(60_000);
     expect(MODEL_CONFIG.wholeRecipeSemanticTimeoutMs).toBeGreaterThan(
       MODEL_CONFIG.requestTimeoutMs
     );
     expect(MODEL_CONFIG.wholeRecipeSemanticTimeoutMs).toBeLessThanOrEqual(120_000);
   });
 
-  it("gives AI-first candidate evaluation its own bounded 45s deadline", () => {
-    expect(MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs).toBe(45_000);
+  it("gives AI-first candidate evaluation its own bounded 60s deadline", () => {
+    expect(MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs).toBe(60_000);
     expect(MODEL_CONFIG.aiFirstCandidateEvaluationTimeoutMs).toBeGreaterThan(
       MODEL_CONFIG.requestTimeoutMs
     );

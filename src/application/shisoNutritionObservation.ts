@@ -132,10 +132,58 @@ function toObservationNutrients(
   }));
 }
 
+/**
+ * ACI-01 — presentation rounding for conversational observations.
+ *
+ * Internal calculation/storage precision is unchanged. This is the SAME
+ * display convention the recipe UI uses: calories and sodium are whole numbers,
+ * macro grams are one decimal, and other nutrients retain bounded three-decimal
+ * precision. A model reading a tool result therefore sees `186`, not
+ * `186.0009115`, while the underlying saved/working authority still holds the
+ * exact value.
+ */
+export function roundNutrientAmountForPresentation(
+  id: NutrientId | string,
+  amount: number | null,
+): number | null {
+  if (amount === null || !Number.isFinite(amount)) return amount;
+  if (id === 'calories' || id === 'sodium') return Math.round(amount);
+  if (id === 'protein' || id === 'carbohydrates' || id === 'fat' || id === 'fiber') {
+    return Math.round(amount * 10) / 10;
+  }
+  return Math.round(amount * 1000) / 1000;
+}
+
+function roundedTotals(
+  totals: Readonly<Record<string, number | null>>,
+): Readonly<Record<string, number | null>> {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(totals).map(([id, amount]) => [id, roundNutrientAmountForPresentation(id, amount)]),
+    ),
+  );
+}
+
+/** Returns a display-only copy; the source observation is never mutated. */
+export function roundObservationTotalsForPresentation(
+  observation: ShisoNutritionObservation,
+): ShisoNutritionObservation {
+  return Object.freeze({
+    ...observation,
+    totals: Object.freeze({
+      entire_recipe: roundedTotals(observation.totals.entire_recipe),
+      per_serving: roundedTotals(observation.totals.per_serving),
+    }),
+  });
+}
+
 function compactTotals(
   nutrients: readonly ShisoNutritionObservationNutrient[],
 ): Readonly<Record<string, number | null>> {
   const byId = new Map(nutrients.map((entry) => [entry.id, entry.amount]));
+  // Canonical observation precision stays exact. Presentation rounding happens
+  // only at the conversational tool boundary (`compactNutritionObservation` /
+  // `roundObservationTotalsForPresentation`).
   return Object.freeze(Object.fromEntries(COMPACT_IDS.map((id) => [id, byId.get(id) ?? null])));
 }
 
@@ -523,8 +571,8 @@ export function compactNutritionObservation(
     totals_complete: observation.totals_complete,
     current: observation.current,
     servings: observation.servings,
-    entire_recipe: observation.totals.entire_recipe,
-    per_serving: observation.totals.per_serving,
+    entire_recipe: roundedTotals(observation.totals.entire_recipe),
+    per_serving: roundedTotals(observation.totals.per_serving),
     coverage: observation.coverage,
     stale: observation.provenance.stale,
     notes: observation.notes,

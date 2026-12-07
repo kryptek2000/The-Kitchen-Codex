@@ -38,8 +38,15 @@ import dotenv from "dotenv";
 import { runWithAiFallback, resolveRoleCandidates } from "./ai/provider.js";
 import { getRegisteredProviders } from "./ai/provider.js";
 import { resolveExecutableTextCandidates } from "./ai/effectiveSelection.js";
+import {
+  generateNativePlanNutritionJson,
+  isNativePlanNutritionSelection,
+  normalizeNativeSemanticOptionalStrings,
+  resolveNativePlanNutritionCandidate,
+} from "./ai/nativePlanNutrition.js";
 import { normalizeProviderError } from "./ai/providerErrors.js";
 import { resolveThinkingProviderOptions } from "./ai/thinkingPolicy.js";
+import { MODEL_CONFIG } from "./modelConfig.js";
 import type { AiJsonSchema } from "./ai/types.js";
 import type { SelectionInput } from "./ai/effectiveSelection.js";
 import { logModelAttempt } from "./providerDiagnostics.js";
@@ -88,6 +95,7 @@ export const NUTRITION_INTERPRET_INSTRUCTIONS = [
   "For each ingredient, describe what the WORDS mean: the food identity wording, food-defining modifiers (e.g. skim, unsalted, whole, raw, cooked, ground, skinless, thin), aliases, preparation, physical state, qualifiers, the authored amount language, the unit wording, any count noun, size wording, household wording, alternatives, and ambiguity.",
   `The amount interpretation kind must be exactly one of: ${AI_ADVANCED_AMOUNT_KINDS.join(", ")}.`,
   `The unit family must be exactly one of: ${AI_ADVANCED_UNIT_FAMILIES.join(", ")}.`,
+  'Never emit an empty string. Omit an optional field entirely when it does not apply (for example unit_semantics.raw when the authored line has no unit). Unit tokens must be short (at most 60 characters).',
   `The confidence must be exactly one of: ${AI_ADVANCED_CONFIDENCE_VALUES.join(", ")} (advisory only).`,
   "The recipe line is AUTHORITY for its own amount: never turn an exact authored quantity into a range, never collapse an authored range into a single scalar, and never invent a quantity for a line that has none. If you report an exact quantity you must echo the recipe's OWN quantity in echoed_value; if you report a range you must give range_lower/range_upper consistent with the recipe's own endpoints.",
   "When the wording genuinely offers a choice (e.g. 'butter or olive oil'), list BOTH readings in alternatives and describe the alternative; never silently pick one.",
@@ -273,18 +281,42 @@ export async function interpretIngredientsOnServer(
   const rows = sanitizeInterpretRequestRows(rawRows);
   if (!rows) return { ok: false, code: "invalid_request", aiAttempted: false, aiFailed: false };
 
-  const candidates = resolveExecutableTextCandidates(
-    "nutrition",
-    getRegisteredProviders(),
-    userSelection
-  );
-  if (candidates.length === 0) {
-    return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+  // ACI-01: execute the SAME canonical interpretation contract through the
+  // native plan's guarded text adapter when that exact account/model is
+  // selected. The canonical sanitizer below remains the sole response
+  // authority; this branch only supplies transport.
+  const nativeRequested = isNativePlanNutritionSelection(userSelection);
+  let nativeCandidate: Awaited<ReturnType<typeof resolveNativePlanNutritionCandidate>> = null;
+  let candidates: ReturnType<typeof resolveExecutableTextCandidates> = [];
+  if (nativeRequested) {
+    nativeCandidate = await resolveNativePlanNutritionCandidate(userSelection, getRegisteredProviders());
+    if (!nativeCandidate) {
+      return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+    }
+  } else {
+    candidates = resolveExecutableTextCandidates(
+      "nutrition",
+      getRegisteredProviders(),
+      userSelection
+    );
+    if (candidates.length === 0) {
+      return { ok: false, code: "unavailable", aiAttempted: false, aiFailed: false };
+    }
   }
 
   let raw: unknown;
   try {
-    raw = await aiInterpret(rows, userSelection);
+    if (nativeCandidate) {
+      const native = await generateNativePlanNutritionJson({
+        prompt: buildPrompt(rows),
+        schema: buildAiAdvancedInterpretationSchema() as unknown as AiJsonSchema,
+        candidate: nativeCandidate,
+        timeoutMs: MODEL_CONFIG.requestTimeoutMs,
+      });
+      raw = normalizeNativeSemanticOptionalStrings(native.value);
+    } else {
+      raw = await aiInterpret(rows, userSelection);
+    }
   } catch {
     return { ok: false, code: "provider_error", aiAttempted: true, aiFailed: true };
   }

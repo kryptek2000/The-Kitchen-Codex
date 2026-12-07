@@ -66,7 +66,11 @@ export function normalizeQuery(text: string): NormalizedQuery {
     .normalize('NFC')
     .toLowerCase()
     // USDA and recipe vocabulary for the same ingredient, without weakening
-    // material identity (unsalted remains a required qualifier).
+    // material identity (unsalted remains a required qualifier). `lite` is a
+    // packaging spelling of the SAME reduced-fat qualifier `light`, not a
+    // different food; normalizing it here lets both automatic matching and
+    // manual search find `Mayonnaise, light` from `lite mayonnaise`.
+    .replace(/\blite\b/g, 'light')
     .replace(/\bwithout (?:added )?salt\b/g, 'unsalted')
     .replace(/jalapeñ/g, 'jalapen')
     .replace(/\bcheese monterey\b(?! jack)/g, 'cheese monterey jack')
