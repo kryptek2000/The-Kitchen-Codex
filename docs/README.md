@@ -6,7 +6,8 @@ here before treating an older phase document as current guidance.
 ## Product and project
 
 - [README](../README.md) — product introduction, current status and setup.
-- [Roadmap](../ROADMAP.md) — capability direction and status vocabulary.
+- [Roadmap](../ROADMAP.md) — current master game plan, Project Culinary Genius
+  milestones, owner-approved product decisions and 1.0 direction (December 6, 2026).
 - [Contributing](../CONTRIBUTING.md) — development and contribution workflow.
 - [Security policy](../SECURITY.md) — private vulnerability reporting.
 - [Changelog](../CHANGELOG.md) — published history plus unreleased changes.
@@ -25,8 +26,9 @@ here before treating an older phase document as current guidance.
   Phase 4 review, deterministic calculation, Phase 5 Apply authority, optional
   scoped standing nutrition authorization, and saved presentation. Development
   capability; not part of published v0.9.0.
-- [SHISO architecture and roadmap](Shiso-Architecture-and-Roadmap.md) — product
-  direction and phase history. See its status preamble.
+- [SHISO architecture and roadmap](Shiso-Architecture-and-Roadmap.md) — historical
+  architecture and phase context; the root roadmap governs current product
+  direction. See its status preamble.
 - [SHISO acceptance status](Shiso-Acceptance-Status.md) — historical evidence
   record. See its status preamble.
 - [ChatGPT subscription integration](CHATGPT-SUBSCRIPTION.md) — native-only,
