@@ -417,6 +417,98 @@ describe('NUT-INTEL-01-LA1 — native plan nutrition reachability', () => {
     expect(inferCount).toBe(1);
   });
 
+  it('normalizes empty semantic token entries before the canonical sanitizer', async () => {
+    const response = semanticResponse();
+    (response.interpretations[0] as unknown as { semantic_food: Record<string, unknown> }).semantic_food = {
+      normalized_name: 'honey',
+      modifiers: [''],
+      preparation: ['', '  '],
+      state: [],
+      qualifiers: [''],
+    };
+    (response.interpretations[0] as unknown as { search_phrases: string[] }).search_phrases = ['honey', ''];
+    (response.interpretations[0] as unknown as { ambiguity: Record<string, unknown> }).ambiguity = {
+      ambiguous: false,
+      reasons: [''],
+    };
+    (response.interpretations[0] as unknown as { alternatives: Array<Record<string, unknown>> }).alternatives = [
+      { normalized_name: 'honey', notes: '' },
+    ];
+    inferTexts = [JSON.stringify(response)];
+    const result = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(result.ok).toBe(true);
+    expect(inferCount).toBe(1);
+  });
+
+  it('drops an overlong optional semantic token but rejects a non-string entry', async () => {
+    const overlong = semanticResponse();
+    (overlong.interpretations[0] as unknown as { semantic_food: Record<string, unknown> }).semantic_food = {
+      normalized_name: 'honey',
+      modifiers: ['x'.repeat(61)],
+      preparation: [],
+      state: [],
+      qualifiers: [],
+    };
+    inferTexts = [JSON.stringify(overlong)];
+    const accepted = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(accepted.ok).toBe(true);
+
+    const numeric = semanticResponse();
+    (numeric.interpretations[0] as unknown as { semantic_food: Record<string, unknown> }).semantic_food = {
+      normalized_name: 'honey',
+      modifiers: [123],
+      preparation: [],
+      state: [],
+      qualifiers: [],
+    };
+    inferTexts = [JSON.stringify(numeric)];
+    inferCount = 0;
+    const rejected = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(rejected.ok).toBe(false);
+    if (rejected.ok === false) expect(rejected.code).toBe('invalid_response');
+  });
+
+  it('rejects a non-object alternative entry', async () => {
+    const response = semanticResponse();
+    (response.interpretations[0] as unknown as { alternatives: unknown[] }).alternatives = [42];
+    inferTexts = [JSON.stringify(response)];
+    const result = await interpretWholeRecipeSemantics(
+      {
+        request_version: WHOLE_RECIPE_AI_INTERPRETATION_REQUEST_VERSION,
+        recipe: RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: REFS.map((line_ref) => ({ line_ref })),
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.code).toBe('invalid_response');
+  });
+
   it('still rejects a non-empty malformed native unit string', async () => {
     const response = semanticResponse();
     (response.interpretations[0] as unknown as { unit_semantics: Record<string, unknown> }).unit_semantics = {

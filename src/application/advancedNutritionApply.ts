@@ -46,6 +46,7 @@ import {
 import { readOwnDataField } from '../core/nutritionV2/phase4/materialize';
 import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../utils/markdownParser';
 import type { ObsidianRecipe } from '../types';
+import type { AdvancedNutritionBlock } from '../core/nutritionV2/schema';
 
 export const ADVANCED_NUTRITION_APPLY_VERSION = 'advanced_nutrition_apply_v1';
 
@@ -224,10 +225,31 @@ function mapAuthorizationFailure(code: string): AdvancedNutritionApplyFailureCod
 }
 
 /**
- * Verifies the persisted Markdown contains a recognized schema-v1 or schema-v2
- * block whose canonical encoding matches the just-authorized candidate digest.
- * Throws a fixed error on any mismatch (the caller maps it to a bounded
- * failure).
+ * Verifies that the persisted Markdown carries the exact expected canonical
+ * nutrition block. This is the SAME encode/decode authority used by the Apply
+ * coordinator; the shell calls it after a nutrition-bearing save so a reported
+ * success cannot precede a mismatched persisted block.
+ */
+export function verifyPersistedNutritionBlock(
+  markdown: string,
+  recipe: Pick<ObsidianRecipe, 'fileName' | 'filePath'>,
+  expected: AdvancedNutritionBlock
+): boolean {
+  try {
+    const parsed = parseObsidianRecipeMarkdown(markdown, recipe.fileName, recipe.filePath);
+    const decoded = decodeCodexNutrition(parsed.codexNutrition);
+    if (decoded.kind === 'none' || decoded.kind === 'malformed') return false;
+    return canonicalStringify(encodeCodexNutrition(decoded.value))
+      === canonicalStringify(encodeCodexNutrition(expected));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifies the persisted Markdown contains a recognized block whose canonical
+ * encoding matches the just-authorized candidate digest. Throws a fixed error
+ * on any mismatch (the caller maps it to a bounded failure).
  */
 function verifyPersistedBlock(
   markdown: string,

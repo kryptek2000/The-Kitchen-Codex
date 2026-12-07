@@ -84,6 +84,7 @@ import {
 } from './application';
 import { deepEqualRecipeValue, rebaseRecipeOntoLatest, enqueueRecipeWrite as enqueueRecipeWriteHelper, normalizeRecipeWriteKey } from './application/recipeWriteCoordination';
 import { resolveRecipeVaultPath } from './core/vaultPath';
+import { verifyPersistedNutritionBlock } from './application/advancedNutritionApply';
 import {
   createBrowserSettingsAdapter,
   createBrowserNetworkAdapter,
@@ -2619,6 +2620,8 @@ export default function App({
         readonly draftIsComplete?: boolean;
         /** Reject any destination that cannot provide a guarded commit. */
         readonly requireGuardedDestination?: boolean;
+        /** ACI-01-F1: verify the persisted nutrition block before reporting success. */
+        readonly verifyNutritionReadback?: boolean;
       },
     ) => {
       if (isBuiltInRecipe(savedRecipe) || isBuiltInRecipe(baseRecipe)) {
@@ -2678,6 +2681,15 @@ export default function App({
                 ? () => options.beforeCommit!({ latest, base, toWrite })
                 : undefined,
             });
+            // ACI-01-F1: a standing nutrition save is reported as successful
+            // only after the actual persisted Markdown is read back and its
+            // canonical nutrition block matches the exact authorized block.
+            if (options?.verifyNutritionReadback === true && toWrite.codexNutrition !== undefined) {
+              const markdown = await requestedAdapter.readText(resolveRecipeVaultPath(toWrite));
+              if (!verifyPersistedNutritionBlock(markdown, toWrite, toWrite.codexNutrition)) {
+                throw new Error('nutrition_save_verification_failed');
+              }
+            }
             committed = toWrite;
           } finally {
             lease.release();
@@ -3452,6 +3464,7 @@ export default function App({
         commitOutcome = await commitRecipeWrite(current.working, current.base, {
           draft: current,
           draftIsComplete: true,
+          verifyNutritionReadback: current.working.codexNutrition !== undefined,
           ...(guardWrite
             ? {
                 requireGuardedDestination: true,

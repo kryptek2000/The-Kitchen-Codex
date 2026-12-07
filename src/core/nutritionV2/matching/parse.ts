@@ -244,6 +244,52 @@ function extractParentheticalMass(originalText: string): SecondaryMass | undefin
   return undefined;
 }
 
+
+/**
+ * ACI-01-F1 — per-unit mass in a leading count parenthetical.
+ *
+ * `4 (5-ounce) boneless, skinless chicken breasts` authors FOUR pieces, each
+ * weighing five ounces. The parenthetical is not the total mass of the line and
+ * not a package net weight. The canonical parse already owns the count; this
+ * helper multiplies the authored per-unit mass by that count and returns the
+ * total recipe mass, so the existing direct-mass calculator can resolve it.
+ *
+ * Only a parenthetical IMMEDIATELY following the leading count qualifies, and
+ * only when no container is present. Total/net/yield/drained/package language
+ * is refused. A mass range remains the existing range authority.
+ */
+interface PerUnitParentheticalMass {
+  readonly grams: number;
+  readonly text: string;
+}
+
+function extractPerUnitParentheticalMass(
+  originalText: string,
+  amount: number | null,
+): PerUnitParentheticalMass | undefined {
+  if (amount === null || !Number.isFinite(amount) || amount <= 0 || Object.is(amount, -0)) {
+    return undefined;
+  }
+  const match = /^\s*\d+(?:\.\d+)?\s*(\([^()]*\))/.exec(originalText);
+  if (!match) return undefined;
+  const inner = match[1].slice(1, -1).trim();
+  if (inner.length === 0) return undefined;
+  if (/\b(?:total|net|yield|drained|package|packages|can|cans|jar|jars|bottle|bottles)\b/i.test(inner)) {
+    return undefined;
+  }
+  const parts = parseCanonicalIngredientParts(inner.replace(/-/g, ' '), { includeCount: false });
+  if (parts.unitKind !== 'mass' || parts.quantity.kind !== 'exact' || parts.quantity.amount === null) {
+    return undefined;
+  }
+  const perUnitGrams = representativeMassGrams(parts.quantity, parts.rawUnit);
+  if (perUnitGrams === undefined || !Number.isFinite(perUnitGrams) || perUnitGrams <= 0) {
+    return undefined;
+  }
+  const grams = perUnitGrams * amount;
+  if (!Number.isFinite(grams) || grams <= 0 || grams > 1_000_000) return undefined;
+  return { grams, text: match[1] };
+}
+
 /** Removes an exact secondary-mass parenthetical from the food query. */
 function stripSecondaryMassFromQuery(query: string, secondary: SecondaryMass | undefined): string {
   if (secondary === undefined || query.length === 0) return query;
@@ -395,8 +441,18 @@ export function parseIngredient(raw: unknown): IngredientParseResult {
       canonical.quantity.kind === 'range'
         ? representativeMassGrams(canonical.quantity, canonical.rawUnit)
         : undefined;
+    const canonicalAmount =
+      canonical.quantity.kind === 'exact' ? canonical.quantity.amount : amount;
+    const perUnitMass =
+      canonical.container === null
+        ? extractPerUnitParentheticalMass(canonicalSourceText, canonicalAmount)
+        : undefined;
     const secondaryMass =
-      canonical.container === null ? extractParentheticalMass(canonicalSourceText) : undefined;
+      canonical.container !== null
+        ? undefined
+        : perUnitMass !== undefined
+          ? { grams: perUnitMass.grams, text: perUnitMass.text, range: undefined }
+          : extractParentheticalMass(canonicalSourceText);
 
     // Derive the food-name query. Never invent a food name.
     let query = (name ?? '').trim();
@@ -479,8 +535,18 @@ function parseRawLine(raw: string): IngredientParseResult {
     canonical.quantity.kind === 'range'
       ? representativeMassGrams(canonical.quantity, canonical.rawUnit)
       : undefined;
+  const canonicalAmount =
+    canonical.quantity.kind === 'exact' ? canonical.quantity.amount : null;
+  const perUnitMass =
+    canonical.container === null
+      ? extractPerUnitParentheticalMass(trimmed, canonicalAmount)
+      : undefined;
   const secondaryMass =
-    canonical.container === null ? extractParentheticalMass(trimmed) : undefined;
+    canonical.container !== null
+      ? undefined
+      : perUnitMass !== undefined
+        ? { grams: perUnitMass.grams, text: perUnitMass.text, range: undefined }
+        : extractParentheticalMass(trimmed);
   const query = stripNutrientAnnotationsFromQuery(
     stripSecondaryMassFromQuery(canonical.foodText.trim(), secondaryMass)
   );

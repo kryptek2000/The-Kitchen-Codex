@@ -71,6 +71,9 @@ export function normalizeQuery(text: string): NormalizedQuery {
     // different food; normalizing it here lets both automatic matching and
     // manual search find `Mayonnaise, light` from `lite mayonnaise`.
     .replace(/\blite\b/g, 'light')
+    // Cacao and cocoa are the same culinary powder family in ordinary recipe
+    // wording; USDA publishes the unsweetened product as `Cocoa, dry powder`.
+    .replace(/\bcacao\b/g, 'cocoa')
     .replace(/\bwithout (?:added )?salt\b/g, 'unsalted')
     .replace(/jalapeñ/g, 'jalapen')
     .replace(/\bcheese monterey\b(?! jack)/g, 'cheese monterey jack')

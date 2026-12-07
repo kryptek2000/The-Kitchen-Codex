@@ -72,7 +72,12 @@ export function selectDeterministicVolumePortionIndex(
       values.push(grams);
     }
     const first = values[0];
-    return values.every((value) => Math.abs(value - first) <= 1e-9 * Math.max(1, Math.abs(first)));
+    // Materially equivalent authenticated portions may differ by ordinary
+    // source/display rounding (for example 1 tsp cocoa from a `1 tbsp = 5.4 g`
+    // portion vs a cup-derived value: 1.80 g vs 1.79 g). Require agreement
+    // within 0.05 g or 0.1%, never a mathematically exact float equality.
+    const tolerance = Math.max(0.05, Math.abs(first) * 0.001);
+    return values.every((value) => Math.abs(value - first) <= tolerance);
   };
 
   // 1. Prefer the exact requested unit identity.

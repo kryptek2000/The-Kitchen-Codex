@@ -58,6 +58,7 @@ import {
   projectQueryText,
   queryDescriptorTokens,
   queryParentheticalIdentityTokens,
+  stripNestedParentheticals,
 } from './query';
 import { searchManualCatalog, createManualSearchIndex, type ManualSearchIndex } from './manualSearch';
 import {
@@ -159,7 +160,7 @@ function deepFreeze<T>(value: T): T {
  */
 function queryForReview(parsedQuery: string, originalText: string): string {
   if (!/\([^()]*[A-Za-z][^()]*\)/.test(originalText)) return parsedQuery;
-  const projectedIdentity = projectQueryText(parsedQuery).food_identity.trim();
+  const projectedIdentity = projectQueryText(stripNestedParentheticals(parsedQuery)).food_identity.trim();
   const parentheticalIdentity = queryParentheticalIdentityTokens(originalText || parsedQuery);
   const descriptors = queryDescriptorTokens(parsedQuery);
   const tokens = [...projectedIdentity.split(/\s+/).filter(Boolean)];
@@ -476,6 +477,7 @@ export function reviewIngredient(
 
   let candidates = catalog.search(normalized, limit);
   let exactCount = catalog.exactPhraseCount(normalized);
+  let fallbackQualifiers: string[] = [];
   // Optional preparation qualifiers can over-narrow the catalog. When they
   // eliminate every candidate, fall back to the safe unqualified candidate set
   // for explicit review. The qualifier remains missing from those candidates,
@@ -483,7 +485,18 @@ export function reviewIngredient(
   // Only the optional preparation qualifiers that the audit identified as
   // over-narrowing are eligible for this safe fallback. Dietary/state
   // qualifiers such as unsalted/salted/raw/cooked remain strict.
-  const OPTIONAL_PREPARATION_FALLBACK_QUALIFIERS = new Set(['rolled', 'quick', 'instant']);
+  const OPTIONAL_PREPARATION_FALLBACK_QUALIFIERS = new Set([
+    // Existing whole-grain preparation forms.
+    'rolled', 'quick', 'instant',
+    // ACI-01-F1: ordinary recipe qualifiers/preparation words that can
+    // eliminate every candidate when the pinned USDA description uses the
+    // generic wording (`light brown sugar (packed)` -> `Sugars, brown`).
+    // The fallback is REVIEW-ONLY: the qualifier is absent from the returned
+    // candidates, so it can never be auto-approved as if it matched.
+    'light', 'dark', 'packed', 'finely', 'chopped', 'minced', 'diced',
+    'sliced', 'grated', 'shredded', 'softened', 'melted', 'room',
+    'temperature', 'freshly', 'coarsely', 'thinly', 'optional',
+  ]);
   if (candidates.length === 0 && normalized.tokens.some((token) => OPTIONAL_PREPARATION_FALLBACK_QUALIFIERS.has(token))) {
     const fallbackTokens = normalized.tokens.filter((token) => !OPTIONAL_PREPARATION_FALLBACK_QUALIFIERS.has(token));
     if (fallbackTokens.length > 0 && fallbackTokens.length < normalized.tokens.length) {
@@ -492,6 +505,7 @@ export function reviewIngredient(
       if (fallbackCandidates.length > 0) {
         candidates = fallbackCandidates;
         exactCount = 0;
+        fallbackQualifiers = normalized.tokens.filter((token) => OPTIONAL_PREPARATION_FALLBACK_QUALIFIERS.has(token));
       }
     }
   }
@@ -524,6 +538,9 @@ export function reviewIngredient(
     ranking_version: MATCHING_RANKING_VERSION,
     result_limit: limit,
     candidates,
+    ...(fallbackQualifiers.length > 0
+      ? { fallback_qualifiers: Object.freeze([...fallbackQualifiers]) }
+      : {}),
     review_digest: reviewDigest,
   };
 
@@ -577,6 +594,7 @@ const REVIEW_KEYS = new Set([
   // compatibility; never part of the review digest and never identity).
   'count_noun',
   'container',
+  'fallback_qualifiers',
 ]);
 const CANDIDATE_KEYS = new Set([
   'fdc_id',

@@ -466,6 +466,11 @@ function isReviewLike(review: unknown): review is IngredientReviewResult {
 export function classifyReviewConfidence(review: IngredientReviewResult): MatchConfidence {
   if (!isReviewLike(review)) return 'unresolved';
   if (review.outcome === 'matched_exact') return 'high';
+  // Review-only fallback candidates were produced by removing authored
+  // qualifiers. They are useful manual evidence, never confidence.
+  if (Array.isArray(review.fallback_qualifiers) && review.fallback_qualifiers.length > 0) {
+    return 'unresolved';
+  }
   if (review.outcome !== 'review_required') return 'unresolved';
   const candidates = Array.isArray(review.candidates) ? review.candidates : [];
   const top = candidates[0];
@@ -529,6 +534,7 @@ function semanticKey(explanation: CandidateExplanation, _candidate: RankedCandid
  */
 export function selectAutomaticMatch(review: IngredientReviewResult): AutomaticSelection | undefined {
   if (!isReviewLike(review)) return undefined;
+  if (Array.isArray(review.fallback_qualifiers) && review.fallback_qualifiers.length > 0) return undefined;
   const normalized = typeof review.normalized_query === 'string' ? review.normalized_query : '';
   const candidates = Array.isArray(review.candidates) ? review.candidates : [];
 
@@ -589,6 +595,7 @@ export function bestEffortDefaultCandidates(
 ): ReadonlyArray<RankedCandidate> {
   if (!isReviewLike(review)) return [];
   if (review.outcome !== 'review_required') return [];
+  if (Array.isArray(review.fallback_qualifiers) && review.fallback_qualifiers.length > 0) return [];
   const normalized = typeof review.normalized_query === 'string' ? review.normalized_query : '';
   if (normalized.length === 0) return [];
   const candidates = Array.isArray(review.candidates) ? review.candidates : [];
