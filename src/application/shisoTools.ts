@@ -271,7 +271,7 @@ export interface ShisoToolContext {
     | undefined;
   /** Promotes one authenticated USDA food + portion through the Phase 4 owner. */
   readonly applyNutritionSourceSelection?:
-    | ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => Promise<ShisoNutritionSourceSelectionOutcome>)
+    | ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
   readonly applyNutritionReview?: (() => Promise<{
@@ -1179,6 +1179,7 @@ function inspectUsdaFood(ctx: ShisoToolContext, fdcId: number): ShisoObservation
           : null,
       portions: candidates.map((c) => ({
         index: c.index,
+        portion_index: c.index,
         measure: c.measure.slice(0, 120),
         kind: c.kind,
         amount: c.amount ?? null,
@@ -1220,6 +1221,7 @@ function compatiblePortionAlternatives(
       review_digest: review.review_digest ?? null,
       usable_portions: usable.slice(0, 6).map((c) => ({
         index: c.index,
+        portion_index: c.index,
         measure: c.measure.slice(0, 120),
         kind: c.kind,
         effective_amount: c.effective_amount,
@@ -1453,7 +1455,10 @@ function culinaryLineInvestigation(
           ? equivalent ? first : undefined
           : usable.find((portion) => portion.index === index) ?? (equivalent ? first : undefined);
       } else if (projection.measurement_kind === 'mass' && projection.grams !== null) {
-        preferred = usable.find((portion) => portion.kind === 'mass');
+        // The authored mass is authoritative. Never bind a source portion here:
+        // the calculator treats direct mass + a source portion as a conflict.
+        // Identity selection alone is sufficient and preserves the authored mass.
+        preferred = undefined;
       } else {
         // Count-like lines (including lines whose authored count unit did not
         // parse, such as "8 burrito-size tortillas") may use a count portion
@@ -1479,11 +1484,13 @@ function culinaryLineInvestigation(
         authority_exact: exact,
         usable_portions: usable.slice(0, 6).map((portion) => ({
           index: portion.index,
+          portion_index: portion.index,
           measure: portion.display_label.slice(0, 120),
           gram_weight: portion.gram_weight,
         })),
+        direct_mass_selectable: projection.measurement_kind === 'mass' && projection.grams !== null,
         preferred_portion_index: preferred?.index ?? null,
-        preferred_grams: preferred?.gram_weight ?? null,
+        preferred_grams: projection.measurement_kind === 'mass' ? projection.grams : (preferred?.gram_weight ?? null),
       };
       const key = `${identity}:${candidate.fdc_id}`;
       if (seen.has(key)) continue;
@@ -1513,7 +1520,9 @@ function culinaryLineInvestigation(
   const primaryCandidates = (projection.equal_choice || projection.flexible_mixture)
     ? candidates.filter((candidate) => candidate['branch'] === primaryIdentity)
     : candidates;
-  const selectable = primaryCandidates.find((candidate) => candidate['preferred_portion_index'] !== null);
+  const selectable = primaryCandidates.find((candidate) =>
+    candidate['preferred_portion_index'] !== null || candidate['direct_mass_selectable'] === true
+  );
   let nextAction: Record<string, unknown>;
   let pendingChoice: Record<string, unknown> | null = null;
   if (projection.measurement_note !== null) {
@@ -1558,14 +1567,19 @@ function culinaryLineInvestigation(
       options: projection.identities,
     };
   } else if (selectable !== undefined) {
+    const directMass = selectable['direct_mass_selectable'] === true;
     nextAction = {
       kind: 'select_source',
       line_ref: row.line_ref,
       fdc_id: selectable['fdc_id'],
-      portion_index: selectable['preferred_portion_index'],
-      gram_weight: selectable['preferred_grams'],
+      ...(directMass
+        ? { direct_mass_grams: selectable['preferred_grams'] }
+        : { portion_index: selectable['preferred_portion_index'] }),
+      ...(directMass ? {} : { gram_weight: selectable['preferred_grams'] }),
       description: selectable['description'],
-      note: 'Select this authenticated source through select_usda_nutrition_source, then continue the task.',
+      note: directMass
+        ? 'Select this authenticated food identity through select_usda_nutrition_source and OMIT portion_index; the authored mass is authoritative.'
+        : 'Select this authenticated source through select_usda_nutrition_source, then continue the task.',
     };
   } else if (primaryCandidates.length > 0) {
     nextAction = {
@@ -2206,7 +2220,11 @@ async function completeNutrientGaps(
     aiAttempted = true;
     let aiResult: Awaited<ReturnType<NonNullable<ShisoToolContext['runAiNutrition']>>> | undefined;
     try {
-      aiResult = await ctx.runAiNutrition(signal, { apply: false, nutrientGapFocus: combinedFocus });
+      aiResult = await ctx.runAiNutrition(signal, {
+        apply: false,
+        nutrientGapFocus: combinedFocus,
+        targetLineRefs: combinedFocus.map((entry) => entry.line_ref),
+      });
     } catch {
       aiResult = { ok: false, message: 'The AI estimate service could not be reached.' };
     }
@@ -2559,10 +2577,13 @@ async function completeNutrition(ctx: ShisoToolContext, signal?: AbortSignal): P
 
   const snapshot = completionRecipeSnapshot(ctx);
   const snapshotKey = completionSnapshotKey(snapshot);
-  const digestAtStart = nutrition.recipeDigest ?? null;
+  // The preview/ingredient digest is a CALCULATION revision, not a recipe
+  // revision: it changes when a source selection or analysis refreshes the
+  // preview. Using it as a staleness token made every identity-first completion
+  // fail with "the recipe changed" even though the authored recipe was unchanged.
+  // The bounded authored snapshot below is the correct recipe-change authority.
   const unchanged = () =>
-    completionSnapshotKey(completionRecipeSnapshot(ctx)) === snapshotKey &&
-    (digestAtStart === null || (ctx.nutrition?.recipeDigest ?? null) === digestAtStart);
+    completionSnapshotKey(completionRecipeSnapshot(ctx)) === snapshotKey;
   let initialCoverage = deriveNutritionCoverage(nutrition.rows, nutrition.aiContributions ?? []);
   let initialUnresolved = initialCoverage.lines.filter((line) => !line.resolved && line.status !== 'excluded');
   const recipeTextByRef = new Map<string, string>();
@@ -2776,7 +2797,11 @@ async function completeNutrition(ctx: ShisoToolContext, signal?: AbortSignal): P
     aiAttempted = true;
     let aiResult: Awaited<ReturnType<NonNullable<ShisoToolContext['runAiNutrition']>>> | undefined;
     try {
-      aiResult = await ctx.runAiNutrition(signal);
+      // Bound the provider request to the exact remaining lines. Sending the
+      // whole unresolved set (possibly the whole recipe) was the timeout path.
+      aiResult = await ctx.runAiNutrition(signal, {
+        targetLineRefs: remainingForAi.map((line) => line.line_ref),
+      });
     } catch {
       aiResult = { ok: false, message: 'The AI estimate service could not be reached.' };
     }
@@ -2880,6 +2905,7 @@ async function completeNutrition(ctx: ShisoToolContext, signal?: AbortSignal): P
     remaining_line_refs: remainingLines.map((line) => line.line_ref),
     remaining_lines: remainingLines.slice(0, 20).map((line) => ({
       line_ref: line.line_ref,
+      label: (recipeTextByRef.get(line.line_ref) ?? line.line_ref).slice(0, 200),
       status: line.status,
       known_nutrients: line.known_nutrients,
       unknown_nutrients: line.unknown_nutrients,
@@ -3317,7 +3343,7 @@ async function selectUsdaNutritionSource(
   ctx: ShisoToolContext,
   lineRef: string,
   fdcId: number,
-  portionIndex: number,
+  portionIndex: number | undefined,
 ): Promise<ShisoObservation> {
   const failSelection = (code: ShisoObservationFailureCode, message: string): ShisoObservation =>
     fail('select_usda_nutrition_source', code, message);
@@ -3327,8 +3353,11 @@ async function selectUsdaNutritionSource(
   if (typeof lineRef !== 'string' || lineRef.length === 0 || lineRef.length > SHISO_LIMITS.maxSelectionLineRefChars) {
     return failSelection('invalid_request', 'That ingredient line reference is invalid.');
   }
-  if (!Number.isSafeInteger(fdcId) || fdcId <= 0 || !Number.isSafeInteger(portionIndex) || portionIndex < 0) {
-    return failSelection('invalid_request', 'The USDA food or portion selection is invalid.');
+  if (!Number.isSafeInteger(fdcId) || fdcId <= 0) {
+    return failSelection('invalid_request', 'The USDA food selection is invalid.');
+  }
+  if (portionIndex !== undefined && (!Number.isSafeInteger(portionIndex) || portionIndex < 0)) {
+    return failSelection('invalid_request', 'The USDA portion selection is invalid.');
   }
   const row = ctx.nutrition.reviewRows?.find((candidate) => candidate.line_ref === lineRef);
   const ingredient = ctx.recipe.ingredients.find((candidate) => candidate.line_ref === lineRef);
@@ -3343,9 +3372,11 @@ async function selectUsdaNutritionSource(
   if (!exact.ok || !exact.results.some((result) => result.fdc_id === fdcId && result.exact_fdc_id)) {
     return failSelection('invalid_selection', 'That USDA record is not present in the authenticated catalog.');
   }
-  const portionReview = ctx.session.reviewPortions(fdcId);
-  if (!portionReview.ok || !portionReview.review.candidates.some((candidate) => candidate.index === portionIndex && candidate.kind !== 'unusable' && candidate.effective_amount !== null && candidate.gram_weight > 0)) {
-    return failSelection('invalid_selection', 'That USDA portion is not available for the authenticated food record.');
+  if (portionIndex !== undefined) {
+    const portionReview = ctx.session.reviewPortions(fdcId);
+    if (!portionReview.ok || !portionReview.review.candidates.some((candidate) => candidate.index === portionIndex && candidate.kind !== 'unusable' && candidate.effective_amount !== null && candidate.gram_weight > 0)) {
+      return failSelection('invalid_selection', 'That USDA portion is not available for the authenticated food record.');
+    }
   }
 
   // Equal authored alternatives remain a hard boundary unless the trusted
@@ -3358,9 +3389,20 @@ async function selectUsdaNutritionSource(
     return failSelection('explicit_choice_required', 'This ingredient has equal alternatives. Tell me which food was actually used before I select a definitive source.');
   }
 
-  const outcome = await ctx.applyNutritionSourceSelection({ lineRef, fdcId, portionIndex });
+  const outcome = await ctx.applyNutritionSourceSelection({
+    lineRef,
+    fdcId,
+    ...(portionIndex !== undefined ? { portionIndex } : {}),
+  });
   if (!outcome.ok) {
-    return failSelection('selection_rejected', outcome.summary);
+    const code = outcome.code === 'invalid_request' || outcome.code === 'invalid_selection' ||
+      outcome.code === 'stale_recipe' || outcome.code === 'no_nutrition_review' ||
+      outcome.code === 'explicit_choice_required'
+      ? outcome.code
+      : outcome.code === 'no_active_review'
+        ? 'no_nutrition_review'
+      : 'selection_rejected';
+    return failSelection(code, outcome.summary);
   }
   return ok('select_usda_nutrition_source', outcome.summary, {
     line_ref: outcome.line_ref,
@@ -3428,16 +3470,18 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
     return fail('save_working_recipe', 'save_unavailable', 'The recipe could not be saved.');
   }
   if (!outcome.ok) {
-    // H-2 SECURITY: an unauthorized (or wrong-recipe) save is its own failure
-    // code so the model reports the truth: nothing was written and the user
-    // must ask explicitly.
-    const notAuthorized =
-      outcome.reason_code === 'not_authorized' || outcome.reason_code === 'stale_recipe';
-    return fail(
-      'save_working_recipe',
-      notAuthorized ? 'save_not_authorized' : 'save_unavailable',
-      outcome.message,
-    );
+    // H-2 SECURITY: preserve the OWNER's bounded reason instead of collapsing
+    // every failure to "unavailable". The model must see whether the save was
+    // unauthorized, mixed with unrelated edits, stale, or a write failure.
+    const code: ShisoObservationFailureCode =
+      outcome.reason_code === 'not_authorized' || outcome.reason_code === 'stale_recipe' || outcome.reason_code === 'stale_vault'
+        ? 'save_not_authorized'
+        : outcome.reason_code === 'mixed_working_copy' || outcome.reason_code === 'stale_nutrition_operation'
+          ? 'mixed_working_copy'
+          : outcome.reason_code === 'correction_requires_apply'
+            ? 'correction_requires_apply'
+            : 'save_unavailable';
+    return fail('save_working_recipe', code, outcome.message);
   }
   if (!outcome.saved) {
     // Honest non-error: there was nothing to save.

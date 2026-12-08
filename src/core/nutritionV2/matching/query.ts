@@ -643,7 +643,7 @@ const MATERIAL_STATE_TOKENS: ReadonlySet<string> = new Set([
  * authoritative. This is what makes `fried`/`baked`/`boiled` visible to the
  * authority contract instead of being invisible descriptors.
  */
-const COOKING_METHOD_TOKENS: ReadonlySet<string> = new Set([
+export const COOKING_METHOD_TOKENS: ReadonlySet<string> = new Set([
   'cooked',
   'fried',
   'panfried',

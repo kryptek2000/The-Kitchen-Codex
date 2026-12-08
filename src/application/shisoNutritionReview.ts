@@ -19,6 +19,8 @@ import {
   phase4Reducer,
   phase4SessionIdentity,
   projectLiveRows,
+  hasDirectRecipeMass,
+  projectCulinaryIngredient,
   type AdvancedNutritionSession,
   type AnalyzedRow,
   type LiveRowState,
@@ -43,7 +45,8 @@ export interface ShisoNutritionReviewController {
   readonly selectUsdaNutritionSource: (input: {
     readonly lineRef: string;
     readonly fdcId: number;
-    readonly portionIndex: number;
+    /** Omit for a line whose authored mass is already authoritative. */
+    readonly portionIndex?: number;
   }) => ShisoNutritionSourceSelectionOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
@@ -81,6 +84,106 @@ function buildAnalysisOutcome(
     unresolved_line_refs: unresolved,
     preview_state: unresolved.length === 0 ? 'complete' : 'partial',
   };
+}
+
+/**
+ * Re-analysis is a read of the CURRENT recipe/review, not a reset of explicit
+ * decisions. Preserve reviewed matches/portions whose review binding is still
+ * current, so a source selected through SHISO is not silently erased by the
+ * next `analyze()`/`complete_nutrition` pass. Automatic analyzer choices are
+ * always rebuilt.
+ */
+function mergeReviewedSelections(
+  state: Phase4State,
+  analysis: ReturnType<typeof analyzeRecipeFromRows>,
+): {
+  readonly matches: Phase4State['matches'];
+  readonly portions: Phase4State['portions'];
+  readonly countPortions: Phase4State['countPortions'];
+  readonly householdPortions: Phase4State['householdPortions'];
+  readonly userMasses: Phase4State['userMasses'];
+  /** True when at least one explicit reviewed identity/portion survived. */
+  readonly preservedExplicitDecision: boolean;
+} {
+  const rows = new Map(analysis.rows.map((row) => [row.line_ref, row]));
+  const matches: Record<string, Phase4State['matches'][string]> = { ...analysis.matches };
+  const portions: Record<string, Phase4State['portions'][string]> = { ...analysis.portions };
+  const countPortions: Record<string, Phase4State['countPortions'][string]> = { ...analysis.countPortions };
+  const householdPortions: Record<string, Phase4State['householdPortions'][string]> = { ...analysis.householdPortions };
+  const userMasses: Record<string, Phase4State['userMasses'][string]> = { ...state.userMasses };
+  let preservedExplicitDecision = false;
+
+  for (const [lineRef, choice] of Object.entries(state.matches)) {
+    const row = rows.get(lineRef);
+    if (row === undefined || choice.automatic === true) continue;
+    if (choice.review_digest !== (row.review_digest ?? '')) continue;
+    matches[lineRef] = choice;
+    preservedExplicitDecision = true;
+    // Never keep an automatic portion beside an explicit match. Preserve only
+    // an explicit portion the user/SHISO actually chose.
+    const portion = state.portions[lineRef];
+    const count = state.countPortions[lineRef];
+    const household = state.householdPortions[lineRef];
+    delete portions[lineRef];
+    delete countPortions[lineRef];
+    delete householdPortions[lineRef];
+    if (portion !== undefined && portion.automatic !== true) portions[lineRef] = portion;
+    if (count !== undefined && count.automatic !== true) countPortions[lineRef] = count;
+    if (household !== undefined && household.automatic !== true) householdPortions[lineRef] = household;
+  }
+  // Explicit user-entered masses survive re-analysis while the line still
+  // exists. They carry no source-portion conflict because direct mass is
+  // exclusive and the reducer's effective-mass decision rejects a mixed state.
+  for (const lineRef of Object.keys(userMasses)) {
+    if (!rows.has(lineRef)) delete userMasses[lineRef];
+  }
+  return { matches, portions, countPortions, householdPortions, userMasses, preservedExplicitDecision };
+}
+
+/**
+ * Rebuilds the analyzer outcome from the POST-merge live rows so the reported
+ * totals, unresolved refs, preview and coverage all describe the decisions the
+ * working review actually holds. The analyzer preview was calculated from its
+ * own automatic choices; after an explicit selection survives re-analysis, that
+ * preview no longer describes the working review.
+ */
+function analysisFromMergedState(
+  analysis: ReturnType<typeof analyzeRecipeFromRows>,
+  live: readonly LiveRowState[],
+  preserved: ReturnType<typeof mergeReviewedSelections>,
+  preview: ReturnType<typeof analyzeRecipeFromRows>['preview'],
+): ReturnType<typeof analyzeRecipeFromRows> {
+  const liveByRef = new Map(live.map((row) => [row.line_ref, row]));
+  const rows = analysis.rows.map((row) => {
+    const current = liveByRef.get(row.line_ref);
+    if (current === undefined) return row;
+    // The live projection calls a review-suggested automatic match
+    // "review_suggested"; the analyzer calls the same state "matched_check".
+    const status: AnalyzedRow['status'] =
+      current.status === 'review_suggested' ? 'matched_check' : current.status;
+    return status === row.status ? row : Object.freeze({ ...row, status });
+  });
+  const count = (status: AnalyzedRow['status']): number =>
+    rows.filter((row) => row.status === status).length;
+  return Object.freeze({
+    ...analysis,
+    rows: Object.freeze(rows),
+    matches: preserved.matches,
+    portions: preserved.portions,
+    countPortions: preserved.countPortions,
+    householdPortions: preserved.householdPortions,
+    preview,
+    summary: Object.freeze({
+      ...analysis.summary,
+      total: rows.length,
+      matched: count('matched'),
+      matched_check: count('matched_check'),
+      needs_amount: count('needs_amount'),
+      needs_match: count('needs_match'),
+      unresolved: count('unresolved'),
+      qualitative: count('qualitative'),
+    }),
+  });
 }
 
 export function createShisoNutritionReviewController(
@@ -183,14 +286,39 @@ export function createShisoNutritionReviewController(
     analyze: (signal) => {
       if (signal?.aborted) return buildAnalysisOutcome(analysis, signal);
       analysis = analyzeRecipeFromRows(session, adapted, state.rows, adaptedResult.recipe.base_servings);
+      const preserved = mergeReviewedSelections(state, analysis);
+      if (!preserved.preservedExplicitDecision) {
+        state = phase4Reducer(state, {
+          type: 'apply_analysis',
+          matches: preserved.matches,
+          portions: preserved.portions,
+          countPortions: preserved.countPortions,
+          householdPortions: preserved.householdPortions,
+          preview: analysis.preview,
+        });
+        return buildAnalysisOutcome(analysis, signal);
+      }
+      // An explicit reviewed selection survived. Recalculate the preview from
+      // the MERGED state: `analysis.preview` was calculated from the analyzer's
+      // own automatic source, so publishing it beside the preserved row would
+      // make the working row, preview, coverage and persistence disagree.
       state = phase4Reducer(state, {
         type: 'apply_analysis',
-        matches: analysis.matches,
-        portions: analysis.portions,
-        countPortions: analysis.countPortions,
-        householdPortions: analysis.householdPortions,
+        matches: preserved.matches,
+        portions: preserved.portions,
+        countPortions: preserved.countPortions,
+        householdPortions: preserved.householdPortions,
+        userMasses: preserved.userMasses,
         preview: analysis.preview,
       });
+      if (recalculate()) {
+        analysis = analysisFromMergedState(
+          analysis,
+          getLiveRows(),
+          preserved,
+          state.preview ?? undefined,
+        );
+      }
       return buildAnalysisOutcome(analysis, signal);
     },
     acceptAiNutrition: (contributions, supplements) => {
@@ -217,8 +345,11 @@ export function createShisoNutritionReviewController(
         code,
       });
       if (!row || !entry) return fail('stale_recipe', 'The ingredient line is no longer part of the current nutrition review.');
-      if (!Number.isSafeInteger(fdcId) || fdcId <= 0 || !Number.isSafeInteger(portionIndex) || portionIndex < 0) {
-        return fail('invalid_request', 'The USDA food or portion selection is invalid.');
+      if (!Number.isSafeInteger(fdcId) || fdcId <= 0) {
+        return fail('invalid_request', 'The USDA food selection is invalid.');
+      }
+      if (portionIndex !== undefined && (!Number.isSafeInteger(portionIndex) || portionIndex < 0)) {
+        return fail('invalid_request', 'The USDA portion selection is invalid.');
       }
       const exact = session.searchFoods(String(fdcId), 5);
       const hit = exact.ok ? exact.results.find((result) => result.fdc_id === fdcId && result.exact_fdc_id) : undefined;
@@ -233,12 +364,63 @@ export function createShisoNutritionReviewController(
         description: hit.description,
       });
       const selection = selectionFromMatchChoice(match, lineRef);
+      const directMass = hasDirectRecipeMass(entry.ingredient);
+      if (directMass) {
+        // The authored mass is the effective mass authority. Binding a source
+        // portion as well would create the calculator's direct-mass conflict;
+        // identity-only selection is the correct Phase 4 operation.
+        let next = phase4Reducer(state, { type: 'select_match', lineRef, choice: match });
+        const calculated = session.calculate(buildCalculationRequest(adapted, next));
+        if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
+        const evidence = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
+        if (!evidence || evidence.fdc_id !== fdcId || evidence.mass_source !== 'direct_mass' || evidence.resolved_grams === undefined) {
+          return fail('invalid_selection', 'The selected USDA source did not produce a verified authored mass.');
+        }
+        next = phase4Reducer(next, {
+          type: 'apply_analysis',
+          matches: next.matches,
+          portions: next.portions,
+          countPortions: next.countPortions,
+          householdPortions: next.householdPortions,
+          userMasses: next.userMasses,
+          aiEstimates: next.aiEstimates,
+          preview: calculated.preview,
+        });
+        state = next;
+        return {
+          ok: true,
+          line_ref: lineRef,
+          fdc_id: fdcId,
+          description: hit.description,
+          resolved_grams: evidence.resolved_grams,
+          summary: `Verified ${hit.description} for ${lineRef}: authored mass ${evidence.resolved_grams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`,
+          recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
+          working_unsaved: true,
+        };
+      }
+      if (portionIndex === undefined) {
+        return fail('invalid_selection', 'This ingredient needs an authenticated source portion because it does not declare its own mass.');
+      }
       const portionReview = session.reviewPortions(fdcId);
       const candidate = portionReview.ok
         ? portionReview.review.candidates.find((entry) => entry.index === portionIndex)
         : undefined;
       if (candidate === undefined) {
         return fail('invalid_selection', 'That USDA portion is not available for the authenticated food record.');
+      }
+      const measurementKind = projectCulinaryIngredient(
+        entry.ingredient.original ?? entry.ingredient.name ?? ''
+      ).measurement_kind;
+      // A count-like line whose authored unit did not parse canonically (for
+      // example `8 burrito-size tortillas`) still has an explicit amount and may
+      // use an authenticated per-item count portion. The count builder performs
+      // the stricter numerator/measure identity check below.
+      if (
+        (measurementKind === 'volume' && candidate.kind !== 'volume') ||
+        (measurementKind === 'count' && candidate.kind !== 'count') ||
+        (measurementKind === 'unknown' && candidate.kind !== 'count')
+      ) {
+        return fail('invalid_selection', 'That USDA portion does not match the authored measurement kind. Inspect the record and choose a compatible portion.');
       }
       let next = phase4Reducer(state, { type: 'select_match', lineRef, choice: match });
       if (candidate.kind === 'count') {
@@ -280,6 +462,8 @@ export function createShisoNutritionReviewController(
         portions: next.portions,
         countPortions: next.countPortions,
         householdPortions: next.householdPortions,
+        userMasses: next.userMasses,
+        aiEstimates: next.aiEstimates,
         preview: calculated.preview,
       });
       state = next;

@@ -23,9 +23,15 @@ import {
 } from "../../src/core/shiso/protocol.js";
 
 const KNOWN_CODES: ReadonlySet<string> = new Set([
-  'invalid_arguments','no_active_recipe','no_nutrition_review','unknown_line_ref',
+  'invalid_request','invalid_arguments','vault_unavailable','vault_recipe_not_found',
+  'vault_selection_rejected','no_active_recipe','no_nutrition_review','unknown_line_ref',
   'catalog_search_empty','record_not_found','no_usable_portion','budget_exhausted',
-  'no_analysis_owner','analysis_unavailable','review_not_initialized','stale_recipe','unsupported',
+  'no_analysis_owner','analysis_unavailable','review_not_initialized','stale_recipe',
+  'invalid_selection','explicit_choice_required','selection_rejected','no_edit_owner',
+  'edit_rejected','no_correction_owner','correction_rejected','mixed_working_copy',
+  'correction_not_authorized','correction_requires_apply','no_save_owner','save_unavailable',
+  'save_not_authorized','no_defensible_estimate','provider_error','timeout','unavailable',
+  'cancelled','unsupported',
 ]);
 
 const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([

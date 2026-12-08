@@ -387,6 +387,16 @@ describe('H-2 save authorization — structural pins', () => {
     expect(writeAt).toBeGreaterThan(verifyAt);
   });
 
+  it('the persistence owner refuses a HIDDEN draft for a different displayed recipe', () => {
+    const app = read('src/App.tsx');
+    expect(app).toContain('That unsaved draft belongs to a different recipe');
+    expect(app).toContain('sameCanonicalRecipeIdentity(current.base, activeRecipe)');
+    const guardAt = app.indexOf('That unsaved draft belongs to a different recipe');
+    const writeAt = app.indexOf('await commitRecipeWrite(current.working');
+    expect(guardAt).toBeGreaterThan(-1);
+    expect(writeAt).toBeGreaterThan(guardAt);
+  });
+
   it('the prompt tells the model the application may refuse a save, and not to retry', () => {
     const prompt = read('server/shiso/conversationTurn.ts');
     expect(prompt).toMatch(/do NOT retry/i);

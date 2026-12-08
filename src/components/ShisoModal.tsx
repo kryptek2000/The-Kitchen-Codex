@@ -215,7 +215,7 @@ export interface ShisoModalProps {
   readonly applyIndependentNutritionSourceSelection?: (input: {
     readonly lineRef: string;
     readonly fdcId: number;
-    readonly portionIndex: number;
+    readonly portionIndex?: number;
   }) => import('../core/shiso/protocol').ShisoNutritionSourceSelectionOutcome;
   readonly nutritionRows: readonly LiveRowState[];
   readonly nutritionAiContributions?: readonly AiNutrientContribution[];
@@ -381,6 +381,7 @@ export function ShisoModal({
   const [applyError, setApplyError] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveReport, setSaveReport] = useState<string | null>(null);
+  const saveReportChangeCountRef = useRef<number | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [imageState, setImageState] = useState<RecipeImageRecoveryState>({ phase: 'idle' });
   const [activeImageRecipe, setActiveImageRecipe] = useState<ObsidianRecipe | null>(null);
@@ -734,6 +735,23 @@ export function ShisoModal({
     imageInvalidationMessagesRef.current.clear();
   }, [closeAllImageSessions]);
 
+  // A success report belongs to the exact working revision it saved. Once a
+  // NEW unsaved revision appears (or the recipe changes), the old success text
+  // must not sit above a different unsaved banner.
+  useEffect(() => {
+    if (saveReport === null) return;
+    const working = shiso.workingRecipe;
+    if (working === null || !working.unsaved) return;
+    if (saveReportChangeCountRef.current === null || working.change_count !== saveReportChangeCountRef.current) {
+      setSaveReport(null);
+      saveReportChangeCountRef.current = null;
+    }
+  }, [shiso.workingRecipe, saveReport]);
+  useEffect(() => {
+    setSaveReport(null);
+    saveReportChangeCountRef.current = null;
+  }, [recipe?.id]);
+
   useEffect(() => {
     // A recipe/context switch supersedes the turn in flight and invalidates any
     // outstanding save authorization. The previous transcript is flushed before
@@ -751,6 +769,8 @@ export function ShisoModal({
     setRejectedIds([]);
     setApplyReport(null);
     setApplyError(null);
+    setSaveReport(null);
+    saveReportChangeCountRef.current = null;
     shisoRef.current.clearSaveAuthorization();
 
     const previousKey = loadedConversationKeyRef.current;
@@ -877,6 +897,8 @@ export function ShisoModal({
       setBusy(false);
       setStatus(null);
       setProgressSteps([]);
+      setSaveReport(null);
+      saveReportChangeCountRef.current = null;
       shisoRef.current.clearSaveAuthorization();
       if (settings !== undefined && loadedConversationKeyRef.current === conversationKey) {
         void flushShisoConversation(settings, conversationKey, {
@@ -2421,8 +2443,12 @@ export function ShisoModal({
       // own authorization (`via: 'ui'`) — unlike the assistant tool path, which
       // requires the current turn's natural-language grant.
       const result = await shiso.saveWorkingRecipe({ via: 'ui' });
-      if (result.saved) setSaveReport(result.message);
-      else setSaveError(result.message);
+      if (result.saved) {
+        setSaveReport(result.message);
+        saveReportChangeCountRef.current = shiso.workingRecipe?.change_count ?? 0;
+      } else {
+        setSaveError(result.message);
+      }
     } catch {
       setSaveError('The recipe could not be saved.');
     } finally {

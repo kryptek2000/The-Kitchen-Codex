@@ -262,6 +262,30 @@ function expectContributionsMatchRecipe(contributions: ReadonlyArray<AiNutrientC
 }
 
 describe('SINC-3 SHISO complete_nutrition — owner fixture', () => {
+  it('does not treat a refreshed preview digest as a recipe change after identity-first selection', async () => {
+    const fixture = ownerFixture();
+    const initial = fixture.ctx.nutrition!;
+    const mutable = { ...initial };
+    Object.defineProperty(fixture.ctx, 'nutrition', { get: () => mutable, configurable: true });
+    (fixture.ctx as unknown as { runAnalysis: unknown }).runAnalysis = vi.fn(async () => {
+      mutable.recipeDigest = 'sha256:' + 'f'.repeat(64);
+      return {
+        ok: true,
+        analyzed: true,
+        summary: '16 of 18 ingredient lines resolved',
+        matched: 16,
+        needs_amount: 0,
+        needs_match: 2,
+        total_lines: 18,
+        unresolved_line_refs: [GOCHUJANG_REF, VINEGAR_REF],
+        preview_state: 'partial' as const,
+      };
+    });
+    const observation = await executeShisoTool({ tool: 'complete_nutrition' }, fixture.ctx);
+    expect(observation.ok).toBe(true);
+    if (!observation.ok) return;
+    expect(observation.summary).not.toMatch(/recipe changed/i);
+  });
   it('resolves the last two ingredients with strong USDA Branded evidence and no AI call', async () => {
     const fixture = ownerFixture();
     const observation = await executeShisoTool({ tool: 'complete_nutrition' }, fixture.ctx);
@@ -441,7 +465,7 @@ describe('SINC-3 SHISO complete_nutrition — owner fixture', () => {
       },
     }, initialShisoConversation(), 'Okay, use an estimate for the remaining ingredient.');
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
+    expect(outcome.toolsUsed).toEqual(['investigate_unresolved_ingredients', 'complete_nutrition']);
     expect(outcome.message).toContain('1 of 1 previously unresolved line(s) resolved');
     expect(withBranded.runAiNutrition).toHaveBeenCalledTimes(1);
   });
@@ -530,7 +554,7 @@ describe('SINC-3 end-to-end conversational command', () => {
     }, initialShisoConversation(), 'Shiso, resolve the last two ingredients.');
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
+    expect(outcome.toolsUsed).toEqual(['investigate_unresolved_ingredients', 'complete_nutrition']);
     expect(outcome.message).toContain('2 of 2 previously unresolved line(s) resolved');
     expect(outcome.message).toContain('18 of 18 ingredient lines covered');
     expect(outcome.message).toContain('2 USDA Branded');
@@ -568,7 +592,7 @@ describe('SINC-3 end-to-end conversational command', () => {
     }, initialShisoConversation(), 'Complete nutrition.');
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['complete_nutrition', 'apply_nutrition_review', 'save_working_recipe']);
+    expect(outcome.toolsUsed).toEqual(['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe']);
     expect(applyNutritionReview).toHaveBeenCalledTimes(1);
     expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
     expect(outcome.message).toContain('canonical Vault save confirmed persistence');
@@ -777,7 +801,7 @@ describe('SINC-3 finishing pass — nutrient gaps after 18/18 ingredients', () =
     }, initialShisoConversation(), 'Complete nutrition.');
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
+    expect(outcome.toolsUsed).toEqual(['investigate_unresolved_ingredients', 'complete_nutrition']);
     expect(runAnalysis).not.toHaveBeenCalled();
     expect(runAiNutrition).toHaveBeenCalledTimes(1);
     const focus = (runAiNutrition.mock.calls[0] as unknown as [unknown, { nutrientGapFocus: Array<{ line_ref: string; unknown_nutrients: string[] }> }])[1].nutrientGapFocus;

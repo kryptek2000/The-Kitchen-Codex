@@ -416,14 +416,16 @@ async function tryCulinaryIdentityProgress(
     const lineRef = action['line_ref'];
     const fdcId = action['fdc_id'];
     const portionIndex = action['portion_index'];
-    if (typeof lineRef !== 'string' || typeof fdcId !== 'number' || typeof portionIndex !== 'number') continue;
+    const directMass = typeof action['direct_mass_grams'] === 'number';
+    if (typeof lineRef !== 'string' || typeof fdcId !== 'number') continue;
+    if (typeof portionIndex !== 'number' && !directMass) continue;
     let selection: ShisoObservation;
     try {
       selection = await executeShisoTool({
         tool: 'select_usda_nutrition_source',
         line_ref: lineRef,
         fdc_id: fdcId,
-        portion_index: portionIndex,
+        ...(typeof portionIndex === 'number' ? { portion_index: portionIndex } : {}),
       }, toolContext, signal);
     } catch {
       continue;
@@ -624,9 +626,129 @@ function observationSummary(observation: ShisoObservation): string {
   return text.slice(0, 400);
 }
 
+/**
+ * Canonical JSON with sorted object keys, so the SAME capability request is
+ * recognized even when a provider re-orders fields between attempts. Arrays keep
+ * their order because order is meaningful for edits and line references.
+ */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
 /** Stable signature for a capability request, used to detect repeated work. */
 function toolSignature(args: ShisoToolArgs): string {
-  return `${args.tool}:${JSON.stringify(args)}`;
+  return `${args.tool}:${canonicalJson(args)}`;
+}
+
+/**
+ * ACI-01-F2: a mutation failure is bound to the exact authorized operation —
+ * recipe identity, capability, target line and intended mutation — so an
+ * unrelated later success can never be treated as its recovery.
+ */
+function operationSignature(recipeKey: string | null, args: ShisoToolArgs): string {
+  return `${recipeKey ?? ''}\u0000${toolSignature(args)}`;
+}
+
+/** One requested ingredient mutation and the outcome the owner reported. */
+interface OperationItemAttempt {
+  readonly lineRef: string;
+  readonly mutation: string;
+  readonly status: 'applied' | 'refused' | 'failed';
+  readonly message: string | null;
+}
+
+/**
+ * One EXECUTED capability, bound to the recipe identity and working revision it
+ * was requested against. The cache dedupes requests; this ledger is the record
+ * of what actually happened, including per-item batch outcomes.
+ */
+interface OperationAttempt {
+  readonly sequence: number;
+  /** Authoritative operation identity: bound recipe + exact capability request. */
+  readonly signature: string;
+  /** The target recipe the application actually requested the operation against. */
+  readonly recipeKey: string | null;
+  readonly tool: string;
+  /** The working revision the request intended to change (or persist). */
+  readonly revision: number;
+  readonly observation: ShisoObservation;
+  readonly items: ReadonlyArray<OperationItemAttempt>;
+}
+
+const EDIT_MUTATION_FIELDS = ['new_text', 'new_name', 'new_amount', 'new_unit', 'new_preparation'] as const;
+
+/** The mutation a requested edit actually asks for, ignoring field order and empty fields. */
+function editMutationKey(edit: Record<string, unknown>): string {
+  const mutation: Record<string, unknown> = {};
+  for (const field of EDIT_MUTATION_FIELDS) {
+    const value = edit[field];
+    // Empty strings are how structured providers encode "not provided"; the
+    // edit normalizer drops them, so the key must too.
+    if (value === undefined || value === null || value === '') continue;
+    mutation[field] = value;
+  }
+  return canonicalJson(mutation);
+}
+
+function operationItemKey(item: OperationItemAttempt): string {
+  return `${item.lineRef}\u0000${item.mutation}`;
+}
+
+/**
+ * Per-item outcomes for an ingredient batch. A batch `ok: true` means at least
+ * one edit was applied, NOT that every requested edit was: each item is marked
+ * from the owner's applied/refused lists so a refusal is never folded into a
+ * blanket success (and a later exact retry can clear it).
+ */
+function operationItems(args: ShisoToolArgs, observation: ShisoObservation): ReadonlyArray<OperationItemAttempt> {
+  if (args.tool !== 'apply_ingredient_edits') return [];
+  const edits = (args as { readonly edits?: unknown }).edits;
+  if (!Array.isArray(edits)) return [];
+  const requested = edits
+    .filter((edit): edit is Record<string, unknown> => edit !== null && typeof edit === 'object')
+    .map((edit) => ({
+      lineRef: typeof edit['line_ref'] === 'string' ? edit['line_ref'] : '',
+      mutation: editMutationKey(edit),
+    }));
+  if (!observation.ok) {
+    const message = (observation as Extract<ShisoObservation, { ok: false }>).message;
+    return requested.map((entry) => Object.freeze({
+      ...entry,
+      status: 'failed' as const,
+      message,
+    }));
+  }
+  const data = observation.data;
+  const applied = new Set<string>();
+  for (const item of Array.isArray(data['applied']) ? data['applied'] : []) {
+    const lineRef = item !== null && typeof item === 'object' ? (item as { line_ref?: unknown }).line_ref : undefined;
+    if (typeof lineRef === 'string') applied.add(lineRef);
+  }
+  const refused = new Map<string, string>();
+  for (const item of Array.isArray(data['refused']) ? data['refused'] : []) {
+    if (item === null || typeof item !== 'object') continue;
+    const lineRef = (item as { line_ref?: unknown }).line_ref;
+    const message = (item as { message?: unknown }).message;
+    if (typeof lineRef === 'string') {
+      refused.set(lineRef, typeof message === 'string' && message.length > 0
+        ? message
+        : 'The batch did not apply this edit.');
+    }
+  }
+  return requested.map((entry) => Object.freeze({
+    ...entry,
+    status: applied.has(entry.lineRef) ? 'applied' as const : 'refused' as const,
+    message: applied.has(entry.lineRef)
+      ? null
+      : refused.get(entry.lineRef) ?? 'The batch did not apply this edit.',
+  }));
 }
 
 /**
@@ -724,6 +846,48 @@ export async function runShisoConversationTurn(
   const collected: ShisoCollectedFinding[] = [];
   /** tool signature -> observation already obtained this turn. */
   const cache = new Map<string, ShisoObservation>();
+  /**
+   * ACI-01-F2: cache keys include the bound recipe identity so a failure and a
+   * success can only be compared as the SAME operation within this turn.
+   */
+  const signatureFor = (args: ShisoToolArgs): string => operationSignature(deps.context.recipeKey, args);
+  /**
+   * ACI-01-F2: the working-copy revision. It advances after every successful
+   * state change, so an attempt can be bound to the working revision it
+   * actually intended to mutate. A later Apply on a different revision is a
+   * different operation, not a recovery of an earlier failure.
+   */
+  let workingRevision = 0;
+  /**
+   * Persistence is revision-bound. A Save after the working copy changed is a
+   * NEW intended persistence outcome, not a replay of the earlier request, so
+   * it must execute against the new revision instead of serving a cached
+   * observation from the old one.
+   */
+  const cacheKeyFor = (args: ShisoToolArgs): string => {
+    const signature = signatureFor(args);
+    return args.tool === 'save_working_recipe'
+      ? `${signature}\u0000revision:${workingRevision}`
+      : signature;
+  };
+  /**
+   * ACI-01-F2: every EXECUTED capability, in order, with its real outcome.
+   * The cache dedupes requests; the ledger is the authority for what happened.
+   * A successful invocation is not automatically a successful mutation: batch
+   * items and persistence are recorded separately.
+   */
+  const attempts: OperationAttempt[] = [];
+  const recordAttempt = (args: ShisoToolArgs, observation: ShisoObservation): void => {
+    attempts.push(Object.freeze({
+      sequence: attempts.length,
+      signature: signatureFor(args),
+      recipeKey: deps.context.recipeKey,
+      tool: args.tool,
+      revision: workingRevision,
+      observation,
+      items: operationItems(args, observation),
+    }));
+  };
   /** Cached successful reads served without a new tool execution. */
   const cachedRepeatServes = new Map<string, number>();
   /** Bounded Vault recipe facts retained across multi-step tool work. */
@@ -846,17 +1010,17 @@ export async function runShisoConversationTurn(
   if (
     requestsEstimatedNutrition(trimmed) &&
     deps.toolContext.nutrition !== null &&
-    !classifySaveIntent(trimmed).authorized &&
     // Explicit authored-text preservation is a hard user instruction. Let the
     // normal (guarded) tool path handle any model correction request so it can
     // be refused and reported, rather than silently bypassing the request.
     !/\b(?:leave|keep)\b.{0,60}\b(?:ingredients?|recipe)\b.{0,30}\b(?:unchanged|as written|as is|intact|same)\b/i.test(trimmed)
   ) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-    const identityFirst = /\b(?:remaining|unresolved)\b/i.test(trimmed) && /\bnutrition\b/i.test(trimmed);
-    const culinaryProgress = identityFirst
-      ? await tryCulinaryIdentityProgress(deps.toolContext, deps.signal)
-      : { tools: [] as readonly string[], pending: [] as readonly Record<string, unknown>[], question: null as string | null, selected: 0, selectedSources: [] as readonly string[], selectedLineRefs: [] as readonly string[], investigation: null, error: null };
+    // Completion must first promote every deterministic select_source action
+    // the authenticated review already supports. Relying on the exact wording
+    // "remaining/unresolved" skipped this pass and left direct-mass/source-ready
+    // lines to an AI estimate (or to nothing) despite valid USDA evidence.
+    const culinaryProgress = await tryCulinaryIdentityProgress(deps.toolContext, deps.signal);
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     let result: ShisoObservation;
     try {
@@ -934,7 +1098,10 @@ export async function runShisoConversationTurn(
         : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
     const shortcutTools = [...culinaryProgress.tools, 'complete_nutrition'];
     let shortcutState = working;
-    if (!requiresAlternativeChoice && result.ok && deps.nutritionAuthority?.enabled === true && classifySaveIntent(trimmed).reason !== 'save_negated') {
+    const saveIntent = classifySaveIntent(trimmed);
+    const explicitSave = saveIntent.authorized;
+    const standingSave = deps.nutritionAuthority?.enabled === true;
+    if (!requiresAlternativeChoice && result.ok && (explicitSave || standingSave) && saveIntent.reason !== 'save_negated') {
       shortcutTools.push('apply_nutrition_review');
       const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, deps.toolContext, deps.signal);
       const appliedSummary = applied.ok ? applied.summary : (applied as Extract<ShisoObservation, { ok: false }>).message;
@@ -953,10 +1120,10 @@ export async function runShisoConversationTurn(
           summary: savedSummary,
         });
         persistenceMessage = saved.ok && saved.data['saved'] === true
-          ? 'Standing nutrition authority applied the reviewed result and the canonical Vault save confirmed persistence.'
+          ? `${standingSave ? 'Standing nutrition authority' : 'The explicit save'} applied the reviewed result and the canonical Vault save confirmed persistence.`
           : `The review was applied to the working recipe, but Vault persistence was not confirmed: ${savedSummary}`;
       } else {
-        persistenceMessage = `Standing nutrition authority could not apply this review: ${appliedSummary} Nothing was saved.`;
+        persistenceMessage = `The application could not apply this review: ${appliedSummary} Nothing was saved.`;
       }
     }
     const message = result.ok
@@ -1126,7 +1293,11 @@ export async function runShisoConversationTurn(
     observation = deterministicSelection;
     toolsUsed.push(deterministicSelection.tool);
     toolCalls = 1;
-    if (deterministicSelection.ok) retain(deterministicSelection);
+    recordAttempt({ tool: deterministicSelection.tool } as ShisoToolArgs, deterministicSelection);
+    if (deterministicSelection.ok) {
+      workingRevision += 1;
+      retain(deterministicSelection);
+    }
     deps.onProgress?.({
       kind: 'tool',
       step: toolCalls,
@@ -1240,29 +1411,122 @@ export async function runShisoConversationTurn(
    * successful findings and render a bounded, operation-specific account.  In
    * particular, a failed Apply or Save must not be hidden by a provider reply
    * such as "completed and saved".
+   *
+   * ACI-01-F2: this reads the execution LEDGER, not the request cache. An
+   * attempt is bound to the recipe identity and working revision it was made
+   * against, batch items are reconciled one by one, and persistence is only
+   * claimed from a `saved: true` observation.
    */
   const failedOperationReport = (): string | null => {
-    const failed = [...cache.values()].filter((item): item is Extract<ShisoObservation, { ok: false }> => !item.ok);
-    if (failed.length === 0) return null;
-    const failureLines = failed
-      .slice(-6)
-      .map((item, index) => `${index + 1}. **${item.tool}** — ${item.message}`)
-      .join('\n');
-    const successfulEditing = collected.filter((finding) => finding.ok && EDITING_TOOLS.has(finding.tool));
-    const attemptedEditing = toolsUsed.some((tool) => EDITING_TOOLS.has(tool));
-    const saveConfirmed = collected.some((finding) => finding.ok && finding.tool === 'save_working_recipe');
-    const applyConfirmed = collected.some((finding) => finding.ok && (finding.tool === 'apply_nutrition_corrections' || finding.tool === 'apply_nutrition_review'));
+    // Walk backwards so a refusal is only cleared by a LATER success of the
+    // exact same item, never by one that happened before it.
+    const laterAppliedItems = new Set<string>();
+    const unresolvedFailures: Array<{ tool: string; message: string }> = [];
+    const unresolvedRefusals: Array<{ tool: string; message: string }> = [];
+    const seenRefusals = new Set<string>();
+    for (let index = attempts.length - 1; index >= 0; index -= 1) {
+      const attempt = attempts[index]!;
+      const later = attempts.slice(index + 1);
+      if (attempt.observation.ok) {
+        for (const item of attempt.items) {
+          if (item.status !== 'refused') continue;
+          if (laterAppliedItems.has(operationItemKey(item))) continue;
+          const message = item.message ?? 'The batch did not apply this edit.';
+          const dedupe = `${operationItemKey(item)}\u0000${message}`;
+          if (seenRefusals.has(dedupe)) continue;
+          seenRefusals.add(dedupe);
+          unresolvedRefusals.push({ tool: attempt.tool, message });
+        }
+        for (const item of attempt.items) {
+          if (item.status === 'applied') laterAppliedItems.add(operationItemKey(item));
+        }
+        continue;
+      }
+      const failure = attempt.observation as Extract<ShisoObservation, { ok: false }>;
+      if (!EDITING_TOOLS.has(attempt.tool)) {
+        // A read failure is exploratory: any later verified success supersedes it.
+        if (!later.some((entry) => entry.observation.ok)) {
+          unresolvedFailures.push({ tool: attempt.tool, message: failure.message });
+        }
+        continue;
+      }
+      if (attempt.items.length > 0) {
+        // A failed batch is recovered only when every requested item was later
+        // applied as the exact same mutation. One recovered item does not
+        // clear its siblings.
+        if (attempt.items.some((item) => !laterAppliedItems.has(operationItemKey(item)))) {
+          unresolvedFailures.push({ tool: attempt.tool, message: failure.message });
+        }
+        continue;
+      }
+      const recovered = attempt.tool === 'save_working_recipe'
+        // Persistence recovery is the SAME target, the SAME authorized
+        // operation and the SAME intended working revision, confirmed by a
+        // verified `saved: true` observation. A Save for another recipe, or
+        // for a later revision after an intervening edit, is a different
+        // persistence outcome and cannot erase this failure. A no-op Save
+        // never establishes persistence.
+        ? later.some((entry) =>
+            entry.observation.ok &&
+            entry.tool === 'save_working_recipe' &&
+            entry.recipeKey === attempt.recipeKey &&
+            entry.signature === attempt.signature &&
+            entry.revision === attempt.revision &&
+            entry.observation.data['saved'] === true)
+        : attempt.tool === 'apply_nutrition_review' || attempt.tool === 'apply_nutrition_corrections'
+          // Apply is bound to the working revision it intended to apply: a
+          // later Apply on a changed working copy is a different operation.
+          ? later.some((entry) =>
+              entry.observation.ok && entry.signature === attempt.signature && entry.revision === attempt.revision)
+          : later.some((entry) => entry.observation.ok && entry.signature === attempt.signature);
+      if (!recovered) unresolvedFailures.push({ tool: attempt.tool, message: failure.message });
+    }
+
+    const unresolved = unresolvedFailures.length > 0 || unresolvedRefusals.length > 0;
+    if (!unresolved) return null;
+
+    const successfulEditing = attempts
+      .filter((entry) => entry.observation.ok && EDITING_TOOLS.has(entry.tool))
+      .map((entry) => entry.observation as Extract<ShisoObservation, { ok: true }>);
+    const attemptedEditing = attempts.some((entry) => EDITING_TOOLS.has(entry.tool));
+    // A successful tool invocation is not a persistence claim: only an
+    // observation that reports `saved: true` may be described as a Vault save.
+    const saveConfirmed = attempts.some((entry) =>
+      entry.observation.ok && entry.tool === 'save_working_recipe' && entry.observation.data['saved'] === true);
+    const applyConfirmed = attempts.some((entry) =>
+      entry.observation.ok && (entry.tool === 'apply_nutrition_corrections' || entry.tool === 'apply_nutrition_review'));
+
     const stateLine = saveConfirmed
-      ? 'A successful Vault-save observation was recorded, but the failed steps above mean the overall request is only partially complete.'
+      ? unresolved
+        ? 'A successful Vault-save observation was recorded, but the failed steps above mean the overall request is only partially complete. The successes below are real; the failures above are still outstanding.'
+        : 'A successful Vault-save observation was recorded for the applied changes.'
       : applyConfirmed
         ? 'Apply was observed, but no successful Vault-save observation was recorded; nothing is confirmed as persisted.'
         : attemptedEditing
-          ? 'No successful Apply or Vault-save observation was recorded; no recipe change is confirmed by this turn.'
+          ? unresolvedFailures.length === 0
+            ? 'The applied changes exist only in the UNSAVED working copy; the refused changes were not applied and nothing is confirmed as persisted.'
+            : 'No successful Apply or Vault-save observation was recorded; no recipe change is confirmed by this turn.'
           : 'No write operation was attempted successfully in this turn.';
     const successes = successfulEditing.length > 0
-      ? `\n\nSuccessful editing observations:\n${successfulEditing.map((finding, index) => `${index + 1}. **${finding.tool}** — ${finding.summary}`).join('\n')}`
-      : '';
-    return `I could not confirm the full requested operation. I will not report it as complete, applied, or saved.\n\nFailed observations:\n${failureLines}${successes}\n\n${stateLine}`;
+      ? `Successful editing observations:\n${successfulEditing.map((entry, index) => {
+          const noOp = entry.tool === 'save_working_recipe' && entry.data['saved'] !== true;
+          return `${index + 1}. **${entry.tool}**${noOp ? ' (no-op)' : ''} — ${entry.summary}`;
+        }).join('\n')}`
+      : null;
+    const failureEntries = [
+      ...unresolvedFailures.map((entry) => `**${entry.tool}** — ${entry.message}`),
+      ...unresolvedRefusals.map((entry) => `**${entry.tool}** refused item — ${entry.message}`),
+    ].filter((entry, index, all) => all.indexOf(entry) === index);
+    const failures = `Failed or outstanding observations:\n${failureEntries.slice(0, 6).map((entry, index) => `${index + 1}. ${entry}`).join('\n')}`;
+    const sections = [
+      unresolvedFailures.length > 0
+        ? 'I could not confirm the full requested operation. I will not report it as complete, applied, or saved.'
+        : 'I could not apply every requested ingredient change. The refused changes were not applied and are still outstanding.',
+      failures,
+      ...(successes !== null ? [successes] : []),
+      stateLine,
+    ];
+    return sections.join('\n\n');
   };
 
   /**
@@ -1423,8 +1687,9 @@ export async function runShisoConversationTurn(
       if (block !== null && block.blocked.includes(turn.tool)) {
         return blockedReport(block);
       }
-      const signature = toolSignature(turn.args);
-      const cached = cache.get(signature);
+      const signature = signatureFor(turn.args);
+      const cacheKey = cacheKeyFor(turn.args);
+      const cached = cache.get(cacheKey);
       if (cached !== undefined) {
         // Identical repeat: serve the verified result without spending budget,
         // and without claiming a capability ran that did not run again.
@@ -1461,7 +1726,7 @@ export async function runShisoConversationTurn(
           // the cached observation without charging the tool budget, and let the
           // model continue with the same verified facts. Only a genuinely
           // repeated no-progress read (bounded below) may stop the turn.
-          const repeats = (cachedRepeatServes.get(signature) ?? 0) + 1;
+          const repeats = (cachedRepeatServes.get(cacheKey) ?? 0) + 1;
           if (repeats > 2) {
             return {
               ok: true,
@@ -1474,7 +1739,7 @@ export async function runShisoConversationTurn(
               toolsUsed,
             };
           }
-          cachedRepeatServes.set(signature, repeats);
+          cachedRepeatServes.set(cacheKey, repeats);
           observation = cached;
           continue;
         }
@@ -1529,14 +1794,24 @@ export async function runShisoConversationTurn(
       // An already-started operation is not rolled back. Do not retain a late
       // result as the current turn or begin another provider/tool iteration.
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-      cache.set(signature, executed);
+      cache.set(cacheKey, executed);
+      recordAttempt(turn.args, executed);
+      if (turn.tool === 'save_working_recipe' && !executed.ok) {
+        // A failed Save persisted nothing. Keep it retryable so a genuinely
+        // renewed attempt can be observed; `noteFailure` still terminates two
+        // equivalent failures instead of spinning.
+        cache.delete(cacheKey);
+      }
       if (executed.ok && STATE_CHANGING_TOOLS.has(turn.tool)) {
+        // The working copy (or the active recipe/review) changed; any later
+        // attempt is a different revision.
+        workingRevision += 1;
         // A mutation invalidates prior read evidence. Re-serving a pre-change
         // review after a successful selection is exactly how coverage appeared
         // to regress. Keep the mutation's own cache entry, but force later
         // reads to execute against the new authoritative state.
         for (const [key, value] of cache) {
-          if (key !== signature && EVIDENCE_READ_TOOLS.has(value.tool)) cache.delete(key);
+          if (key !== cacheKey && EVIDENCE_READ_TOOLS.has(value.tool)) cache.delete(key);
         }
         cachedRepeatServes.clear();
       }
@@ -1547,13 +1822,18 @@ export async function runShisoConversationTurn(
         const terminal = noteFailure(signature, executed);
         if (terminal !== null) return terminal;
       }
-      // A failure is never recorded as a finding — it is either a real result or
-      // the one prerequisite that stops the turn.
+      // A failure is recorded as a bounded finding so the model knows why the
+      // step failed, but it must not erase a prior successful structured result.
+      // Keep the last successful evidence in the observation slot; the failure
+      // summary remains visible in `collected`.
       if (executed.ok) {
         captureShisoTaskEvidence(taskEvidence, executed);
         retain(executed);
+        observation = executed;
+      } else {
+        retain(executed);
+        if (observation === undefined || !observation.ok) observation = executed;
       }
-      observation = executed;
       toolsUsed.push(turn.tool);
       deps.onProgress?.({ kind: 'tool', step: toolCalls, tool: turn.tool, ok: executed.ok });
       // Selection and USDA loading are application-state transitions. Give the
@@ -1596,6 +1876,59 @@ export async function runShisoConversationTurn(
     }
 
     // A model cannot override the observed correction outcome with a success claim.
+    // If the CURRENT user message explicitly authorizes saving but the model
+    // replied without calling Save, finish the EXISTING Apply/Save transaction
+    // here. This is the same save tool and the same per-turn authorization slot;
+    // it is a deterministic completion, not a new write authority.
+    let saveFallbackText: string | null = null;
+    const saveRequested = classifySaveIntent(trimmed).authorized;
+    // The ledger, not the cache, is authoritative for whether a Save was
+    // already attempted. A failed Save is deliberately evicted from the cache
+    // so it can be retried; that must not cause an automatic fallback Save.
+    const saveAttempted = attempts.some((attempt) => attempt.tool === 'save_working_recipe');
+    if (saveRequested && !saveAttempted) {
+      const contextNutrition = deps.toolContext.nutrition;
+      const needsApply = contextNutrition !== null &&
+        contextNutrition.unsaved === true &&
+        contextNutrition.workingCopyApplied !== true &&
+        deps.toolContext.applyNutritionReview !== undefined;
+      let applyOk = true;
+      let appliedText = '';
+      if (needsApply) {
+        let applied: ShisoObservation;
+        try {
+          applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, deps.toolContext, deps.signal);
+        } catch {
+          applied = { ok: false, tool: 'apply_nutrition_review', code: 'analysis_unavailable', message: 'The reviewed nutrition could not be applied.' };
+        }
+        if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+        cache.set(cacheKeyFor({ tool: 'apply_nutrition_review' }), applied);
+        recordAttempt({ tool: 'apply_nutrition_review' }, applied);
+        if (applied.ok) workingRevision += 1;
+        retain(applied);
+        toolsUsed.push('apply_nutrition_review');
+        applyOk = applied.ok;
+        appliedText = applied.ok ? applied.summary : (applied as Extract<ShisoObservation, { ok: false }>).message;
+      }
+      if (applyOk) {
+        let saved: ShisoObservation;
+        try {
+          saved = await executeShisoTool({ tool: 'save_working_recipe' }, deps.toolContext, deps.signal);
+        } catch {
+          saved = { ok: false, tool: 'save_working_recipe', code: 'save_unavailable', message: 'The recipe could not be saved.' };
+        }
+        if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+        cache.set(cacheKeyFor({ tool: 'save_working_recipe' }), saved);
+        recordAttempt({ tool: 'save_working_recipe' }, saved);
+        retain(saved);
+        toolsUsed.push('save_working_recipe');
+        saveFallbackText = [appliedText, saved.ok ? saved.summary : (saved as Extract<ShisoObservation, { ok: false }>).message]
+          .filter((part) => part.length > 0)
+          .join(' ');
+      } else {
+        saveFallbackText = appliedText;
+      }
+    }
     const correction = [...cache.values()].reverse().find((item) => item.tool === 'apply_nutrition_corrections');
     const correctionOnly = correction && !toolsUsed.some((tool) => tool === 'apply_ingredient_edits' || tool === 'save_working_recipe');
     const applyConfirmationWithoutAction = /^(?:yes[, ]*|please )?apply(?: (?:it|them|those|all|the corrections|the estimates|the changes))?[.!]?$/i.test(trimmed) && !toolsUsed.some(tool => EDITING_TOOLS.has(tool));
@@ -1606,7 +1939,13 @@ export async function runShisoConversationTurn(
     const applyWithoutSaveText = appliedReview && !saveObserved && /\b(?:saved|persisted|written|vault)\b/i.test(turn.text ?? '')
       ? `${appliedReview.summary} No successful Vault-save observation was recorded, so nothing is confirmed persisted.`
       : null;
-    const text = observedFailureText
+    const text = saveFallbackText !== null
+      ? observedFailureText !== null
+        // A completed fallback Save is a real success, but it must never displace
+        // an outstanding failure from an unrelated operation. Report both.
+        ? `${saveFallbackText}\n\n${observedFailureText}`
+        : saveFallbackText
+      : observedFailureText
       ?? applyWithoutSaveText
       ?? (applyConfirmationWithoutAction
       ? 'No changes were applied to the working recipe in this turn. Suggestions are still pending. Review the accepted nutrition and use Apply; Save to Vault remains a separate action.'

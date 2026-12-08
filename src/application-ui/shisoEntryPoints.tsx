@@ -257,11 +257,11 @@ export interface ShisoEntryPoints {
   readonly applyNutritionSourceSelection: (input: {
     readonly lineRef: string;
     readonly fdcId: number;
-    readonly portionIndex: number;
+    readonly portionIndex?: number;
   }) => Promise<ShisoNutritionSourceSelectionOutcome>;
   readonly canApplyNutritionSourceSelection: boolean;
   readonly registerNutritionSourceSelectionApplier: (
-    applier: (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => Promise<ShisoNutritionSourceSelectionOutcome>,
+    applier: (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>,
   ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;
   readonly canAcceptAiNutrition: boolean;
@@ -368,7 +368,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     ((lineRefs?: readonly string[]) => Promise<ShisoNutritionCorrectionsOutcome>) | null
   >(null);
   const [nutritionSourceSelectionApplier, setNutritionSourceSelectionApplier] = useState<
-    ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => Promise<ShisoNutritionSourceSelectionOutcome>) | null
+    ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>) | null
   >(null);
   const [aiNutritionApplier, setAiNutritionApplier] = useState<((contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) | null>(null);
   const [workingRecipe, setWorkingRecipe] = useState<ShisoWorkingRecipeSummary | null>(null);
@@ -448,7 +448,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     [],
   );
   const registerNutritionSourceSelectionApplier = useCallback(
-    (next: (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => Promise<ShisoNutritionSourceSelectionOutcome>) => {
+    (next: (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>) => {
       setNutritionSourceSelectionApplier(() => next);
       return () => setNutritionSourceSelectionApplier((current) => current === next ? null : current);
     },

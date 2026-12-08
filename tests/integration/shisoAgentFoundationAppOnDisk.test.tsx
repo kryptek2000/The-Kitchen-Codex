@@ -400,7 +400,9 @@ describe('SHISO agent foundation real App save closure', () => {
 
     await send('Analyze the complete nutrition for this recipe.', 'The authenticated nutrition review is ready.');
     await send('Apply the validated nutrition review.', 'Nutrition was applied to the unsaved working recipe.');
-    await send('Save my changes.', 'The authorized nutrition correction was saved to the Vault.');
+    fireEvent.change(composer, { target: { value: 'Save my changes.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/Saved "Nutrition Fixture"|The authorized nutrition correction was saved to the Vault/), { timeout: 20000 });
     expect(loader).toHaveBeenCalledTimes(1);
 
     const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
@@ -778,7 +780,7 @@ describe('SHISO agent foundation real App save closure', () => {
 
     fireEvent.change(composer, { target: { value: 'Save my changes.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/saved to the Vault|canonical Vault save confirmed persistence|Chicken breast was applied and saved/i), { timeout: 20000 });
+    await waitFor(() => expect(document.body.textContent).toMatch(/Saved "Continuation Chicken Fixture"|saved to the Vault|canonical Vault save confirmed persistence|Chicken breast was applied and saved/i), { timeout: 20000 });
 
     expect(captured.turns.length).toBeGreaterThan(0);
     expect(JSON.stringify(captured.turns[0]?.['observation'] ?? {})).toContain('select_usda_nutrition_source');
@@ -942,7 +944,68 @@ describe('SHISO agent foundation real App save closure', () => {
     return { composer, captured, root };
   }
 
-  it('AUDIT continuation preserves four verified selections and processes the exact owner answers into concrete blockers', async () => {
+  it('never saves a hidden working copy while another recipe is displayed', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-cross-recipe-save-'));
+    roots.push(rootPath);
+    const aPath = join(rootPath, 'Recipes', 'Working A.md');
+    const bPath = join(rootPath, 'Recipes', 'Working B.md');
+    await mkdir(dirname(aPath), { recursive: true });
+    await writeFile(aPath, [
+      '---', 'title: "Working A"', 'tags:', '  - food/recipes', 'servings: 2', '---',
+      '# Working A', '## Ingredients', '- 57 g unsalted butter', '## Instructions', '1. Cook.', '',
+    ].join('\n'), 'utf8');
+    await writeFile(bPath, [
+      '---', 'title: "Working B"', 'tags:', '  - food/recipes', 'servings: 2', '---',
+      '# Working B', '## Ingredients', '- 1 cup rice', '## Instructions', '1. Cook.', '',
+    ].join('\n'), 'utf8');
+    const root = new DiskDirectoryHandle('Disposable Cross Recipe Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const network = scriptedNetwork([
+      { ok: true, kind: 'reply', text: 'Ready.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable Cross Recipe Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+
+    // Create an unsaved working copy for Working A.
+    fireEvent.click(await screen.findByRole('button', { name: 'Working A' }));
+    fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
+    let composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Change the 57 g unsalted butter to 60 g.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/60 g unsalted butter|Changed \*\*57 g unsalted butter\*\*/), { timeout: 20000 });
+    fireEvent.click(screen.getByLabelText(/Close SHISO|Close Shiso/i));
+    fireEvent.click(screen.getByRole('button', { name: /Back to Vault/i }));
+
+    // Navigate to Working B while A's draft remains hidden, then ask SHISO to save.
+    fireEvent.click(await screen.findByRole('button', { name: 'Working B' }));
+    fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
+    composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Save my changes.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/different recipe|nothing was written/i), { timeout: 20000 });
+
+    const after = await loadVaultContent(createBrowserVaultAdapter(root));
+    const a = await readFile(aPath, 'utf8');
+    const b = await readFile(bPath, 'utf8');
+    expect(a).toContain('57 g unsalted butter');
+    expect(a).not.toContain('60 g unsalted butter');
+    expect(b).toContain('1 cup rice');
+    expect(after.recipes.find((recipe) => recipe.title === 'Working A')?.codexNutrition).toBeUndefined();
+  }, 120000);
+
+  it('AUDIT continuation preserves five verified selections and processes the exact owner answers into concrete blockers', async () => {
     const title = 'Continuation Integrity Breakfast';
     const { composer, captured, root } = await setupBreakfastApp(title, BASE_BREAKFAST_RECORDS, [
       { ok: true, kind: 'reply', text: 'unused deterministic reply', proposals: [] },
@@ -956,11 +1019,10 @@ describe('SHISO agent foundation real App save closure', () => {
     expect(body).toMatch(/Previously verified selections remain attached/i);
     expect(body).toMatch(/Butter, without salt/);
     expect(body).toMatch(/Cheese, cheddar/);
-    expect(body).toMatch(/4 of 8 ingredient lines are source-backed/i);
+    expect(body).toMatch(/5 of 8 ingredient lines are source-backed/i);
     expect(body).toMatch(/multi-ingredient mixture/i);
-    expect(body).toMatch(/no authenticated mass portion/i);
+    expect(body).toMatch(/No identity-compatible authenticated record/i);
     expect(body).toMatch(/pinches/i);
-    expect(body).toMatch(/per-item count portion/i);
     expect(body).toMatch(/sharp cheddar only/i);
     expect(body).toMatch(/Nothing was applied or saved/i);
     expect(body).not.toMatch(/Open Advanced Nutrition/i);
@@ -980,12 +1042,12 @@ describe('SHISO agent foundation real App save closure', () => {
     const before = captured.turns.length;
     fireEvent.change(composer, { target: { value: BREAKFAST_ANSWERS } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(document.body.textContent).toContain('Executed 2 supported selections'), { timeout: 20000 });
+    await waitFor(() => expect(document.body.textContent).toContain('Executed 3 supported selections'), { timeout: 20000 });
     const body = document.body.textContent ?? '';
     expect(captured.turns.length).toBe(before);
     expect(body).toMatch(/8 burrito-size tortillas.*360 g/i);
     expect(body).toMatch(/2 cups shredded cheddar cheese.*226 g/i);
-    expect(body).toMatch(/5 of 8 ingredient lines are source-backed/i);
+    expect(body).toMatch(/6 of 8 ingredient lines are source-backed/i);
     expect(body).toMatch(/Previously verified selections remain attached/i);
     expect(body).toMatch(/Nothing was applied or saved/i);
     const persisted = await loadVaultContent(createBrowserVaultAdapter(root));

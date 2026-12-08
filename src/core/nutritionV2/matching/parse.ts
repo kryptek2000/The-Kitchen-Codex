@@ -26,6 +26,7 @@ import {
   getMeasurementKind,
   normalizeIngredientMeasurement,
   normalizeUnit,
+  normalizeDualMeasurementForParsing,
   parseAmount,
   parseCanonicalIngredientParts,
   type CanonicalQuantity,
@@ -447,12 +448,13 @@ export function parseIngredient(raw: unknown): IngredientParseResult {
       canonical.container === null
         ? extractPerUnitParentheticalMass(canonicalSourceText, canonicalAmount)
         : undefined;
+    const secondarySourceText = normalizeDualMeasurementForParsing(canonicalSourceText);
     const secondaryMass =
       canonical.container !== null
         ? undefined
         : perUnitMass !== undefined
           ? { grams: perUnitMass.grams, text: perUnitMass.text, range: undefined }
-          : extractParentheticalMass(canonicalSourceText);
+          : extractParentheticalMass(secondarySourceText);
 
     // Derive the food-name query. Never invent a food name.
     let query = (name ?? '').trim();
@@ -541,12 +543,13 @@ function parseRawLine(raw: string): IngredientParseResult {
     canonical.container === null
       ? extractPerUnitParentheticalMass(trimmed, canonicalAmount)
       : undefined;
+  const secondarySourceText = normalizeDualMeasurementForParsing(trimmed);
   const secondaryMass =
     canonical.container !== null
       ? undefined
       : perUnitMass !== undefined
         ? { grams: perUnitMass.grams, text: perUnitMass.text, range: undefined }
-        : extractParentheticalMass(trimmed);
+        : extractParentheticalMass(secondarySourceText);
   const query = stripNutrientAnnotationsFromQuery(
     stripSecondaryMassFromQuery(canonical.foodText.trim(), secondaryMass)
   );

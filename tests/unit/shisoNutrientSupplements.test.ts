@@ -156,6 +156,10 @@ function fixture(options: {
       if (current !== null) {
         (current as { recipeDigest?: string }).recipeDigest = `sha256:${'d'.repeat(64)}`;
       }
+      // The staleness authority is the authored recipe snapshot, not a preview
+      // digest. Mutate the real ingredient text so this test proves a genuine
+      // recipe change.
+      (ctx.recipe as unknown as { ingredients: Array<{ text: string }> }).ingredients[0]!.text = '1 cup changed flour';
     }
     if (options.providerOk === false) return { ok: false, message: 'Provider temporarily unavailable.' };
     return { ok: true, contributions: [options.contribution ?? aiContribution()] };

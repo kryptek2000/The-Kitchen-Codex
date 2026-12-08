@@ -264,7 +264,7 @@ describe('SHISO AI-estimated nutrition resolution', () => {
     }, initialShisoConversation(), message);
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
+    expect(outcome.toolsUsed).toEqual(['investigate_unresolved_ingredients', 'complete_nutrition']);
     expect(outcome.message).toContain('1 of 1 ingredient lines covered');
     expect(outcome.message).toContain('AI-estimated');
     expect(tools.runAnalysis).toHaveBeenCalledTimes(1);

@@ -168,7 +168,7 @@ describe('H-2 — general ingredient editing', () => {
     const second = applyShisoIngredientEdits(first.recipe, [
       { line_ref: refFor(RECIPE, 0), new_name: 'turkey thighs' },
       { line_ref: staleRef, new_amount: 8 },
-      { line_ref: refFor(RECIPE, 1), new_name: 'manchego' },
+      { line_ref: refFor(RECIPE, 1), new_name: 'shredded manchego' },
       { line_ref: refFor(RECIPE, 3), new_preparation: 'whisked' },
     ]);
     expect(second.ok).toBe(true);
