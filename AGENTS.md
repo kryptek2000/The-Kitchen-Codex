@@ -25,8 +25,11 @@ Product nonnegotiables:
 - Native desktop storage uses a real local filesystem Vault.
 - Signature Nine provides the built-in starter collection; starter recipes are
   read-only until the user explicitly saves a personal copy.
-- SHISO is the intelligent culinary companion. **Chat with SHISO** and **Create
-  with SHISO** are intentionally separate experiences.
+- SHISO is the culinary intelligence connecting TKC's features. Current Chat
+  and Create surfaces are development history; the approved ACI-02 direction
+  is one continuous conversation with no separate Create mode or Create button
+  in SHISO Chat. Preserve all existing creation capabilities and manual Vault
+  New Recipe Note. Do not start ACI-02 before ACI-01 acceptance.
 - Basic Nutrition is deterministic and local. Advanced Nutrition is an
   AI-assisted development capability; neither may fabricate nutrition facts.
 - Users own their recipes and data. Cloud synchronization is not part of the
@@ -114,20 +117,35 @@ committed.
 
 ## SHISO architecture
 
-SHISO is a companion, not a second storage or calculation authority.
+SHISO is the intelligent culinary companion, not a second storage or
+calculation authority.
+
+**Mandatory owner direction (December 7, 2026): take the gloves off SHISO.**
+Read [SHISO Intelligence-First Game Plan](docs/SHISO-Intelligence-First-Gameplan.md)
+and [ROADMAP.md](ROADMAP.md) before any SHISO assignment. Guard the data, not
+the intelligence: model-led reasoning, research, expressive authorized edits
+and autonomous task completion; application-owned validation and execution.
+Avoid ingredient-specific patches, expansive lexical semantic guards,
+unnecessary conversational gates and redundant confirmation prompts. Preserve
+all existing entitlement, pricing, authorization and security contracts.
 
 - **Chat** handles contextual conversation, recipe/nutrition questions, and
   authorized tool workflows.
-- **Create** produces editable draft recipes and is a separate mode.
+- **Create** currently produces editable drafts in a separate mode; ACI-02
+  will unify the experience without removing the underlying capabilities.
 - Conversation state is device-local and bounded. It does not write to the
   Recipe Vault without an explicit, current, user-authorized Save.
 - SHISO tools consume application-owned ports. Optional ports fail closed; they
   are not a generic service container or unrestricted plugin system.
-- The model may interpret intent and propose changes. Application code owns
+- The model interprets intent, researches, plans, chooses tools and proposes
+  expressive changes within the user's authorized scope. Application code owns
   recipe identity, candidate membership, deterministic calculation, nutrition
   provenance, image authorization, and persistence.
-- A successful chat response is not proof that a recipe, image, or nutrition
-  value was changed or saved.
+- Report actual operation receipts per recipe, revision and mutation, including
+  per-item partial results and failures. No-op is not persistence; require
+  canonical write/readback for save claims. Formatting must preserve meaning
+  by construction; use explicitly authorized substantive editing for changes
+  that cannot be proven formatting-only.
 - Preserve the distinction between working-copy changes and saved Vault state.
 
 See [Shiso-Architecture-and-Roadmap.md](docs/Shiso-Architecture-and-Roadmap.md)
@@ -275,14 +293,22 @@ or change sharding merely to pass a local run.
 Current responsibilities:
 
 - **GPT-6.2** — Principal Architect.
-- **DeepSeek** — Implementation Engineer.
+- **Assigned implementation agent** — Implementation Engineer (model may vary).
 - **Luna** — Independent Auditor.
 - **Product Owner** — final product and release authority.
 
 Rules:
 
 - Implementation and targeted verification happen in an isolated worktree.
-- Independent audit is mandatory for accepted implementation slices.
+- Independent audit is mandatory for accepted implementation slices. Use the
+  designated separate Luna session, not an implementer subagent named Luna.
+- Freeze the candidate and fingerprints after verification; no concurrent
+  writers after handoff. Reconcile drift before audit or integration.
+- Use focused contract probes and real-provider product acceptance as well as
+  required hosted CI. Do not equate test counts with culinary competence or
+  reopen passed areas without evidence of material regression.
+- One active milestone; do not send further work while owner acceptance is in
+  progress.
 - Routine verification and targeted corrections inside approved scope may
   proceed without reopening scope authorization.
 - New development scope, feature removal, commits, pushes, merges, canonical
