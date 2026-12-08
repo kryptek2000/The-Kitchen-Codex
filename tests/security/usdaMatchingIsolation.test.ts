@@ -28,6 +28,8 @@ const CALCULATION_DIR = resolve(ROOT, 'src/core/nutritionV2/calculation');
 const PHASE5C_DIR = resolve(ROOT, 'src/core/nutritionV2/phase5c');
 /** Exact audited non-Phase-4 consumer: contribution interpretation only. */
 const AUDITED_AI_CONTRIBUTION = resolve(ROOT, 'src/core/nutritionV2/aiContribution.ts');
+/** Exact audited SHISO consumer: preparation/name reconciliation only. */
+const SHISO_RECIPE_EDITING = resolve(ROOT, 'src/core/shiso/recipeEditing.ts');
 
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
@@ -101,6 +103,16 @@ const AUDITED_MATCHING_MODULES: ReadonlySet<string> = new Set([
   resolve(MATCHING_DIR, 'query.ts'),
 ]);
 
+/**
+ * The exact matching module the audited SHISO recipe-editing consumer may
+ * import. It uses the closed query projection for preparation/name
+ * reconciliation; it may not reach the parser, ranking, review, ranking
+ * metadata, types or any other matching module.
+ */
+const AUDITED_RECIPE_EDITING_MATCHING_MODULES: ReadonlySet<string> = new Set([
+  resolve(MATCHING_DIR, 'query.ts'),
+]);
+
 /** Shared import discovery: static, export-from, side-effect and literal dynamic. */
 const IMPORT_SPECIFIER_RE = /(?:from|import)\s*(?:\(\s*)?\s*['"]([^'"]+)['"]/g;
 
@@ -115,12 +127,21 @@ function matchingImportSpecifiers(file: string, source: string): string[] {
   return out;
 }
 
-/** A matching import is allowed only for the exact audited consumer and modules. */
+/**
+ * A matching import is allowed only for an exact audited consumer and only its
+ * exact authorized modules. Every other file remains fully inspected: a SHISO
+ * consumer is never exempted merely because it belongs to SHISO.
+ */
 function unauthorizedMatchingSpecifiers(file: string, source: string): string[] {
+  const allowed = file === AUDITED_AI_CONTRIBUTION
+    ? AUDITED_MATCHING_MODULES
+    : file === SHISO_RECIPE_EDITING
+      ? AUDITED_RECIPE_EDITING_MATCHING_MODULES
+      : null;
   return matchingImportSpecifiers(file, source).filter((specifier) => {
-    if (file !== AUDITED_AI_CONTRIBUTION) return true;
+    if (allowed === null) return true;
     const resolved = resolveProjectSpecifier(file, specifier);
-    return resolved === null || !AUDITED_MATCHING_MODULES.has(resolved);
+    return resolved === null || !allowed.has(resolved);
   });
 }
 
@@ -287,6 +308,62 @@ describe('phase 2 matching — isolation and purity', () => {
     const otherConsumer = "import { parseIngredient } from './core/nutritionV2/matching/parse';";
     expect(unauthorizedMatchingSpecifiers(resolve(ROOT, 'src/App.tsx'), otherConsumer))
       .toEqual(['./core/nutritionV2/matching/parse']);
+  });
+
+  it('allows only the exact query module for the exact recipe-editing consumer', () => {
+    // The production file is inspected, never exempted wholesale: it has
+    // exactly one matching import and that import is the authorized query.
+    const actual = readFileSync(SHISO_RECIPE_EDITING, 'utf8');
+    expect(matchingImportSpecifiers(SHISO_RECIPE_EDITING, actual))
+      .toEqual(['../nutritionV2/matching/query']);
+    expect(unauthorizedMatchingSpecifiers(SHISO_RECIPE_EDITING, actual)).toEqual([]);
+
+    // Positive control: the exact authorized query import is permitted in both
+    // quote styles and with the three accepted symbols.
+    for (const source of [
+      "import { COOKING_METHOD_TOKENS, projectQueryText, stateContradictionCount } from '../nutritionV2/matching/query';",
+      'import { projectQueryText } from "../nutritionV2/matching/query";',
+    ]) {
+      expect(unauthorizedMatchingSpecifiers(SHISO_RECIPE_EDITING, source)).toEqual([]);
+    }
+
+    // Negative control: rank, review, parse and every other matching module
+    // remain rejected for the recipe-editing consumer, including side-effect
+    // and literal dynamic import forms.
+    for (const moduleName of [
+      'rank',
+      'review',
+      'parse',
+      'types',
+      'index',
+      'confidence',
+      'eligibility',
+      'manualSearch',
+      'normalize',
+    ]) {
+      for (const quote of ["'", '"']) {
+        const specifier = `../nutritionV2/matching/${moduleName}`;
+        for (const source of [
+          `import { value } from ${quote}${specifier}${quote};`,
+          `import ${quote}${specifier}${quote};`,
+          `await import(${quote}${specifier}${quote});`,
+        ]) {
+          expect(unauthorizedMatchingSpecifiers(SHISO_RECIPE_EDITING, source)).toEqual([specifier]);
+        }
+      }
+    }
+
+    // The authorized query module is a dependency leaf. It has no static
+    // imports, so this consumer cannot reach a parser, ranker, review or data
+    // module through the authorized edge.
+    const queryModule = resolve(MATCHING_DIR, 'query.ts');
+    const querySource = readFileSync(queryModule, 'utf8');
+    expect(querySource).not.toMatch(/^\s*import\b/m);
+
+    // Unrelated consumers remain rejected even for the authorized query module.
+    const otherConsumer = "import { projectQueryText } from '../core/nutritionV2/matching/query';";
+    expect(unauthorizedMatchingSpecifiers(resolve(ROOT, 'src/application/shisoTools.ts'), otherConsumer))
+      .toEqual(['../core/nutritionV2/matching/query']);
   });
 
   it('is not re-exported from the Phase 0 / core barrels', () => {
