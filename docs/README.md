@@ -7,7 +7,10 @@ here before treating an older phase document as current guidance.
 
 - [README](../README.md) — product introduction, current status and setup.
 - [Roadmap](../ROADMAP.md) — current master game plan, Project Culinary Genius
-  milestones, owner-approved product decisions and 1.0 direction (December 6, 2026).
+  milestones, owner-approved product decisions and 1.0 direction (December 7, 2026).
+- [SHISO Intelligence-First Game Plan](SHISO-Intelligence-First-Gameplan.md) —
+  mandatory owner direction, execution contracts, ACI-01–06 phase exit criteria,
+  culinary benchmark and agent handoff rules.
 - [Contributing](../CONTRIBUTING.md) — development and contribution workflow.
 - [Security policy](../SECURITY.md) — private vulnerability reporting.
 - [Changelog](../CHANGELOG.md) — published history plus unreleased changes.
@@ -27,8 +30,8 @@ here before treating an older phase document as current guidance.
   scoped standing nutrition authorization, and saved presentation. Development
   capability; not part of published v0.9.0.
 - [SHISO architecture and roadmap](Shiso-Architecture-and-Roadmap.md) — historical
-  architecture and phase context; the root roadmap governs current product
-  direction. See its status preamble.
+  architecture and phase context; the root roadmap and intelligence-first game
+  plan govern current product direction. See its status preamble.
 - [SHISO acceptance status](Shiso-Acceptance-Status.md) — historical evidence
   record. See its status preamble.
 - [ChatGPT subscription integration](CHATGPT-SUBSCRIPTION.md) — native-only,
