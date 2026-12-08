@@ -261,6 +261,10 @@ service. See [.env.example](.env.example) and the in-app AI Studio.
   historical records.
 - [Roadmap](ROADMAP.md) — established capabilities, current priorities and
   conditional future direction.
+- [SHISO Intelligence-First Game Plan](docs/SHISO-Intelligence-First-Gameplan.md) —
+  model-led culinary intelligence, authorized autonomy and phase acceptance.
+- [Master Culinary Companion Blueprint](docs/SHISO-Master-Culinary-Companion-Blueprint.md) —
+  target intelligence architecture and culinary excellence standard.
 - [CHANGELOG](CHANGELOG.md) — published history and unreleased work.
 - [Desktop foundation](docs/architecture/ADR-2026-11-14-desktop-foundation.md).
 - [Advanced Nutrition architecture](docs/Advanced-Nutrition-Architecture.md).
@@ -280,7 +284,7 @@ Please do **not** report security vulnerabilities through a public issue. Use th
 private repository advisory flow described in [SECURITY.md](SECURITY.md).
 
 The project is independently audited by **Luna**; the Principal Architect is
-**GPT-6.2**, implementation is led by **DeepSeek**, and the Product Owner holds
+**GPT-6.2**, implementation is led by the **assigned implementation agent**, and the Product Owner holds
 final product and release authority.
 
 ## License
