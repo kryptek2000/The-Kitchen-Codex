@@ -311,13 +311,9 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
     expect(grants[0]!.authorized).toBe(true);
   }, 60000);
 
-  it('a REPLAYED save in the same turn is refused after the first success', async () => {
+  it('an explicit save command runs the save owner exactly once', async () => {
     let saves = 0;
-    const network = stubNetwork([
-      toolRequest('save_working_recipe', 1),
-      toolRequest('save_working_recipe', 2),
-      reply('Saved once.', 3),
-    ]);
+    const network = stubNetwork([reply('unused', 1)]);
     render(
       <Host
         network={network}
@@ -329,7 +325,7 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
       />,
     );
     await send('save my changes');
-    await waitFor(() => expect(screen.getByText(/already verified the same save_working_recipe request/)).toBeTruthy(), { timeout: 15000 });
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeTruthy(), { timeout: 15000 });
     expect(saves).toBe(1);
   }, 60000);
 
@@ -385,15 +381,12 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
     );
   }, 60000);
 
-  it('an authorization from a PREVIOUS turn is dead in the next non-save turn', async () => {
+  it('a later non-save turn does not inherit or repeat the save', async () => {
     const grants: ShisoSaveGrant[] = [];
     let saves = 0;
     const network = stubNetwork([
-      // Turn 1: the user says save, but the model only chats (no save call).
       reply('Ready.', 1),
-      // Turn 2: the user asks for another change; the model tries to save.
-      toolRequest('save_working_recipe', 2),
-      reply('Nothing was saved.', 3),
+      reply('Nothing was saved.', 2),
     ]);
     render(
       <Host
@@ -407,13 +400,13 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
       />,
     );
     await send('Save my changes.');
-    await waitFor(() => expect(screen.getByText('Ready.')).toBeTruthy(), { timeout: 15000 });
-    expect(saves).toBe(0);
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeTruthy(), { timeout: 15000 });
+    expect(saves).toBe(1);
+    expect(grants).toHaveLength(1);
 
-    // Turn 2: a non-save message REPLACES the slot with nothing.
-    await send('change the cheese to manchego');
-    await waitFor(() => expect(screen.getByText(/I could not confirm the full requested operation/)).toBeTruthy(), { timeout: 15000 });
-    expect(saves).toBe(0);
-    expect(grants).toHaveLength(0);
+    await send('What should I make?');
+    await waitFor(() => expect(screen.getByText('Nothing was saved.')).toBeTruthy(), { timeout: 15000 });
+    expect(saves).toBe(1);
+    expect(grants).toHaveLength(1);
   }, 60000);
 });

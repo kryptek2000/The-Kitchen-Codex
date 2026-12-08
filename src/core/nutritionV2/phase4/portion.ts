@@ -12,6 +12,7 @@
 import { CALCULATION_VERSION } from '../calculation/types';
 import { candidatePortionCompatibility, PORTION_SEMANTICS_VERSION } from '../calculation/portionSemantics';
 import { normalizeQuery } from '../matching/normalize';
+import { parseIngredient } from '../matching/parse';
 import { projectQueryText } from '../matching/query';
 import { hasDirectRecipeMass } from './rows';
 import {
@@ -183,6 +184,11 @@ export function buildPortionChoice(
     !(candidate.effective_amount > 0) ||
     !(candidate.gram_weight > 0)
   ) {
+    return { ok: false, failure: phase4Failure('not_available') };
+  }
+  const parsedIngredient = parseIngredient(params.ingredient);
+  const measurementKind = parsedIngredient.ok ? parsedIngredient.parsed.measurement_kind : 'unknown';
+  if (candidatePortionCompatibility(candidate, measurementKind) !== 'compatible') {
     return { ok: false, failure: phase4Failure('not_available') };
   }
 

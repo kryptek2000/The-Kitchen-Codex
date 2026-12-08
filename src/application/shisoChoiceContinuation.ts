@@ -113,7 +113,8 @@ function answerNamesMultipleComponents(answer: string): boolean {
 }
 
 interface PortionResolution {
-  readonly index: number;
+  /** Omitted for an authored-mass line: the mass, not a source portion, is authoritative. */
+  readonly index: number | null;
   readonly label: string;
 }
 
@@ -146,10 +147,9 @@ function resolveCompatiblePortion(
   }
 
   if (projection.measurement_kind === 'mass' && projection.grams !== null) {
-    const portion = usable.find((candidate) => candidate.kind === 'mass');
-    return portion === undefined
-      ? 'The matching record has no authenticated mass portion; a mass portion or a measured weight is required.'
-      : { index: portion.index, label: portion.display_label };
+    // The authored mass is authoritative. Do not bind a source portion: the
+    // calculator rejects direct mass plus a source portion as a conflict.
+    return { index: null, label: `authored mass ${projection.grams} g` };
   }
 
   // Count-like lines include lines whose authored unit did not parse (for
@@ -314,7 +314,7 @@ export async function tryCulinaryChoiceContinuation(
         tool: 'select_usda_nutrition_source',
         line_ref: line.line_ref!,
         fdc_id: chosen.candidate.fdc_id,
-        portion_index: chosen.portion.index,
+        ...(chosen.portion.index !== null ? { portion_index: chosen.portion.index } : {}),
       },
       trustedContext,
       signal,

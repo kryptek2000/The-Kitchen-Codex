@@ -1579,6 +1579,9 @@ export default function App({
   // Tracks the CURRENT active canonical references so a snapshot commit reconciles
   // them against the latest committed state (avoids closing over stale values).
   const activeRefs = useRef({ selectedRecipe: null as ObsidianRecipe | null, cookingRecipe: null as { recipe: ObsidianRecipe; servings: number } | null, editingRecipe: null as ObsidianRecipe | null });
+  // Live selected-recipe identity for async owners (Save/Edit) that must not
+  // trust a stale render closure after navigation.
+  const selectedRecipeRef = useRef<ObsidianRecipe | null>(selectedRecipe);
   useEffect(() => {
     activeRefs.current = { selectedRecipe, cookingRecipe, editingRecipe };
   }, [selectedRecipe, cookingRecipe, editingRecipe]);
@@ -3057,7 +3060,28 @@ export default function App({
           note: '',
         };
       }
+      const boundRecipe = shisoSelectedRecipeForReviewRef.current;
+      if (boundRecipe !== null && !sameCanonicalRecipeIdentity(base, boundRecipe)) {
+        return {
+          ok: false,
+          applied: [],
+          refused: [],
+          summary: 'That edit was addressed to a different recipe. Nothing was changed.',
+          working_unsaved: currentWorking !== null,
+          note: 'The active recipe changed before the edit completed; reapply it against the current recipe.',
+        };
+      }
       const result = applyShisoIngredientEdits(base, edits);
+      if (result.ok === true && result.applied.length === 0) {
+        return {
+          ok: false,
+          applied: [],
+          refused: result.refused,
+          summary: result.summary,
+          working_unsaved: currentWorking !== null,
+          note: 'No ingredient change was applied, so the working copy was left untouched.',
+        };
+      }
       if (result.ok !== true) {
         const failure = result as { message?: string };
         return {
@@ -3318,6 +3342,19 @@ export default function App({
           saved: false,
           reason_code: 'nothing_unsaved',
           message: 'There is nothing to save — this recipe has no unsaved changes from Shiso.',
+        };
+      }
+      // A hidden draft for another recipe must never be saved from the recipe
+      // that is currently displayed. This was the cross-recipe notification/
+      // write path: the working-copy ref survived navigation while the UI showed
+      // a different recipe.
+      const activeRecipe = shisoSelectedRecipeForReviewRef.current ?? selectedRecipeRef.current;
+      if (activeRecipe === null || !sameCanonicalRecipeIdentity(current.base, activeRecipe)) {
+        return {
+          ok: false,
+          saved: false,
+          reason_code: 'stale_recipe',
+          message: 'That unsaved draft belongs to a different recipe. Return to that recipe to save it; nothing was written.',
         };
       }
       const verdict = verifySaveGrant(grant, recipeIdentityOf(current.base), nutritionAuthorityScope);
@@ -4885,7 +4922,6 @@ export default function App({
   useEffect(() => {
     recipesRef.current = recipes;
   }, [recipes]);
-  const selectedRecipeRef = useRef(selectedRecipe);
   const nutritionAuthorityRecipeIdentityRef = useRef('');
   useEffect(() => {
     const nextIdentity = selectedRecipe === null ? '' : recipeIdentityOf(selectedRecipe);
@@ -4916,10 +4952,19 @@ export default function App({
 
   const getShisoSaveAuthorizationRecipe = useCallback(() => {
     const working = shisoWorkingRecipeRef.current;
+    const active = resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
     // A working copy belongs to its recipe/nutrition context. Global/create
-    // conversations never inherit it as ambient save authority.
-    if (working?.base && shisoAllowsAmbientRecipe(shisoSourceRef.current)) return working.base;
-    return resolveShisoBoundRecipe(shisoSourceRef.current, shisoSelectedRecipeForReviewRef.current, selectedRecipeRef.current);
+    // conversations never inherit it as ambient save authority, and a hidden
+    // draft for another recipe must never issue an authorization for itself.
+    if (
+      working?.base &&
+      shisoAllowsAmbientRecipe(shisoSourceRef.current) &&
+      active !== null &&
+      sameCanonicalRecipeIdentity(working.base, active)
+    ) {
+      return working.base;
+    }
+    return active;
   }, []);
 
   // R2 image generation uses the canonical recipe, never an unsaved working copy.

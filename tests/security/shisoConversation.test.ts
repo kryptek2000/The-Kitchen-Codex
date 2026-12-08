@@ -620,6 +620,344 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     expect(outcome.message).toContain('matching USDA record');
   }, 60000);
 
+  it('does not let an earlier failed read override a later successful save', async () => {
+    prov.script = [
+      // A read/exploration failure is genuinely superseded by the later save.
+      { kind: 'tool_request', tool: 'search_usda_foods', args: { query: 'eggs' } },
+      { kind: 'tool_request', tool: 'save_working_recipe', args: { tool: 'save_working_recipe' } },
+      { kind: 'reply', text: 'The later save succeeded; the earlier search changed nothing.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      saveWorkingRecipe: async () => ({ ok: true, saved: true, message: 'Saved successfully.' }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 1, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'save the verified result',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.message).toContain('later save succeeded');
+    expect(outcome.message).not.toContain('could not confirm the full requested operation');
+    expect(outcome.toolsUsed).toContain('save_working_recipe');
+  }, 60000);
+
+  it('never turns a failed Save into a saved claim after a later successful edit', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'save_working_recipe', args: { tool: 'save_working_recipe' } },
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:x', new_name: 'large eggs' }] } },
+      { kind: 'reply', text: 'Saved your recipe to the Vault.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      saveWorkingRecipe: async () => ({
+        ok: false,
+        saved: false,
+        reason_code: 'not_authorized',
+        message: 'Saving was not authorized for this recipe in this turn.',
+      }),
+      applyIngredientEdits: async () => ({
+        ok: true,
+        applied: [{
+          line_ref: 'ing:0:x',
+          before: '4 eggs',
+          after: '4 large eggs',
+          changes: ['name: "eggs" → "large eggs"'],
+        }],
+        refused: [],
+        summary: 'Applied 1 ingredient change to the UNSAVED working copy.',
+        working_unsaved: true,
+        note: 'Nothing is written to the Vault until an explicit Save.',
+      }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 1, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'save my changes',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['save_working_recipe', 'apply_ingredient_edits']);
+    // The failed Save must remain visible. The model's claim cannot turn an
+    // unrelated successful edit into a persistence success.
+    expect(outcome.message).not.toContain('Saved your recipe to the Vault.');
+    expect(outcome.message).toContain('could not confirm the full requested operation');
+    expect(outcome.message).toContain('save_working_recipe');
+  }, 60000);
+
+  it('does not let an unrelated successful edit recover a failed ingredient edit', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, not beaten' }] } },
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:1:milk', new_text: '1 cup whole milk' }] } },
+      { kind: 'reply', text: 'Both requested ingredient changes were applied.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      applyIngredientEdits: async (edits: ReadonlyArray<{ readonly line_ref: string }>) => {
+        if (edits.some((edit) => edit.line_ref === 'ing:0:egg')) {
+          return {
+            ok: false,
+            applied: [],
+            refused: [{
+              line_ref: 'ing:0:egg',
+              reason: 'semantic_information_loss',
+              message: 'That egg edit would change authored preparation.',
+            }],
+            summary: 'No change was made.',
+            working_unsaved: true,
+            note: 'Nothing is written to the Vault until an explicit Save.',
+          };
+        }
+        return {
+          ok: true,
+          applied: [{
+            line_ref: 'ing:1:milk',
+            before: '1 cup milk',
+            after: '1 cup whole milk',
+            changes: ['name: "milk" → "whole milk"'],
+          }],
+          refused: [],
+          summary: 'Applied 1 ingredient change to the UNSAVED working copy.',
+          working_unsaved: true,
+          note: 'Nothing is written to the Vault until an explicit Save.',
+        };
+      },
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 2, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'apply both requested ingredient corrections',
+    );
+    expect(outcome.ok).toBe(true);
+    // An unrelated successful milk edit must not turn the refused egg edit into
+    // a reported success.
+    expect(outcome.message).not.toContain('Both requested ingredient changes were applied.');
+    expect(outcome.message).toContain('could not confirm the full requested operation');
+    expect(outcome.message).toContain('That egg edit would change authored preparation.');
+    expect(outcome.message).toContain('Successful editing observations');
+    expect(outcome.message).toContain('apply_ingredient_edits');
+  }, 60000);
+
+  it('reports a completed fallback Save together with an outstanding edit failure', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, not beaten' }] } },
+      { kind: 'reply', text: 'Both changes were applied and saved.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      applyIngredientEdits: async () => ({
+        ok: false,
+        applied: [],
+        refused: [{
+          line_ref: 'ing:0:egg',
+          reason: 'semantic_information_loss',
+          message: 'That egg edit would change authored preparation.',
+        }],
+        summary: 'No change was made.',
+        working_unsaved: true,
+        note: 'Nothing is written to the Vault until an explicit Save.',
+      }),
+      saveWorkingRecipe: async () => ({ ok: true, saved: true, message: 'Saved successfully.' }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 1, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'save my changes',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toContain('save_working_recipe');
+    // The fallback Save was authorized and succeeded; the egg refusal is still
+    // outstanding and both must be reported, not one instead of the other.
+    expect(outcome.message).toContain('Saved successfully.');
+    expect(outcome.message).toContain('could not confirm the full requested operation');
+    expect(outcome.message).toContain('That egg edit would change authored preparation.');
+    expect(outcome.message).not.toContain('Both changes were applied and saved.');
+  }, 60000);
+
+  it('reports a successful batch and its refused edits together', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, not beaten' }, { line_ref: 'ing:1:milk', new_text: '1 cup whole milk' }] } },
+      { kind: 'reply', text: 'Both ingredient corrections were applied.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      applyIngredientEdits: async () => ({
+        ok: true,
+        applied: [{
+          line_ref: 'ing:1:milk',
+          before: '1 cup milk',
+          after: '1 cup whole milk',
+          changes: ['name: "milk" → "whole milk"'],
+        }],
+        refused: [{
+          line_ref: 'ing:0:egg',
+          reason: 'semantic_information_loss',
+          message: 'That egg edit would change authored preparation.',
+        }],
+        summary: 'Applied 1 ingredient change to the UNSAVED working copy; 1 was refused.',
+        working_unsaved: true,
+        note: 'Nothing is written to the Vault until an explicit Save.',
+      }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 2, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'apply both requested ingredient corrections',
+    );
+    expect(outcome.ok).toBe(true);
+    // The batch succeeded overall, but the refused edit is still outstanding and
+    // must not be folded into a blanket success claim.
+    expect(outcome.message).not.toContain('Both ingredient corrections were applied.');
+    expect(outcome.message).toContain('could not apply every requested ingredient change');
+    expect(outcome.message).toContain('Successful editing observations');
+    expect(outcome.message).toContain('Failed or outstanding observations');
+    expect(outcome.message).toContain('That egg edit would change authored preparation.');
+    expect(outcome.message).toContain('refused changes were not applied');
+  }, 60000);
+
+  it('clears a refused batch item only when that exact edit succeeds later', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, beaten' }, { line_ref: 'ing:1:milk', new_text: '1 cup whole milk' }] } },
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, beaten' }] } },
+      { kind: 'reply', text: 'Both ingredient changes are in the working copy.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      applyIngredientEdits: async (edits: ReadonlyArray<{ readonly line_ref: string }>) => {
+        const egg = edits.filter((edit) => edit.line_ref === 'ing:0:egg');
+        const milk = edits.filter((edit) => edit.line_ref === 'ing:1:milk');
+        // The first batch refuses the egg edit; the retried egg edit succeeds.
+        const refusedEgg = egg.length > 0 && milk.length > 0;
+        return {
+          ok: milk.length > 0 || egg.length > 0,
+          applied: [
+            ...milk.map((edit) => ({ line_ref: edit.line_ref, before: '1 cup milk', after: '1 cup whole milk', changes: ['name: "milk" → "whole milk"'] })),
+            ...(egg.length > 0 && !refusedEgg
+              ? [{ line_ref: 'ing:0:egg', before: '4 eggs', after: '4 eggs, beaten', changes: ['preparation: (none) → "beaten"'] }]
+              : []),
+          ],
+          refused: refusedEgg
+            ? [{ line_ref: 'ing:0:egg', reason: 'semantic_information_loss', message: 'That egg edit would change authored preparation.' }]
+            : [],
+          summary: 'Applied the ingredient changes to the UNSAVED working copy.',
+          working_unsaved: true,
+          note: 'Nothing is written to the Vault until an explicit Save.',
+        };
+      },
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 2, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'apply both requested ingredient corrections',
+    );
+    expect(outcome.ok).toBe(true);
+    // The exact refused mutation was retried and applied, so it is no longer
+    // outstanding and the provider's reply stands.
+    expect(outcome.message).toBe('Both ingredient changes are in the working copy.');
+    expect(outcome.message).not.toContain('That egg edit would change authored preparation.');
+  }, 60000);
+
+  it('keeps a failed Apply visible when a later Apply runs on a changed working copy', async () => {
+    let applyCalls = 0;
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_nutrition_review', args: { tool: 'apply_nutrition_review' } },
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, beaten' }] } },
+      { kind: 'reply', text: 'Everything is applied and saved.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      nutrition: { rows: [], summary: 'working review', unsaved: true, workingCopyApplied: false },
+      applyNutritionReview: async () => {
+        applyCalls += 1;
+        return applyCalls === 1
+          ? { ok: false, applied: false, message: 'The first review could not be applied.' }
+          : { ok: true, applied: true, message: 'The new review was applied.' };
+      },
+      applyIngredientEdits: async () => ({
+        ok: true,
+        applied: [{ line_ref: 'ing:0:egg', before: '4 eggs', after: '4 eggs, beaten', changes: ['preparation: (none) → "beaten"'] }],
+        refused: [],
+        summary: 'Applied 1 ingredient change to the UNSAVED working copy.',
+        working_unsaved: true,
+        note: 'Nothing is written to the Vault until an explicit Save.',
+      }),
+      saveWorkingRecipe: async () => ({ ok: true, saved: true, message: 'Saved successfully.' }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 1, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'save my changes',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(applyCalls).toBe(2);
+    // The fallback Apply ran against a DIFFERENT working revision than the one
+    // that failed, so the first refusal is still outstanding, not overwritten.
+    expect(outcome.message).toContain('The first review could not be applied.');
+    expect(outcome.message).toContain('Saved successfully.');
+    expect(outcome.message).not.toBe('Everything is applied and saved.');
+  }, 60000);
+
+  it('never claims a Vault save from a no-op save observation', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'apply_ingredient_edits', args: { tool: 'apply_ingredient_edits', edits: [{ line_ref: 'ing:0:egg', new_text: '4 eggs, not beaten' }] } },
+      { kind: 'reply', text: 'Saved everything to the Vault.' },
+    ];
+    const ctx = {
+      ...toolCtx(),
+      applyIngredientEdits: async () => ({
+        ok: false,
+        applied: [],
+        refused: [{ line_ref: 'ing:0:egg', reason: 'semantic_information_loss', message: 'That egg edit would change authored preparation.' }],
+        summary: 'No change was made.',
+        working_unsaved: true,
+        note: 'Nothing is written to the Vault until an explicit Save.',
+      }),
+      saveWorkingRecipe: async () => ({ ok: true, saved: false, message: 'There is nothing to save.' }),
+    } as ShisoToolContext;
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: { title: 'T', servings: 1, ingredientCount: 1, stepCount: 0 }, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: ctx,
+      },
+      initialShisoConversation(),
+      'save my changes',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.message).toContain('There is nothing to save.');
+    expect(outcome.message).toContain('That egg edit would change authored preparation.');
+    // A no-op save is not persistence.
+    expect(outcome.message).not.toContain('A successful Vault-save observation was recorded');
+    expect(outcome.message).not.toContain('Saved everything to the Vault.');
+  }, 60000);
+
   it('serves a repeated identical capability from cache instead of re-running it', async () => {
     // The loop in the human test was partly the model asking for the same read
     // over and over. An identical request within one turn must not consume a

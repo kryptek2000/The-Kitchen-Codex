@@ -713,6 +713,19 @@ function extractTrailingCountNoun(food: string): TrailingNounExtraction | null {
  *  - a package net mass is extracted and represented, never converted to mass;
  *  - malformed ranges (chained, reversed, mixed, excessive) are unresolved.
  */
+/**
+ * Normalizes an authored dual measure such as `1 cup/4 ounces` or
+ * `2 tablespoons / 1 ounce` into the parenthetical secondary-mass form that the
+ * canonical parser already understands. This is a PARSING projection only:
+ * the authored original text is never rewritten.
+ */
+const DUAL_MEASUREMENT_PATTERN =
+  /^(\s*(?:\d+(?:\.\d+)?|\d+\s+\d+\/\d+|\d+\/\d+|[½¼¾⅓⅔⅛⅜⅝⅞])\s+[A-Za-z]+)\s*\/\s*(\d+(?:\.\d+)?(?:\s+\d+\/\d+)?\s*(?:ounces?|oz|pounds?|lbs?|grams?|g|kilograms?|kg|milliliters?|ml|liters?|l|cups?|tablespoons?|tbsp|teaspoons?|tsp))\b/i;
+
+export function normalizeDualMeasurementForParsing(text: string): string {
+  return String(text).replace(DUAL_MEASUREMENT_PATTERN, '$1 ($2)');
+}
+
 export function parseCanonicalIngredientParts(
   line: string,
   options: RawIngredientPartsOptions = {}
@@ -732,7 +745,7 @@ export function parseCanonicalIngredientParts(
   // precedes an existing supported measurement or count/container unit, so the
   // existing amount parsing handles it unchanged. Quantity parsing runs on this
   // working form; `originalText` is never overwritten by it.
-  const workingText = expandLeadingWordCardinal(originalText);
+  const workingText = expandLeadingWordCardinal(normalizeDualMeasurementForParsing(originalText));
 
   let quantity: CanonicalQuantity = emptyQuantity('absent');
   let rest = workingText;

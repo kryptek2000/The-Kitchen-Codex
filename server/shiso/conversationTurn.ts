@@ -180,6 +180,12 @@ const SYSTEM_PROMPT = [
   "  unit are preserved exactly. An authored '2 lb' must never become one USDA portion.",
   "  If the user explicitly asks for a quantity or unit change, send new_amount/new_unit",
   "  for that line. Never invent a food the user did not ask for.",
+  "- FORMATTING-ONLY REWRITES: when the user asks to reformat, reorder, split or",
+  "  regroup an ingredient line WITHOUT changing its meaning, send ONE edit with",
+  "  'new_text' containing the complete corrected line and no other fields. The",
+  "  application validates that every meaningful quantity, unit, food, preparation,",
+  "  alternative, optional clause, parenthetical and serving instruction survives;",
+  "  it refuses a lossy rewrite. Do not use new_text to remove information.",
   "- apply_nutrition_corrections: the deterministic batch fix. It applies ONLY",
   "  authenticated USDA corrections to actionable lines, recalculates through",
   "  the real engine, and VERIFIES the result: the observation reports the exact",
@@ -193,8 +199,12 @@ const SYSTEM_PROMPT = [
   "  an authenticated record and portion for an unresolved line, use this capability to",
   "  place that exact food and portion into the live review. Send the exact line_ref,",
   "  fdc_id and portion_index returned by tools; the application re-authenticates them",
-  "  and calculates grams. This is a SHISO-directed working-review change, not a human",
-  "  confirmation, and it is never a reason to invent a value or save without authorization.",
+  "  and calculates grams. If the authored line already declares a direct mass (for",
+  "  example '1 pound cooked fettuccine'), OMIT portion_index: the authored mass is",
+  "  authoritative and a source portion would conflict with it. The application still",
+  "  authenticates the food identity and calculates from the authored mass.",
+  "  This is a SHISO-directed working-review change, not a human confirmation, and it",
+  "  is never a reason to invent a value or save without authorization.",
   "- apply_nutrition_review: apply the complete application-owned Phase 4 review through",
   "  the same trusted Apply authority used by Advanced Nutrition. It changes only the",
   "  UNSAVED working recipe; it never saves to the Vault. Treat its observation as the",
@@ -357,9 +367,11 @@ const SYSTEM_PROMPT = [
   "- {\"tool\":\"inventory_vault_images\",\"status\":\"missing\",\"limit\":20,\"offset\":0}",
   "- {\"tool\":\"generate_recipe_image\"}",
   "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<from get_current_recipe>\",\"new_name\":\"turkey\"}]}",
+  "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<ref>\",\"new_text\":\"<complete reformatted line>\"}]}",
   "- {\"tool\":\"correct_nutrition_ingredient\",\"line_ref\":\"<from get_current_recipe>\",\"corrected_text\":\"1 cup cooked rice\"}",
-  "  Each edit object needs line_ref and AT LEAST ONE of: new_name (text), new_amount (number),",
-  "  new_unit (text), new_preparation (text). Omit the fields you are not changing.",
+  "  Each edit object needs line_ref and AT LEAST ONE of: new_text (complete line),",
+  "  new_name (text), new_amount (number), new_unit (text), new_preparation (text).",
+  "  Use new_text alone for formatting-only rewrites; omit fields you are not changing.",
   "- {\"tool\":\"apply_nutrition_corrections\"} (all actionable lines), optionally {\"line_refs\":[\"<ref>\"]}",
   "- {\"tool\":\"apply_nutrition_review\"} (apply the current validated review; UNSAVED only)",
   "Copy line_ref values EXACTLY as get_current_recipe returned them. An edit with no edits array or",
@@ -531,9 +543,13 @@ function buildObservationSection(
       typeof (observation as { code?: unknown }).code === "string"
         ? String((observation as { code: string }).code)
         : "unsupported";
+    const failureMessage = typeof (observation as { message?: unknown }).message === 'string'
+      ? (observation as { message: string }).message.trim().slice(0, 500)
+      : '';
     return (
       `=== TOOL RESULT: the request for "${observation.tool}" did not succeed ` +
-      `(${failureCode}). Do not invent its contents. ===`
+      `(${failureCode})${failureMessage.length > 0 ? `: ${failureMessage}` : ''}. ` +
+      `Do not invent its contents. ===`
     );
   }
   const render = (data: unknown) => [
@@ -845,7 +861,7 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
     case 'inspect_usda_food':
       return { tool, fdc_id: 0 };
     case 'select_usda_nutrition_source':
-      return { tool, line_ref: '', fdc_id: 0, portion_index: -1 };
+      return { tool, line_ref: '', fdc_id: 0 };
     case 'investigate_ingredient_amount':
       return { tool, line_ref: '' };
     case 'investigate_unresolved_ingredients':
@@ -995,6 +1011,9 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const portionIndex = rec['portion_index'];
       if (typeof lineRef !== 'string' || lineRef.trim().length === 0 || lineRef.trim().length > SHISO_LIMITS.maxSelectionLineRefChars) return null;
       if (typeof fdcId !== 'number' || !Number.isSafeInteger(fdcId) || fdcId <= 0) return null;
+      if (portionIndex === undefined || portionIndex === null) {
+        return { tool, line_ref: lineRef.trim(), fdc_id: fdcId };
+      }
       if (typeof portionIndex !== 'number' || !Number.isSafeInteger(portionIndex) || portionIndex < 0) return null;
       return { tool, line_ref: lineRef.trim(), fdc_id: fdcId, portion_index: portionIndex };
     }
@@ -1036,29 +1055,39 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       // rather than guessed.
       const rawEdits = rec['edits'];
       if (!Array.isArray(rawEdits)) return null;
+      if (rawEdits.length > SHISO_LIMITS.maxIngredientEditsPerCall) return null;
       const edits: ShisoIngredientEditArgs[] = [];
-      for (const entry of rawEdits.slice(0, SHISO_LIMITS.maxIngredientEditsPerCall)) {
+      for (const entry of rawEdits) {
         if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
         const edit = entry as Record<string, unknown>;
         const lineRef = typeof edit['line_ref'] === 'string' ? edit['line_ref'].trim() : '';
         if (lineRef.length === 0 || lineRef.length > 200) continue;
+        const newText =
+          typeof edit['new_text'] === 'string' && edit['new_text'].trim().length > 0
+            ? edit['new_text']
+            : undefined;
+        if (newText !== undefined && newText.length > SHISO_LIMITS.maxIngredientEditTextChars) return null;
         const newName =
           typeof edit['new_name'] === 'string' && edit['new_name'].trim().length > 0
-            ? edit['new_name'].slice(0, SHISO_LIMITS.maxIngredientEditNameChars)
+            ? edit['new_name']
             : undefined;
+        if (newName !== undefined && newName.length > SHISO_LIMITS.maxIngredientEditNameChars) return null;
         const newAmount =
           typeof edit['new_amount'] === 'number' && Number.isFinite(edit['new_amount'])
             ? edit['new_amount']
             : undefined;
         const newUnit =
-          typeof edit['new_unit'] === 'string'
-            ? edit['new_unit'].slice(0, SHISO_LIMITS.maxIngredientEditUnitChars)
+          typeof edit['new_unit'] === 'string' && edit['new_unit'].trim().length > 0
+            ? edit['new_unit']
             : undefined;
+        if (newUnit !== undefined && newUnit.length > SHISO_LIMITS.maxIngredientEditUnitChars) return null;
         const newPreparation =
-          typeof edit['new_preparation'] === 'string'
-            ? edit['new_preparation'].slice(0, SHISO_LIMITS.maxIngredientEditPreparationChars)
+          typeof edit['new_preparation'] === 'string' && edit['new_preparation'].trim().length > 0
+            ? edit['new_preparation']
             : undefined;
+        if (newPreparation !== undefined && newPreparation.length > SHISO_LIMITS.maxIngredientEditPreparationChars) return null;
         if (
+          newText === undefined &&
           newName === undefined &&
           newAmount === undefined &&
           newUnit === undefined &&
@@ -1068,6 +1097,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         }
         edits.push({
           line_ref: lineRef,
+          ...(newText !== undefined ? { new_text: newText } : {}),
           ...(newName !== undefined ? { new_name: newName } : {}),
           ...(newAmount !== undefined ? { new_amount: newAmount } : {}),
           ...(newUnit !== undefined ? { new_unit: newUnit } : {}),
@@ -1098,7 +1128,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         .filter((ref): ref is string => typeof ref === 'string' && ref.trim().length > 0)
         .slice(0, SHISO_LIMITS.maxCorrectionLineRefs)
         .map((ref) => ref.trim().slice(0, 200));
-      return lineRefs.length > 0 ? { tool, line_refs: lineRefs } : { tool };
+      return { tool, line_refs: lineRefs };
     }
     case 'apply_nutrition_review':
       return { tool };

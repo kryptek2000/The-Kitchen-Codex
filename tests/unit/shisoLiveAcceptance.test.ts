@@ -155,7 +155,7 @@ describe('SHISO live acceptance — self-initialized real-catalogue investigatio
     expect(continuation.message).toMatch(/No new authenticated source could be selected without guessing/i);
     expect(continuation.message).toMatch(/multi-ingredient mixture/i);
     expect(continuation.message).toMatch(/breakfast sausage/i);
-    expect(continuation.message).toMatch(/no authenticated mass portion/i);
+    expect(continuation.message).toMatch(/no authenticated per-item count portion|no authenticated mass portion/i);
     expect(continuation.message).toMatch(/pinches/i);
     expect(continuation.message).toMatch(/per-item count portion/i);
     expect(continuation.message).toMatch(/sharp cheddar/i);

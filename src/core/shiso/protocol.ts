@@ -111,6 +111,8 @@ export const SHISO_LIMITS = Object.freeze({
    * applies the edits deterministically and makes no model call for them.
    */
   maxIngredientEditsPerCall: 12,
+  /** Full corrected-line bound for one formatting-only edit (F2). */
+  maxIngredientEditTextChars: 4096,
   /** Ingredient-name bound for one structured edit (H-2). */
   maxIngredientEditNameChars: 160,
   /** Measurement-unit bound for one structured edit (H-2). */
@@ -283,7 +285,12 @@ export type ShisoToolArgs =
       readonly tool: 'select_usda_nutrition_source';
       readonly line_ref: string;
       readonly fdc_id: number;
-      readonly portion_index: number;
+      /**
+       * The authenticated portion to promote. Required for volume/count lines.
+       * OMIT for a line that already declares its own mass: the authored mass
+       * is the mass authority, and a source portion would conflict with it.
+       */
+      readonly portion_index?: number;
     }
   | {
       readonly tool: 'investigate_ingredient_amount';
@@ -402,6 +409,14 @@ export type ShisoToolArgs =
 export interface ShisoIngredientEditArgs {
   /** Stable handle from `get_current_recipe`; revalidated against live state. */
   readonly line_ref: string;
+  /**
+   * Full replacement of the authored ingredient LINE for formatting-only
+   * operations. The application validates that every meaningful token
+   * (quantities, units, food identity, preparation, alternatives, optionality,
+   * parentheticals and serving instructions) survives; it refuses a lossy
+   * rewrite. Mutually exclusive with the field-scoped fields below.
+   */
+  readonly new_text?: string;
   /** Full replacement of the ingredient NAME (preparation excluded). */
   readonly new_name?: string;
   /** Replacement AMOUNT. Never inferred; only what the user asked for. */
@@ -716,7 +731,10 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         query: { type: 'string' },
         field: { type: 'string', enum: ['all', 'title', 'ingredient', 'category', 'metadata'] },
         limit: { type: 'integer' },
+        instruction_offset: { type: 'integer' },
+        instruction_limit: { type: 'integer' },
         fdc_id: { type: 'integer' },
+        portion_index: { type: 'integer' },
         recipe_id: { type: 'string' },
         line_ref: { type: 'string' },
         cursor: { type: 'string' },
@@ -729,16 +747,18 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         // line. There is deliberately NO free-text "replacement line" field.
         edits: {
           type: 'array',
+          maxItems: 12,
           items: {
             type: 'object',
             additionalProperties: false,
             required: ['line_ref'],
             properties: {
               line_ref: { type: 'string' },
-              new_name: { type: 'string' },
+              new_text: { type: 'string', maxLength: 4096 },
+              new_name: { type: 'string', maxLength: 160 },
               new_amount: { type: 'number' },
-              new_unit: { type: 'string' },
-              new_preparation: { type: 'string' },
+              new_unit: { type: 'string', maxLength: 24 },
+              new_preparation: { type: 'string', maxLength: 160 },
             },
           },
         },
