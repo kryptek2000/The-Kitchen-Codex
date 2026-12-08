@@ -1,15 +1,17 @@
 # Shiso — Architecture and Roadmap
 
-> **Current product direction — December 6, 2026:** [ROADMAP.md](../ROADMAP.md)
-> supersedes conflicting future sequencing and Chat/Create product decisions in
-> this historical record. ACI-01 live nutrition intelligence is active; ACI-02
-> will unify SHISO into one conversation per thread and remove the separate
-> creation mode and Create recipe button from SHISO Chat. Existing generation,
-> draft, image, nutrition, conversation and authorized persistence capabilities
-> must be preserved. Spice Rack is retired from future scope. Do not interpret
-> these planned changes as shipped behavior or permission to bypass existing
-> tool, entitlement or write boundaries.
-
+> **Current owner direction — December 7, 2026:** Read the
+> [SHISO Intelligence-First Game Plan](SHISO-Intelligence-First-Gameplan.md)
+> and [ROADMAP.md](../ROADMAP.md). They supersede conflicting future
+> sequencing, mode separation, conversational restrictions and autonomy
+> guidance in this historical record. Take the gloves off SHISO: model-led
+> culinary reasoning, research and authorized execution; deterministic
+> identity, permission, calculation, provenance and persistence. ACI-01
+> remains active; ACI-02 will unify Chat and Create, preserving all underlying
+> capabilities and manual Vault creation. Do not start future phases early.
+> Spice Rack is retired. No future capability is claimed as shipped; existing
+> entitlement, security, pricing and write boundaries remain in force.
+ 
 > **Historical planning record.** The status below was reconciled on November
 > 24, 2026 at `main` `4bd252b…`. It is retained for architectural context, not as
 > the current release inventory. Current authoritative navigation is
