@@ -122,12 +122,25 @@ calculation authority.
 
 **Mandatory owner direction (December 7, 2026): take the gloves off SHISO.**
 Read [SHISO Intelligence-First Game Plan](docs/SHISO-Intelligence-First-Gameplan.md)
+the [Master Culinary Companion Blueprint](docs/SHISO-Master-Culinary-Companion-Blueprint.md),
 and [ROADMAP.md](ROADMAP.md) before any SHISO assignment. Guard the data, not
 the intelligence: model-led reasoning, research, expressive authorized edits
 and autonomous task completion; application-owned validation and execution.
 Avoid ingredient-specific patches, expansive lexical semantic guards,
 unnecessary conversational gates and redundant confirmation prompts. Preserve
 all existing entitlement, pricing, authorization and security contracts.
+
+- One chef, one trusted executor. Ordinary culinary questions can be answered
+  from model knowledge; application facts and actions require evidence.
+- ACI-02 follows ACI-01 acceptance: 02A baseline, 02B culinary core and
+  knowledge-authority experiments, 02C unified conversation, 02D capabilities
+  and provider foundation. Do not defer foundational intelligence to ACI-03.
+- Use model-led progressive discovery, compact operational modules, existing
+  domain owners and local context. No new agent swarm, orchestration framework,
+  vector database or cloud memory absent demonstrated need and owner approval.
+- Evaluate culinary judgment, sensory guidance, creativity and useful task
+  completion; keep safety and execution hard gates separate from prose quality.
+  Optimize for time at the table, not time in the app.
 
 - **Chat** handles contextual conversation, recipe/nutrition questions, and
   authorized tool workflows.
@@ -303,7 +316,11 @@ Rules:
 - Independent audit is mandatory for accepted implementation slices. Use the
   designated separate Luna session, not an implementer subagent named Luna.
 - Freeze the candidate and fingerprints after verification; no concurrent
-  writers after handoff. Reconcile drift before audit or integration.
+  writers after handoff. Share physical changed-path, per-file manifest and
+  diff artifacts with reproducible commands. Pin LC_ALL=C, the baseline,
+  Git diff algorithm/configuration and a/b prefixes; compare file hashes and
+  patch bytes before diagnosing drift. Reconcile identity before behavioral
+  audit or integration.
 - Use focused contract probes and real-provider product acceptance as well as
   required hosted CI. Do not equate test counts with culinary competence or
   reopen passed areas without evidence of material regression.
