@@ -15,6 +15,7 @@ import {
   analyzeRecipeFromRows,
   buildCalculationRequest,
   buildReviewRows,
+  buildUserMassChoice,
   ingredientEvidenceViews,
   phase4Reducer,
   phase4SessionIdentity,
@@ -33,6 +34,15 @@ import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome } from 
 import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
 import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
+
+export interface ShisoNutritionReviewSeed {
+  /**
+   * The previous working review. Only evidence bound to a line reference that
+   * still exists in the new adapted recipe survives; the corrected line's new
+   * content-derived reference is never given the old selection.
+   */
+  readonly state: Phase4State;
+}
 
 export interface ShisoNutritionReviewController {
   readonly recipe: ObsidianRecipe;
@@ -97,13 +107,15 @@ function mergeReviewedSelections(
   state: Phase4State,
   analysis: ReturnType<typeof analyzeRecipeFromRows>,
 ): {
-  readonly matches: Phase4State['matches'];
+  readonly matches: Record<string, Phase4State['matches'][string]>;
   readonly portions: Phase4State['portions'];
   readonly countPortions: Phase4State['countPortions'];
   readonly householdPortions: Phase4State['householdPortions'];
   readonly userMasses: Phase4State['userMasses'];
   /** True when at least one explicit reviewed identity/portion survived. */
   readonly preservedExplicitDecision: boolean;
+  /** True when at least one compatible user-entered mass survived. */
+  readonly preservedUserMass: boolean;
 } {
   const rows = new Map(analysis.rows.map((row) => [row.line_ref, row]));
   const matches: Record<string, Phase4State['matches'][string]> = { ...analysis.matches };
@@ -131,13 +143,108 @@ function mergeReviewedSelections(
     if (count !== undefined && count.automatic !== true) countPortions[lineRef] = count;
     if (household !== undefined && household.automatic !== true) householdPortions[lineRef] = household;
   }
-  // Explicit user-entered masses survive re-analysis while the line still
-  // exists. They carry no source-portion conflict because direct mass is
-  // exclusive and the reducer's effective-mass decision rejects a mixed state.
+  // An explicitly selected portion survives even when the food identity was
+  // selected automatically. Identity and portion are INDEPENDENT decisions: the
+  // automatic match stays automatic, while the user's portion keeps its
+  // authority. Only a portion bound to a different FDC record is discarded.
+  const preserveExplicitPortions = (
+    source: Readonly<Record<string, { readonly automatic?: boolean; readonly fdc_id?: number }>>,
+    target: Record<string, unknown>,
+  ): void => {
+    for (const [lineRef, choice] of Object.entries(source)) {
+      if (choice.automatic === true) continue;
+      if (userMasses[lineRef] !== undefined) continue;
+      const row = rows.get(lineRef);
+      const current = matches[lineRef];
+      if (row === undefined || current?.fdc_id === undefined) continue;
+      if (choice.fdc_id !== current.fdc_id) continue;
+      target[lineRef] = choice;
+      preservedExplicitDecision = true;
+    }
+  };
+  preserveExplicitPortions(state.portions, portions);
+  preserveExplicitPortions(state.countPortions, countPortions);
+  preserveExplicitPortions(state.householdPortions, householdPortions);
+
+  // Explicit user-entered masses survive re-analysis on their OWN authority,
+  // even when no explicit match exists (the analyzer may have selected the
+  // identity automatically). They stay exclusive of every source/count/household
+  // portion so the effective-mass decision cannot fail on a stale conflict.
+  let preservedUserMass = false;
   for (const lineRef of Object.keys(userMasses)) {
-    if (!rows.has(lineRef)) delete userMasses[lineRef];
+    if (!rows.has(lineRef)) {
+      delete userMasses[lineRef];
+      continue;
+    }
+    preservedUserMass = true;
+    delete portions[lineRef];
+    delete countPortions[lineRef];
+    delete householdPortions[lineRef];
   }
-  return { matches, portions, countPortions, householdPortions, userMasses, preservedExplicitDecision };
+  return {
+    matches,
+    portions,
+    countPortions,
+    householdPortions,
+    userMasses,
+    preservedExplicitDecision,
+    preservedUserMass,
+  };
+}
+
+/**
+ * Rebuilds a preserved user-mass choice against the identity that will actually
+ * be used after reanalysis. If an automatic match was promoted to the user's
+ * explicit identity, the old mass selection was bound to the automatic identity
+ * digest and would fail the calculator's re-authentication even though its
+ * quantity is valid. Rebuilding it is evidence-preserving, not a new authority.
+ */
+function rebuildUserMassSelections(
+  session: AdvancedNutritionSession,
+  adapted: ReadonlyArray<{ readonly line_ref: string; readonly ingredient: unknown }>,
+  rows: ReadonlyArray<{ readonly line_ref: string; readonly review: unknown }>,
+  preserved: ReturnType<typeof mergeReviewedSelections>,
+): Phase4State['userMasses'] {
+  const adaptedByRef = new Map(adapted.map((entry) => [entry.line_ref, entry]));
+  const rowByRef = new Map(rows.map((row) => [row.line_ref, row]));
+  const rebuilt: Record<string, Phase4State['userMasses'][string]> = {};
+  for (const [lineRef, choice] of Object.entries(preserved.userMasses)) {
+    const entry = adaptedByRef.get(lineRef);
+    const row = rowByRef.get(lineRef);
+    const match = preserved.matches[lineRef];
+    if (entry === undefined || row === undefined || match?.fdc_id === undefined) {
+      rebuilt[lineRef] = choice;
+      continue;
+    }
+    const automatic = match.automatic === true;
+    const selection = automatic
+      ? {
+          kind: 'candidate' as const,
+          fdc_id: match.fdc_id,
+          review_digest: match.review_digest,
+        }
+      : {
+          kind: 'manual' as const,
+          fdc_id: match.fdc_id,
+          line_ref: lineRef,
+          review_digest: match.review_digest,
+          ...(match.record_digest !== undefined ? { record_digest: match.record_digest } : {}),
+          catalog_digest: match.catalog_digest ?? session.metadata().catalog_digest,
+          ...(match.selectionOrigin !== undefined ? { selection_origin: match.selectionOrigin } : {}),
+        };
+    const next = buildUserMassChoice(session, {
+      lineRef,
+      ingredient: entry.ingredient,
+      review: row.review,
+      selection,
+      ...(automatic ? { automaticSelection: true } : {}),
+      fdcId: match.fdc_id,
+      quantity: choice.quantity,
+      unit: choice.unit,
+    });
+    if (next.ok) rebuilt[lineRef] = next.choice;
+  }
+  return rebuilt;
 }
 
 /**
@@ -189,6 +296,7 @@ function analysisFromMergedState(
 export function createShisoNutritionReviewController(
   recipe: ObsidianRecipe,
   session: AdvancedNutritionSession,
+  seed?: ShisoNutritionReviewSeed,
 ): ShisoNutritionReviewController | null {
   const adaptedResult = adaptRecipe(recipe);
   if (!adaptedResult.ok) return null;
@@ -258,6 +366,55 @@ export function createShisoNutritionReviewController(
     });
   };
 
+  /**
+   * Targeted correction seeding. A corrected ingredient line receives a new
+   * content-derived line_ref, so its old match/portion/estimate cannot bind to
+   * the new line. Every UNCHANGED line keeps its reference, and its explicit
+   * reviewed decisions and accepted AI contributions remain valid evidence.
+   * This prevents a one-line correction from silently discarding the other
+   * resolved lines (the observed 10/10 -> 8/10 regression).
+   */
+  if (seed !== undefined) {
+    const preserved = mergeReviewedSelections(seed.state, analysis);
+    if (preserved.preservedExplicitDecision || preserved.preservedUserMass) {
+      state = phase4Reducer(state, {
+        type: 'apply_analysis',
+        matches: preserved.matches,
+        portions: preserved.portions,
+        countPortions: preserved.countPortions,
+        householdPortions: preserved.householdPortions,
+        userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
+        preview: analysis.preview,
+      });
+      if (recalculate()) {
+        analysis = analysisFromMergedState(
+          analysis,
+          getLiveRows(),
+          preserved,
+          state.preview ?? undefined,
+        );
+      }
+    }
+    const previousAi = seed.state.aiNutrition;
+    if (previousAi !== undefined) {
+      // AI nutrient contributions are per-line and carry no recipe digest of
+      // their own; re-bind only the contributions whose line still exists.
+      // A line whose authored text changed has a new line_ref and is excluded.
+      // Supplements carry an old recipe digest binding and are not re-bound.
+      const allowed = new Set(state.rows.map((row) => row.line_ref));
+      const contributions = previousAi.contributions.filter((entry) => allowed.has(entry.line_ref));
+      if (contributions.length > 0) {
+        state = phase4Reducer(state, {
+          type: 'accept_ai_nutrition',
+          recipeKey,
+          servings: state.baseServings,
+          contributions,
+        });
+        recalculate();
+      }
+    }
+  }
+
   const getSnapshot = (): ShisoNutritionSnapshot => {
     const rowsForDisplay = getLiveRows();
     const contributions = state.aiNutrition?.recipe_key === recipeKey && state.aiNutrition.servings === state.baseServings
@@ -287,7 +444,7 @@ export function createShisoNutritionReviewController(
       if (signal?.aborted) return buildAnalysisOutcome(analysis, signal);
       analysis = analyzeRecipeFromRows(session, adapted, state.rows, adaptedResult.recipe.base_servings);
       const preserved = mergeReviewedSelections(state, analysis);
-      if (!preserved.preservedExplicitDecision) {
+      if (!preserved.preservedExplicitDecision && !preserved.preservedUserMass) {
         state = phase4Reducer(state, {
           type: 'apply_analysis',
           matches: preserved.matches,
@@ -308,7 +465,7 @@ export function createShisoNutritionReviewController(
         portions: preserved.portions,
         countPortions: preserved.countPortions,
         householdPortions: preserved.householdPortions,
-        userMasses: preserved.userMasses,
+        userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
         preview: analysis.preview,
       });
       if (recalculate()) {
@@ -344,6 +501,16 @@ export function createShisoNutritionReviewController(
         working_unsaved: state.status === 'preview_stale' || state.status === 'preview_current',
         code,
       });
+
+      const selectionFingerprint = (): string => JSON.stringify({
+        match: state.matches[lineRef] ?? null,
+        portion: state.portions[lineRef] ?? null,
+        count: state.countPortions[lineRef] ?? null,
+        userMass: state.userMasses[lineRef] ?? null,
+        household: state.householdPortions[lineRef] ?? null,
+        grams: state.preview?.ingredients.find((candidate) => candidate.line_ref === lineRef)?.resolved_grams ?? null,
+      });
+      const beforeSelection = selectionFingerprint();
       if (!row || !entry) return fail('stale_recipe', 'The ingredient line is no longer part of the current nutrition review.');
       if (!Number.isSafeInteger(fdcId) || fdcId <= 0) {
         return fail('invalid_request', 'The USDA food selection is invalid.');
@@ -393,7 +560,8 @@ export function createShisoNutritionReviewController(
           fdc_id: fdcId,
           description: hit.description,
           resolved_grams: evidence.resolved_grams,
-          summary: `Verified ${hit.description} for ${lineRef}: authored mass ${evidence.resolved_grams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`,
+          changed: selectionFingerprint() !== beforeSelection,
+        summary: `Verified ${hit.description} for ${lineRef}: authored mass ${evidence.resolved_grams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`,
           recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
           working_unsaved: true,
         };
@@ -478,6 +646,7 @@ export function createShisoNutritionReviewController(
         description: hit.description,
         resolved_grams: evidence.resolved_grams,
         ...(portionCandidate ? { portion: portionCandidate.display_label } : {}),
+        changed: selectionFingerprint() !== beforeSelection,
         summary: `Verified ${hit.description} for ${lineRef}: ${portionCandidate?.display_label ?? 'authenticated USDA portion'} → ${evidence.resolved_grams} g. The working nutrition review was recalculated; nothing was saved.`,
         recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
         working_unsaved: true,

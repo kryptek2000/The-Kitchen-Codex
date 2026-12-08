@@ -618,3 +618,38 @@ it('retains the newer correction obligation after an older Save finishes nutriti
   expect(restored?.ingredients).toEqual(expectedCookedIngredients);
   expect(await readFile(app.recipePath, 'utf8')).toBe(expectedCooked);
 }, 60000);
+
+it('uses the corrected line reference for source selection in the SAME turn', async () => {
+  const app = await mountApp();
+  await prepare(app);
+  let step = 0;
+  script = async (body: any) => {
+    if (step++ === 0) {
+      return tool('correct_nutrition_ingredient', {
+        line_ref: app.riceLine,
+        corrected_text: '2 cups raw rice',
+      });
+    }
+    if (step === 2) {
+      const observation = body?.observation;
+      expect(observation?.tool).toBe('correct_nutrition_ingredient');
+      expect(observation?.ok).toBe(true);
+      const newLineRef = observation?.data?.line_ref;
+      if (typeof newLineRef !== 'string' || newLineRef.length === 0) throw new Error('corrected line ref missing');
+      return tool('select_usda_nutrition_source', {
+        line_ref: newLineRef,
+        fdc_id: 7004,
+        portion_index: 0,
+      });
+    }
+    return final;
+  };
+  await send('Please correct 1 cup raw rice to 2 cups raw rice and recalculate its nutrition. Then select the authenticated raw rice source.');
+  await waitFor(() => expect(observations.some((entry) => entry.tool === 'correct_nutrition_ingredient')).toBe(true), limit);
+  await waitFor(() => expect(observations.some((entry) => entry.tool === 'select_usda_nutrition_source')).toBe(true), limit);
+  const correction = observations.find((entry) => entry.tool === 'correct_nutrition_ingredient');
+  const selection = observations.find((entry) => entry.tool === 'select_usda_nutrition_source');
+  expect(correction).toMatchObject({ ok: true });
+  expect(selection).toMatchObject({ ok: true, data: { line_ref: correction?.data?.line_ref } });
+  expect(selection?.data?.resolved_grams).toBeCloseTo(390, 1);
+}, 120000);

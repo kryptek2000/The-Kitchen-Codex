@@ -1568,6 +1568,19 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     });
   }, [canRegisterNutritionReviewApplier, shisoRegisterNutritionReviewApplier]);
 
+  // The card is the always-mounted working-review owner. Expose its CURRENT
+  // Phase 4 state as the seed for a targeted ingredient correction, so SHISO
+  // never starts a corrected revision from empty evidence while this review is
+  // mounted. This is a read-only source; the card remains the reducer owner.
+  const shisoRegisterNutritionReviewStateSource = shiso.registerNutritionReviewStateSource;
+  useEffect(() => {
+    if (!session || !adaptation.ok) return undefined;
+    return shisoRegisterNutritionReviewStateSource(() => ({
+      recipe,
+      state: phase4StateRef.current,
+    }));
+  }, [session, adaptation.ok, recipe, shisoRegisterNutritionReviewStateSource]);
+
   const applyUi: AdvancedNutritionApplyUi | undefined = onApplyAdvancedNutrition
     ? {
         eligible: applyEligibility,
@@ -1986,6 +1999,16 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       if (!session || !adaptation.ok) return fail('no_nutrition_review', 'Advanced Nutrition is not available for this source selection.');
       const row = currentState.rows.find((candidate) => candidate.line_ref === lineRef);
       const entry = adapted.find((candidate) => candidate.line_ref === lineRef);
+
+      const selectionFingerprint = (value: Phase4State): string => JSON.stringify({
+        match: value.matches[lineRef] ?? null,
+        portion: value.portions[lineRef] ?? null,
+        count: value.countPortions[lineRef] ?? null,
+        userMass: value.userMasses[lineRef] ?? null,
+        household: value.householdPortions[lineRef] ?? null,
+        grams: value.preview?.ingredients.find((candidate) => candidate.line_ref === lineRef)?.resolved_grams ?? null,
+      });
+      const beforeSelection = selectionFingerprint(currentState);
       if (!row || !entry || currentState.recipeKey !== adaptation.recipe.recipe_key || currentState.sessionIdentity === null) {
         return fail('stale_recipe', 'That ingredient line is no longer part of the current authenticated review.');
       }
@@ -2061,6 +2084,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         description: hit.description,
         resolved_grams: selected.resolved_grams,
         ...(portionCandidate ? { portion: portionCandidate.display_label } : {}),
+        changed: selectionFingerprint(next) !== beforeSelection,
         summary: `Verified ${hit.description}: ${portionCandidate?.display_label ?? 'authenticated USDA portion'} → ${selected.resolved_grams} g. The working nutrition review was recalculated; nothing was saved.`,
         recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
         working_unsaved: true,

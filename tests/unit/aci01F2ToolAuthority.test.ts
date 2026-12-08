@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { composeAdvancedNutritionSessionFromBundle } from '../../src/core/nutritionV2/runtime';
 import { USDA_BUNDLE_RELEASE_LOCK } from '../../src/core/nutritionV2/usda/releaseLock';
 import { adaptRecipe } from '../../src/core/nutritionV2/phase4/adapt';
+import { analyzeRecipe } from '../../src/core/nutritionV2/phase4';
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
@@ -25,6 +26,7 @@ import { parseShisoDecision } from '../../server/shiso/conversationTurn';
 import { readShisoTurnRequest } from '../../server/shiso/turnRequest';
 import type { AdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/types';
 import type { ObsidianRecipe } from '../../src/types';
+import type { AiNutrientContribution } from '../../src/core/nutritionV2/aiContribution';
 
 const BUNDLE_DIR = join(__dirname, '../../data/advanced-nutrition/usda/usda_fdc_1f3e3068a7ae0702f360d1caae40a628');
 
@@ -744,4 +746,182 @@ describe('ACI-01-F2 — closed tool contracts', () => {
     expect(observation.message).toContain('authored measurement kind');
   });
 });
+});
+
+describe('ACI-01-F2 — measurement compatibility and targeted correction preservation', () => {
+  it('does not resolve 2 tsp lime juice through a count/yield portion', () => {
+    const line = '2 tsp lime juice';
+    const recipe = recipeFor([line]);
+    const adapted = adaptRecipe(recipe);
+    expect(adapted.ok).toBe(true);
+    if (!adapted.ok) return;
+    const ref = adapted.recipe.adapted[0]!.line_ref;
+    const analysis = analyzeRecipe(session, adapted.recipe.adapted, 4);
+    const evidence = analysis.preview?.ingredients.find((entry) => entry.line_ref === ref);
+    // The correct volume projection is roughly 10 g (2 tsp of a 30.8 g/fl oz
+    // juice), never 88 g from two 44 g yield portions.
+    expect(evidence?.mass_source).not.toBe('count_portion');
+    if (evidence?.resolved_grams !== undefined) {
+      expect(evidence.resolved_grams).toBeGreaterThan(8);
+      expect(evidence.resolved_grams).toBeLessThan(12);
+    }
+    // The canonical count review itself must now be inapplicable for a volume
+    // line, even when the selected record exposes a count/yield portion.
+    const countReview = session.reviewCountPortions(adapted.recipe.adapted[0]!.ingredient, 168156);
+    expect(countReview.ok !== true || countReview.review.applicable !== true).toBe(true);
+  });
+
+  it('preserves an unaffected explicit selection through a one-line correction', () => {
+    const recipe = recipeFor([
+      '2 tsp ground cumin',
+      '1 medium onion, diced',
+      '2 tsp lime juice',
+    ]);
+    const adapted = adaptRecipe(recipe);
+    expect(adapted.ok).toBe(true);
+    if (!adapted.ok) return;
+    const cuminRef = adapted.recipe.adapted[0]!.line_ref;
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    expect(controller.analyze().ok).toBe(true);
+
+    // Resolve the ambiguous cumin line explicitly through the real review path.
+    const search = session.searchFoods('cumin', 20);
+    expect(search.ok).toBe(true);
+    if (!search.ok) return;
+    let selectedFdc: number | null = null;
+    let selectedPortion: number | null = null;
+    for (const result of search.results) {
+      const portions = session.reviewPortions(result.fdc_id);
+      if (!portions.ok) continue;
+      const volume = portions.review.candidates.find((candidate) =>
+        candidate.kind === 'volume'
+        && candidate.effective_amount !== null
+        && candidate.effective_amount > 0
+        && candidate.gram_weight > 0
+      );
+      if (volume === undefined) continue;
+      selectedFdc = result.fdc_id;
+      selectedPortion = volume.index;
+      break;
+    }
+    expect(selectedFdc).not.toBeNull();
+    expect(selectedPortion).not.toBeNull();
+    if (selectedFdc === null || selectedPortion === null) return;
+    const selected = controller.selectUsdaNutritionSource({
+      lineRef: cuminRef,
+      fdcId: selectedFdc,
+      portionIndex: selectedPortion,
+    });
+    expect(selected.ok).toBe(true);
+    const selectedState = controller.getState();
+    expect(selectedState.matches[cuminRef]?.automatic).not.toBe(true);
+    expect(selectedState.portions[cuminRef]).toBeDefined();
+
+    // Correct a DIFFERENT line. Cumin's content-derived ref is unchanged, so
+    // its explicit selection must survive the targeted correction.
+    const corrected = {
+      ...recipe,
+      ingredients: recipe.ingredients.map((ingredient, index) =>
+        index === 1 ? { original: '1 large onion, diced' } : ingredient
+      ),
+    } as ObsidianRecipe;
+    const correctedController = createShisoNutritionReviewController(corrected, session, {
+      state: selectedState,
+    });
+    expect(correctedController).not.toBeNull();
+    if (correctedController === null) return;
+    const preservedState = correctedController.getState();
+    expect(preservedState.matches[cuminRef]).toEqual(selectedState.matches[cuminRef]);
+    expect(preservedState.portions[cuminRef]).toEqual(selectedState.portions[cuminRef]);
+    const preservedRow = correctedController.getSnapshot().rows.find((row) => row.line_ref === cuminRef);
+    expect(preservedRow?.resolved_grams).toBeGreaterThan(0);
+
+    // Control: a fresh controller without the seed loses the explicit decision.
+    const fresh = createShisoNutritionReviewController(corrected, session);
+    expect(fresh).not.toBeNull();
+    if (fresh === null) return;
+    expect(fresh.getState().matches[cuminRef]?.automatic).not.toBe(false);
+    const freshRow = fresh.getSnapshot().rows.find((row) => row.line_ref === cuminRef);
+    expect(freshRow?.resolved_grams).toBeUndefined();
+  }, 30000);
+});
+
+describe('ACI-01-F2 — lime-juice targeted correction path', () => {
+  it('resolves 2 tsp lime juice with an authenticated fluid-ounce portion, not a yield count', () => {
+    const line = '2 tsp lime juice';
+    const recipe = recipeFor([line]);
+    const adapted = adaptRecipe(recipe);
+    expect(adapted.ok).toBe(true);
+    if (!adapted.ok) return;
+    const ref = adapted.recipe.adapted[0]!.line_ref;
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    expect(controller.analyze().ok).toBe(true);
+
+    // FDC 168156 exposes 1 fl oz = 30.8 g and 1 cup = 242 g. 2 tsp is 1/3 fl oz.
+    const selected = controller.selectUsdaNutritionSource({
+      lineRef: ref,
+      fdcId: 168156,
+      portionIndex: 1,
+    });
+    expect(selected.ok).toBe(true);
+    const row = controller.getSnapshot().rows.find((entry) => entry.line_ref === ref);
+    expect(row?.mass_source).toBe('source_portion');
+    expect(row?.resolved_grams).toBeCloseTo(10.27, 1);
+  });
+});
+
+describe('ACI-01-F2 — targeted correction preserves accepted AI nutrition', () => {
+  it('keeps an unaffected line-level AI contribution through a one-line correction', () => {
+    const recipe = recipeFor([
+      '2 tsp ground cumin',
+      '1 medium onion, diced',
+      '2 tsp lime juice',
+    ]);
+    const adapted = adaptRecipe(recipe);
+    expect(adapted.ok).toBe(true);
+    if (!adapted.ok) return;
+    const cuminRef = adapted.recipe.adapted[0]!.line_ref;
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    expect(controller.analyze().ok).toBe(true);
+
+    const contribution: AiNutrientContribution = {
+      line_ref: cuminRef,
+      ingredient: 'ground cumin',
+      quantity_basis: '2 tsp',
+      disposition: 'edible',
+      exclusion_role: 'none',
+      exclusion_assumption: '',
+      classification: 'ai_estimate',
+      nutrients: { calories: { amount: 16, unit: 'kcal' } },
+      unknown_nutrients: [],
+      assumptions: ['test contribution'],
+      confidence: 'medium',
+      sources: [],
+    };
+    expect(controller.acceptAiNutrition([contribution])).toBe(true);
+    const before = controller.getState();
+    expect(before.aiNutrition?.contributions.some((entry) => entry.line_ref === cuminRef)).toBe(true);
+
+    const corrected = {
+      ...recipe,
+      ingredients: recipe.ingredients.map((ingredient, index) =>
+        index === 1 ? { original: '1 large onion, diced' } : ingredient
+      ),
+    } as ObsidianRecipe;
+    const preserved = createShisoNutritionReviewController(corrected, session, { state: before });
+    expect(preserved).not.toBeNull();
+    if (preserved === null) return;
+    expect(preserved.getState().aiNutrition?.contributions.some((entry) => entry.line_ref === cuminRef)).toBe(true);
+
+    const fresh = createShisoNutritionReviewController(corrected, session);
+    expect(fresh).not.toBeNull();
+    if (fresh === null) return;
+    expect(fresh.getState().aiNutrition).toBeUndefined();
+  }, 30000);
 });

@@ -16,7 +16,8 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { LiveRowState } from '../core/nutritionV2/phase4/liveRow';
-import type { Phase4Row } from '../core/nutritionV2/phase4';
+import type { Phase4Row, Phase4State } from '../core/nutritionV2/phase4';
+import type { ObsidianRecipe } from '../types';
 import {
   INITIAL_SAVE_AUTHORIZATION_STATE,
   beginSaveAuthorization,
@@ -55,6 +56,11 @@ export interface ShisoNutritionAnalysisOutcome {
  * instead. Real Apply failures (stale review, authorization, persistence) do not
  * carry this code and must not be retried against another review.
  */
+export interface ShisoNutritionReviewState {
+  readonly recipe: ObsidianRecipe;
+  readonly state: Phase4State;
+}
+
 export interface ShisoNutritionReviewApplyResult {
   readonly ok: boolean;
   readonly applied: boolean;
@@ -196,6 +202,15 @@ export interface ShisoEntryPoints {
   readonly registerNutritionReviewApplier: (
     applier: () => Promise<ShisoNutritionReviewApplyResult>,
   ) => () => void;
+  /**
+   * The mounted Advanced Nutrition card's current authoritative working state.
+   * This is the source a targeted ingredient correction seeds from, so an
+   * independent review never starts from empty evidence.
+   */
+  readonly getNutritionReviewState: () => ShisoNutritionReviewState | null;
+  readonly registerNutritionReviewStateSource: (
+    source: (() => ShisoNutritionReviewState | null) | null,
+  ) => () => void;
 
   // -------------------------------------------------------------------------
   // H-2 — authorized editing ports
@@ -288,6 +303,8 @@ const INERT: ShisoEntryPoints = {
   applyNutritionReview: async () => ({ ok: false, applied: false, message: 'No current nutrition review is available to apply.' }),
   canApplyNutritionReview: false,
   registerNutritionReviewApplier: () => () => {},
+  getNutritionReviewState: () => null,
+  registerNutritionReviewStateSource: () => () => {},
   applyIngredientEdits: async () => ({
     ok: false,
     applied: [],
@@ -359,6 +376,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
   const [applier, setApplier] = useState<((b: ShisoBoundProposal) => Promise<ShisoApplyResult>) | null>(null);
   const [analysisApplier, setAnalysisApplier] = useState<(() => Promise<ShisoAnalysisOutcome>) | null>(null);
   const [nutritionReviewApplier, setNutritionReviewApplier] = useState<(() => Promise<ShisoNutritionReviewApplyResult>) | null>(null);
+  const [nutritionReviewStateSource, setNutritionReviewStateSource] = useState<
+    (() => ShisoNutritionReviewState | null) | null
+  >(null);
   const [nutritionAnalysisRunner, setNutritionAnalysisRunner] = useState<(() => Promise<ShisoNutritionAnalysisOutcome>) | null>(null);
   const [recipeEditApplier, setRecipeEditApplier] = useState<ShisoRecipeEditApplier | null>(null);
   const [nutritionIngredientCorrectionApplier, setNutritionIngredientCorrectionApplier] = useState<
@@ -418,6 +438,17 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     setNutritionReviewApplier(() => next);
     return () => setNutritionReviewApplier((current) => current === next ? null : current);
   }, []);
+  const registerNutritionReviewStateSource = useCallback(
+    (next: (() => ShisoNutritionReviewState | null) | null) => {
+      setNutritionReviewStateSource(() => next);
+      return () => setNutritionReviewStateSource((current) => current === next ? null : current);
+    },
+    [],
+  );
+  const getNutritionReviewState = useCallback(
+    () => nutritionReviewStateSource?.() ?? null,
+    [nutritionReviewStateSource],
+  );
   const applyNutritionReview = useCallback(async () => {
     if (nutritionReviewApplier === null) {
       return { ok: false, applied: false, message: 'No current nutrition review is available to apply.' };
@@ -679,6 +710,8 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyNutritionReview,
       canApplyNutritionReview: nutritionReviewApplier !== null,
       registerNutritionReviewApplier,
+      getNutritionReviewState,
+      registerNutritionReviewStateSource,
       applyIngredientEdits,
       canApplyIngredientEdits: recipeEditApplier !== null,
       registerRecipeEditApplier,
@@ -707,6 +740,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       close, state.open, state.source, publishNutrition, snapshot,
       applyProposal, applier, registerApplier, runAnalysis, analysisApplier,
       registerAnalysisApplier, applyNutritionReview, nutritionReviewApplier, registerNutritionReviewApplier,
+      getNutritionReviewState, registerNutritionReviewStateSource,
       applyIngredientEdits, recipeEditApplier,
       registerRecipeEditApplier, correctNutritionIngredient, nutritionIngredientCorrectionApplier,
       registerNutritionIngredientCorrectionApplier, saveWorkingRecipe, issueSaveAuthorizationEntry,

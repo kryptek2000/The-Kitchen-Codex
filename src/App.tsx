@@ -51,6 +51,7 @@ import { VaultAssetScopeProvider } from './hooks/VaultAssetScopeContext';
 import { getRecipeImage } from './utils/imageHelper';
 import { assessRecipeImageHealth } from './core/recipeImage';
 import { cleanRecipeTitle, parseIngredientLine, parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from './utils/markdownParser';
+import { normalizeUnit } from './utils/measurements';
 import {
   pickVaultDirectory,
   saveRecipeToVaultFile,
@@ -376,6 +377,29 @@ function authoredIngredientFromText(text: string): ParsedIngredient {
   return Object.fromEntries(
     Object.entries(parsed).filter(([, value]) => value !== undefined),
   ) as unknown as ParsedIngredient;
+}
+
+/**
+ * True when two authored lines express the SAME quantity, unit and food name.
+ * A nutrition-binding correction must not rewrite `2 tsp` to `2 teaspoons`:
+ * that is a pure respelling, gives the line a new identity/ref, and needlessly
+ * replaces the working review. The correct operation is an authenticated source
+ * selection on the existing line.
+ */
+function sameAuthoredMeasurementMeaning(before: string, after: string): boolean {
+  const left = authoredIngredientFromText(before);
+  const right = authoredIngredientFromText(after);
+  const normalizedName = (value: string): string => value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const unit = (value: string | undefined): string => normalizeUnit(String(value ?? '').toLowerCase());
+  return (left.amount ?? null) === (right.amount ?? null)
+    && unit(left.unit) === unit(right.unit)
+    && normalizedName(left.name) === normalizedName(right.name);
 }
 
 function vaultSessionSupersededError(): Error {
@@ -952,6 +976,13 @@ export default function App({
     }
     const selectedOwner = shisoSelectedRecipeForReviewRef.current;
     if (selectedOwner !== null) {
+      // A pending correction already owns the authoritative corrected revision.
+      // Re-analysis must continue THAT review, not replace it with a fresh
+      // controller and lose every unaffected decision.
+      const existing = shisoNutritionReviewRef.current;
+      if (existing !== null && sameCanonicalRecipeIdentity(existing.recipe, selectedOwner)) {
+        return existing.analyze(signal);
+      }
       const controller = createShisoNutritionReviewController(selectedOwner, session);
       if (controller !== null) {
         shisoNutritionReviewRef.current = controller;
@@ -3213,6 +3244,12 @@ export default function App({
     if (beforeText === afterText) {
       return fail('invalid_arguments', 'The corrected ingredient is identical to the current authored line.');
     }
+    if (sameAuthoredMeasurementMeaning(beforeText, afterText)) {
+      return fail(
+        'invalid_arguments',
+        'The authored quantity, unit and food are unchanged. This is a nutrition-binding correction, not an ingredient rewrite. Select the compatible authenticated USDA source on the existing line; do not change the authored text.',
+      );
+    }
     const ingredients = Array.isArray(base.ingredients) ? base.ingredients : null;
     if (ingredients === null || ingredients[index] === undefined) {
       return fail('stale_recipe', 'The current recipe ingredients could not be read for correction.');
@@ -3252,7 +3289,20 @@ export default function App({
         'The correction could not be bound to the exact saved recipe and authored line. Nothing was changed.',
       );
     }
-    const controller = createShisoNutritionReviewController(correctedRecipe, session);
+    // Preserve the existing review evidence for every unaffected line. The
+    // mounted Advanced Nutrition card is the working-review owner; prefer its
+    // live Phase 4 state over the fallback independent controller. The
+    // corrected line has a new content-derived ref, so its old match/portion or
+    // AI contribution cannot bind to it; unchanged lines keep their explicit
+    // selections, user masses and accepted AI contributions.
+    const cardReviewState = shiso.getNutritionReviewState?.() ?? null;
+    const previousReviewState = cardReviewState?.state
+      ?? shisoNutritionReviewRef.current?.getState()
+      ?? null;
+    const seed = previousReviewState !== null && previousReviewState.recipeKey === adapted.recipe.recipe_key
+      ? { state: previousReviewState }
+      : undefined;
+    const controller = createShisoNutritionReviewController(correctedRecipe, session, seed);
     if (controller === null) {
       return fail('stale_recipe', 'The corrected recipe could not be prepared for nutrition analysis. Nothing was changed.');
     }
@@ -3295,6 +3345,7 @@ export default function App({
     advancedNutritionBundle.session,
     isBuiltInRecipe,
     nutritionAuthorityScope,
+    shiso.getNutritionReviewState,
     updateShisoWorkingRecipe,
   ]);
 

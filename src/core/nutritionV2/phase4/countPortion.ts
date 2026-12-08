@@ -15,6 +15,7 @@ import {
   COUNT_PORTION_VERSION,
   computeCountPortionSelectionDigest,
 } from '../calculation/countPortion';
+import { parseIngredient } from '../matching/parse';
 import { hasDirectRecipeMass } from './rows';
 import {
   phase4Failure,
@@ -58,6 +59,14 @@ export function buildCountPortionChoice(
   // ever created for it (the effective-mass decision fails any conflicting
   // state closed instead of silently ignoring the choice).
   if (hasDirectRecipeMass(params.ingredient)) {
+    return { ok: false, failure: phase4Failure('invalid_selection') };
+  }
+  // A volume line has a complete measurement requirement. A count/yield portion
+  // must never be bound beside it, even if a caller presents a fabricated or
+  // stale count-portion review. The calculator also fails this closed through
+  // deriveCountRequirement; this is the creation-time guard.
+  const parsed = parseIngredient(params.ingredient);
+  if (parsed.ok && parsed.parsed.measurement_kind === 'volume') {
     return { ok: false, failure: phase4Failure('invalid_selection') };
   }
   const dry = session.calculate({

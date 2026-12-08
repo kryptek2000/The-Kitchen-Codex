@@ -656,6 +656,83 @@ function operationSignature(recipeKey: string | null, args: ShisoToolArgs): stri
   return `${recipeKey ?? ''}\u0000${toolSignature(args)}`;
 }
 
+/**
+ * Requested target scope for an operation. This is scope only and never
+ * establishes progress; it is compared with verified effects through the
+ * shared objective-relevance rule.
+ */
+function requestedOperationTargets(args: ShisoToolArgs): readonly string[] {
+  const targets = new Set<string>();
+  if (args.tool === 'apply_ingredient_edits') {
+    for (const edit of Array.isArray(args.edits) ? args.edits : []) {
+      if (typeof edit?.line_ref === 'string' && edit.line_ref.length > 0) targets.add(edit.line_ref);
+    }
+  } else if (args.tool === 'correct_nutrition_ingredient' || args.tool === 'select_usda_nutrition_source') {
+    if (typeof args.line_ref === 'string' && args.line_ref.length > 0) targets.add(args.line_ref);
+  } else if (args.tool === 'apply_nutrition_corrections') {
+    for (const ref of Array.isArray(args.line_refs) ? args.line_refs : []) {
+      if (typeof ref === 'string' && ref.length > 0) targets.add(ref);
+    }
+  }
+  return Object.freeze([...targets]);
+}
+
+function appliedLineRefs(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const lineRef = entry !== null && typeof entry === 'object'
+      ? (entry as { readonly line_ref?: unknown }).line_ref
+      : undefined;
+    return typeof lineRef === 'string' && lineRef.length > 0 ? [lineRef] : [];
+  });
+}
+
+/**
+ * The VERIFIED line-level effects an operation actually produced. Requested
+ * targets are never evidence. A refused item contributes nothing; a recipe-wide
+ * Apply/Save contributes only its actual applied/resolved lines.
+ */
+function operationTargets(args: ShisoToolArgs, observation: ShisoObservation): readonly string[] {
+  if (!observation.ok) return Object.freeze([]);
+  const data = observation.data;
+  const targets = new Set<string>();
+  switch (args.tool) {
+    case 'apply_ingredient_edits':
+      for (const ref of appliedLineRefs(data['applied'])) targets.add(ref);
+      break;
+    case 'apply_nutrition_corrections':
+      // Target coverage comes only from the owner's verified `applied` items.
+      // `changes` may describe a refused transition and never supplies credit.
+      for (const ref of appliedLineRefs(data['applied'])) targets.add(ref);
+      break;
+    case 'correct_nutrition_ingredient':
+      // The owner's receipt verifies the authored line changed AND supplies
+      // the replacement revision's new reference. Both identities are real
+      // verified effects, not requested scope.
+      if (typeof args.line_ref === 'string' && args.line_ref.length > 0) targets.add(args.line_ref);
+      if (typeof data['line_ref'] === 'string' && data['line_ref'].length > 0) targets.add(data['line_ref']);
+      break;
+    case 'select_usda_nutrition_source':
+      if (data['changed'] === true && typeof data['line_ref'] === 'string' && data['line_ref'].length > 0) {
+        targets.add(data['line_ref']);
+      }
+      break;
+    case 'apply_nutrition_review':
+      if (data['applied'] === true) {
+        for (const ref of appliedLineRefs(data['applied_line_refs'])) targets.add(ref);
+      }
+      break;
+    case 'save_working_recipe':
+      if (data['saved'] === true) {
+        for (const ref of appliedLineRefs(data['resolved_line_refs'])) targets.add(ref);
+      }
+      break;
+    default:
+      break;
+  }
+  return Object.freeze([...targets]);
+}
+
 /** One requested ingredient mutation and the outcome the owner reported. */
 interface OperationItemAttempt {
   readonly lineRef: string;
@@ -676,6 +753,10 @@ interface OperationAttempt {
   /** The target recipe the application actually requested the operation against. */
   readonly recipeKey: string | null;
   readonly tool: string;
+  /** The requested target scope. Scope only; never evidence. */
+  readonly requestedTargets: ReadonlyArray<string>;
+  /** The line-level effects the owner VERIFIED; never the requested scope. */
+  readonly targets: ReadonlyArray<string>;
   /** The working revision the request intended to change (or persist). */
   readonly revision: number;
   readonly observation: ShisoObservation;
@@ -699,6 +780,96 @@ function editMutationKey(edit: Record<string, unknown>): string {
 
 function operationItemKey(item: OperationItemAttempt): string {
   return `${item.lineRef}\u0000${item.mutation}`;
+}
+
+/**
+ * True only when an executed capability actually changed relevant application
+ * state. A successful invocation is not a mutation: a no-op Save, a zero-item
+ * correction batch, a read, or an unrelated operation must not establish
+ * objective progress. The observation receipts are the authority.
+ */
+function operationChangedState(attempt: OperationAttempt): boolean {
+  if (!attempt.observation.ok) return false;
+  const data = attempt.observation.data;
+  switch (attempt.tool) {
+    case 'apply_ingredient_edits':
+      return (typeof data['applied_count'] === 'number' && data['applied_count'] > 0)
+        || (Array.isArray(data['applied']) && data['applied'].length > 0);
+    case 'apply_nutrition_corrections':
+      // Only VERIFIED applied items change state. `changes` can describe a
+      // refused transition that was never dispatched, so it is not a receipt.
+      return (typeof data['applied_count'] === 'number' && data['applied_count'] > 0)
+        || (Array.isArray(data['applied']) && data['applied'].length > 0);
+    case 'apply_nutrition_review':
+      return data['applied'] === true;
+    case 'save_working_recipe':
+      return data['saved'] === true;
+    case 'correct_nutrition_ingredient':
+      // A successful correction changes the working recipe/review revision.
+      // Its observation is the owner's verified receipt.
+      return data['working_unsaved'] === true || data['recalculation'] !== undefined;
+    case 'select_usda_nutrition_source':
+      return data['changed'] === true;
+    default:
+      return false;
+  }
+}
+
+/** The scope of the current objective. An empty target list is recipe-wide. */
+interface VerifiedObjectiveScope {
+  readonly recipeKey: string | null;
+  readonly targets: ReadonlyArray<string>;
+}
+
+/**
+ * Completion established by an authoritative domain receipt. A correction
+ * receipt that reports full review coverage has verified every ingredient line,
+ * including any targeted line, even when that batch did not itself apply an
+ * item for the target.
+ */
+function receiptEstablishesFulfillment(entry: OperationAttempt): boolean {
+  if (!entry.observation.ok || entry.tool !== 'apply_nutrition_corrections') return false;
+  const after = entry.observation.data['resolved_count'];
+  const total = entry.observation.data['total_count'];
+  return typeof after === 'number' && typeof total === 'number' && total > 0 && after >= total;
+}
+
+/**
+ * THE shared verified-effect relevance rule for the current operation and the
+ * historical ledger. Requested targets are scope only.
+ *
+ * - A receipt for another recipe never counts.
+ * - An authoritative full-coverage receipt establishes fulfillment.
+ * - Otherwise the owner must have verified an actual state change.
+ * - An empty verified effect set is never a wildcard.
+ * - A recipe-wide objective accepts any concrete verified effect.
+ * - A targeted objective requires an intersecting verified effect.
+ */
+function receiptEstablishesObjectiveProgress(
+  entry: OperationAttempt,
+  scope: VerifiedObjectiveScope,
+  fulfillment = false,
+): boolean {
+  if (entry.recipeKey !== scope.recipeKey) return false;
+  // `fulfillment` is supplied only by the callers that hold the CURRENT
+  // authoritative receipt. A stale earlier full-coverage batch is not proof
+  // that a later revision is still complete.
+  if (fulfillment) return true;
+  if (!operationChangedState(entry)) return false;
+  if (entry.targets.length === 0) return false;
+  if (scope.targets.length === 0) return true;
+  return entry.targets.some((target) => scope.targets.includes(target));
+}
+
+/** The latest requested targeted scope in this turn, if any. */
+function latestTargetedObjective(attempts: readonly OperationAttempt[]): VerifiedObjectiveScope | null {
+  for (let index = attempts.length - 1; index >= 0; index -= 1) {
+    const entry = attempts[index]!;
+    if (entry.requestedTargets.length > 0) {
+      return Object.freeze({ recipeKey: entry.recipeKey, targets: entry.requestedTargets });
+    }
+  }
+  return null;
 }
 
 /**
@@ -883,6 +1054,8 @@ export async function runShisoConversationTurn(
       signature: signatureFor(args),
       recipeKey: deps.context.recipeKey,
       tool: args.tool,
+      requestedTargets: requestedOperationTargets(args),
+      targets: operationTargets(args, observation),
       revision: workingRevision,
       observation,
       items: operationItems(args, observation),
@@ -1473,12 +1646,23 @@ export async function runShisoConversationTurn(
             entry.signature === attempt.signature &&
             entry.revision === attempt.revision &&
             entry.observation.data['saved'] === true)
-        : attempt.tool === 'apply_nutrition_review' || attempt.tool === 'apply_nutrition_corrections'
+        : attempt.tool === 'apply_nutrition_review'
           // Apply is bound to the working revision it intended to apply: a
-          // later Apply on a changed working copy is a different operation.
+          // later Apply on a changed working copy is a different operation,
+          // and only a verified `applied: true` receipt is recovery.
           ? later.some((entry) =>
-              entry.observation.ok && entry.signature === attempt.signature && entry.revision === attempt.revision)
-          : later.some((entry) => entry.observation.ok && entry.signature === attempt.signature);
+              entry.observation.ok &&
+              entry.signature === attempt.signature &&
+              entry.revision === attempt.revision &&
+              entry.observation.data['applied'] === true)
+          : attempt.tool === 'apply_nutrition_corrections'
+            // A zero-item batch is a successful invocation, not a mutation.
+            ? later.some((entry) =>
+                entry.observation.ok &&
+                entry.signature === attempt.signature &&
+                entry.revision === attempt.revision &&
+                operationChangedState(entry))
+            : later.some((entry) => entry.observation.ok && entry.signature === attempt.signature);
       if (!recovered) unresolvedFailures.push({ tool: attempt.tool, message: failure.message });
     }
 
@@ -1486,7 +1670,11 @@ export async function runShisoConversationTurn(
     if (!unresolved) return null;
 
     const successfulEditing = attempts
-      .filter((entry) => entry.observation.ok && EDITING_TOOLS.has(entry.tool))
+      .filter((entry) =>
+        entry.observation.ok &&
+        EDITING_TOOLS.has(entry.tool) &&
+        (entry.tool === 'save_working_recipe' || operationChangedState(entry))
+      )
       .map((entry) => entry.observation as Extract<ShisoObservation, { ok: true }>);
     const attemptedEditing = attempts.some((entry) => EDITING_TOOLS.has(entry.tool));
     // A successful tool invocation is not a persistence claim: only an
@@ -1494,15 +1682,23 @@ export async function runShisoConversationTurn(
     const saveConfirmed = attempts.some((entry) =>
       entry.observation.ok && entry.tool === 'save_working_recipe' && entry.observation.data['saved'] === true);
     const applyConfirmed = attempts.some((entry) =>
-      entry.observation.ok && (entry.tool === 'apply_nutrition_corrections' || entry.tool === 'apply_nutrition_review'));
+      entry.observation.ok &&
+      entry.tool === 'apply_nutrition_review' &&
+      entry.observation.data['applied'] === true);
+    const correctionConfirmed = attempts.some((entry) =>
+      entry.observation.ok &&
+      entry.tool === 'apply_nutrition_corrections' &&
+      operationChangedState(entry));
 
     const stateLine = saveConfirmed
       ? unresolved
         ? 'A successful Vault-save observation was recorded, but the failed steps above mean the overall request is only partially complete. The successes below are real; the failures above are still outstanding.'
         : 'A successful Vault-save observation was recorded for the applied changes.'
       : applyConfirmed
-        ? 'Apply was observed, but no successful Vault-save observation was recorded; nothing is confirmed as persisted.'
-        : attemptedEditing
+        ? 'A verified Apply was observed, but no successful Vault-save observation was recorded; nothing is confirmed as persisted.'
+        : correctionConfirmed
+          ? 'Nutrition corrections were observed in the working review, but no verified Apply or Vault-save observation was recorded; nothing is confirmed as persisted.'
+          : attemptedEditing
           ? unresolvedFailures.length === 0
             ? 'The applied changes exist only in the UNSAVED working copy; the refused changes were not applied and nothing is confirmed as persisted.'
             : 'No successful Apply or Vault-save observation was recorded; no recipe change is confirmed by this turn.'
@@ -1526,6 +1722,67 @@ export async function runShisoConversationTurn(
       ...(successes !== null ? [successes] : []),
       stateLine,
     ];
+    return sections.join('\n\n');
+  };
+
+  /**
+   * Truthful final report when the latest targeted objective has no verified
+   * intersecting effect. This does NOT decide what SHISO may investigate: the
+   * loop has already had its bounded freedom. It only prevents an unrelated
+   * receipt or a coverage count from being reported as completion of the
+   * requested line.
+   */
+  const objectiveGapReport = (): string | null => {
+    const scope = latestTargetedObjective(attempts);
+    if (scope === null) return null;
+
+    let latestCorrectionAttempt: OperationAttempt | null = null;
+    for (let index = attempts.length - 1; index >= 0; index -= 1) {
+      const entry = attempts[index]!;
+      if (entry.tool === 'apply_nutrition_corrections' && entry.recipeKey === scope.recipeKey) {
+        latestCorrectionAttempt = entry;
+        break;
+      }
+    }
+    if (attempts.some((entry) => receiptEstablishesObjectiveProgress(
+      entry,
+      scope,
+      entry === latestCorrectionAttempt && receiptEstablishesFulfillment(entry),
+    ))) return null;
+
+    const saveConfirmed = attempts.some((entry) =>
+      entry.observation.ok &&
+      entry.recipeKey === scope.recipeKey &&
+      entry.tool === 'save_working_recipe' &&
+      entry.observation.data['saved'] === true);
+    const applyConfirmed = attempts.some((entry) =>
+      entry.observation.ok &&
+      entry.recipeKey === scope.recipeKey &&
+      entry.tool === 'apply_nutrition_review' &&
+      entry.observation.data['applied'] === true);
+    const changedElsewhere = attempts.some((entry) =>
+      entry.recipeKey === scope.recipeKey && operationChangedState(entry));
+    const correctionData = latestCorrectionAttempt?.observation.ok
+      ? latestCorrectionAttempt.observation.data
+      : null;
+    const after = correctionData?.['resolved_count'];
+    const total = correctionData?.['total_count'];
+
+    const sections = [
+      `No verified effect established the requested change for ${scope.targets.join(', ')}.`,
+      changedElsewhere
+        ? 'Other editing receipts were verified in this turn, but none intersected the requested target.'
+        : 'No line-level editing receipt verified a change in this turn.',
+      typeof after === 'number' && typeof total === 'number'
+        ? `The working review shows ${after} of ${total} ingredient lines resolved.`
+        : null,
+      saveConfirmed
+        ? 'A verified Vault save was recorded earlier in this turn for the then-current working recipe; it did not establish this targeted line change.'
+        : 'Nothing was saved.',
+      applyConfirmed
+        ? 'A verified Apply was recorded earlier in this turn; it did not establish this targeted line change.'
+        : null,
+    ].filter((part): part is string => part !== null);
     return sections.join('\n\n');
   };
 
@@ -1848,25 +2105,57 @@ export async function runShisoConversationTurn(
       if (turn.tool === 'apply_nutrition_corrections' && executed.ok) {
         const before = executed.data['before_resolved_count'];
         const after = executed.data['resolved_count'];
-        const appliedCount = executed.data['applied_count'];
-        const changes = executed.data['changes'];
         const total = executed.data['total_count'];
-        const complete = typeof after === 'number' && typeof total === 'number' && after >= total;
-        const meaningfulChange =
-          (typeof appliedCount === 'number' && appliedCount > 0) ||
-          (Array.isArray(changes) && changes.length > 0) ||
-          (typeof before === 'number' && typeof after === 'number' && before !== after);
-        if (
-          typeof before === 'number' &&
-          typeof after === 'number' &&
-          after <= before &&
-          !meaningfulChange &&
-          !complete
-        ) {
+        const currentAttempt = attempts[attempts.length - 1]!;
+        const objective: VerifiedObjectiveScope = {
+          recipeKey: deps.context.recipeKey,
+          targets: requestedOperationTargets(turn.args),
+        };
+        const currentProgress = receiptEstablishesObjectiveProgress(
+          currentAttempt,
+          objective,
+          receiptEstablishesFulfillment(currentAttempt),
+        );
+        const priorProgress = attempts
+          .slice(0, -1)
+          .some((entry) => receiptEstablishesObjectiveProgress(entry, objective));
+        const currentStateChanged = operationChangedState(currentAttempt);
+        // Objective progress and permission to continue are distinct. An
+        // unrelated verified effect is not progress toward a targeted
+        // objective, but it may justify bounded alternative investigation.
+        // Only when the current receipt changed nothing at all, no prior
+        // relevant receipt progressed the objective, and no authoritative
+        // fulfillment was supplied to the shared rule does the turn stop here.
+        if (!currentProgress && !priorProgress && !currentStateChanged) {
+          // A Save earlier in the turn may have persisted an unrelated
+          // verified outcome. The stop must not erase that real receipt, and
+          // it must not imply persistence that never happened.
+          const saveVerifiedEarlier = attempts.some((entry) =>
+            entry.observation.ok &&
+            entry.tool === 'save_working_recipe' &&
+            entry.recipeKey === deps.context.recipeKey &&
+            entry.observation.data['saved'] === true
+          );
+          const reviewState = saveVerifiedEarlier
+            ? 'Earlier valid decisions remain in the review'
+            : 'Earlier valid decisions remain in the unsaved review';
+          const persistence = saveVerifiedEarlier
+            ? 'A verified Vault save was recorded earlier in this turn for the then-current working recipe; this batch did not change that persisted outcome.'
+            : 'Nothing was saved.';
+          // Keep an earlier refusal visible instead of hiding it behind the
+          // no-progress stop. The partial report is receipt-based; it never
+          // claims Apply unless an Apply receipt exists.
+          const partial = failedOperationReport();
+          const detail = partial !== null ? `\n\n${partial}` : '';
+          const coverageMoved =
+            typeof before === 'number' && typeof after === 'number' && before !== after;
+          const stopObservation = coverageMoved
+            ? `the batch added no verified effect for the requested target: ${after} of ${typeof total === 'number' ? total : 'an unknown number of'} ingredient lines are resolved`
+            : `the batch correction changed nothing in the working review: ${after} of ${typeof total === 'number' ? total : 'an unknown number of'} ingredient lines are resolved`;
           return {
             ok: true,
             state: working,
-            message: `I stopped because the nutrition correction made no coverage progress: ${after} of ${typeof total === 'number' ? total : 'an unknown number of'} ingredient lines are resolved. Earlier valid corrections remain in the unsaved review. Review the remaining lines in Advanced Nutrition. Nothing was saved.`,
+            message: `I stopped because ${stopObservation}. ${reviewState}; the remaining lines still need evidence this correction could not authenticate. ${persistence}${detail}`,
             status: null,
             toolsUsed,
           };
@@ -1930,7 +2219,33 @@ export async function runShisoConversationTurn(
       }
     }
     const correction = [...cache.values()].reverse().find((item) => item.tool === 'apply_nutrition_corrections');
-    const correctionOnly = correction && !toolsUsed.some((tool) => tool === 'apply_ingredient_edits' || tool === 'save_working_recipe');
+    let latestCorrectionIndex = -1;
+    for (let index = attempts.length - 1; index >= 0; index -= 1) {
+      if (attempts[index]!.tool === 'apply_nutrition_corrections') {
+        latestCorrectionIndex = index;
+        break;
+      }
+    }
+    const latestCorrectionAttempt = latestCorrectionIndex >= 0 ? attempts[latestCorrectionIndex]! : null;
+    const activeObjective = latestTargetedObjective(attempts);
+    // The correction summary may stand in for the model only when the latest
+    // correction is the turn's last mutation AND it actually addressed the
+    // objective. A later alternative (for example a verified source selection)
+    // or a prior relevant receipt must not be overwritten by an unrelated
+    // correction summary.
+    const latestCorrectionRelevant = latestCorrectionAttempt !== null && (
+      activeObjective === null ||
+      receiptEstablishesObjectiveProgress(
+        latestCorrectionAttempt,
+        activeObjective,
+        receiptEstablishesFulfillment(latestCorrectionAttempt),
+      )
+    );
+    const correctionOnly = correction !== undefined &&
+      latestCorrectionAttempt !== null &&
+      latestCorrectionIndex === attempts.length - 1 &&
+      latestCorrectionRelevant &&
+      !toolsUsed.some((tool) => tool === 'apply_ingredient_edits' || tool === 'save_working_recipe');
     const applyConfirmationWithoutAction = /^(?:yes[, ]*|please )?apply(?: (?:it|them|those|all|the corrections|the estimates|the changes))?[.!]?$/i.test(trimmed) && !toolsUsed.some(tool => EDITING_TOOLS.has(tool));
     const observedFailureText = failedOperationReport();
     const appliedReview = [...cache.values()].reverse().find((item): item is Extract<ShisoObservation, { ok: true }> =>
@@ -1939,21 +2254,22 @@ export async function runShisoConversationTurn(
     const applyWithoutSaveText = appliedReview && !saveObserved && /\b(?:saved|persisted|written|vault)\b/i.test(turn.text ?? '')
       ? `${appliedReview.summary} No successful Vault-save observation was recorded, so nothing is confirmed persisted.`
       : null;
+    // A targeted objective is never fulfilled by an unrelated receipt or by a
+    // coverage count alone. This report is receipt-based and never claims Apply.
+    const objectiveGapText = objectiveGapReport();
+    const observedTexts = [observedFailureText, applyWithoutSaveText, objectiveGapText]
+      .filter((part): part is string => part !== null);
     const text = saveFallbackText !== null
-      ? observedFailureText !== null
-        // A completed fallback Save is a real success, but it must never displace
-        // an outstanding failure from an unrelated operation. Report both.
-        ? `${saveFallbackText}\n\n${observedFailureText}`
-        : saveFallbackText
-      : observedFailureText
-      ?? applyWithoutSaveText
-      ?? (applyConfirmationWithoutAction
-      ? 'No changes were applied to the working recipe in this turn. Suggestions are still pending. Review the accepted nutrition and use Apply; Save to Vault remains a separate action.'
-      : correctionOnly
-      ? correction.ok
-        ? `${correction.summary} ${correction.data['applied_count'] === 0 ? 'No additional source corrections were applied. Suggestions are not validated changes; accepted AI estimates already in the review remain available.' : 'These corrections are in the unsaved review. Use Apply to update the working recipe.'} Nothing was saved to Vault.`
-        : `${(correction as { message: string }).message} No nutrition correction was confirmed and nothing was saved.`
-      : typeof turn.text === 'string' ? turn.text : '');
+      ? [saveFallbackText, ...observedTexts].join('\n\n')
+      : observedTexts.length > 0
+        ? observedTexts.join('\n\n')
+        : (applyConfirmationWithoutAction
+        ? 'No changes were applied to the working recipe in this turn. Suggestions are still pending. Review the accepted nutrition and use Apply; Save to Vault remains a separate action.'
+        : correctionOnly
+        ? correction.ok
+          ? `${correction.summary} ${correction.data['applied_count'] === 0 ? 'No additional source corrections were applied. Suggestions are not validated changes; accepted AI estimates already in the review remain available.' : 'These corrections are in the unsaved review. Use Apply to update the working recipe.'} Nothing was saved to Vault.`
+          : `${(correction as { message: string }).message} No nutrition correction was confirmed and nothing was saved.`
+        : typeof turn.text === 'string' ? turn.text : '');
     if (text.length === 0) {
       return exhaustedReport('Shiso returned an empty reply.');
     }
