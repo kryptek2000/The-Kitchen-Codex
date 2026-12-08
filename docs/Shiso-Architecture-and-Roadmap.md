@@ -2,12 +2,14 @@
 
 > **Current owner direction — December 7, 2026:** Read the
 > [SHISO Intelligence-First Game Plan](SHISO-Intelligence-First-Gameplan.md)
+> the [Master Culinary Companion Blueprint](SHISO-Master-Culinary-Companion-Blueprint.md),
 > and [ROADMAP.md](../ROADMAP.md). They supersede conflicting future
 > sequencing, mode separation, conversational restrictions and autonomy
 > guidance in this historical record. Take the gloves off SHISO: model-led
 > culinary reasoning, research and authorized execution; deterministic
 > identity, permission, calculation, provenance and persistence. ACI-01
-> remains active; ACI-02 will unify Chat and Create, preserving all underlying
+> remains active; ACI-02 first establishes the culinary intelligence core and
+> then unifies Chat and Create, preserving all underlying
 > capabilities and manual Vault creation. Do not start future phases early.
 > Spice Rack is retired. No future capability is claimed as shipped; existing
 > entitlement, security, pricing and write boundaries remain in force.
