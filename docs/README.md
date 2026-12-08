@@ -11,6 +11,9 @@ here before treating an older phase document as current guidance.
 - [SHISO Intelligence-First Game Plan](SHISO-Intelligence-First-Gameplan.md) —
   mandatory owner direction, execution contracts, ACI-01–06 phase exit criteria,
   culinary benchmark and agent handoff rules.
+- [Master Culinary Companion Blueprint](SHISO-Master-Culinary-Companion-Blueprint.md) —
+  owner-approved think tank synthesis, target architecture, prompt experiments,
+  culinary excellence, ACI-02 slices and evaluation. Required SHISO reading.
 - [Contributing](../CONTRIBUTING.md) — development and contribution workflow.
 - [Security policy](../SECURITY.md) — private vulnerability reporting.
 - [Changelog](../CHANGELOG.md) — published history plus unreleased changes.
