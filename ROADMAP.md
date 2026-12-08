@@ -42,7 +42,9 @@ remains with the Product Owner.
 Updated December 7, 2026. The installed development baseline is PR #94
 (`fe91bf99591fe443f44a429d8492223a0aa44eae`). Owner acceptance exposed
 remaining execution and recipe-integrity defects. ACI-01-F2 remains in
-architectural closure; no corrected candidate is yet accepted or released.
+architectural closure and independent verification; no corrected candidate is yet
+accepted or released. The think tank synthesis is approved as forward direction,
+not a new active implementation assignment.
 
 **Owner mandate: take the gloves off SHISO. Guard the data, not the intelligence.**
 SHISO is the culinary intelligence connecting TKC's features. Give it maximum
@@ -50,18 +52,36 @@ culinary reasoning, research, creativity and authorized task autonomy; keep
 identity, permission, calculation, provenance and persistence deterministic.
 Stop ingredient-specific patch cycles and unnecessary conversational gates.
 The [SHISO Intelligence-First Game Plan](docs/SHISO-Intelligence-First-Gameplan.md)
-defines the engineering contracts, phase exit criteria and culinary benchmark.
+defines the engineering contracts and phase exit criteria. The
+[Master Culinary Companion Blueprint](docs/SHISO-Master-Culinary-Companion-Blueprint.md)
+consolidates Claude, Astra, Dot and Muse's research into the target architecture,
+culinary excellence standard, prompt experiments and acceptance benchmark.
+**One chef, one trusted executor. Optimize for time at the table, not time in the app.**
 
 **One active milestone at a time.** Only ACI-01 is in implementation.
 
 | Milestone | Status | Outcome |
 |---|---|---|
 | ACI-01 — Live Nutrition Intelligence / Trusted Execution | In progress | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
-| ACI-02 — Unified SHISO Conversational Architecture | Owner-approved next | One continuous conversation per thread, unified task authority and provider orchestration; create, refine, generate images, calculate nutrition and save without mode switches. |
-| ACI-03 — Advanced Culinary Expertise | Planned | Professional recipes, food science, techniques, flavor pairing, substitutions and troubleshooting driven by model reasoning and culinary quality evaluation. |
+| ACI-02 — Unified SHISO Intelligence Foundation | Owner-approved next | Establish the culinary core early, modular instructions, knowledge authorities, one continuous conversation and provider-neutral capability execution. |
+| ACI-03 — Master Culinary Expertise | Planned | Advance an already intelligent companion: professional judgment, creative composition, food science, troubleshooting, teaching and controlled local personalization. |
 | ACI-04 — Autonomous Research | Planned | Independently investigate unfamiliar ingredients and techniques with authoritative evidence, bounded fallback and transparent uncertainty. |
 | ACI-05 — Agentic Kitchen | Planned | Complete authorized multi-step tasks across existing Vault, meal planning, shopping, Cooking Mode and AI Studio with verified operation outcomes. |
 | ACI-06 — Flagship SHISO Experience | Planned | Natural conversation, context continuity, local personalization, voice, responsiveness and premium companion presentation. |
+
+### ACI-02 delivery slices (sequential after ACI-01 acceptance)
+
+| Slice | Measurable outcome |
+|---|---|
+| 02A — Intelligence baseline | 15–25 representative cases, exact prompt/model/provider route, quality, latency and task evidence. |
+| 02B — Unleash SHISO | Compare existing, compact and richer core prompts; separate culinary knowledge from application facts; defer operational modules. Demonstrate improvement without integrity regression. |
+| 02C — Unified conversation | Advice → draft → correction → authorized save in one thread. Retain creation, images, nutrition, history and manual Vault creation. |
+| 02D — Capability/provider foundation | Model-led discovery, normalized outcomes, verified native/text adapters and natural synthesis where beneficial. Prove compound workflows. |
+
+The blueprint defines flexible culinary excellence behaviors (Lab Method,
+Mentor, Quiet Sous-Chef and Deterministic Palate), later capability integration,
+and a benchmark expanding toward 50 cases. New concepts such as Dish Genealogy,
+Heirloom Rescue and Culinary Dojo remain future considerations, not launch scope.
 
 ### Approved product decisions
 
@@ -111,7 +131,9 @@ counts alone are not live acceptance.
 **Build → Audit → Integrate → Install → Use → Improve.**
 
 Fix systemic contracts, not isolated apples-and-oranges examples. Freeze
-candidate identity and establish exclusive worktree ownership. Use focused
+candidate identity and establish exclusive worktree ownership. Share physical
+manifest/diff artifacts and pin locale, baseline and Git diff options; compare
+per-file hashes and normalized patch bytes before diagnosing candidate drift. Use focused
 verification, a separate independent Luna audit, required hosted CI on the
 exact candidate, owner-authorized integration/installation, verified rollback
 and real-world owner acceptance. Let owner testing finish before assigning
