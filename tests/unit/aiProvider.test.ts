@@ -75,6 +75,7 @@ describe("AiProvider foundation", () => {
       "reasoning",
       "recipeGeneration",
       "structuredOutput",
+      "webResearch",
       "webSearch",
     ]);
   });

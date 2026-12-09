@@ -483,7 +483,7 @@ function responseShapeMessage(status, media, result) {
 // missing-Content-Type compatibility path. Callers feed the exact byte stream;
 // the parser owns decoding, line/frame framing, the per-frame byte cap, and all
 // success/failure semantics.
-function createSseParser(onDelta) {
+function createSseParser(onDelta, onEvent) {
   let text = '';
   let completed = false;
   let eventBytes = 0;
@@ -537,6 +537,13 @@ function createSseParser(onDelta) {
       }
       return;
     }
+    if (type === 'response.output_text.annotation.added' || type === 'response.output_item.done') {
+      // Research metadata is collected by the caller's bounded observer. It can
+      // never change text or terminal state, and a malformed annotation is
+      // ignored by that observer rather than trusted.
+      onEvent?.(event);
+      return;
+    }
     if (type === 'response.completed') {
       const final = event.response;
       if (!final || typeof final !== 'object' || Array.isArray(final)) {
@@ -560,6 +567,7 @@ function createSseParser(onDelta) {
           }
         }
       }
+      onEvent?.(event);
       return;
     }
     if (type === 'response.failed') {
@@ -657,6 +665,117 @@ function createSseParser(onDelta) {
     },
     get completed() {
       return completed;
+    },
+  };
+}
+
+const MAX_RESEARCH_CITATIONS = 30;
+const MAX_RESEARCH_QUERIES = 8;
+const MAX_RESEARCH_TITLE_CHARS = 400;
+const MAX_RESEARCH_QUERY_CHARS = 300;
+
+/**
+ * Collects ONLY the bounded citation/query metadata emitted by the documented
+ * Responses web-search events. The collector ignores every malformed field. It
+ * never changes response text or terminal state.
+ */
+function createResearchEventCollector() {
+  const citations = [];
+  const seenUrls = new Set();
+  const queries = [];
+  const seenQueries = new Set();
+  let searchRequests = 0;
+
+  const addCitation = (annotation) => {
+    if (!annotation || typeof annotation !== 'object' || Array.isArray(annotation)) return;
+    if (annotation.type !== 'url_citation') return;
+    if (citations.length >= MAX_RESEARCH_CITATIONS) return;
+    const rawUrl = typeof annotation.url === 'string' ? annotation.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2000) return;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
+    parsed.hash = '';
+    const url = parsed.toString();
+    const title = typeof annotation.title === 'string' && annotation.title.trim()
+      ? annotation.title.trim().slice(0, MAX_RESEARCH_TITLE_CHARS)
+      : undefined;
+    if (seenUrls.has(url)) {
+      // A later url_citation annotation may enrich the title of a source first
+      // discovered in `web_search_call.action.sources`; never duplicate it.
+      const existing = citations.find((entry) => entry.url === url);
+      if (existing && !existing.title && title) existing.title = title;
+      return;
+    }
+    seenUrls.add(url);
+    const startIndex = typeof annotation.start_index === 'number' && Number.isInteger(annotation.start_index) && annotation.start_index >= 0
+      ? Math.min(annotation.start_index, 100_000)
+      : undefined;
+    const endIndex = typeof annotation.end_index === 'number' && Number.isInteger(annotation.end_index) && annotation.end_index >= 0
+      ? Math.min(annotation.end_index, 100_000)
+      : undefined;
+    citations.push({
+      url,
+      ...(title ? { title } : {}),
+      ...(startIndex !== undefined ? { startIndex } : {}),
+      ...(endIndex !== undefined ? { endIndex } : {}),
+    });
+  };
+
+  const addQuery = (value) => {
+    if (typeof value !== 'string') return;
+    const query = value.trim().slice(0, MAX_RESEARCH_QUERY_CHARS);
+    if (!query || /[\u0000-\u001f\u007f]/.test(query) || seenQueries.has(query)) return;
+    if (queries.length >= MAX_RESEARCH_QUERIES) return;
+    seenQueries.add(query);
+    queries.push(query);
+  };
+
+  return {
+    onEvent(event) {
+      if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+      if (event.type === 'response.output_text.annotation.added') {
+        addCitation(event.annotation);
+        return;
+      }
+      if (event.type === 'response.output_item.done') {
+        const item = event.item;
+        if (!item || typeof item !== 'object' || Array.isArray(item) || item.type !== 'web_search_call') return;
+        const action = item.action;
+        if (!action || typeof action !== 'object' || Array.isArray(action)) return;
+        if (Array.isArray(action.queries)) {
+          for (const query of action.queries) addQuery(query);
+        }
+        addQuery(action.query);
+        // `include: ['web_search_call.action.sources']` returns the actual URLs
+        // the provider searched. They are provider-backed leads; the server
+        // still retrieves and verifies every quoted page before evidence.
+        if (Array.isArray(action.sources)) {
+          for (const source of action.sources) {
+            if (source && typeof source === 'object' && !Array.isArray(source) && source.type === 'url') {
+              addCitation({ type: 'url_citation', url: source.url });
+            }
+          }
+        }
+        return;
+      }
+      if (event.type === 'response.completed') {
+        const usage = event.response?.tool_usage?.web_search;
+        if (usage && typeof usage === 'object' && Number.isInteger(usage.num_requests)) {
+          searchRequests = Math.max(searchRequests, Math.min(10, usage.num_requests));
+        }
+      }
+    },
+    snapshot() {
+      return {
+        citations: citations.slice(),
+        queries: queries.slice(),
+        searchRequests,
+      };
     },
   };
 }
@@ -951,9 +1070,17 @@ class ChatGptOAuthClient {
     instructions,
     signal,
     onDelta,
+    research = false,
   }) {
     const body = { model, input, store: false, stream: true };
     if (typeof instructions === 'string' && instructions.trim()) body.instructions = instructions;
+    const researchCollector = research === true ? createResearchEventCollector() : null;
+    if (researchCollector) {
+      // The bridge owns the tool. The server can never inject a different tool
+      // or unbounded tool configuration through this call.
+      body.tools = [{ type: 'web_search', search_context_size: 'low' }];
+      body.include = ['web_search_call.action.sources'];
+    }
     let response;
     try {
       response = await this.fetchFn(this.responsesUrl, {
@@ -1046,7 +1173,7 @@ class ChatGptOAuthClient {
 
       // Replay the exact consumed prefix, then the untouched remainder and the
       // live stream, through the same parser used by the normal SSE path.
-      const parser = createSseParser(onDelta);
+      const parser = createSseParser(onDelta, researchCollector?.onEvent);
       if (prefix) {
         for (const chunk of prefix.chunks) parser.write(chunk);
         if (prefix.carry && prefix.carry.length) parser.write(prefix.carry);
@@ -1058,7 +1185,11 @@ class ChatGptOAuthClient {
       }
       parser.end();
       if (!parser.completed) throw errorFor('STREAM_INCOMPLETE');
-      return { text: parser.text, model };
+      return {
+        text: parser.text,
+        model,
+        ...(researchCollector ? researchCollector.snapshot() : {}),
+      };
     } catch (error) {
       try {
         await reader.cancel();

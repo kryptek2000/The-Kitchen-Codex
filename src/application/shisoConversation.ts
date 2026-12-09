@@ -1115,6 +1115,7 @@ export async function runShisoConversationTurn(
   const failureCounts = new Map<string, number>();
   let modelInvocations = 0;
   let toolCalls = 0;
+  let researchCalls = 0;
   let observation: ShisoObservation | undefined;
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
@@ -1866,6 +1867,7 @@ export async function runShisoConversationTurn(
       ...(sendFinalize ? { finalize: true } : {}),
       model_invocations_used: modelInvocations,
       tool_calls_used: toolCalls,
+      research_calls_used: researchCalls,
     };
     observation = undefined;
 
@@ -1937,6 +1939,8 @@ export async function runShisoConversationTurn(
       typeof turn.model_invocations_used === 'number' ? turn.model_invocations_used : modelInvocations + 1;
     toolCalls =
       typeof turn.tool_calls_used === 'number' ? turn.tool_calls_used : toolCalls;
+    researchCalls =
+      typeof turn.research_calls_used === 'number' ? turn.research_calls_used : researchCalls;
 
     if (turn.kind === 'tool_request') {
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);
@@ -2007,7 +2011,9 @@ export async function runShisoConversationTurn(
         observation = cached;
         continue;
       }
-      toolCalls += 1;
+      // The server reserves the tool-call budget for a research request; all
+      // other tools are charged here when they actually execute.
+      if (turn.tool !== 'research_culinary') toolCalls += 1;
       let executed: ShisoObservation;
       let correctionGrantId: string | undefined;
       if (turn.tool === 'correct_nutrition_ingredient') {

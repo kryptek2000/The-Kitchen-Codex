@@ -38,6 +38,7 @@ let connected = true;
 let planEnabled = true;
 let models: Array<{ id: string; name: string }> = [{ id: MODEL, name: 'ChatGPT Plan Test' }];
 let lastInfer: Record<string, unknown> | null = null;
+let lastResearch: Record<string, unknown> | null = null;
 
 function json(res: http.ServerResponse, status: number, value: unknown) {
   const body = JSON.stringify(value);
@@ -64,6 +65,29 @@ beforeAll(async () => {
       });
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/v1/research') {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      req.on('end', () => {
+        lastResearch = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        json(res, 200, {
+          ok: true,
+          value: {
+            requestId: 'test-research',
+            model: MODEL,
+            text: JSON.stringify({ findings: [] }),
+            completed: true,
+            citations: [
+              { url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' },
+              { url: 'https://example.com/x', title: 'Example' },
+            ],
+            queries: ['canning safety'],
+            searchRequests: 1,
+          },
+        });
+      });
+      return;
+    }
     if (req.method === 'POST' && url.pathname === '/v1/infer') {
       const chunks: Buffer[] = [];
       req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
@@ -78,9 +102,13 @@ beforeAll(async () => {
           return;
         }
         const prompt = body.input?.[0]?.content || '';
-        const text = prompt.includes('Return exactly one JSON object')
-          ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
-          : `reply:${prompt}`;
+        const text = prompt.includes('REQUEST_RESEARCH')
+          ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { question: 'test research' } })
+          : prompt.includes('REQUEST_MALFORMED_RESEARCH')
+            ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { aspects: ['x'] } })
+            : prompt.includes('Return exactly one JSON object')
+            ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
+            : `reply:${prompt}`;
         json(res, 200, {
           ok: true,
           value: {
@@ -115,6 +143,7 @@ beforeEach(async () => {
   planEnabled = true;
   models = [{ id: MODEL, name: 'ChatGPT Plan Test' }];
   lastInfer = null;
+  lastResearch = null;
   vi.stubEnv('TKC_DESKTOP_RUNTIME', '1');
   vi.stubEnv(CHATGPT_PLAN_BRIDGE_URL_ENV, baseUrl);
   vi.stubEnv(CHATGPT_PLAN_BRIDGE_TOKEN_ENV, TOKEN);
@@ -164,6 +193,23 @@ describe('ChatGPT plan provider', () => {
       accountKey: ACCOUNT,
       model: MODEL,
       input: [{ role: 'user', content: 'hello shiso' }],
+    });
+  });
+
+  it('executes a bounded research turn with provider-backed citations', async () => {
+    const provider = new ChatGptPlanProvider({ accountKey: ACCOUNT });
+    const result = await provider.researchWeb('Research this culinary question.', { model: MODEL });
+    expect(result.text).toContain('findings');
+    expect(result.citations).toEqual([
+      { url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' },
+      { url: 'https://example.com/x', title: 'Example' },
+    ]);
+    expect(result.queries).toEqual(['canning safety']);
+    expect(result.searchRequests).toBe(1);
+    expect(lastResearch).toMatchObject({
+      accountKey: ACCOUNT,
+      model: MODEL,
+      input: [{ role: 'user', content: 'Research this culinary question.' }],
     });
   });
 
@@ -231,6 +277,74 @@ describe('ChatGPT plan selection', () => {
     );
   });
 
+  it('reserves and caps research attempts independently of collected findings', async () => {
+    const base = {
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'REQUEST_RESEARCH',
+      history: [],
+      context: { recipe: null, nutrition: { available: false } },
+      model_invocations_used: 0,
+      tool_calls_used: 0,
+    };
+    const firstBody = readShisoTurnRequest({ ...base, research_calls_used: 1 });
+    if (!firstBody) throw new Error('valid research turn did not parse');
+    const first = await runShisoTurn(firstBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(first).toMatchObject({ ok: true, kind: 'tool_request', tool: 'research_culinary', research_calls_used: 2 });
+
+    const secondBody = readShisoTurnRequest({ ...base, research_calls_used: 2 });
+    if (!secondBody) throw new Error('valid capped research turn did not parse');
+    const second = await runShisoTurn(secondBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(second).toMatchObject({ ok: false, code: 'budget_exhausted' });
+
+    // A malformed research request is still reserved, then the cap refuses a
+    // second one; malformed salvage cannot bypass the research budget.
+    const malformed = readShisoTurnRequest({
+      ...base,
+      user_message: 'REQUEST_MALFORMED_RESEARCH',
+      research_calls_used: 1,
+    });
+    if (!malformed) throw new Error('valid malformed research turn did not parse');
+    const malformedFirst = await runShisoTurn(malformed, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(malformedFirst).toMatchObject({ ok: true, kind: 'tool_request', tool: 'research_culinary', research_calls_used: 2 });
+
+    const malformedSecond = readShisoTurnRequest({
+      ...base,
+      user_message: 'REQUEST_MALFORMED_RESEARCH',
+      research_calls_used: 2,
+    });
+    if (!malformedSecond) throw new Error('valid capped malformed research turn did not parse');
+    const malformedCapped = await runShisoTurn(malformedSecond, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(malformedCapped).toMatchObject({ ok: false, code: 'budget_exhausted' });
+
+    // A reset client counter cannot erase already-executed research evidence.
+    const resetBody = readShisoTurnRequest({
+      ...base,
+      research_calls_used: 0,
+      collected: [
+        { tool: 'research_culinary', ok: true, summary: 'research one' },
+        { tool: 'research_culinary', ok: true, summary: 'research two' },
+      ],
+    });
+    if (!resetBody) throw new Error('valid reset research turn did not parse');
+    const reset = await runShisoTurn(resetBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(reset).toMatchObject({ ok: false, code: 'budget_exhausted' });
+  });
+
   it('does not route structured nutrition work to ChatGPT and never falls back to Gemini', () => {
     const regs = getRegisteredProviders();
     const candidates = resolveRoleCandidates('nutrition', regs, selection());
@@ -289,6 +403,7 @@ describe('ChatGPT plan selection', () => {
           structuredOutput: false,
           recipeGeneration: false,
           webSearch: false,
+          webResearch: true,
           // LA1: a NARROW operation-specific nutrition text capability. The
           // generic structured-output contract remains false.
           nutritionTextAdapter: true,

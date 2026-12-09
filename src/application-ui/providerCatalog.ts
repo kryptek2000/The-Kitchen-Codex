@@ -351,6 +351,7 @@ function normalizeTextModel(raw: unknown): ProviderCatalogTextModelView | null {
     for (const key of TEXT_CAPABILITY_KEYS) {
       capabilities[key] = caps[key as string] === true;
     }
+    if (caps['webResearch'] === true) capabilities.webResearch = true;
   }
   const model: ProviderCatalogTextModelView = { id: row['id'], default: row['default'], capabilities };
   if (typeof row['displayName'] === 'string' && row['displayName'].length > 0) {

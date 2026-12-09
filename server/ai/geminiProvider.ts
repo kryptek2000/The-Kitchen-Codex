@@ -19,6 +19,8 @@ import type {
   AiGenerateOptions,
   AiJsonSchema,
   AiProvider,
+  AiResearchOptions,
+  AiResearchResult,
   AiSearchOptions,
   AiSearchResult,
   AiStructuredOptions,
@@ -111,6 +113,7 @@ export class GeminiProvider implements AiProvider {
     structuredOutput: true,
     recipeGeneration: true,
     webSearch: true,
+    webResearch: true,
   };
   private readonly credential?: string;
   private sessionClient: GoogleGenAI | null = null;
@@ -232,5 +235,62 @@ export class GeminiProvider implements AiProvider {
         ...(sourceName ? { sourceName } : {}),
       };
     }).filter((s): s is AiSearchResult => s !== null);
+  }
+
+  /**
+   * ACI-04 bounded research turn. Uses Google-Search grounding and returns both
+   * the synthesized text and the provider-backed grounding URLs. The caller
+   * remains responsible for retrieving those pages and validating each claim:
+   * this method is a research transport, never evidence by itself.
+   */
+  async researchWeb(prompt: string, options: AiResearchOptions): Promise<AiResearchResult> {
+    throwIfCallerCancelled(options.signal, { providerId: this.id, model: options.model });
+    const gemini = this.client();
+    const response = await gemini.models.generateContent({
+      model: options.model,
+      contents: prompt,
+      config: {
+        ...(typeof options.temperature === "number" ? { temperature: options.temperature } : {}),
+        tools: [{ googleSearch: {} }],
+        ...(options.signal ? { abortSignal: options.signal } : {}),
+        ...(typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 && options.timeoutMs <= 120_000
+          ? { httpOptions: { timeout: options.timeoutMs } }
+          : {}),
+      },
+    }).catch((error: unknown) => {
+      if (options.signal?.aborted) throw callerCancellationError({ providerId: this.id, model: options.model }, error);
+      throw error;
+    });
+    throwIfCallerCancelled(options.signal, { providerId: this.id, model: options.model });
+    const text = response.text?.trim() ?? "";
+    if (!text) {
+      throw new ProviderOperationError("INVALID_RESPONSE", "Gemini returned no research content.", {
+        providerId: this.id,
+        model: options.model,
+      });
+    }
+    const citations = extractWebResultsFromGrounding(response)
+      .map((entry) => {
+        const url = typeof entry["url"] === "string" ? entry["url"] : "";
+        if (!url) return null;
+        const title = typeof entry["title"] === "string" && entry["title"] ? entry["title"] : undefined;
+        return { url, ...(title ? { title } : {}) };
+      })
+      .filter((entry): entry is { url: string; title?: string } => entry !== null);
+    const metadata = (response as unknown as {
+      candidates?: ReadonlyArray<{ groundingMetadata?: { webSearchQueries?: unknown } }>;
+    }).candidates?.[0]?.groundingMetadata;
+    const queries = Array.isArray(metadata?.webSearchQueries)
+      ? metadata.webSearchQueries
+          .filter((query): query is string => typeof query === "string" && query.trim().length > 0)
+          .slice(0, 8)
+          .map((query) => query.trim().slice(0, 300))
+      : [];
+    return {
+      text: text.slice(0, 32_000),
+      citations: citations.slice(0, 20),
+      queries,
+      searchRequests: queries.length > 0 ? 1 : 0,
+    };
   }
 }

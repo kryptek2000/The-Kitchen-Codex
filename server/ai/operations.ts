@@ -15,6 +15,7 @@ export type AiOperation =
   | "kitchenRank"
   | "kitchenDiscover"
   | "shisoConversation"
+  | "culinaryResearch"
   | "nutrition"
   | "metadataRecovery"
   | "recipeGrabber"
@@ -26,6 +27,7 @@ export const AI_OPERATIONS: AiOperation[] = [
   "kitchenRank",
   "kitchenDiscover",
   "shisoConversation",
+  "culinaryResearch",
   "nutrition",
   "metadataRecovery",
   "recipeGrabber",
@@ -43,6 +45,9 @@ export const OPERATION_REQUIRED_CAPABILITIES: Record<AiOperation, AiCapabilityKe
   kitchenInterpret: ["structuredOutput"],
   kitchenRank: ["structuredOutput"],
   kitchenDiscover: ["webSearch"],
+  // SHISO autonomous research requires a complete provider research turn with
+  // real citations. It is deliberately separate from generic webSearch.
+  culinaryResearch: ["webResearch"],
   // Shiso can use schema-constrained output when available, or its validated
   // JSON-over-text adapter for ordinary conversational text models.
   shisoConversation: [],

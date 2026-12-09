@@ -23,6 +23,7 @@
  */
 
 import { ProviderOperationError } from "./providerErrors.js";
+import type { AiResearchCitation, AiResearchResult } from "./types.js";
 
 /** Fixed, non-general environment names written by the Electron main process. */
 export const CHATGPT_PLAN_BRIDGE_URL_ENV = "TKC_CHATGPT_PLAN_BRIDGE_URL";
@@ -355,6 +356,104 @@ export async function inferWithChatGptPlan(options: {
     });
   }
   return text;
+}
+
+/** Sanitizes provider citations into the bounded research contract. */
+function sanitizeResearchCitations(raw: unknown): AiResearchCitation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AiResearchCitation[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= 30) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    const rawUrl = typeof row.url === "string" ? row.url.trim() : "";
+    if (!rawUrl || rawUrl.length > 2000) continue;
+    let url: URL;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== "https:" || url.username || url.password) continue;
+    url.hash = "";
+    const normalized = url.toString();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const title = typeof row.title === "string" && row.title.trim()
+      ? row.title.trim().slice(0, 400)
+      : undefined;
+    const startIndex = typeof row.startIndex === "number" && Number.isInteger(row.startIndex) && row.startIndex >= 0
+      ? Math.min(row.startIndex, 100_000)
+      : undefined;
+    const endIndex = typeof row.endIndex === "number" && Number.isInteger(row.endIndex) && row.endIndex >= 0
+      ? Math.min(row.endIndex, 100_000)
+      : undefined;
+    out.push({
+      url: normalized,
+      ...(title ? { title } : {}),
+      ...(startIndex !== undefined ? { startIndex } : {}),
+      ...(endIndex !== undefined ? { endIndex } : {}),
+    });
+  }
+  return out;
+}
+
+/** Sanitizes provider search queries into bounded display metadata. */
+function sanitizeResearchQueries(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= 8) break;
+    if (typeof entry !== "string") continue;
+    const query = entry.trim().slice(0, 300);
+    if (!query || /[\u0000-\u001f\u007f]/.test(query) || seen.has(query)) continue;
+    seen.add(query);
+    out.push(query);
+  }
+  return out;
+}
+
+/** Runs one bounded native-plan research turn through the trusted bridge. */
+export async function researchWithChatGptPlan(options: {
+  readonly accountKey?: string;
+  readonly model: string;
+  readonly prompt: string;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}): Promise<AiResearchResult> {
+  const payload = await bridgeRequest("/v1/research", {
+    method: "POST",
+    timeoutMs: options.timeoutMs ?? 130_000,
+    signal: options.signal,
+    body: {
+      ...(options.accountKey ? { accountKey: options.accountKey } : {}),
+      model: options.model,
+      input: [{ role: "user", content: options.prompt }],
+    },
+  });
+  const value = payload.value as {
+    text?: unknown;
+    citations?: unknown;
+    queries?: unknown;
+    searchRequests?: unknown;
+  } | undefined;
+  const text = typeof value?.text === "string" ? value.text.trim() : "";
+  if (!text) {
+    throw new ProviderOperationError("INVALID_RESPONSE", "The ChatGPT plan research turn returned no text.", {
+      providerId: CHATGPT_PLAN_PROVIDER_ID,
+    });
+  }
+  const searchRequests = typeof value?.searchRequests === "number" && Number.isInteger(value.searchRequests)
+    ? Math.max(0, Math.min(10, value.searchRequests))
+    : 0;
+  return {
+    text: text.slice(0, 32_000),
+    citations: sanitizeResearchCitations(value?.citations),
+    queries: sanitizeResearchQueries(value?.queries),
+    searchRequests,
+  };
 }
 
 /** Test-only reset (never used by production callers). */

@@ -33,6 +33,9 @@ const GEMINI_ROLE_MODELS: Record<AiOperation, string[]> = {
   kitchenInterpret: [MODEL_CONFIG.kitchenPrimary, MODEL_CONFIG.kitchenFallback],
   kitchenRank: [MODEL_CONFIG.kitchenPrimary, MODEL_CONFIG.kitchenFallback],
   kitchenDiscover: [MODEL_CONFIG.kitchenDiscoveryPrimary, MODEL_CONFIG.kitchenDiscoveryFallback],
+  // Research uses the discovery-capable models; capability selection still
+  // requires the separate webResearch truth.
+  culinaryResearch: [MODEL_CONFIG.kitchenDiscoveryPrimary, MODEL_CONFIG.kitchenDiscoveryFallback],
   shisoConversation: [MODEL_CONFIG.kitchenPrimary, MODEL_CONFIG.kitchenFallback],
   nutrition: [MODEL_CONFIG.nutritionPrimary, MODEL_CONFIG.nutritionFallback],
   metadataRecovery: [MODEL_CONFIG.metadataRecoveryPrimary, MODEL_CONFIG.metadataRecoveryFallback],
@@ -47,6 +50,7 @@ const OPENROUTER_ROLE_MODELS: Record<AiOperation, string[]> = {
   kitchenRank: [OPENROUTER_STRUCTURED_MODEL],
   // Discovery candidates are resolved but capability-filtered out (webSearch:false).
   kitchenDiscover: [OPENROUTER_STRUCTURED_MODEL],
+  culinaryResearch: [OPENROUTER_STRUCTURED_MODEL],
   shisoConversation: [],
   nutrition: [OPENROUTER_STRUCTURED_MODEL],
   metadataRecovery: [OPENROUTER_STRUCTURED_MODEL],
@@ -68,6 +72,7 @@ const DEEPSEEK_ROLE_MODELS: Record<AiOperation, string[]> = {
   kitchenRank: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
   // Discovery candidates are resolved but capability-filtered out (webSearch:false).
   kitchenDiscover: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
+  culinaryResearch: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
   shisoConversation: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
   nutrition: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
   metadataRecovery: [DEEPSEEK_FLASH_MODEL, DEEPSEEK_PRO_MODEL],
@@ -90,6 +95,7 @@ const OPENAI_ROLE_MODELS: Record<AiOperation, string[]> = {
   kitchenInterpret: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
   kitchenRank: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
   kitchenDiscover: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
+  culinaryResearch: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
   shisoConversation: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
   nutrition: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],
   metadataRecovery: [OPENAI_DEFAULT_MODEL, OPENAI_FALLBACK_MODEL],

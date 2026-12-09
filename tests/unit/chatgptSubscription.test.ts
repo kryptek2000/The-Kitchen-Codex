@@ -1340,6 +1340,64 @@ describe('ChatGPT subscription integration', () => {
     ).resolves.toMatchObject({ text: 'TKC CONNECTION OK', model: 'gpt-5.6-luna' });
   });
 
+  it('collects research citations and queries only from provider events', async () => {
+    let requestBody: Record<string, unknown> | null = null;
+    const client = new ChatGptOAuthClient({
+      fetchFn: async (_url: string, init: RequestInit) => {
+        requestBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return sseResponse([
+          { type: 'response.output_item.added', item: { type: 'web_search_call', status: 'in_progress' } },
+          {
+            type: 'response.output_item.done',
+            item: {
+              type: 'web_search_call',
+              status: 'completed',
+              action: {
+                type: 'search',
+                queries: ['canning safety', 'low-acid soup'],
+                query: 'canning safety',
+                sources: [
+                  { type: 'url', url: 'https://nchfp.uga.edu/how/can' },
+                  { type: 'url', url: 'https://example.com/x' },
+                  { type: 'url', url: 'http://insecure.example/y' },
+                ],
+              },
+            },
+          },
+          {
+            type: 'response.output_text.annotation.added',
+            annotation: { type: 'url_citation', url: 'https://example.com/x', title: 'Example' },
+          },
+          {
+            type: 'response.output_text.delta',
+            delta: 'Use https://model-invented.example/not-a-citation as a source.',
+          },
+          {
+            type: 'response.completed',
+            response: { status: 'completed', output: [], tool_usage: { web_search: { num_requests: 1 } } },
+          },
+        ]);
+      },
+    });
+    const result = await client.streamResponse({
+      accessToken: 'synthetic-not-a-real-token',
+      model: 'gpt-6-luna',
+      input: [{ role: 'user', content: 'research canning safety' }],
+      onDelta: () => {},
+      research: true,
+    });
+    expect(requestBody?.['tools']).toEqual([{ type: 'web_search', search_context_size: 'low' }]);
+    expect(requestBody?.['include']).toEqual(['web_search_call.action.sources']);
+    expect(result.citations).toEqual([
+      { url: 'https://nchfp.uga.edu/how/can' },
+      { url: 'https://example.com/x', title: 'Example' },
+    ]);
+    expect(result.queries).toEqual(['canning safety', 'low-acid soup']);
+    expect(result.searchRequests).toBe(1);
+    expect(result.text).toContain('https://model-invented.example/not-a-citation');
+    expect(result.citations).not.toContainEqual({ url: 'https://model-invented.example/not-a-citation' });
+  });
+
   it('cancels a live stream without accepting partial output', async () => {
     const harness = makeHarness();
     await harness.service.connect();

@@ -38,6 +38,7 @@ import {
   type ShisoRecipeSaveOutcome,
   type ShisoToolArgs,
   type ShisoIngredientEditArgs,
+  type ShisoCulinaryResearchResult,
 } from '../core/shiso/protocol';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
@@ -207,6 +208,18 @@ export interface ShisoToolContext {
     readonly lineTextByRef: Readonly<Record<string, string>>;
     readonly signal?: AbortSignal;
   }) => Promise<ShisoExternalResearchOutcome>) | undefined;
+  /**
+   * ACI-04 bounded culinary research port. Registered by the surface that owns
+   * the authenticated network transport. Absent means research is unavailable;
+   * Shiso must say so and answer from its own knowledge instead of inventing
+   * evidence. The port is read-only and cannot edit or save.
+   */
+  readonly researchCulinary?: ((args: {
+    readonly question: string;
+    readonly aspects?: ReadonlyArray<string>;
+    readonly context?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<ShisoCulinaryResearchResult>) | undefined;
   /** Accepts prepared contributions into the UNSAVED working review. */
   readonly acceptNutritionContributions?:
     | ((contributions: ReadonlyArray<AiNutrientContribution>, supplements?: ReadonlyArray<AiNutrientSupplement>) => boolean)
@@ -2513,6 +2526,92 @@ function nutritionCompletionAlreadyCurrent(
   );
 }
 
+async function researchCulinary(
+  ctx: ShisoToolContext,
+  question: string,
+  aspects: ReadonlyArray<string> | undefined,
+  context: string | undefined,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  const trimmedQuestion = question.trim().slice(0, SHISO_LIMITS.maxResearchQuestionChars);
+  if (trimmedQuestion.length === 0) {
+    return fail('research_culinary', 'invalid_request', 'A research question is required.');
+  }
+  if (ctx.researchCulinary === undefined) {
+    return fail(
+      'research_culinary',
+      'research_unavailable',
+      'External research is not available on this SHISO surface. Answer from your own culinary knowledge and say that external verification was unavailable.',
+    );
+  }
+  const boundedAspects = (aspects ?? [])
+    .filter((aspect) => typeof aspect === 'string' && aspect.trim().length > 0)
+    .slice(0, SHISO_LIMITS.maxResearchAspects)
+    .map((aspect) => aspect.trim().slice(0, SHISO_LIMITS.maxResearchAspectChars));
+  const boundedContext = context?.trim().slice(0, SHISO_LIMITS.maxResearchContextChars);
+  let result: ShisoCulinaryResearchResult;
+  try {
+    result = await ctx.researchCulinary({
+      question: trimmedQuestion,
+      ...(boundedAspects.length > 0 ? { aspects: boundedAspects } : {}),
+      ...(boundedContext !== undefined && boundedContext.length > 0 ? { context: boundedContext } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch {
+    return fail(
+      'research_culinary',
+      'research_unavailable',
+      'The research service could not be reached. Answer from your own culinary knowledge and say that external verification was unavailable.',
+    );
+  }
+  if (signal?.aborted) {
+    return fail('research_culinary', 'research_unavailable', 'The research was cancelled.');
+  }
+  if (result.ok !== true) {
+    return fail(
+      'research_culinary',
+      result.code === 'NO_SUPPORTED_RESEARCH_EVIDENCE'
+        ? 'research_not_verified'
+        : 'research_unavailable',
+      result.message,
+    );
+  }
+  if (result.findings.length === 0) {
+    return fail(
+      'research_culinary',
+      'research_not_verified',
+      'The search found sources, but no claim could be verified against the retrieved text. Do not present a search lead as evidence.',
+    );
+  }
+  const caution = result.guardian.notes.length > 0
+    ? ' Guardian notes are mandatory caveats; relay them.'
+    : '';
+  const completeness = result.cancelled
+    ? ' The investigation was cancelled before completion; these are partial verified findings, not a completed answer.'
+    : result.partial
+      ? ' The investigation is partial; some sources or claims were unresolved.'
+      : '';
+  return ok(
+    'research_culinary',
+    `Researched the question and verified ${result.findings.length} claim${result.findings.length === 1 ? '' : 's'} against ${result.sources.length} inspected source${result.sources.length === 1 ? '' : 's'}.${completeness}${caution}`,
+    {
+      request_version: result.request_version,
+      question: result.question,
+      findings: result.findings,
+      sources: result.sources,
+      skipped_sources: result.skipped_sources,
+      queries: result.queries,
+      guardian: result.guardian,
+      limitations: result.limitations,
+      unresolved_aspects: result.unresolved_aspects,
+      conflicts: result.conflicts,
+      partial: result.partial,
+      cancelled: result.cancelled,
+      research_route: result.research_route,
+    },
+  );
+}
+
 async function completeNutrition(ctx: ShisoToolContext, signal?: AbortSignal): Promise<ShisoObservation> {
   const recipe = ctx.recipe;
   if (recipe === null) {
@@ -3800,6 +3899,8 @@ export function executeShisoTool(
         });
       case 'get_capability_status':
         return getCapabilityStatus(ctx);
+      case 'research_culinary':
+        return researchCulinary(ctx, args.question, args.aspects, args.context, signal);
       case 'apply_ingredient_edits':
         return applyIngredientEdits(ctx, args.edits);
       case 'scale_recipe':

@@ -47,6 +47,7 @@ const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "finalize",
   "model_invocations_used",
   "tool_calls_used",
+  "research_calls_used",
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -260,6 +261,7 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
     ...(raw["finalize"] === true ? { finalize: true } : {}),
     model_invocations_used: boundedInt(raw["model_invocations_used"], 1000),
     tool_calls_used: boundedInt(raw["tool_calls_used"], 1000),
+    research_calls_used: boundedInt(raw["research_calls_used"], 1000),
   };
 }
 

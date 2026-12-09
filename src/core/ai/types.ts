@@ -14,7 +14,12 @@
  */
 
 /** Broad capability categories a provider may (or may not) support. */
-export type AiCapability = "reasoning" | "structuredOutput" | "recipeGeneration" | "webSearch";
+export type AiCapability =
+  | "reasoning"
+  | "structuredOutput"
+  | "recipeGeneration"
+  | "webSearch"
+  | "webResearch";
 
 /** Declared capabilities. `webSearch` is only true when the provider can return
  * trustworthy provider-backed web results (e.g. Google Search grounding). */
@@ -23,6 +28,22 @@ export interface AiCapabilities {
   structuredOutput: boolean;
   recipeGeneration: boolean;
   webSearch: boolean;
+  /**
+   * True only when the provider can execute a bounded, provider-backed research
+   * turn that returns real citation URLs plus synthesized text.
+   *
+   * This is deliberately SEPARATE from `webSearch`:
+   *   - `webSearch` returns only grounded source URLs for discovery/research
+   *     pipelines that perform their own retrieval and extraction;
+   *   - `webResearch` is a complete researched answer with provider citations,
+   *     used by the SHISO autonomous-research capability.
+   *
+   * A provider may support one without the other. ChatGoogle Gemini supports
+   * both. The native ChatGPT plan supports `webResearch` through the documented
+   * Responses web-search tool while retaining `webSearch:false` because TKC has
+   * not exposed its generic discovery adapter.
+   */
+  webResearch?: boolean;
   /**
    * True only when the provider can execute the nutrition structured contract
    * through an operation-specific, validated JSON-over-text adapter.
@@ -107,6 +128,41 @@ export interface AiSearchOptions {
   signal?: AbortSignal;
 }
 
+/** A real citation returned by a provider research turn. */
+export interface AiResearchCitation {
+  /** Provider-backed URL. Only https URLs are accepted by callers. */
+  readonly url: string;
+  readonly title?: string;
+  /** Character span in the returned text when the provider supplies one. */
+  readonly startIndex?: number;
+  readonly endIndex?: number;
+}
+
+/**
+ * Result of one bounded provider research turn. `text` is model synthesis over
+ * the cited sources; `citations` are provider-backed URLs, never parsed from
+ * model prose. Callers must still retrieve and inspect cited pages before
+ * treating a claim as verified.
+ */
+export interface AiResearchResult {
+  readonly text: string;
+  readonly citations: readonly AiResearchCitation[];
+  /** The provider's own search queries, when exposed. Bounded display metadata. */
+  readonly queries: readonly string[];
+  /** Number of provider web-search requests, when exposed. */
+  readonly searchRequests: number;
+}
+
+/** Options for one bounded provider research turn. */
+export interface AiResearchOptions {
+  /** Provider model id. REQUIRED (no silent role-model default). */
+  model: string;
+  temperature?: number;
+  timeoutMs?: number;
+  /** Optional cancellation signal propagated to the provider transport. */
+  signal?: AbortSignal;
+}
+
 /**
  * The minimal provider contract. Implementations MUST be idempotent and safe to
  * call with no key (degrading to `isAvailable() === false` and throwing on
@@ -143,4 +199,12 @@ export interface AiProvider {
    * does not support web search omits this and discovery reports unavailable.
    */
   searchWeb?(prompt: string, options: AiSearchOptions): Promise<AiSearchResult[]>;
+
+  /**
+   * Optional bounded research turn. Only present when the provider advertises
+   * `webResearch`. Returns model synthesis plus provider-backed citations. The
+   * caller owns source retrieval, quote verification, applicability and safety
+   * review; this method is never authority to act or persist.
+   */
+  researchWeb?(prompt: string, options: AiResearchOptions): Promise<AiResearchResult>;
 }

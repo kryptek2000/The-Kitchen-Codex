@@ -896,6 +896,79 @@ class ChatGptSubscriptionService {
     }
   }
 
+  /**
+   * ACI-04: one bounded web-research turn. Mirrors `infer`'s account,
+   * generation, entitlement, cancellation and request-id discipline, but asks
+   * the documented Responses web_search tool for citations. The server still
+   * retrieves every cited page and validates each quote; this method never
+   * treats model prose as evidence.
+   */
+  async research({ accountKey, model, input, instructions, requestId } = {}) {
+    this.assertEnabled();
+    const key = accountKey || this.state().activeAccountKey;
+    const account = this.accountFor(key);
+    if (!account.grantValid || !account.planEnabled || account.signedOut) {
+      throw errorFor('PLAN_DISABLED');
+    }
+    const generation = account.generation;
+    const normalized = validateRequest({ model, input, instructions });
+
+    const id = String(requestId || crypto.randomUUID()).slice(0, 120);
+    if (!id || this.requests.has(id)) throw errorFor('INVALID_REQUEST', 'Duplicate ChatGPT request identifier.');
+    const controller = new AbortController();
+    const record = { controller, accountKey: key };
+    this.requests.set(id, record);
+
+    const requireEntitled = () => {
+      const latest = this.state().accounts[key];
+      if (!latest || latest.generation !== generation || latest.signedOut) {
+        throw errorFor('REAUTH_REQUIRED', 'The ChatGPT account changed during research.');
+      }
+      if (!latest.grantValid || !latest.planEnabled) throw errorFor('PLAN_DISABLED');
+      throwIfAborted(controller.signal);
+    };
+
+    try {
+      throwIfAborted(controller.signal);
+      const models = await this.models(key, { force: true, signal: controller.signal });
+      requireEntitled();
+      if (!models.some((entry) => entry.id === model)) throw errorFor('UNSUPPORTED_MODEL');
+      const accessToken = await this.refreshAccount(key, { signal: controller.signal });
+      requireEntitled();
+      if (this.requests.get(id) !== record) throw errorFor('CANCELLED');
+
+      const result = await this.oauth.streamResponse({
+        accessToken,
+        model,
+        input: normalized.input,
+        instructions: normalized.instructions,
+        signal: controller.signal,
+        onDelta: () => {},
+        research: true,
+      });
+      requireEntitled();
+      this.lastError = null;
+      return {
+        requestId: id,
+        model,
+        text: result.text,
+        completed: true,
+        citations: Array.isArray(result.citations) ? result.citations : [],
+        queries: Array.isArray(result.queries) ? result.queries : [],
+        searchRequests: Number.isInteger(result.searchRequests) ? result.searchRequests : 0,
+      };
+    } catch (error) {
+      if (controller.signal.aborted && error?.code !== 'CANCELLED') {
+        throw errorFor('CANCELLED');
+      }
+      const publicValue = publicError(error);
+      this.lastError = publicValue;
+      throw error;
+    } finally {
+      this.requests.delete(id);
+    }
+  }
+
   cancel(requestId) {
     const record = this.requests.get(String(requestId || ''));
     if (!record) return false;

@@ -56,7 +56,7 @@ describe("provider status view model (v0.7 1E) — labels", () => {
   });
 
   it("exposes the ordered capability keys", () => {
-    expect(CAPABILITY_KEYS).toEqual(["reasoning", "structuredOutput", "recipeGeneration", "webSearch"]);
+    expect(CAPABILITY_KEYS).toEqual(["reasoning", "structuredOutput", "recipeGeneration", "webSearch", "webResearch"]);
   });
 });
 

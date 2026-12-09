@@ -63,6 +63,7 @@ import type { AiNutrientContribution, AiNutrientSupplement } from '../core/nutri
 import { buildAiSelectionRequestOptions } from '../application/aiSelection';
 import { requestUsdaBrandedFoodLookup } from '../application/nutritionBrandedFoods';
 import { requestNutritionWebResearch } from '../application/nutritionWebResearch';
+import { requestCulinaryResearch } from '../application/culinaryResearch';
 
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
@@ -1532,6 +1533,13 @@ export function ShisoModal({
         }
         return { ok: false, code: (result as { code?: string }).code, message: result.message, skipped: result.skipped };
       },
+      researchCulinary: async ({ question, aspects, context, signal }) => requestCulinaryResearch({
+        network,
+        question,
+        ...(aspects !== undefined ? { aspects } : {}),
+        ...(context !== undefined ? { context } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      }),
       acceptNutritionContributions: (contributions, supplements) => {
         if (draftForTools !== null) return draftCapabilities.accept(contributions, supplements);
         const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;

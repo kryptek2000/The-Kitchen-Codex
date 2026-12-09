@@ -39,6 +39,7 @@ const CAPABILITY_KEYS: AiCapability[] = [
   "structuredOutput",
   "recipeGeneration",
   "webSearch",
+  "webResearch",
 ];
 
 /**
