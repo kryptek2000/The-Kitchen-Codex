@@ -91,6 +91,21 @@ function creationNetwork(counters: Counters): NetworkAdapter {
         counters.recipeCalls += 1;
         return { status: 200, ok: true, data: { draft: MANGO, provenance: { generated: true, providerId: 'fixture', model: 'fixture-model' } } };
       }
+      if (path === '/api/shiso/turn') {
+        counters.turns += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'reply',
+            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            proposals: [],
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
+      }
       if (path === '/api/recipes/image/quote') {
         counters.imageQuotes += 1;
         return {
@@ -137,21 +152,23 @@ function CreationHost(props: {
   readonly settings: SettingsAdapter;
   readonly imageSupport: RecipeImageRecoverySupport;
   readonly onSave: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<ObsidianRecipe>;
+  readonly mode?: 'create' | 'global';
 }) {
   return <ShisoEntryProvider><CreationHostInner {...props} /></ShisoEntryProvider>;
 }
 
-function CreationHostInner({ network, settings, imageSupport, onSave }: {
+function CreationHostInner({ network, settings, imageSupport, onSave, mode = 'create' }: {
   readonly network: NetworkAdapter;
   readonly settings: SettingsAdapter;
   readonly imageSupport: RecipeImageRecoverySupport;
   readonly onSave: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<ObsidianRecipe>;
+  readonly mode?: 'create' | 'global';
 }) {
   const shiso = useShiso();
   const [override, setOverride] = useState<string | null>(null);
   return (
     <>
-      <button onClick={() => shiso.open('create')}>open create</button>
+      <button onClick={() => shiso.open(mode)}>{mode === 'create' ? 'open create' : 'open global'}</button>
       <button onClick={() => setOverride('global:other')}>switch away</button>
       <button onClick={() => setOverride(null)}>switch back</button>
       <ShisoModal
@@ -177,7 +194,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function sendCreation(text: string) {
   await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-  fireEvent.change(screen.getByPlaceholderText(/Describe the recipe/), { target: { value: text } });
+  fireEvent.change(screen.getByPlaceholderText('Ask Shiso…'), { target: { value: text } });
   fireEvent.click(screen.getByText('Send'));
 }
 
@@ -241,6 +258,44 @@ describe('SHISO R2 stabilization — creation with a requested image', () => {
     expect(counters.imageGenerates).toBe(1);
   });
 
+  it('keeps an image request with the correct draft in unified global Chat and preserves authorization', async () => {
+    const counters: Counters = { recipeCalls: 0, imageQuotes: 0, imageGenerates: 0, turns: 0 };
+    const settings = memorySettings();
+    const onSave = vi.fn(async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) =>
+      generatedDraftToObsidianRecipe({ draft, provenance, now: () => new Date('2026-11-29T12:00:00Z') }),
+    );
+    render(<CreationHost mode="global" network={creationNetwork(counters)} settings={settings} imageSupport={support()} onSave={onSave} />);
+    fireEvent.click(screen.getByText('open global'));
+    expect(screen.getByText('Chat with Shiso')).toBeTruthy();
+    expect(screen.queryByText('Create with Shiso')).toBeNull();
+
+    await sendCreation('Create Mango Habanero Wings with an image.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(counters.recipeCalls).toBe(1);
+    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
+    expect(screen.getByDisplayValue('Mango Habanero Wings')).toBeTruthy();
+
+    await sendCreation('why didnt you create the image too like I requested?');
+    await screen.findByText(/kept that request with this Mango Habanero Wings draft/i);
+    expect(counters.recipeCalls).toBe(1);
+    expect(counters.turns).toBe(1);
+    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('chicken wings');
+
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await screen.findByTestId('shiso-image-panel');
+    await screen.findByText(/Awaiting confirmation/i);
+    expect(counters.imageQuotes).toBe(1);
+    expect(counters.imageGenerates).toBe(0);
+    expect(screen.getByTestId('shiso-image-confirm')).toBeTruthy();
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await waitFor(() => expect(counters.imageGenerates).toBe(1));
+    await screen.findByTestId('shiso-image-save');
+    expect(counters.imageGenerates).toBe(1);
+  });
+
   it('declining the image after save performs no provider call and no image save', async () => {
     const counters: Counters = { recipeCalls: 0, imageQuotes: 0, imageGenerates: 0, turns: 0 };
     const settings = memorySettings();
@@ -278,6 +333,21 @@ function followUpNetwork(counters: Counters, inventoryCount: number, recipes: Ob
           return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'generate_recipe_image', args: { tool: 'generate_recipe_image' }, model_invocations_used: 1, tool_calls_used: 1 } };
         }
         return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'Review the image panel to confirm or cancel.', proposals: [], model_invocations_used: 1, tool_calls_used: 0 } };
+      }
+      if (path === '/api/shiso/turn') {
+        counters.turns += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'reply',
+            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            proposals: [],
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
       }
       if (path === '/api/recipes/image/quote') {
         counters.imageQuotes += 1;
@@ -624,7 +694,22 @@ describe('SHISO F2-B — explicit ingredient enforcement', () => {
           call += 1;
           return { status: 200, ok: true, data: { draft, provenance: { generated: true, providerId: 'fixture', model: 'fixture-model' } } };
         }
-        if (path === '/api/recipes/image/quote') {
+        if (path === '/api/shiso/turn') {
+        counters.turns += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'reply',
+            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            proposals: [],
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
+      }
+      if (path === '/api/recipes/image/quote') {
           counters.imageQuotes += 1;
           return { status: 200, ok: true, data: { ok: true, provider: { id: 'openrouter-image', name: 'OpenRouter Image' }, model: 'fixture-model', credentialSource: 'session_only', costClass: 'paid', costLabel: 'Estimated provider charge', requiresConfirmation: true, confirmationToken: 'confirmation-token', confirmationExpiresAt: Date.now() + 60_000 } };
         }

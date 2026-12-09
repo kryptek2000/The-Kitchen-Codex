@@ -1888,4 +1888,246 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     expect(lime?.amount?.value).toBeCloseTo(10.27, 1);
     expect(JSON.stringify(nutrition)).not.toContain('"value":88');
   }, 120000);
+
+  it('runs the mandu flagship in one Chat conversation and persists the refined draft', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci02-mandu-app-'));
+    roots.push(rootPath);
+    const placeholderPath = join(rootPath, 'Recipes', 'Dinner', 'Placeholder.md');
+    await mkdir(dirname(placeholderPath), { recursive: true });
+    await writeFile(placeholderPath, `---\ntitle: "Placeholder"\nservings: 1\n---\n# Placeholder\n## Ingredients\n- 1 cup water\n## Instructions\n1. Boil.\n`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-02 Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const manduFour = {
+      title: 'Pork and Cabbage Mandu',
+      description: 'Juicy Korean dumplings with pork, cabbage and a gentle chilli warmth.',
+      servings: 4,
+      ingredients: [
+        { amount: 500, unit: 'g', name: 'ground pork' },
+        { amount: 300, unit: 'g', name: 'napa cabbage', preparation: 'finely chopped and salted' },
+        { amount: 2, unit: 'tbsp', name: 'gochugaru' },
+        { amount: 2, unit: 'tbsp', name: 'soy sauce' },
+        { amount: 1, unit: 'tbsp', name: 'toasted sesame oil' },
+        { amount: 1, unit: 'tbsp', name: 'ginger', preparation: 'grated' },
+        { amount: 3, unit: 'clove', name: 'garlic', preparation: 'grated' },
+        { amount: 30, name: 'dumpling wrappers' },
+      ],
+      steps: [
+        { text: 'Salt the cabbage and squeeze out excess water.' },
+        { text: 'Mix the pork, cabbage, aromatics and seasonings until sticky.' },
+        { text: 'Fill and pleat the wrappers.' },
+        { text: 'Steam for 8–10 minutes and serve hot.' },
+      ],
+    };
+    const manduSix = {
+      ...manduFour,
+      servings: 6,
+      ingredients: [
+        { amount: 750, unit: 'g', name: 'ground pork' },
+        { amount: 450, unit: 'g', name: 'napa cabbage', preparation: 'finely chopped and salted' },
+        { amount: 1, unit: 'tbsp', name: 'gochugaru' },
+        { amount: 1, unit: 'tbsp', name: 'gochujang' },
+        { amount: 3, unit: 'tbsp', name: 'soy sauce' },
+        { amount: 1.5, unit: 'tbsp', name: 'toasted sesame oil' },
+        { amount: 1.5, unit: 'tbsp', name: 'ginger', preparation: 'grated' },
+        { amount: 4, unit: 'clove', name: 'garlic', preparation: 'grated' },
+        { amount: 45, name: 'dumpling wrappers' },
+      ],
+      steps: [
+        { text: 'Salt the cabbage and squeeze out excess water.' },
+        { text: 'Mix the pork, cabbage, gochugaru, gochujang and aromatics until sticky.' },
+        { text: 'Fill and pleat the wrappers.' },
+        { text: 'Steam for 8–10 minutes and serve hot with a chilli dipping sauce.' },
+      ],
+    };
+
+    let generateCall = 0;
+    const turnReplies = [
+      { ok: true, kind: 'reply', text: 'A great mandu filling balances juicy pork, sweet cabbage, aromatics and enough fat to stay tender.', proposals: [] },
+      { ok: true, kind: 'reply', text: 'This is a protein-forward dumpling; cabbage keeps it fresh, but I would not claim exact nutrition totals without calculation.', proposals: [] },
+      { ok: true, kind: 'reply', text: 'The recipe is persisted; the saved Markdown is the authority.', proposals: [] },
+    ];
+    const base = scriptedNetwork(turnReplies, {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [{ enabled: true, configured: true, available: true, capabilities: { structuredOutput: true } }] },
+    });
+    const network = {
+      ...base,
+      post: async (path: string, body?: unknown) => {
+        if (path === '/api/recipes/generate') {
+          const draft = generateCall++ === 0 ? manduFour : manduSix;
+          return {
+            status: 200,
+            ok: true,
+            data: { draft, provenance: { generated: true, providerId: 'fixture', model: 'fixture-mandu' } },
+          };
+        }
+        return (base as NetworkAdapter).post(path, body);
+      },
+    } as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-02 Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    const send = async (message: string) => {
+      fireEvent.change(composer, { target: { value: message } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    };
+
+    await send('What makes a great mandu filling?');
+    await screen.findByText(/balances juicy pork/i);
+    expect(screen.queryByText('Create with Shiso')).toBeNull();
+
+    await send('Create a pork and cabbage mandu recipe for four people.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue('Pork and Cabbage Mandu')).toBeTruthy();
+
+    await send('Make it for six people and noticeably spicier, keeping the filling juicy.');
+    await waitFor(() => expect(screen.getByDisplayValue('6')).toBeTruthy());
+    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toMatch(/gochujang|gochugaru/i);
+
+    await send('How does this fit nutritionally?');
+    await screen.findByText(/protein-forward dumpling/i);
+
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(document.body.textContent).toMatch(/saved successfully to the Vault/i), { timeout: 30000 });
+
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    const saved = persisted.recipes.find((recipe) => recipe.title === 'Pork and Cabbage Mandu');
+    expect(saved).toBeDefined();
+    expect(saved?.servings).toBe(6);
+    expect(saved?.ingredients.some((ingredient) => /gochujang|gochugaru/i.test(ingredient.original))).toBe(true);
+    expect(saved?.instructions.length).toBeGreaterThanOrEqual(4);
+  }, 120000);
+
+
+  it('calculates nutrition in unified Chat without claiming Apply or persistence', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci02-unified-nutrition-'));
+    roots.push(rootPath);
+    const placeholderPath = join(rootPath, 'Recipes', 'Dinner', 'Placeholder.md');
+    await mkdir(dirname(placeholderPath), { recursive: true });
+    await writeFile(placeholderPath, `---\ntitle: "Placeholder"\nservings: 1\n---\n# Placeholder\n## Ingredients\n- 1 cup water\n## Instructions\n1. Boil.\n`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-02 Nutrition Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 7001, dataType: 'foundation', description: 'Butter, unsalted' },
+      { fdcId: 7002, dataType: 'foundation', description: 'Salt, table' },
+    ]);
+    const createdSession = createAdvancedNutritionSession(manifest, records);
+    if (!createdSession.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: createdSession.session,
+      metadata: createdSession.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+
+    const draft = {
+      title: 'Buttered Toast',
+      servings: 2,
+      ingredients: [
+        { amount: 57, unit: 'g', name: 'unsalted butter' },
+        { amount: 5, unit: 'g', name: 'salt' },
+      ],
+      steps: [{ text: 'Toast the bread.' }, { text: 'Butter and season.' }],
+    };
+    let generateCalls = 0;
+    const turnScript: Array<Record<string, unknown>> = [];
+    let turnIndex = 0;
+    const network = {
+      post: async (path: string) => {
+        if (path === '/api/recipes/generate') {
+          generateCalls += 1;
+          return { status: 200, ok: true, data: { draft, provenance: { generated: true, providerId: 'fixture', model: 'fixture-toast' } } };
+        }
+        if (path === '/api/shiso/turn') {
+          const data = turnScript[turnIndex] ?? { ok: true, kind: 'reply', text: 'Done.', proposals: [] };
+          turnIndex += 1;
+          return { status: 200, ok: true, data };
+        }
+        if (path === '/api/nutrition/product-access') {
+          return { status: 200, ok: true, data: { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' } };
+        }
+        if (path === '/api/providers') {
+          return { status: 200, ok: true, data: { providers: [{ enabled: true, configured: true, available: true, capabilities: { structuredOutput: true } }] } };
+        }
+        return { status: 200, ok: true, data: { ok: true, access: 'entitled', available: true } };
+      },
+      get: async () => ({ status: 200, ok: true, data: {} }),
+      request: async () => ({ status: 200, ok: true, data: {} }),
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App
+          shisoNetworkAdapterOverride={network}
+          shisoNutritionBundleLoaderOverride={loader}
+          shisoSettingsAdapterOverride={settings}
+        />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-02 Nutrition Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    const send = async (message: string) => {
+      fireEvent.change(composer, { target: { value: message } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    };
+
+    await send('Create a recipe for buttered toast with unsalted butter and salt.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(document.body.textContent).toMatch(/saved successfully to the Vault/i), { timeout: 30000 });
+    expect(generateCalls).toBe(1);
+
+    const afterCreate = await loadVaultContent(createBrowserVaultAdapter(root));
+    const saved = afterCreate.recipes.find((recipe) => recipe.title === 'Buttered Toast');
+    if (!saved) throw new Error('created recipe was not persisted');
+
+    turnScript.push(
+      { ok: true, kind: 'tool_request', tool: 'select_vault_recipe', args: { tool: 'select_vault_recipe', recipe_id: saved.id } },
+      { ok: true, kind: 'tool_request', tool: 'load_usda_catalog', args: { tool: 'load_usda_catalog' } },
+      { ok: true, kind: 'tool_request', tool: 'run_nutrition_analysis', args: { tool: 'run_nutrition_analysis' } },
+      { ok: true, kind: 'reply', text: 'The authenticated nutrition review is ready.', proposals: [] },
+    );
+    await send('Calculate the nutrition for this recipe.');
+    await screen.findByText('The authenticated nutrition review is ready.', {}, { timeout: 30000 });
+    const afterCalculation = await loadVaultContent(createBrowserVaultAdapter(root));
+    expect(afterCalculation.recipes.find((recipe) => recipe.title === 'Buttered Toast')?.codexNutrition).toBeUndefined();
+
+    turnScript.push(
+      { ok: true, kind: 'tool_request', tool: 'apply_nutrition_review', args: { tool: 'apply_nutrition_review' } },
+      { ok: true, kind: 'reply', text: 'Nutrition was applied to the unsaved working recipe.', proposals: [] },
+    );
+    await send('Apply the validated nutrition review.');
+    await screen.findByText(/Advanced Nutrition editing is not enabled/i, {}, { timeout: 30000 });
+
+    // Calculation is not Apply and not persistence. The independent Chat
+    // review was prepared, but the deployment entitlement state in this fixture
+    // does not authorize Advanced Apply; the Vault must remain unchanged. The
+    // existing real-App card test separately proves canonical Apply/Save/reopen.
+    const afterApply = await loadVaultContent(createBrowserVaultAdapter(root));
+    const stillUnapplied = afterApply.recipes.find((recipe) => recipe.title === 'Buttered Toast');
+    expect(stillUnapplied?.codexNutrition).toBeUndefined();
+  }, 120000);
+
 });

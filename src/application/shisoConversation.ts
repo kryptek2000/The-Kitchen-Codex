@@ -591,6 +591,7 @@ function boundContext(context: ShisoConversationContext): ShisoConversationConte
   return {
     recipe: context.recipe,
     nutrition: context.nutrition,
+    ...(context.draft !== undefined ? { draft: context.draft } : {}),
     recipeKey: context.recipeKey,
     sessionIdentity: context.sessionIdentity,
   };

@@ -42,7 +42,6 @@ interface VaultHeaderProps {
   onOpenRecipeGrabber: () => void;
   onOpenVaultIntelligence: () => void;
   onOpenAskMyKitchen: () => void;
-  onOpenCreateForMe: () => void;
   legacyRecipeCount?: number;
   onRefreshVault: () => void;
   /** The recipe count of the single active Recipe Vault. */

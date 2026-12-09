@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ShisoEntryProvider, useShiso } from '../../src/application-ui/shisoEntryPoints';
 import { explicitServingCount, ShisoModal } from '../../src/components/ShisoModal';
@@ -33,14 +34,14 @@ const SECOND: GeneratedRecipeDraft = {
   steps: [{ text: 'Season and brown the chicken with beans.' }, { text: 'Bake until cooked through.' }],
 };
 
-function Host({ network, save }: { network: NetworkAdapter; save: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<void> }) {
-  return <ShisoEntryProvider><HostInner network={network} save={save} /></ShisoEntryProvider>;
+function Host({ network, save, mode = 'create', settings, vaultScope }: { network: NetworkAdapter; save: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<void>; mode?: 'create' | 'global'; settings?: import('../../src/application/adapters/SettingsAdapter').SettingsAdapter; vaultScope?: string }) {
+  return <ShisoEntryProvider><HostInner network={network} save={save} mode={mode} settings={settings} vaultScope={vaultScope} /></ShisoEntryProvider>;
 }
-function HostInner({ network, save }: { network: NetworkAdapter; save: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<void> }) {
+function HostInner({ network, save, mode, settings, vaultScope }: { network: NetworkAdapter; save: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<void>; mode: 'create' | 'global'; settings?: import('../../src/application/adapters/SettingsAdapter').SettingsAdapter; vaultScope?: string }) {
   const shiso = useShiso();
   return <>
-    <button onClick={() => shiso.open('create')}>open create</button>
-    <ShisoModal isOpen={shiso.isOpen} onClose={shiso.close} network={network} recipe={null} nutritionSession={null} nutritionRows={[]} nutritionReviewRows={[]} nutritionSummary={null} nutritionUnsaved={false} onSaveCreatedDraft={save} />
+    <button onClick={() => shiso.open(mode)}>{mode === 'create' ? 'open create' : 'open global'}</button>
+    {shiso.isOpen && <ShisoModal isOpen={shiso.isOpen} onClose={shiso.close} network={network} settings={settings} vaultScope={vaultScope} recipe={null} nutritionSession={null} nutritionRows={[]} nutritionReviewRows={[]} nutritionSummary={null} nutritionUnsaved={false} onSaveCreatedDraft={save} />}
   </>;
 }
 
@@ -62,7 +63,7 @@ function generatedNetwork() {
 
 async function send(text: string) {
   await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-  fireEvent.change(screen.getByPlaceholderText(/Describe the recipe/), { target: { value: text } });
+  fireEvent.change(screen.getByPlaceholderText(/Describe the recipe|Ask Shiso/), { target: { value: text } });
   fireEvent.click(screen.getByText('Send'));
 }
 
@@ -120,7 +121,7 @@ describe('Create with Shiso', () => {
     });
     render(<Host network={network} save={save} />);
     fireEvent.click(screen.getByText('open create'));
-    expect(screen.getByText('Create with Shiso')).toBeTruthy();
+    expect(screen.getByText('Chat with Shiso')).toBeTruthy();
 
     await send('Create a spicy Mexican chicken casserole for six people.');
     await screen.findByTestId('shiso-created-recipe-draft');
@@ -153,6 +154,144 @@ describe('Create with Shiso', () => {
     const nutritionAdaptation = adaptRecipe(reopened);
     expect(nutritionAdaptation).toMatchObject({ ok: true, recipe: { base_servings: 8, adapted: expect.any(Array) } });
     expect(await screen.findByText(/saved successfully to the Vault/i)).toBeTruthy();
+  });
+
+  it('creates, refines and saves a recipe in one ordinary Chat conversation', async () => {
+    const { network, bodies } = generatedNetwork();
+    const save = vi.fn(async () => undefined);
+    render(<Host network={network} save={save} mode="global" />);
+    fireEvent.click(screen.getByText('open global'));
+    expect(screen.getByText('Chat with Shiso')).toBeTruthy();
+    expect(screen.queryByText('Create with Shiso')).toBeNull();
+
+    await send('Create a spicy Mexican chicken casserole for six people.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+
+    await send('Make it dairy-free, add black beans, and change it to eight servings.');
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(screen.getByDisplayValue('8')).toBeTruthy();
+    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('black beans');
+    expect(save).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ servings: 8, ingredients: expect.arrayContaining([expect.objectContaining({ name: 'black beans' })]) }),
+      expect.objectContaining({ providerId: 'openrouter', model: 'selected-model' }),
+    );
+  });
+
+  it('keeps the same draft context for an ordinary culinary question in the unified conversation', async () => {
+    const turnBodies: Array<Record<string, unknown>> = [];
+    let generateCalls = 0;
+    const network = {
+      post: async (path: string, body: unknown) => {
+        if (path === '/api/recipes/generate') {
+          const draft = generateCalls++ === 0 ? FIRST : SECOND;
+          return { status: 200, ok: true, data: { draft, provenance: { generated: true, providerId: 'openrouter', model: 'selected-model' } } };
+        }
+        if (path === '/api/shiso/turn') {
+          turnBodies.push(body as Record<string, unknown>);
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'reply',
+              text: 'A crisp cabbage slaw with lime and cilantro would balance the spicy casserole.',
+              proposals: [],
+              model_invocations_used: 1,
+              tool_calls_used: 0,
+            },
+          };
+        }
+        return { status: 404, ok: false, data: {} };
+      },
+      get: async () => ({ status: 404, ok: false, data: undefined }),
+      request: async () => ({ status: 404, ok: false, data: undefined }),
+    } as unknown as NetworkAdapter;
+    render(<Host network={network} save={vi.fn(async () => undefined)} mode="global" />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Create a spicy Mexican chicken casserole for six people.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+
+    await send('What side dish would you serve with this?');
+    await screen.findByText(/crisp cabbage slaw/i);
+    expect(turnBodies).toHaveLength(1);
+    expect(turnBodies[0]).toMatchObject({
+      context: {
+        draft: {
+          title: 'Spicy Mexican Chicken Casserole',
+          servings: 6,
+          ingredientCount: 2,
+        },
+      },
+    });
+    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(screen.queryByText('Create with Shiso')).toBeNull();
+  });
+
+  it('restores the same unsaved draft after closing and reopening the conversation', async () => {
+    const values = new Map<string, unknown>();
+    const settings = {
+      get: async <T,>(key: string) => values.get(key) as T | undefined,
+      set: async (key: string, value: unknown) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); },
+    } as unknown as import('../../src/application/adapters/SettingsAdapter').SettingsAdapter;
+    const { network, bodies } = generatedNetwork();
+    render(<Host network={network} save={vi.fn(async () => undefined)} mode="global" settings={settings} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Create a spicy Mexican chicken casserole for six people.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(bodies).toHaveLength(1);
+
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
+    fireEvent.click(screen.getByText('open global'));
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(screen.getByDisplayValue('6')).toBeTruthy();
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('keeps drafts isolated by Vault scope while preserving same-Vault re-entry', async () => {
+    const values = new Map<string, unknown>();
+    const settings = {
+      get: async <T,>(key: string) => values.get(key) as T | undefined,
+      set: async (key: string, value: unknown) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); },
+    } as unknown as import('../../src/application/adapters/SettingsAdapter').SettingsAdapter;
+    const { network, bodies } = generatedNetwork();
+    function ScopedHost() {
+      const [scope, setScope] = useState('vault:a');
+      const shiso = useShiso();
+      return <>
+        <button onClick={() => shiso.open('global')}>open global</button>
+        <button onClick={() => setScope('vault:b')}>switch vault b</button>
+        <button onClick={() => setScope('vault:a')}>switch vault a</button>
+        {shiso.isOpen && <ShisoModal isOpen={shiso.isOpen} onClose={shiso.close} network={network} settings={settings} vaultScope={scope} recipe={null} nutritionSession={null} nutritionRows={[]} nutritionReviewRows={[]} nutritionSummary={null} nutritionUnsaved={false} onSaveCreatedDraft={vi.fn(async () => undefined)} />}
+      </>;
+    }
+    render(<ShisoEntryProvider><ScopedHost /></ShisoEntryProvider>);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Create a spicy Mexican chicken casserole for six people.');
+    await screen.findByTestId('shiso-created-recipe-draft');
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
+
+    fireEvent.click(screen.getByText('switch vault b'));
+    fireEvent.click(screen.getByText('open global'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+
+    fireEvent.click(screen.getByText('switch vault a'));
+    fireEvent.click(screen.getByText('open global'));
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(bodies).toHaveLength(1);
   });
 
   it('keeps the draft after failed save and supports undo and discard without writing', async () => {

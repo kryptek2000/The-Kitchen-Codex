@@ -159,9 +159,27 @@ export interface ShisoNutritionContext {
  * `get_current_recipe` capability, so the application decides what a given
  * capability may see rather than the context block leaking everything.
  */
+/**
+ * ACI-02C. A compact view of the UNSAVED generated recipe draft currently in
+ * the conversation. It is untrusted data, not a canonical recipe or authority.
+ * It lets the same conversation answer questions about the draft while the
+ * validated creation engine continues to own generation, editing and saving.
+ */
+export interface ShisoDraftContext {
+  readonly title: string;
+  readonly servings: number | null;
+  readonly ingredientCount: number;
+  readonly ingredients: readonly string[];
+  readonly stepCount: number;
+  readonly unsaved: boolean;
+  readonly imageRequested: boolean;
+}
+
 export interface ShisoConversationContext {
   readonly recipe: ShisoRecipeContext | null;
   readonly nutrition: ShisoNutritionContext;
+  /** ACI-02C: the current unsaved generated draft, when one exists. */
+  readonly draft?: ShisoDraftContext | null;
   /**
    * The identity the working state is currently bound to. A proposal raised
    * against a different identity is refused downstream.

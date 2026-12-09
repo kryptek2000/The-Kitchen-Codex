@@ -178,7 +178,6 @@ describe('Brand lockup scale & surfaces', () => {
         onOpenRecipeGrabber={() => {}}
         onOpenVaultIntelligence={() => {}}
         onOpenAskMyKitchen={() => {}}
-        onOpenCreateForMe={() => {}}
         onRefreshVault={() => {}}
         recipeCount={3}
         noteCount={0}
@@ -281,7 +280,6 @@ describe('Header action hover states', () => {
         onOpenRecipeGrabber={() => {}}
         onOpenVaultIntelligence={() => {}}
         onOpenAskMyKitchen={() => {}}
-        onOpenCreateForMe={() => {}}
         onRefreshVault={() => {}}
         recipeCount={3}
         noteCount={0}

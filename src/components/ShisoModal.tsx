@@ -30,8 +30,6 @@ import {
   Maximize2,
   Minimize2,
   Square,
-  ChefHat,
-  MessageCircle,
 } from 'lucide-react';
 
 import {
@@ -50,6 +48,11 @@ import {
   saveShisoConversation,
   type ShisoConversationOwner,
 } from '../application/shisoConversationPersistence';
+import {
+  clearShisoCreationDraft,
+  loadShisoCreationDraft,
+  saveShisoCreationDraft,
+} from '../application/shisoCreationDraftPersistence';
 import { shisoConversationContextKeyFor } from '../application/shisoConversationIdentity';
 import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4';
 import type { LiveRowState } from '../core/nutritionV2/phase4/liveRow';
@@ -105,6 +108,12 @@ export interface ShisoModalProps {
   readonly network: NetworkAdapter;
   /** Shared application-owned Vault capability boundary. */
   readonly vaultCapabilities?: ShisoVaultCapability;
+  /**
+   * Stable, opaque application-owned Vault scope for device-local draft
+   * continuity. Drafts never cross this boundary. Optional for isolated
+   * component tests that have no Vault.
+   */
+  readonly vaultScope?: string;
   /** Binds capability selection to the App's normal recipe/review owner. */
   readonly onVaultRecipeSelected?: (recipeId: string) => void;
   /**
@@ -323,6 +332,7 @@ export function ShisoModal({
   onClose,
   network,
   vaultCapabilities,
+  vaultScope,
   onVaultRecipeSelected,
   recipe,
   getSaveAuthorizationRecipe,
@@ -433,6 +443,7 @@ export function ShisoModal({
   const [createdSaveAsNewRecipe, setCreatedSaveAsNewRecipe] = useState(false);
   const createdDraftRef = useRef(createdDraft);
   createdDraftRef.current = createdDraft;
+  const flushCreationDraftRef = useRef<() => void>(() => {});
   const createdEditGenerationRef = useRef(0);
   const createdSaveOperationRef = useRef(0);
   const shiso = useShiso();
@@ -527,6 +538,10 @@ export function ShisoModal({
       return '';
     }
   }, [vaultCapabilities]);
+  const draftVaultScope = vaultScope ?? '';
+  const draftLifecycleId = liveVaultLifecycle();
+  const draftVaultScopeRef = useRef(draftVaultScope);
+  draftVaultScopeRef.current = draftVaultScope;
   const boundImageRecipe = getImageRecipe?.() ?? null;
   const boundImageRecipeIdentity = recipeIdentityOf(boundImageRecipe);
   const boundImageRecipeRef = useRef<ObsidianRecipe | null>(boundImageRecipe);
@@ -786,6 +801,24 @@ export function ShisoModal({
     setConversation(initialShisoConversation());
     setEntries([]);
     seqRef.current = 0;
+    // ACI-02C: the visible draft belongs to the exact conversation key. Reset
+    // it before loading that key's stored draft so a key switch cannot show or
+    // save the previous conversation's draft.
+    setCreatedDraft(null);
+    setCreatedProvenance(null);
+    setPriorCreatedDraft(null);
+    setCreationTaskName('');
+    creationTaskRef.current = null;
+    creationImageRequestedRef.current = false;
+    setCreatedImageRequested(false);
+    setCreatedTitle('');
+    setCreatedDescription('');
+    setCreatedServings('');
+    setCreatedIngredients('');
+    setCreatedSteps('');
+    setCreatedSaveMessage(null);
+    setCreatedSaveError(null);
+    setCreatedSaveAsNewRecipe(false);
 
     if (settings === undefined) {
       setConversationLoading(false);
@@ -822,6 +855,36 @@ export function ShisoModal({
       }
       loadedConversationKeyRef.current = conversationKey;
       setConversationLoading(false);
+      const scopeAtLoad = draftVaultScope;
+      void loadShisoCreationDraft(settings, conversationKey, scopeAtLoad).then((creation) => {
+        if (cancelled || conversationGenerationRef.current !== generation) return;
+        if (draftVaultScopeRef.current !== scopeAtLoad) return;
+        if (creation === null) return;
+        setCreatedDraft(creation.draft);
+        setCreatedProvenance(creation.provenance);
+        const task = creation.taskRequestedDish !== null
+          ? createTaskIdentity(`Create a recipe for ${creation.taskRequestedDish}`)
+          : null;
+        creationTaskRef.current = task;
+        setCreationTaskName(task?.requestedDish ?? creation.taskRequestedDish ?? '');
+        creationImageRequestedRef.current = creation.imageRequested;
+        setCreatedImageRequested(creation.imageRequested);
+        setCreatedTitle(creation.title || creation.draft.title);
+        setCreatedDescription(creation.description || creation.draft.description || '');
+        setCreatedServings(
+          creation.servings || (creation.draft.servings === undefined ? '' : String(creation.draft.servings)),
+        );
+        setCreatedIngredients(
+          creation.ingredients ||
+            creation.draft.ingredients
+              .map((ingredient) => `${ingredient.amount ?? ''} ${ingredient.unit ?? ''} ${ingredient.name}${ingredient.preparation ? `, ${ingredient.preparation}` : ''}`.trim())
+              .join('\n'),
+        );
+        setCreatedSteps(creation.steps || creation.draft.steps.map((step) => step.text).join('\n'));
+        setCreatedSaveMessage(creation.saveMessage);
+        setCreatedSaveError(null);
+        setCreatedSaveAsNewRecipe(false);
+      });
     }).catch(() => {
       if (cancelled || conversationGenerationRef.current !== generation) return;
       loadedConversationKeyRef.current = conversationKey;
@@ -831,6 +894,80 @@ export function ShisoModal({
       cancelled = true;
     };
   }, [conversationKey, conversationReloadToken, settings]);
+
+  // A Vault-scope change must reset and reload ONLY the draft. Re-running the
+  // transcript loader here would erase the live "Vault changed" status and
+  // other in-flight turn state that the shell is still presenting.
+  const previousDraftVaultScopeRef = useRef(draftVaultScope);
+  const previousDraftLifecycleRef = useRef(draftLifecycleId);
+  useEffect(() => {
+    if (previousDraftVaultScopeRef.current === draftVaultScope) return;
+    const oldScope = previousDraftVaultScopeRef.current;
+    const oldLifecycle = previousDraftLifecycleRef.current;
+    // Switching Vaults must not discard a valid unsaved draft for the Vault
+    // being left. Flush it under the old stable scope before resetting. This is
+    // a deliberate leave-transition write, not a stale live-session write.
+    if (settings !== undefined && createdDraft !== null && createdProvenance !== null) {
+      void saveShisoCreationDraft(settings, conversationKey, oldScope, {
+        draft: createdDraft,
+        provenance: createdProvenance,
+        taskRequestedDish: creationTaskRef.current?.requestedDish ?? (creationTaskName || null),
+        imageRequested: creationImageRequestedRef.current,
+        title: createdTitle,
+        description: createdDescription,
+        servings: createdServings,
+        ingredients: createdIngredients,
+        steps: createdSteps,
+        saveMessage: createdSaveMessage,
+        lifecycleId: oldLifecycle,
+      });
+    }
+    previousDraftVaultScopeRef.current = draftVaultScope;
+    previousDraftLifecycleRef.current = draftLifecycleId;
+    let cancelled = false;
+    setCreatedDraft(null);
+    setCreatedProvenance(null);
+    setPriorCreatedDraft(null);
+    setCreationTaskName('');
+    creationTaskRef.current = null;
+    creationImageRequestedRef.current = false;
+    setCreatedImageRequested(false);
+    setCreatedTitle('');
+    setCreatedDescription('');
+    setCreatedServings('');
+    setCreatedIngredients('');
+    setCreatedSteps('');
+    setCreatedSaveMessage(null);
+    setCreatedSaveError(null);
+    setCreatedSaveAsNewRecipe(false);
+    if (settings === undefined || conversationKey.length === 0) return () => { cancelled = true; };
+    void loadShisoCreationDraft(settings, conversationKey, draftVaultScope).then((creation) => {
+      if (cancelled || creation === null) return;
+      setCreatedDraft(creation.draft);
+      setCreatedProvenance(creation.provenance);
+      const task = creation.taskRequestedDish !== null
+        ? createTaskIdentity(`Create a recipe for ${creation.taskRequestedDish}`)
+        : null;
+      creationTaskRef.current = task;
+      setCreationTaskName(task?.requestedDish ?? creation.taskRequestedDish ?? '');
+      creationImageRequestedRef.current = creation.imageRequested;
+      setCreatedImageRequested(creation.imageRequested);
+      setCreatedTitle(creation.title || creation.draft.title);
+      setCreatedDescription(creation.description || creation.draft.description || '');
+      setCreatedServings(creation.servings || (creation.draft.servings === undefined ? '' : String(creation.draft.servings)));
+      setCreatedIngredients(
+        creation.ingredients ||
+          creation.draft.ingredients
+            .map((ingredient) => `${ingredient.amount ?? ''} ${ingredient.unit ?? ''} ${ingredient.name}${ingredient.preparation ? `, ${ingredient.preparation}` : ''}`.trim())
+            .join('\n'),
+      );
+      setCreatedSteps(creation.steps || creation.draft.steps.map((step) => step.text).join('\n'));
+      setCreatedSaveMessage(creation.saveMessage);
+      setCreatedSaveError(null);
+      setCreatedSaveAsNewRecipe(false);
+    });
+    return () => { cancelled = true; };
+  }, [draftVaultScope, conversationKey, settings]);
 
   const liveVaultLifecycleId = liveVaultLifecycle();
   useEffect(() => {
@@ -870,6 +1007,79 @@ export function ShisoModal({
       if (result.ok) onConversationsChanged?.();
     });
   }, [conversation, entries, conversationLoading, settings, conversationKey, onConversationsChanged]);
+
+  // ACI-02C: persist only the bounded unsaved creation draft. It is local,
+  // scoped to the conversation key, and never canonical or save authority.
+  useEffect(() => {
+    if (settings === undefined || conversationLoading || loadedConversationKeyRef.current !== conversationKey) return;
+    if (createdDraft === null || createdProvenance === null) {
+      void clearShisoCreationDraft(settings, conversationKey, draftVaultScope);
+      return;
+    }
+    // Local draft editing can fire on every keystroke. Debounce the bounded
+    // settings write; it is continuity, not a capability transaction.
+    const timer = setTimeout(() => {
+      void saveShisoCreationDraft(settings, conversationKey, draftVaultScope, {
+        draft: createdDraft,
+        provenance: createdProvenance,
+        taskRequestedDish: creationTaskRef.current?.requestedDish ?? (creationTaskName || null),
+        imageRequested: creationImageRequestedRef.current,
+        title: createdTitle,
+        description: createdDescription,
+        servings: createdServings,
+        ingredients: createdIngredients,
+        steps: createdSteps,
+        saveMessage: createdSaveMessage,
+        lifecycleId: draftLifecycleId,
+        isLifecycleCurrent: () => liveVaultLifecycle() === draftLifecycleId,
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [
+    createdDraft,
+    createdProvenance,
+    creationTaskName,
+    createdImageRequested,
+    createdTitle,
+    createdDescription,
+    createdServings,
+    createdIngredients,
+    createdSteps,
+    createdSaveMessage,
+    settings,
+    conversationKey,
+    conversationLoading,
+    draftVaultScope,
+    draftLifecycleId,
+  ]);
+
+  // Keep the latest draft snapshot flushable without waiting for the debounce.
+  // A close/unmount or conversation teardown must not lose a just-generated
+  // draft merely because the user acted within the debounce window.
+  flushCreationDraftRef.current = () => {
+    if (settings === undefined || loadedConversationKeyRef.current !== conversationKey) return;
+    if (createdDraft === null || createdProvenance === null) {
+      void clearShisoCreationDraft(settings, conversationKey, draftVaultScope);
+      return;
+    }
+    void saveShisoCreationDraft(settings, conversationKey, draftVaultScope, {
+      draft: createdDraft,
+      provenance: createdProvenance,
+      taskRequestedDish: creationTaskRef.current?.requestedDish ?? (creationTaskName || null),
+      imageRequested: creationImageRequestedRef.current,
+      title: createdTitle,
+      description: createdDescription,
+      servings: createdServings,
+      ingredients: createdIngredients,
+      steps: createdSteps,
+      saveMessage: createdSaveMessage,
+      lifecycleId: draftLifecycleId,
+      isLifecycleCurrent: () => liveVaultLifecycle() === draftLifecycleId,
+    });
+  };
+  useEffect(() => {
+    return () => flushCreationDraftRef.current();
+  }, []);
 
   // Teardown/key-switch durability barrier: the transcript that is on screen is
   // committed through the adapter immediately, so a new application mount (or
@@ -1709,6 +1919,10 @@ export function ShisoModal({
         setCreatedDraft(null);
         setCreatedProvenance(null);
         setPriorCreatedDraft(null);
+        creationTaskRef.current = null;
+        setCreationTaskName('');
+        creationImageRequestedRef.current = false;
+        setCreatedImageRequested(false);
         setCreatedSaveAsNewRecipe(false);
         setCreatedSaveMessage('Recipe saved successfully to the Vault.');
         return { saved: true, recipe: savedRecipe, report: null, superseded: true };
@@ -1717,6 +1931,10 @@ export function ShisoModal({
       setCreatedDraft(null);
       setCreatedProvenance(null);
       setPriorCreatedDraft(null);
+      creationTaskRef.current = null;
+      setCreationTaskName('');
+      creationImageRequestedRef.current = false;
+      setCreatedImageRequested(false);
       const report = imageRequested
         ? savedRecipe
           ? await beginCreatedImageWorkflow(savedRecipe)
@@ -1755,6 +1973,36 @@ export function ShisoModal({
     const retry = options?.retry === true;
     const message = (requestedMessage ?? draft).trim();
     if (message.length === 0 || conversationLoading) return;
+    // ACI-02C — one conversation. Recipe creation/refinement reuses the
+    // existing validated creation engine even when the user is in the ordinary
+    // Chat surface. The legacy explicit create surface remains available for
+    // historical entry points, but it is no longer required.
+    const hasCreationContext =
+      createdDraft !== null ||
+      creationTaskRef.current !== null ||
+      creationTaskName.length > 0;
+    const creationClassification = classifyCreationMessage(message, hasCreationContext);
+    // A pronoun image follow-up ("generate one for it") is an inventory/image
+    // operation, not a new recipe request. The existing image authorization and
+    // inventory-evidence path must see it before creation routing.
+    const imageFollowUpReference = !hasCreationContext &&
+      (classifyImageFollowUpRequest(message) || referencesImageFollowUpTarget(message));
+    const creationAction =
+      creationClassification.kind === 'create' ||
+      creationClassification.kind === 'refine' ||
+      creationClassification.kind === 'image_request' ||
+      creationClassification.kind === 'resume';
+    // A general "new recipe" mention is not a creation command. Only a clear
+    // creation request that yields an actual dish identity enters the creation
+    // engine without an existing draft. This reuses the existing task identity
+    // extractor; it is not a new keyword gate.
+    const clearNewCreation =
+      creationClassification.kind === 'create' && createTaskIdentity(message) !== null;
+    const runCreationFlow = !imageFollowUpReference && (
+      creationMode
+      || (!hasCreationContext && clearNewCreation)
+      || (hasCreationContext && (creationAction || classifySaveIntent(message).authorized))
+    );
     // A new turn supersedes the old one. Abort is idempotent; the sequence guard
     // remains as defense against transports that resolve after abort.
     activeTurnControllerRef.current?.abort();
@@ -1807,7 +2055,7 @@ export function ShisoModal({
     //  - ambiguous/absent targets grant nothing and the turn asks the owner.
     const imageIntent = classifyImageGenerationIntent(message);
     const followUpRequest = classifyImageFollowUpRequest(message);
-    const selectedImageTarget = creationMode ? null : (getImageRecipe?.() ?? null);
+    const selectedImageTarget = runCreationFlow ? null : (getImageRecipe?.() ?? null);
     const imageRevisionAtTurn = readCurrentImageRevision();
     imageInventoryEvidenceRef.current.noteImageRevision(imageRevisionAtTurn);
     // Resolve evidence BEFORE opening this turn's epoch. Opening the turn makes
@@ -1830,7 +2078,7 @@ export function ShisoModal({
     let imageGrantAuthorized = false;
     let imageGrantReason: string = imageIntent.reason;
     let imageClarification: string | null = null;
-    if (!creationMode) {
+    if (!runCreationFlow) {
       const referenceTarget = followUpRequest || referencesImageFollowUpTarget(message);
       if (referenceTarget && candidateState !== null) {
         // Once an authoritative inventory has run in this conversation, a
@@ -1903,8 +2151,7 @@ export function ShisoModal({
       return;
     }
 
-    if (creationMode) {
-      const creationClassification = classifyCreationMessage(message, createdDraft !== null || creationTaskRef.current !== null);
+    if (runCreationFlow) {
       if (creationClassification.imageRequested) {
         creationImageRequestedRef.current = true;
         setCreatedImageRequested(true);
@@ -2284,6 +2531,21 @@ export function ShisoModal({
             needsMatchCount: nutritionCoverage.needs_match + nutritionCoverage.review_suggested,
             unsavedWorkingReview: nutritionUnsaved,
           },
+          ...(createdDraft !== null
+            ? {
+                draft: {
+                  title: createdTitle.trim() || createdDraft.title,
+                  servings: createdDraft.servings ?? null,
+                  ingredientCount: createdDraft.ingredients.length,
+                  ingredients: createdDraft.ingredients.slice(0, 24).map((ingredient) =>
+                    `${ingredient.amount ?? ''} ${ingredient.unit ?? ''} ${ingredient.name}`.trim()
+                  ),
+                  stepCount: createdDraft.steps.length,
+                  unsaved: createdSaveMessage === null,
+                  imageRequested: creationImageRequestedRef.current,
+                },
+              }
+            : {}),
           recipeKey,
           sessionIdentity,
         },
@@ -2369,7 +2631,8 @@ export function ShisoModal({
     busy, conversation, draft, network, nutritionAvailable, nutritionRows, nutritionSummary,
     nutritionUnsaved, recipeContext, recipeKey, sessionIdentity, toolContext, creationMode,
     createdDraft, createdProvenance, onSaveCreatedDraft, createdTitle, createdDescription,
-    createdServings, createdIngredients, createdSteps,
+    createdServings, createdIngredients, createdSteps, creationTaskName, createdImageRequested,
+    createdSaveMessage,
     editableCreatedDraft, saveCreatedDraftNow,
     nutritionCoverage, effectiveNutritionSummary, workingStateNote, conversationLoading,
     getSaveAuthorizationRecipe, getImageRecipe, getImageRecipeById, conversationKey,
@@ -2603,12 +2866,10 @@ export function ShisoModal({
             <span className="kc-shiso-conversation-avatar kc-shiso-workspace-mark"><ShisoAvatar form="full" state={avatarState} variant={avatarVariant} /></span>
             <div className="kc-shiso-workspace-titles">
               <p className="kc-shiso-eyebrow">The Kitchen Codex · Companion</p>
-              <h1 className="kc-shiso-workspace-title font-serif">{creationMode ? 'Create with SHISO' : 'Chat with SHISO'}</h1>
+              <h1 className="kc-shiso-workspace-title font-serif">Chat with SHISO</h1>
               <p className="kc-shiso-workspace-context">
-                {creationMode
-                  ? 'Recipe creation · editable draft · nothing is saved until you choose'
-                  : recipeContext === null
-                  ? 'General conversation'
+                {recipeContext === null
+                  ? 'Advice · recipes · drafts · nutrition'
                   : `Context: ${recipeContext.title}`}
                 {settings !== undefined ? ' · kept on this device' : ''}
               </p>
@@ -2631,33 +2892,6 @@ export function ShisoModal({
                 <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Back to My Recipe Vault</span>
               </button>
-              {/* Same engine, same provider: switch the SHISO entry source in
-                  place. The separate Create with SHISO modal is untouched. */}
-              {creationMode ? (
-                <button
-                  type="button"
-                  onClick={() => shiso.open('global')}
-                  aria-label="Return to SHISO chat"
-                  title="Return to chat"
-                  className="kc-shiso-ws-create"
-                  data-testid="shiso-workspace-chat-entry"
-                >
-                  <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                  <span className="kc-shiso-ws-create-label">Chat</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => shiso.open('create')}
-                  aria-label="Create a recipe with SHISO"
-                  title="Create a recipe with SHISO"
-                  className="kc-shiso-ws-create"
-                  data-testid="shiso-workspace-create-entry"
-                >
-                  <ChefHat className="w-4 h-4" aria-hidden="true" />
-                  <span className="kc-shiso-ws-create-label">Create recipe</span>
-                </button>
-              )}
               {onReturnToCompact !== undefined && (
                 <button
                   type="button"
@@ -2685,12 +2919,10 @@ export function ShisoModal({
           <div className="flex items-center gap-2">
             <ShisoAvatar form="compact" state={avatarState} className="kc-shiso-compact-avatar" />
             <div>
-              <h2 className="text-sm font-bold text-gray-100">{creationMode ? 'Create with Shiso' : 'Chat with Shiso'}</h2>
+              <h2 className="text-sm font-bold text-gray-100">Chat with Shiso</h2>
               <p className="text-[11px] text-gray-500">
-                {creationMode
-                  ? 'Recipe creation · editable draft · nothing is saved until you choose'
-                  : recipeContext === null
-                  ? 'General conversation'
+                {recipeContext === null
+                  ? 'Advice · recipes · drafts · nutrition'
                   : `Context: ${recipeContext.title}`}
                 {settings !== undefined ? ' · kept on this device' : ''}
               </p>
@@ -2726,9 +2958,9 @@ export function ShisoModal({
           {entries.length === 0 && (
             <div data-shiso-empty="true" className="text-center py-10">
               <div className="kc-shiso-empty-avatar"><ShisoAvatar form="full" state="idle" variant="gesture" /></div>
-              <p className="text-sm text-gray-300">{creationMode ? 'Tell Shiso what recipe you want to create.' : 'Ask Shiso about your recipes, nutrition or cooking.'}</p>
+              <p className="text-sm text-gray-300">Ask Shiso about cooking, create a recipe draft, or investigate nutrition.</p>
               <p className="text-xs text-gray-500 mt-2">
-                {creationMode ? 'You can refine the same draft over multiple turns, review and edit it, then save explicitly.' : 'Shiso looks things up in your authenticated data before answering.'}
+                Advice, recipe development, drafts and nutrition in one conversation. Nothing is saved without your say.
               </p>
             </div>
           )}
@@ -2782,7 +3014,7 @@ export function ShisoModal({
               <div role="status" aria-live="polite" data-testid="shiso-progress" data-shiso-bubble="progress" className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-2xl rounded-bl-md bg-[#141414] border border-amber-500/20 text-gray-300 text-sm">
                 <ShisoAvatar form="compact" state={avatarState} className="kc-shiso-progress-avatar shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <span className="font-semibold text-amber-200">{status ?? (creationMode ? 'Shiso is working on your recipe…' : 'Shiso is thinking…')}</span>
+                  <span className="font-semibold text-amber-200">{status ?? 'Shiso is thinking…'}</span>
                   {progressSteps.length > 0 && (
                     <ol data-testid="shiso-progress-steps" className="kc-shiso-progress-steps">
                       {progressSteps.map((step, index) => (
@@ -2840,7 +3072,7 @@ export function ShisoModal({
             </div>
           )}
 
-          {creationMode && createdDraft && createdProvenance && (
+          {createdDraft && createdProvenance && (
             <section data-testid="shiso-created-recipe-draft" aria-label="Unsaved recipe draft" className="rounded-xl border border-violet-400/30 bg-[#141414] p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2906,7 +3138,7 @@ export function ShisoModal({
             </section>
           )}
 
-          {creationMode && createdDraft === null && createdSaveMessage && (
+          {createdDraft === null && createdSaveMessage && (
             <p role="status" data-testid="shiso-created-save-status" className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">{createdSaveMessage}</p>
           )}
 
@@ -3236,7 +3468,7 @@ export function ShisoModal({
                 }
               }}
               rows={1}
-              placeholder={creationMode ? 'Describe the recipe, or request a change to this draft…' : 'Ask Shiso…'}
+              placeholder="Ask Shiso…"
               disabled={createdSaveBusy || conversationLoading}
               className="flex-1 px-3 py-2 text-sm bg-[#141414] border border-white/10 rounded-xl text-gray-200 placeholder:text-gray-600 focus:outline-none focus:border-amber-500 resize-none disabled:opacity-50"
             />
@@ -3262,9 +3494,7 @@ export function ShisoModal({
             </button>
           </form>
           <p className="text-[10px] text-gray-600 mt-2">
-            {creationMode
-              ? 'Shiso creates and refines one editable recipe draft. Nothing reaches your Vault until you choose Save to Vault or explicitly ask Shiso to save.'
-              : "Shiso can change this recipe's working copy and nutrition review. Nothing reaches your Vault until an explicit Save."}
+            Shiso can create or refine an editable draft, answer cooking questions, and change this recipe's working copy or nutrition review. Nothing reaches your Vault until an explicit Save.
           </p>
         </footer>
       </>)}

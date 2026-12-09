@@ -117,7 +117,24 @@ describe('SHISO universal provider dispatch', () => {
     expect(calls[0].prompt).toContain('You are SHISO, the Master Culinary Companion');
     expect(calls[0].prompt).toContain('AUTHORITY SEPARATION');
     expect(calls[0].prompt).toContain('A successful chat response is not proof');
+    expect(calls[0].prompt).toContain('CULINARY CRAFT');
     expect(calls[0].prompt).not.toContain('Only the user can enter a weight');
+  });
+
+  it('can select the compact comparison core without changing provider dispatch', async () => {
+    const result = { kind: 'reply', text: 'Compact reply' };
+    const { provider, calls } = makeProvider('gemini', false, result);
+    harness.registry = [{ provider, defaultCapabilities: { ...provider.capabilities } }];
+    harness.candidates = [{ provider, model: 'gemini-3.1-flash-lite', credentialSource: 'server_environment' }];
+    const response = await runShisoTurn(turn(), {
+      registry: harness.registry,
+      userSelection: undefined,
+      promptVariant: 'compact',
+    });
+    expect(response).toMatchObject({ ok: true, kind: 'reply', text: 'Compact reply' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.prompt).toContain('You are SHISO, the Master Culinary Companion');
+    expect(calls[0]?.prompt).not.toContain('CULINARY CRAFT');
   });
 
   it('uses the ChatGPT plan plain-text adapter for Shiso conversation', async () => {

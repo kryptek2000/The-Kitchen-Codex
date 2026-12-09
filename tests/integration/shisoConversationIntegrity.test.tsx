@@ -40,10 +40,8 @@ function renderApp(openGlobal = true, source: 'global' | 'recipe' | 'create' = '
 
 async function send(message: string) {
   const composer = await waitFor(() => {
-    const globalComposer = screen.queryByPlaceholderText('Ask Shiso…');
-    const createComposer = screen.queryByPlaceholderText('Describe the recipe, or request a change to this draft…');
-    if (globalComposer !== null) return globalComposer as HTMLTextAreaElement;
-    if (createComposer !== null) return createComposer as HTMLTextAreaElement;
+    const activeComposer = screen.queryByPlaceholderText('Ask Shiso…');
+    if (activeComposer !== null) return activeComposer as HTMLTextAreaElement;
     throw new Error('SHISO composer is not mounted');
   });
   fireEvent.change(composer, { target: { value: message } });
@@ -52,7 +50,7 @@ async function send(message: string) {
 }
 
 async function sendCreate(message: string) {
-  const composer = await screen.findByPlaceholderText('Describe the recipe, or request a change to this draft…') as HTMLTextAreaElement;
+  const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
   fireEvent.change(composer, { target: { value: message } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await screen.findByTestId('shiso-created-recipe-draft');
@@ -245,7 +243,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
   it('B2: deleting an active create-context transcript creates a persistable create instance', async () => {
     const first = renderApp(true, 'create');
     await openFullWorkspace();
-    expect(await screen.findByRole('heading', { level: 1, name: 'Create with SHISO' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeTruthy();
     await sendCreate('Create a recipe for Disposable fixture recipe.');
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Recipe creation' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));

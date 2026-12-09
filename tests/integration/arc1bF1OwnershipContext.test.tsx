@@ -395,12 +395,12 @@ describe('ARC-1B-F1 real composition authority', () => {
     }
 
     render(<ShisoEntryProvider><CreateHost /></ShisoEntryProvider>);
-    const composer = await screen.findByPlaceholderText('Describe the recipe, or request a change to this draft…') as HTMLTextAreaElement;
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Create a recipe for Disposable Save Fixture.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByTestId('shiso-created-recipe-draft')).toBeTruthy();
 
-    const saveComposer = await screen.findByPlaceholderText('Describe the recipe, or request a change to this draft…') as HTMLTextAreaElement;
+    const saveComposer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(saveComposer, { target: { value: 'Save my changes.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await saveStarted.promise;

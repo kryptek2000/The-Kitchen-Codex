@@ -149,7 +149,9 @@ function dietaryFor(value: string): string[] {
 function trimDishClause(value: string): string {
   return normalized(value)
     .replace(/^(?:a|an|the|some)\s+/i, '')
+    .replace(/\s+recipe\b[\s\S]*$/i, '')
     .replace(/\s+(?:with|that|which|using)\b[\s\S]*$/i, '')
+    .replace(/\s+(?:for|to serve)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a dozen)\b[\s\S]*$/i, '')
     .replace(/[,;:!?].*$/, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -160,6 +162,14 @@ function trimDishClause(value: string): string {
 export function extractRequestedDish(message: string): string {
   const text = normalized(message);
   if (!text || /\?/.test(text)) return '';
+  // Natural form: "Create a pork and cabbage mandu recipe for four people."
+  // The dish precedes the word "recipe"; the trailing clause is a serving
+  // constraint, not the requested dish.
+  const dishBeforeRecipe = /^(?:please\s+)?(?:create|make|generate|write|build)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?(?:new\s+)?(.+?)\s+recipe\s+(?:for|called|named)\s+[^.!?;]+/i.exec(text);
+  if (dishBeforeRecipe?.[1]) {
+    const candidate = trimDishClause(dishBeforeRecipe[1]);
+    if (dishTokens(candidate).length > 0) return candidate;
+  }
   const afterRecipe = /\brecipe\s+(?:for|called|named)\s+([^.!?;]+)/i.exec(text);
   if (afterRecipe?.[1]) return trimDishClause(afterRecipe[1]);
   const afterRecipeImage = /\brecipe\s+with\s+(?:an?\s+)?(?:image|photo|picture|photograph|illustration)\s*(?:of\s+)?[:\-]\s*([^.!?;]+)/i.exec(text);
