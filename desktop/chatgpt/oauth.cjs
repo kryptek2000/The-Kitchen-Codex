@@ -701,11 +701,17 @@ function createResearchEventCollector() {
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
     parsed.hash = '';
     const url = parsed.toString();
-    if (seenUrls.has(url)) return;
-    seenUrls.add(url);
     const title = typeof annotation.title === 'string' && annotation.title.trim()
       ? annotation.title.trim().slice(0, MAX_RESEARCH_TITLE_CHARS)
       : undefined;
+    if (seenUrls.has(url)) {
+      // A later url_citation annotation may enrich the title of a source first
+      // discovered in `web_search_call.action.sources`; never duplicate it.
+      const existing = citations.find((entry) => entry.url === url);
+      if (existing && !existing.title && title) existing.title = title;
+      return;
+    }
+    seenUrls.add(url);
     const startIndex = typeof annotation.start_index === 'number' && Number.isInteger(annotation.start_index) && annotation.start_index >= 0
       ? Math.min(annotation.start_index, 100_000)
       : undefined;

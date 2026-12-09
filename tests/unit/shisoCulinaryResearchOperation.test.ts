@@ -151,6 +151,20 @@ describe('ACI-04 — research operation boundaries', () => {
     expect(failed.code).toBe('invalid_evidence');
   });
 
+  it('rejects a finding whose URL is outside the provider citation allowlist', async () => {
+    mocks.state.providerText = JSON.stringify({
+      findings: [{ ...validFinding, source_url: 'https://evil.example/not-cited' }],
+      unresolved_aspects: [],
+      limitations: [],
+      conflicts: [],
+    });
+    const result = await researchCulinaryOnServer(request);
+    expect(result.ok).toBe(false);
+    const failed = result as CulinaryResearchFailure;
+    expect(failed.code).toBe('invalid_evidence');
+    expect(mocks.state.fetchCalls).toHaveLength(0);
+  });
+
   it('omits a claim whose quote is not in the retrieved page', async () => {
     mocks.state.providerText = JSON.stringify({
       findings: [{ ...validFinding, quote: 'this sentence is not in the source at all' }],

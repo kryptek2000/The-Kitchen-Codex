@@ -38,6 +38,16 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(claimFiguresSupportedByQuote('Use 3 cloves.', 'Use three cloves of garlic.')).toBe(false);
     expect(claimFiguresSupportedByQuote('Use 2 pods.', 'Use 2 pods of cardamom.')).toBe(true);
     expect(claimFiguresSupportedByQuote('Use 2 pods.', 'Use a few pods of cardamom.')).toBe(false);
+    // Prefix collisions must not pass: 5 g is not 50 g, 15 g, or 0.5 g.
+    expect(claimFiguresSupportedByQuote('Use 5 g.', 'Use 50 g.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 5 g.', 'Use 15 g.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 5 g.', 'Use 0.5 g.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 50 g.', 'Use 5 g.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 5 g.', 'Use 5 g.')).toBe(true);
+    expect(claimFiguresSupportedByQuote('Use 5 cloves.', 'Use 50 cloves.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 5 cloves.', 'Use 5 cloves.')).toBe(true);
+    expect(claimFiguresSupportedByQuote('Use 1/16 tsp.', 'Use 11/16 tsp.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 1/16 tsp.', 'Use 1/16 tsp.')).toBe(true);
   });
 
   it('recognizes only authoritative safety domains', () => {
@@ -179,6 +189,31 @@ describe('ACI-04 — culinary research evidence contract', () => {
     ], sources);
     expect(verified.guardian.notes.join(' ')).toMatch(/allergen and cross-contact/i);
     expect(verified.guardian.outcome).toBe('caution');
+  });
+
+  it('checks safety-source authority independently of the model-supplied safety_basis', () => {
+    const sources = new Map([
+      ['https://example.com/food', {
+        url: 'https://example.com/food',
+        title: 'Example',
+        text: 'This page offers general food-safety advice for home cooks.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'This page offers general food-safety advice.',
+        source_url: 'https://example.com/food',
+        quote: 'This page offers general food-safety advice for home cooks.',
+        applicability: 'General advice.',
+        confidence: 'low',
+        kind: 'safety',
+        safety_basis: 'not_applicable',
+      },
+    ], sources);
+    expect(verified.verified).toHaveLength(1);
+    expect(verified.guardian.outcome).toBe('caution');
+    expect(verified.guardian.notes.join(' ')).toMatch(/not from a recognized public-health/i);
+    expect(verified.guardian.notes.join(' ')).toMatch(/labeled not_applicable/i);
   });
 
   it('builds a bounded prompt that marks the question and pages as untrusted data', () => {

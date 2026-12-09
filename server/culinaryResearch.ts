@@ -242,28 +242,33 @@ function canonicalFigureText(value: string): string {
     .trim();
 }
 
-const CLAIM_UNIT_PATTERN = /(\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*°?\s*(mg|g|kg|ug|ml|l|%|tbsp|tsp|cup|lb|oz|min|hr|f|c)\b/gi;
-const CLAIM_ANY_NUMBER_PATTERN = /\b\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d+)?\b/g;
+const NUMBER_TOKEN_PATTERN = /(?<![\d.])(\d+(?:\.\d+)?(?:\/\d+)?)(?![\d.])/g;
+const NUMBER_UNIT_TOKEN_PATTERN = /(?<![\d.])(\d+(?:\.\d+)?(?:\/\d+)?)\s*(mg|g|kg|ug|ml|l|%|tbsp|tsp|cup|lb|oz|min|hr|f|c)(?![a-z0-9])/g;
+
+function numbersIn(text: string): Set<string> {
+  return new Set([...text.matchAll(NUMBER_TOKEN_PATTERN)].map((match) => String(match[1] ?? '')));
+}
+
+function numberUnitsIn(text: string): Set<string> {
+  return new Set([...text.matchAll(NUMBER_UNIT_TOKEN_PATTERN)].map((match) => `${match[1]} ${match[2]}`));
+}
 
 /**
- * Every numeric token in the claim must appear in the quote, and every known
- * number/unit pair must appear as that pair. This closes the gap where a bare
- * number or an unrecognized unit was silently skipped. It is still not a
+ * Every numeric token in the claim must appear as an exact token in the quote,
+ * and every known number/unit pair must appear as that exact pair. Set equality
+ * prevents prefix collisions such as `5 g` matching `50 g`. This is still not a
  * semantic entailment proof; that residual limitation is documented and tested.
  */
 export function claimFiguresSupportedByQuote(claim: string, quote: string): boolean {
   const canonicalQuote = canonicalFigureText(quote);
   const canonicalClaim = canonicalFigureText(claim);
-  for (const match of canonicalClaim.matchAll(CLAIM_ANY_NUMBER_PATTERN)) {
-    const number = String(match[0] ?? '').replace(/\s+/g, '').replace(/,/g, '').replace(/\s*\/\s*/g, '/');
-    if (!number) continue;
-    if (!canonicalQuote.includes(number)) return false;
+  const quoteNumbers = numbersIn(canonicalQuote);
+  for (const number of numbersIn(canonicalClaim)) {
+    if (!quoteNumbers.has(number)) return false;
   }
-  for (const match of claim.matchAll(CLAIM_UNIT_PATTERN)) {
-    const number = String(match[1] ?? '').replace(/\s+/g, '').replace(/,/g, '').replace(/\s*\/\s*/g, '/');
-    const unit = String(match[2] ?? '').toLowerCase();
-    if (!number || !unit) continue;
-    if (!canonicalQuote.includes(`${number} ${unit}`)) return false;
+  const quotePairs = numberUnitsIn(canonicalQuote);
+  for (const pair of numberUnitsIn(canonicalClaim)) {
+    if (!quotePairs.has(pair)) return false;
   }
   return true;
 }
@@ -310,8 +315,11 @@ function guardianCautionsFor(finding: CulinaryResearchFinding): string[] {
   if (ABSOLUTE_SAFETY_LANGUAGE.test(finding.claim) || ABSOLUTE_SAFETY_LANGUAGE.test(finding.quote)) {
     cautions.push('A safety claim uses absolute language. Do not repeat it as a guarantee; state the evidence, conditions and residual uncertainty.');
   }
-  if (finding.safety_basis === 'authoritative_guidance' && !isAuthoritativeSafetySource(finding.source_url)) {
-    cautions.push('A safety claim was labeled authoritative but its source is not a recognized public-health or extension authority. Treat it as uncertain guidance.');
+  if (!isAuthoritativeSafetySource(finding.source_url)) {
+    cautions.push('A safety claim is not from a recognized public-health or extension authority. Treat it as uncertain guidance, regardless of how it was labeled.');
+  }
+  if (finding.safety_basis === 'not_applicable') {
+    cautions.push('A safety claim was labeled not_applicable. Treat its safety basis as uncertain.');
   }
   if (finding.safety_basis === 'general_practice' || finding.safety_basis === 'uncertain') {
     cautions.push('A safety claim is based on general practice or uncertain evidence. Present it as a precaution, not established guidance.');
