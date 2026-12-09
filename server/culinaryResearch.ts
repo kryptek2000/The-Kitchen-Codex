@@ -520,6 +520,7 @@ export function verifyCulinaryFindings(
       if (enriched.kind !== 'safety') {
         const mislabel = `A claim that appears safety-related was labeled ${enriched.kind}. Treat it as safety guidance and verify it against an authoritative source.`;
         if (!notes.includes(mislabel)) notes.push(mislabel);
+        if (!cautions.includes(mislabel)) cautions.push(mislabel);
       }
       for (const caution of guardianCautionsFor(enriched, safetyRelevant)) {
         if (!notes.includes(caution)) notes.push(caution);

@@ -243,6 +243,29 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(verified.guardian.notes.join(' ')).toMatch(/not a certification/i);
   });
 
+  it('treats a mislabeled safety claim from an authoritative source as caution', () => {
+    const sources = new Map([
+      ['https://www.fda.gov/food', {
+        url: 'https://www.fda.gov/food',
+        title: 'FDA',
+        text: 'Low-acid canned foods must be pressure canned.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'Low-acid canned foods must be pressure canned.',
+        source_url: 'https://www.fda.gov/food',
+        quote: 'Low-acid canned foods must be pressure canned.',
+        applicability: 'Canning safety.',
+        confidence: 'high',
+        kind: 'culinary',
+        safety_basis: 'not_applicable',
+      },
+    ], sources);
+    expect(verified.guardian.outcome).toBe('caution');
+    expect(verified.guardian.notes.join(' ')).toMatch(/appears safety-related/i);
+  });
+
   it('does not over-classify an ordinary cooking-temperature claim as safety', () => {
     const sources = new Map([
       ['https://example.com/oil', {
