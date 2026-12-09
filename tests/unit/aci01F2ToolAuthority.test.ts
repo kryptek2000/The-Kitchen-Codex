@@ -729,6 +729,48 @@ describe('ACI-01-F2 — closed tool contracts', () => {
     });
   });
 
+  it('parses scale_recipe with bounded absolute overrides and instruction edits', () => {
+    const parsed = parseShisoDecision({
+      kind: 'tool_request',
+      tool: 'scale_recipe',
+      args: {
+        tool: 'scale_recipe',
+        target_servings: 6,
+        adjustments: [{ line_ref: 'ing:3:abc', new_amount: 2, new_unit: 'tsp' }],
+        instruction_edits: [{ step_index: 1, new_text: 'Simmer for 25 minutes.' }],
+      },
+    });
+    expect(parsed).toMatchObject({
+      kind: 'tool_request',
+      tool: 'scale_recipe',
+      args: {
+        tool: 'scale_recipe',
+        target_servings: 6,
+        adjustments: [{ line_ref: 'ing:3:abc', new_amount: 2, new_unit: 'tsp' }],
+        instruction_edits: [{ step_index: 1, new_text: 'Simmer for 25 minutes.' }],
+      },
+    });
+    expect(parseShisoDecision({ kind: 'tool_request', tool: 'scale_recipe', args: { tool: 'scale_recipe', target_servings: 0 } })).toMatchObject({
+      kind: 'tool_request',
+      tool: 'scale_recipe',
+      args: { tool: 'scale_recipe', target_servings: 0 },
+    });
+    // A malformed or unknown override must not be silently omitted and then
+    // turned into proportional scaling of the line the user wanted to protect.
+    for (const badArgs of [
+      { tool: 'scale_recipe', target_servings: 6, adjustments: [{ line_ref: 'ing:3:abc', new_amount: '2' }] },
+      { tool: 'scale_recipe', target_servings: 6, adjustments: [{ line_ref: 'ing:3:abc', new_amount: 2, surprise: true }] },
+      { tool: 'scale_recipe', target_servings: 6, instruction_edits: [{ step_index: 1, new_text: 'x', surprise: true }] },
+      { tool: 'scale_recipe', target_servings: 6, surprise: true },
+    ]) {
+      expect(parseShisoDecision({ kind: 'tool_request', tool: 'scale_recipe', args: badArgs })).toMatchObject({
+        kind: 'tool_request',
+        tool: 'scale_recipe',
+        args: { tool: 'scale_recipe', target_servings: 0 },
+      });
+    }
+  });
+
   it('preserves a bounded failure message and modern failure code on the wire', () => {
     const parsed = readShisoTurnRequest({
       turn_version: 'shiso_turn_request_v1',

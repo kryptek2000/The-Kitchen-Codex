@@ -121,6 +121,14 @@ export const SHISO_LIMITS = Object.freeze({
   maxIngredientEditPreparationChars: 160,
   /** Line refs accepted by ONE `apply_nutrition_corrections` call (H-2). */
   maxCorrectionLineRefs: 24,
+  /** Ingredient overrides accepted by ONE `scale_recipe` call (ACI-03). */
+  maxScaleAdjustments: 24,
+  /** Instruction rewrites accepted by ONE `scale_recipe` call (ACI-03). */
+  maxScaleInstructionEdits: 20,
+  /** Absolute serving-count ceiling for a scaling operation. */
+  maxScaleServings: 1000,
+  /** Maximum proportional factor (target / current) for one scaling operation. */
+  maxScaleRatio: 20,
   /** Bound for one authenticated SHISO-directed USDA source selection. */
   maxSelectionLineRefChars: 240,
   /** Instruction steps returned by one bounded recipe read. */
@@ -242,6 +250,7 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   // through the EXISTING application save path. They can never write to the
   // vault directly and never carry nutrient/gram authority.
   'apply_ingredient_edits',
+  'scale_recipe',
   'correct_nutrition_ingredient',
   'apply_nutrition_corrections',
   'apply_nutrition_review',
@@ -376,6 +385,22 @@ export type ShisoToolArgs =
     }
   | {
       /**
+       * ACI-03. Scales the CURRENT saved recipe or unsaved working copy to an
+       * exact serving count using the existing canonical recipe shape. Every
+       * scalable ingredient amount is multiplied by target/current; explicit
+       * `adjustments` are FINAL absolute values for lines that must not scale
+       * linearly (salt, chilli, leavener, thickener, strong spirit, ...). The
+       * model may also rewrite affected instruction steps explicitly. Identity,
+       * authored names, preparation and optionality are preserved. Nothing is
+       * persisted; Save remains a separate explicit action.
+       */
+      readonly tool: 'scale_recipe';
+      readonly target_servings: number;
+      readonly adjustments?: ReadonlyArray<ShisoRecipeScaleAdjustmentArgs>;
+      readonly instruction_edits?: ReadonlyArray<ShisoRecipeInstructionEditArgs>;
+    }
+  | {
+      /**
        * NUT-INTEL-01-F1. Corrects ONE authored ingredient line as a trusted
        * NUTRITION operation: exact line identity, immutable pre-Apply snapshot,
        * recalculated working review, scoped Apply/Save and Restore. This is not
@@ -443,6 +468,68 @@ export interface ShisoIngredientEditArgs {
   readonly new_unit?: string;
   /** Replacement PREPARATION text (the part after the first comma). */
   readonly new_preparation?: string;
+}
+
+/**
+ * ACI-03. One explicit absolute override applied AFTER proportional scaling.
+ * Addressed by the pre-scale line_ref; `new_amount` and `new_unit` are the FINAL
+ * values, not multiplied again. Only the named fields change.
+ */
+export interface ShisoRecipeScaleAdjustmentArgs {
+  readonly line_ref: string;
+  readonly new_amount?: number;
+  readonly new_unit?: string;
+  readonly new_preparation?: string;
+}
+
+/**
+ * ACI-03. One explicitly affected instruction step. The model supplies the
+ * complete corrected step text; the application validates the index and bounds
+ * and recomputes the timer from the text. No automatic prose rewriting.
+ */
+export interface ShisoRecipeInstructionEditArgs {
+  readonly step_index: number;
+  readonly new_text: string;
+}
+
+/** One ingredient successfully scaled or overridden. */
+export interface ShisoRecipeScaleApplied {
+  readonly line_ref: string;
+  readonly before: string;
+  readonly after: string;
+  readonly kind: 'scaled' | 'override';
+}
+
+/** One ingredient intentionally left at its authored amount. */
+export interface ShisoRecipeScaleSkipped {
+  readonly line_ref: string;
+  readonly text: string;
+  readonly reason: string;
+}
+
+/** One instruction step explicitly rewritten by the scale operation. */
+export interface ShisoRecipeInstructionEditApplied {
+  readonly step_index: number;
+  readonly before: string;
+  readonly after: string;
+}
+
+/**
+ * Bounded result of `scale_recipe`. The recipe value is internal and never
+ * serialized into the model prompt; the model receives the applied/skipped
+ * ledger and the new serving count.
+ */
+export interface ShisoRecipeScaleOutcome {
+  readonly ok: boolean;
+  readonly summary: string;
+  readonly message?: string;
+  readonly recipe?: Record<string, unknown>;
+  readonly applied: readonly ShisoRecipeScaleApplied[];
+  readonly skipped: readonly ShisoRecipeScaleSkipped[];
+  readonly instruction_changes: readonly ShisoRecipeInstructionEditApplied[];
+  readonly serving_change: { readonly from: number; readonly to: number } | null;
+  readonly working_unsaved: boolean;
+  readonly note: string;
 }
 
 /** One successfully applied edit, as reported back to the model. */
@@ -783,6 +870,38 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
           },
         },
         line_refs: { type: 'array', items: { type: 'string' } },
+        // ACI-03: saved-recipe scaling. Adjustments are FINAL absolute values
+        // for lines that should not scale linearly; instruction edits are
+        // complete corrected step texts, applied deterministically.
+        target_servings: { type: 'integer', minimum: 1, maximum: 1000 },
+        adjustments: {
+          type: 'array',
+          maxItems: 24,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['line_ref'],
+            properties: {
+              line_ref: { type: 'string' },
+              new_amount: { type: 'number' },
+              new_unit: { type: 'string', maxLength: 24 },
+              new_preparation: { type: 'string', maxLength: 160 },
+            },
+          },
+        },
+        instruction_edits: {
+          type: 'array',
+          maxItems: 20,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['step_index', 'new_text'],
+            properties: {
+              step_index: { type: 'integer', minimum: 0 },
+              new_text: { type: 'string', maxLength: 4000 },
+            },
+          },
+        },
         // NUT-INTEL-01-F1: the replacement authored ingredient text. The
         // application captures the exact old text and line identity itself.
         corrected_text: { type: 'string' },

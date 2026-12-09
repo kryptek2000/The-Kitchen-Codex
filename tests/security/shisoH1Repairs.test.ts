@@ -460,7 +460,36 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
     expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
-    expect(SHISO_TOOL_NAMES.length).toBe(23);
+    // ACI-03 adds deterministic yield scaling through the trusted working-copy
+    // owner. It is still one closed token in the authorized 24-tool vocabulary.
+    expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
+    expect(SHISO_TOOL_NAMES.length).toBe(24);
+  });
+
+  it('scale_recipe stays inside the trusted executor and working-copy boundary', () => {
+    const tools = readFileSync(join(__dirname, '../../src/application/shisoTools.ts'), 'utf8');
+    expect(tools).toContain("case 'scale_recipe':");
+    expect(tools).toContain('ctx.scaleRecipe');
+    const scaleToolStart = tools.indexOf('async function scaleRecipe(');
+    expect(scaleToolStart).toBeGreaterThan(-1);
+    const scaleTool = tools.slice(scaleToolStart, scaleToolStart + 5000);
+    expect(scaleTool).toContain('ctx.recipe');
+    expect(scaleTool).toContain('ctx.scaleRecipe');
+    expect(scaleTool).not.toMatch(/vault\.write|writeText|node:fs/);
+
+    const app = readFileSync(join(__dirname, '../../src/App.tsx'), 'utf8');
+    const scaleStart = app.indexOf('const scaleShisoWorkingRecipe = useCallback(');
+    expect(scaleStart).toBeGreaterThan(-1);
+    const scaleBlock = app.slice(scaleStart, scaleStart + 9000);
+    expect(scaleBlock).toContain('sameCanonicalRecipeIdentity');
+    expect(scaleBlock).toContain('shisoSelectedRecipeForReviewRef');
+    expect(scaleBlock).toContain('scaleShisoRecipe(base');
+    expect(scaleBlock).toContain('updateShisoWorkingRecipe');
+    expect(scaleBlock).not.toMatch(/vault\.write|writeText|saveRecipeWithVaultAdapter/);
+
+    const core = readFileSync(join(__dirname, '../../src/core/shiso/recipeScaling.ts'), 'utf8');
+    expect(core).not.toMatch(/from ['"]node:/);
+    expect(core).not.toMatch(/\bfetch\(/);
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {

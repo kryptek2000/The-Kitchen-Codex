@@ -466,7 +466,10 @@ describe('H-1F — security invariants', () => {
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
     expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
-    expect(SHISO_TOOL_NAMES.length).toBe(23);
+    // ACI-03 adds deterministic yield scaling through the trusted working-copy
+    // owner. It remains one closed token in the authorized 24-tool vocabulary.
+    expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
+    expect(SHISO_TOOL_NAMES.length).toBe(24);
     for (const forbidden of [
       'generate_image', 'create_image', 'edit_image', 'write_vault', 'save_recipe',
       'run_command', 'read_file', 'exec', 'spawn', 'apply_proposal', 'dispatch_action',

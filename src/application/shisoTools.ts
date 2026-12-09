@@ -34,6 +34,7 @@ import {
   type ShisoObservation,
   type ShisoObservationFailureCode,
   type ShisoRecipeEditOutcome,
+  type ShisoRecipeScaleOutcome,
   type ShisoRecipeSaveOutcome,
   type ShisoToolArgs,
   type ShisoIngredientEditArgs,
@@ -240,6 +241,18 @@ export interface ShisoToolContext {
    */
   readonly applyIngredientEdits?:
     | ((edits: readonly ShisoIngredientEditArgs[]) => Promise<ShisoRecipeEditOutcome>)
+    | undefined;
+  /**
+   * ACI-03. Scales the CURRENT saved recipe or unsaved working copy through the
+   * application's own working-copy owner. The port performs the deterministic
+   * scaling and returns the new recipe value; nothing is persisted here.
+   */
+  readonly scaleRecipe?:
+    | ((args: {
+        readonly targetServings: number;
+        readonly adjustments: readonly import('../core/shiso/protocol').ShisoRecipeScaleAdjustmentArgs[];
+        readonly instructionEdits: readonly import('../core/shiso/protocol').ShisoRecipeInstructionEditArgs[];
+      }) => Promise<ShisoRecipeScaleOutcome>)
     | undefined;
   /**
    * NUT-INTEL-01-F1. Trusted NUTRITION-specific ingredient correction. The owner
@@ -3235,6 +3248,55 @@ async function applyIngredientEdits(
 }
 
 /**
+ * ACI-03. Scales the CURRENT saved recipe or unsaved working copy to an exact
+ * serving count through the application's working-copy owner. The capability
+ * itself owns no recipe state and never writes: the owner re-derives every line
+ * reference, applies proportional scaling and explicit absolute overrides, and
+ * returns a bounded receipt. Save remains a separate explicit action.
+ */
+async function scaleRecipe(
+  ctx: ShisoToolContext,
+  targetServings: number,
+  adjustments: ReadonlyArray<import('../core/shiso/protocol').ShisoRecipeScaleAdjustmentArgs>,
+  instructionEdits: ReadonlyArray<import('../core/shiso/protocol').ShisoRecipeInstructionEditArgs>,
+): Promise<ShisoObservation> {
+  if (ctx.recipe === null) {
+    return fail('scale_recipe', 'no_active_recipe', 'No recipe is currently open to scale.');
+  }
+  if (ctx.scaleRecipe === undefined) {
+    return fail(
+      'scale_recipe',
+      'no_edit_owner',
+      'The recipe editor is not available right now, so the recipe could not be scaled.',
+    );
+  }
+  let outcome: ShisoRecipeScaleOutcome;
+  try {
+    outcome = await ctx.scaleRecipe({
+      targetServings,
+      adjustments,
+      instructionEdits,
+    });
+  } catch {
+    return fail('scale_recipe', 'edit_rejected', 'The recipe could not be scaled.');
+  }
+  if (!outcome.ok) {
+    return fail('scale_recipe', 'edit_rejected', outcome.message ?? outcome.summary);
+  }
+  return ok('scale_recipe', outcome.summary, {
+    serving_change: outcome.serving_change,
+    applied: outcome.applied,
+    skipped: outcome.skipped,
+    instruction_changes: outcome.instruction_changes,
+    working_unsaved: outcome.working_unsaved,
+    note: outcome.note,
+    honesty_note:
+      'The scaled recipe exists ONLY in the UNSAVED working copy. Nothing is written to the vault until the user ' +
+      'explicitly saves. State plainly whether the scaled version is saved or unsaved.',
+  });
+}
+
+/**
  * H-2. Applies every supported authenticated nutrition correction to the
  * working review through the component that owns the Phase 4 reducer, then
  * recalculates through the EXISTING deterministic calculator. Every identity,
@@ -3740,6 +3802,8 @@ export function executeShisoTool(
         return getCapabilityStatus(ctx);
       case 'apply_ingredient_edits':
         return applyIngredientEdits(ctx, args.edits);
+      case 'scale_recipe':
+        return scaleRecipe(ctx, args.target_servings, args.adjustments ?? [], args.instruction_edits ?? []);
       case 'correct_nutrition_ingredient':
         return correctNutritionIngredient(ctx, args.line_ref, args.corrected_text);
       case 'apply_nutrition_corrections':

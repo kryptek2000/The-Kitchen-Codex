@@ -65,6 +65,7 @@ import { requestUsdaBrandedFoodLookup } from '../application/nutritionBrandedFoo
 import { requestNutritionWebResearch } from '../application/nutritionWebResearch';
 
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
+import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
 import type { ShisoBoundProposal } from '../core/shiso/protocol';
 import { classifyImageFollowUpRequest, classifyImageGenerationIntent, referencesImageFollowUpTarget } from '../core/shiso/imageGenerationAuthorization';
@@ -85,7 +86,7 @@ import { buildIdentityDisclosure } from '../core/shiso/disclosure';
 import { classifySaveIntent, recipeIdentityOf } from '../core/shiso/saveAuthorization';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
 import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../schema/generatedRecipe';
-import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE } from '../application/createForMe';
+import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE, generatedDraftToObsidianRecipe } from '../application/createForMe';
 import { ShisoHistoryRail, type ShisoHistoryRailProps } from './ShisoHistoryRail';
 import { ShisoAvatar, type ShisoAvatarState } from './ShisoAvatar';
 import { resolveShisoAvatarState, resolveShisoAvatarVariant } from './shisoAnimation';
@@ -235,7 +236,11 @@ export interface ShisoModalProps {
   /** Local, device-scoped conversation persistence. Optional for isolated tests. */
   readonly settings?: SettingsAdapter;
   /** Save adapter for a newly generated draft; the application owns persistence. */
-  readonly onSaveCreatedDraft?: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<ObsidianRecipe | void>;
+  readonly onSaveCreatedDraft?: (
+    draft: GeneratedRecipeDraft,
+    provenance: GeneratedRecipeProvenance,
+    preparedRecipe?: ObsidianRecipe,
+  ) => Promise<ObsidianRecipe | void>;
   /**
    * C1.7 S2: presentation only. Both presentations render THIS SAME component —
    * one engine, one conversation state, one save-authority lifecycle.
@@ -300,6 +305,23 @@ interface ImageWorkflowSession {
 }
 
 const CREATED_SAVE_SEPARATE_NOTICE = 'Your earlier recipe was saved to My Recipe Vault. Your newer edits are still unsaved. Saving this draft will create a separate recipe. To update the original, open it from your Recipe Vault and use Edit.';
+
+/** The prepared nutrition-bearing recipe is usable only for the exact visible draft. */
+function preparedDraftMatchesVisibleDraft(
+  prepared: ObsidianRecipe,
+  draft: GeneratedRecipeDraft,
+  provenance: GeneratedRecipeProvenance,
+): boolean {
+  try {
+    const fresh = generatedDraftToObsidianRecipe({ draft, provenance });
+    return fresh.title === prepared.title
+      && fresh.servings === prepared.servings
+      && JSON.stringify(fresh.ingredients.map((entry) => entry.original)) === JSON.stringify(prepared.ingredients.map((entry) => entry.original))
+      && JSON.stringify(fresh.instructions.map((entry) => entry.text)) === JSON.stringify(prepared.instructions.map((entry) => entry.text));
+  } catch {
+    return false;
+  }
+}
 
 interface CreatedSaveOutcome {
   readonly saved: boolean;
@@ -1213,6 +1235,26 @@ export function ShisoModal({
     return parts.join(' ').slice(0, 400);
   }, [shiso.workingRecipe, nutritionUnsaved]);
 
+  // ACI-03: the current editable draft is the application-owned recipe object
+  // for draft nutrition and editing. It stays in memory until an explicit save.
+  const draftForTools = useMemo<GeneratedRecipeDraft | null>(() => {
+    if (createdDraft === null) return null;
+    try {
+      const servings = createdServings.trim() ? Number(createdServings) : createdDraft.servings;
+      if (servings !== undefined && (!Number.isInteger(servings) || servings < 1 || servings > 100)) {
+        return null;
+      }
+      return normalizeGeneratedRecipeDraft({
+        ...parseEditedDraftLines(createdDraft, createdIngredients, createdSteps),
+        title: createdTitle.trim() || createdDraft.title,
+        description: createdDescription.trim() || undefined,
+        ...(servings !== undefined ? { servings } : {}),
+      });
+    } catch {
+      return null;
+    }
+  }, [createdDraft, createdTitle, createdDescription, createdServings, createdIngredients, createdSteps]);
+
   // H-2: the tool context exposes LIVE getters. The turn loop executes tools
   // between awaits, and an authorized edit applied mid-turn changes the recipe
   // and the nutrition review; the NEXT tool in the same turn must observe the
@@ -1264,6 +1306,33 @@ export function ShisoModal({
     loadNutritionBundle,
   };
 
+  // ACI-03: one draft-bound capability owner. It remains UNSAVED and only
+  // becomes a Vault record when the user explicitly saves the draft.
+  const draftCapabilities = useShisoDraftCapabilities({
+    draft: draftForTools,
+    provenance: createdProvenance,
+    session: nutritionSession,
+    loadBundle: async () => {
+      if (liveNutritionSessionRef.current !== null) return liveNutritionSessionRef.current;
+      const loader = latest.current.loadNutritionBundle;
+      return loader === undefined ? null : loader();
+    },
+    onDraftChanged: (next) => {
+      setPriorCreatedDraft(null);
+      setCreatedDraft(next);
+      setCreatedTitle(next.title);
+      setCreatedDescription(next.description ?? '');
+      setCreatedServings(next.servings === undefined ? '' : String(next.servings));
+      setCreatedIngredients(next.ingredients.map((ingredient) =>
+        `${ingredient.amount ?? ''} ${ingredient.unit ?? ''} ${ingredient.name}${ingredient.preparation ? `, ${ingredient.preparation}` : ''}`.trim()
+      ).join('\n'));
+      setCreatedSteps(next.steps.map((step) => step.text).join('\n'));
+      createdEditGenerationRef.current += 1;
+      setCreatedSaveMessage(null);
+      setCreatedSaveError(null);
+    },
+  });
+
   // A select_vault_recipe tool can run immediately before React commits the
   // selected recipe prop. Read the capability's bounded, application-derived
   // selection for that short handoff window; the normal prop remains the UI
@@ -1298,9 +1367,12 @@ export function ShisoModal({
         return liveNutritionSessionRef.current;
       },
       get recipe() {
+        const draftRecipe = draftCapabilities.getRecipeContext();
+        if (draftRecipe !== null) return draftRecipe;
         return currentToolRecipe();
       },
       get nutrition() {
+        if (draftForTools !== null) return draftCapabilities.getNutritionContext();
         const current = latest.current;
         const independent = getIndependentNutritionSnapshot?.();
         const workingApplied =
@@ -1367,6 +1439,7 @@ export function ShisoModal({
       // analyzer/calculator through a read-only handoff instead of requiring a
       // manual modal open.
       runAnalysis: async (signal) => {
+        if (draftForTools !== null) return draftCapabilities.analyze(signal);
         const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
         if (!correctionOwnsReview && shisoRef.current.canRunAnalysis && nutritionSession !== null) {
           activateIndependentReview(false);
@@ -1385,7 +1458,7 @@ export function ShisoModal({
         return shisoRef.current.runAnalysis();
       },
       runAiNutrition: async (signal, options) => {
-        const currentRecipe = currentToolRecipe();
+        const currentRecipe = draftCapabilities.getRecipeContext() ?? currentToolRecipe();
         if (!currentRecipe || currentRecipe.servings === null || currentRecipe.ingredients.length === 0) return { ok: false, message: 'Recipe ingredients or servings are unavailable.' };
         const requestSnapshot = JSON.stringify({ title: currentRecipe.title, servings: currentRecipe.servings, ingredients: currentRecipe.ingredients, instructions: currentRecipe.instructions });
         const response = await network.post<{ ok?: boolean; code?: string; reason?: string; recipe_digest?: string; contributions?: unknown }>(
@@ -1402,7 +1475,7 @@ export function ShisoModal({
           { ...(await buildAiSelectionRequestOptions()), ...(signal ? { signal } : {}) },
         );
         if (signal?.aborted) return { ok: false, message: 'Nutrition estimation was cancelled.' };
-        const stillCurrent = currentToolRecipe();
+        const stillCurrent = draftCapabilities.getRecipeContext() ?? currentToolRecipe();
         if (!stillCurrent || JSON.stringify({ title: stillCurrent.title, servings: stillCurrent.servings, ingredients: stillCurrent.ingredients, instructions: stillCurrent.instructions }) !== requestSnapshot) return { ok: false, message: 'The recipe changed while SHISO was calculating; no stale estimate was used.' };
         if (!response.ok || response.data?.ok !== true || !response.data.recipe_digest) return { ok: false, message: shisoNutritionFailureMessage(response.data?.code, response.data?.reason) };
         const checked = validateAiNutrientContributions(response.data.contributions, {
@@ -1416,15 +1489,17 @@ export function ShisoModal({
         if (options?.apply !== false) {
           const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
           const independentReview = getIndependentNutritionSnapshot?.();
-          const accepted = correctionOwnsReview
-            ? independentReview !== null && independentReview !== undefined
-              ? acceptIndependentNutrition?.(checked.contributions) ?? false
-              : false
-            : shisoRef.current.canAcceptAiNutrition
-              ? shisoRef.current.acceptAiNutrition(checked.contributions)
-              : independentReview !== null && independentReview !== undefined
+          const accepted = draftForTools !== null
+            ? draftCapabilities.accept(checked.contributions)
+            : correctionOwnsReview
+              ? independentReview !== null && independentReview !== undefined
                 ? acceptIndependentNutrition?.(checked.contributions) ?? false
-                : false;
+                : false
+              : shisoRef.current.canAcceptAiNutrition
+                ? shisoRef.current.acceptAiNutrition(checked.contributions)
+                : independentReview !== null && independentReview !== undefined
+                  ? acceptIndependentNutrition?.(checked.contributions) ?? false
+                  : false;
           if (!accepted) return { ok: false, message: 'The application-owned nutrition review is not available for this recipe; the estimate was not applied.' };
         }
         return { ok: true, contributions: checked.contributions, totals: sumAiNutrientContributions(checked.contributions) };
@@ -1458,6 +1533,7 @@ export function ShisoModal({
         return { ok: false, code: (result as { code?: string }).code, message: result.message, skipped: result.skipped };
       },
       acceptNutritionContributions: (contributions, supplements) => {
+        if (draftForTools !== null) return draftCapabilities.accept(contributions, supplements);
         const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
         const independentReview = getIndependentNutritionSnapshot?.();
         // The ACTIVE review owner decides. A mounted card is not necessarily the
@@ -1486,10 +1562,22 @@ export function ShisoModal({
       // the owning surface is not mounted the ports are ABSENT, and the
       // capability reports that honestly instead of pretending.
       get applyIngredientEdits() {
+        if (draftForTools !== null) {
+          return draftCapabilities.canEdit()
+            ? (edits: Parameters<NonNullable<ShisoToolContext['applyIngredientEdits']>>[0]) =>
+                draftCapabilities.applyEdits(edits)
+            : undefined;
+        }
         return latest.current.canEdit
           ? (edits: Parameters<NonNullable<ShisoToolContext['applyIngredientEdits']>>[0]) =>
               shisoRef.current.applyIngredientEdits(edits)
           : undefined;
+      },
+      get scaleRecipe() {
+        if (draftForTools !== null) return undefined;
+        if (!shisoRef.current.canScaleRecipe) return undefined;
+        return (input: Parameters<NonNullable<ShisoToolContext['scaleRecipe']>>[0]) =>
+          shisoRef.current.scaleRecipe(input);
       },
       get applyNutritionCorrections() {
         return shisoRef.current.canApplyNutritionCorrections
@@ -1553,6 +1641,7 @@ export function ShisoModal({
         return terms.some((term) => message.includes(term)) && lineRef.length > 0;
       },
       get applyNutritionReview() {
+        if (draftForTools !== null) return () => draftCapabilities.applyReview();
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionReview;
         if (!cardOwnerAvailable && applyIndependentNutritionReview === undefined) return undefined;
         return async (): Promise<ShisoNutritionReviewApplyResult> => {
@@ -1738,6 +1827,7 @@ export function ShisoModal({
         };
       },
       get saveWorkingRecipe() {
+        if (draftForTools !== null) return undefined;
         if (!shisoRef.current.canSaveWorkingRecipe) return undefined;
         return () => {
           const policy = nutritionSavePolicyRef.current;
@@ -1766,7 +1856,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI
@@ -1882,7 +1972,14 @@ export function ShisoModal({
             draft.title,
           );
       }
-      const savedResult = await onSaveCreatedDraft(draft, createdProvenance);
+      const preparedDraftRecipe = draftCapabilities.getPreparedRecipe();
+      const preparedForSave = preparedDraftRecipe !== null
+        && preparedDraftMatchesVisibleDraft(preparedDraftRecipe, draft, createdProvenance)
+        ? preparedDraftRecipe
+        : null;
+      const savedResult = preparedForSave === null
+        ? await onSaveCreatedDraft(draft, createdProvenance)
+        : await onSaveCreatedDraft(draft, createdProvenance, preparedForSave);
       const savedRecipe = (savedResult as ObsidianRecipe | undefined) ?? null;
       // The save crossed its canonical persistence boundary. From here on, it
       // is never represented as cancelled. It may only publish into the exact
