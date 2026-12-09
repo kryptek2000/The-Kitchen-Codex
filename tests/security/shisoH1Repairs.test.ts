@@ -461,9 +461,11 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
     expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
     // ACI-03 adds deterministic yield scaling through the trusted working-copy
-    // owner. It is still one closed token in the authorized 24-tool vocabulary.
+    // owner. ACI-04 adds read-only bounded research. Both are closed tokens in
+    // the authorized 25-tool vocabulary.
     expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
-    expect(SHISO_TOOL_NAMES.length).toBe(24);
+    expect(SHISO_TOOL_NAMES).toContain('research_culinary');
+    expect(SHISO_TOOL_NAMES.length).toBe(25);
   });
 
   it('scale_recipe stays inside the trusted executor and working-copy boundary', () => {
@@ -490,6 +492,43 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     const core = readFileSync(join(__dirname, '../../src/core/shiso/recipeScaling.ts'), 'utf8');
     expect(core).not.toMatch(/from ['"]node:/);
     expect(core).not.toMatch(/\bfetch\(/);
+  });
+
+  it('research_culinary stays read-only and retrieves only through the SSRF guard', () => {
+    const tools = readFileSync(join(__dirname, '../../src/application/shisoTools.ts'), 'utf8');
+    expect(tools).toContain("case 'research_culinary':");
+    expect(tools).toContain('ctx.researchCulinary');
+    const researchStart = tools.indexOf('async function researchCulinary(');
+    expect(researchStart).toBeGreaterThan(-1);
+    const researchTool = tools.slice(researchStart, researchStart + 4500);
+    expect(researchTool).toContain('ctx.researchCulinary');
+    expect(researchTool).not.toMatch(/applyIngredientEdits|saveWorkingRecipe|updateShisoWorkingRecipe|vault\.write|writeText|node:fs/);
+
+    const server = readFileSync(join(__dirname, '../../server/culinaryResearch.ts'), 'utf8');
+    expect(server).toContain('safeFetchHtml');
+    expect(server).toContain('quoteVerifiedInSource');
+    expect(server).toContain('isAuthoritativeSafetySource');
+    expect(server).not.toMatch(/from ['"]node:fs|from ['"]node:http|writeFile|saveRecipe|vault\.write/);
+    expect(server).not.toMatch(/\bexec\(|spawn\(/);
+
+    const client = readFileSync(join(__dirname, '../../src/application/culinaryResearch.ts'), 'utf8');
+    expect(client).toContain('CULINARY_RESEARCH_ENDPOINT');
+    expect(client).not.toMatch(/vault\.write|writeText|saveRecipe|applyIngredientEdits|node:fs/);
+
+    const protocol = readFileSync(join(__dirname, '../../src/core/shiso/protocol.ts'), 'utf8');
+    const researchArgsStart = protocol.indexOf("readonly tool: 'research_culinary'");
+    const researchArgs = protocol.slice(researchArgsStart, protocol.indexOf('    }\n  | {', researchArgsStart));
+    expect(researchArgs).toContain('question');
+    expect(researchArgs).toContain('aspects');
+    expect(researchArgs).toContain('context');
+    expect(researchArgs).not.toMatch(/save|write|edit/i);
+    // The only mention of Vault is the explicit 'never Vault contents' caveat.
+    expect(researchArgs).toContain('never Vault contents');
+
+    const prompt = readFileSync(join(__dirname, '../../server/shiso/conversationTurn.ts'), 'utf8');
+    expect(prompt).toContain('SHISO_RESEARCH_MODULE');
+    expect(prompt).toContain('maxResearchCallsPerTurn');
+    expect(prompt).toContain('Never present a search lead as a verified source');
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {

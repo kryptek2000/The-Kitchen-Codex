@@ -223,6 +223,49 @@ function createChatGptPlanBridge({ service, logger = () => {} }) {
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/v1/research') {
+      let raw;
+      try {
+        raw = await readBoundedBody(req);
+      } catch {
+        sendJson(res, 413, { ok: false, error: { code: 'INVALID_REQUEST', message: 'The ChatGPT research request is too large.' } });
+        return;
+      }
+      const body = parseJson(raw);
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: { code: 'INVALID_REQUEST', message: 'The ChatGPT research request is not valid.' } });
+        return;
+      }
+      const requestId =
+        typeof body.requestId === 'string' && body.requestId
+          ? body.requestId
+          : crypto.randomUUID();
+      let closed = false;
+      res.on('close', () => {
+        if (res.writableEnded) return;
+        closed = true;
+        try {
+          service.cancel(requestId);
+        } catch {
+          /* best effort */
+        }
+      });
+      try {
+        logger({ event: 'chatgpt.bridge_research' });
+        const value = await service.research({
+          accountKey: typeof body.accountKey === 'string' ? body.accountKey : undefined,
+          model: typeof body.model === 'string' ? body.model : '',
+          input: body.input,
+          instructions: typeof body.instructions === 'string' ? body.instructions : undefined,
+          requestId,
+        });
+        if (!closed) sendJson(res, 200, { ok: true, value });
+      } catch (error) {
+        if (!closed) sendJson(res, 200, { ok: false, error: publicError(error) });
+      }
+      return;
+    }
+
     sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown local bridge path.' } });
   }
 

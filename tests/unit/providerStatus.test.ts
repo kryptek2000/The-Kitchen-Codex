@@ -78,6 +78,7 @@ describe("provider status (v0.7 1D) — boolean/capability metadata only", () =>
       structuredOutput: true,
       recipeGeneration: true,
       webSearch: true,
+      webResearch: true,
     });
     // OpenRouter: the curated GPT-4o-mini grants structured output + recipe
     // generation; webSearch stays false (never invented).

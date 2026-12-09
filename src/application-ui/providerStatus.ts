@@ -54,6 +54,7 @@ export const CAPABILITY_KEYS: AiCapability[] = [
   'structuredOutput',
   'recipeGeneration',
   'webSearch',
+  'webResearch',
 ];
 
 const CAPABILITY_LABELS: Record<AiCapability, string> = {
@@ -61,6 +62,7 @@ const CAPABILITY_LABELS: Record<AiCapability, string> = {
   structuredOutput: 'Structured Output',
   recipeGeneration: 'Recipe Generation',
   webSearch: 'Grounded Web Search',
+  webResearch: 'Autonomous Research',
 };
 
 /** Maps a machine storage-scope key to a truthful human label. Unknown -> Unavailable. */
@@ -105,6 +107,7 @@ function normalizeRow(raw: unknown): ProviderStatusView | null {
     capabilities.structuredOutput = caps['structuredOutput'] === true;
     capabilities.recipeGeneration = caps['recipeGeneration'] === true;
     capabilities.webSearch = caps['webSearch'] === true;
+    if (caps['webResearch'] === true) capabilities.webResearch = true;
   }
   // Copy ONLY the allowlisted fields; no other key (e.g. any secret-shaped field)
   // can survive into the client view-model.

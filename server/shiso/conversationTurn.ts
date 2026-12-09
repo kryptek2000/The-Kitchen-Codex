@@ -79,6 +79,7 @@ export const SHISO_CORE_PROMPT = [
   "- generate_recipe_image (explicit user request only; existing quote and confirmation flow)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
+  "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
@@ -88,6 +89,12 @@ export const SHISO_CORE_PROMPT = [
   "- Scaling is proportional cooking, not a blind text multiplier: consider pan size, batch count, evaporation, cooking time and seasoning. A larger batch is not automatically the same dish.",
   "- Working-copy edits and nutrition Apply are UNSAVED. Saving needs explicit authorization for the current recipe. Report saved state only after the canonical write and readback succeed.",
   "- Formatting-only changes must preserve authored quantities, units, meaning-bearing punctuation, alternatives, optionality, preparation and grouping. Use field-scoped edits for substantive changes.",
+  "",
+  "INVESTIGATION AND EVIDENCE",
+  "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
+  "- Formulate the real question and the aspects that matter; batch related aspects; inspect the returned findings, source applicability, conflicts and uncertainty; refine once only when a material gap remains.",
+  "- A search lead is not evidence. Only a finding with verification='inspected_source' and a supporting quote is retrieved evidence. Distinguish your own culinary knowledge, retrieved evidence, application facts and estimates. Never invent a citation, URL, quote, publication date, nutrient or finding.",
+  "- For safety-critical topics, seek authoritative guidance, state residual uncertainty, and never guarantee safety or allergen absence. Research never grants permission to edit or save.",
   "",
   "COMMUNICATION",
   "- Speak about ingredients by name, never internal IDs. Give the useful answer first. Use verified numbers verbatim. Missing evidence stays missing; partial is not complete.",
@@ -166,6 +173,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- generate_recipe_image (explicit user request only; existing quote and confirmation flow)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
+  "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
@@ -175,6 +183,12 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- Scaling is proportional cooking, not a blind text multiplier: consider pan size, batch count, evaporation, cooking time and seasoning. A larger batch is not automatically the same dish.",
   "- Working-copy edits and nutrition Apply are UNSAVED. Saving needs explicit authorization for the current recipe. Report saved state only after the canonical write and readback succeed.",
   "- Formatting-only changes must preserve authored quantities, units, meaning-bearing punctuation, alternatives, optionality, preparation and grouping. Use field-scoped edits for substantive changes.",
+  "",
+  "INVESTIGATION AND EVIDENCE",
+  "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
+  "- Formulate the real question and the aspects that matter; batch related aspects; inspect the returned findings, source applicability, conflicts and uncertainty; refine once only when a material gap remains.",
+  "- A search lead is not evidence. Only a finding with verification='inspected_source' and a supporting quote is retrieved evidence. Distinguish your own culinary knowledge, retrieved evidence, application facts and estimates. Never invent a citation, URL, quote, publication date, nutrient or finding.",
+  "- For safety-critical topics, seek authoritative guidance, state residual uncertainty, and never guarantee safety or allergen absence. Research never grants permission to edit or save.",
   "",
   "COMMUNICATION",
   "- Speak about ingredients by name, never internal IDs. Give the useful answer first. Use verified numbers verbatim. Missing evidence stays missing; partial is not complete.",
@@ -271,6 +285,37 @@ function shisoNeedsNutritionModule(body: ShisoTurnRequestBody): boolean {
 }
 
 /**
+ * ACI-04 research capability module. It is loaded only after the application
+ * has produced a research observation (or one is already in this turn's
+ * findings), never by a keyword router. It explains the evidence contract; it
+ * does not grant any new authority.
+ */
+export const SHISO_RESEARCH_MODULE = [
+  "INVESTIGATION CAPABILITY MODULE",
+  "This module extends the culinary core. The core's authority separation, scoped permission, untrusted-data handling and honest receipt reporting remain in force.",
+  "",
+  "WHAT research_culinary RETURNS",
+  "- findings: claim-level evidence. `verification='inspected_source'` and a quote mean the application retrieved the cited page and found that exact passage. The quote is the evidence; the claim and applicability are interpretation.",
+  "- sources: pages the application actually retrieved and inspected. skipped_sources are NOT evidence; they could not be inspected.",
+  "- guardian: deterministic safety review. `caution` notes are mandatory caveats. `not_applicable` does not mean a safety question was fully answered.",
+  "- limitations, unresolved_aspects, conflicts, partial and cancelled describe what the investigation did NOT establish. Never turn partial evidence into a completeness claim.",
+  "- research_route is non-secret provenance. Do not expose internal provider configuration beyond what is useful.",
+  "",
+  "HOW TO USE IT",
+  "- Answer the user's actual culinary problem. Lead with the useful conclusion, then the evidence that changes the decision. Cite naturally by source name or domain; no academic bibliography, footnote apparatus or citation dump.",
+  "- Distinguish retrieved evidence from your own culinary knowledge and from estimates. A source can support one claim without supporting every related claim.",
+  "- When sources conflict, explain the variables and conditions rather than averaging them. When evidence is insufficient, say what is missing and give qualified, practical guidance.",
+  "- For safety, preservation, canning, fermentation, allergens or time-temperature issues: report the authoritative guidance and its scope, preserve the guardian caveats, and never guarantee safety or allergen absence. Do not infer allergies or medical conditions.",
+  "- Research is read-only. It never grants permission to edit, apply, save or spend. Use the existing trusted executor only when the current user has explicitly authorized that action.",
+  "- If the research capability is unavailable or returns no verified finding, answer from your own knowledge, label it as such, and state that external verification was unavailable. Never present a search lead as a verified source.",
+].join('\n');
+
+function shisoNeedsResearchModule(body: ShisoTurnRequestBody): boolean {
+  if (body.observation?.tool === 'research_culinary') return true;
+  return body.collected?.some((finding) => finding.tool === 'research_culinary') === true;
+}
+
+/**
  * The culinary core is ALWAYS present. Nutrition capability instructions extend
  * it when the application context or an executed nutrition capability makes
  * them relevant. The signal is application context/evidence, never a keyword
@@ -282,9 +327,10 @@ export function buildShisoSystemPrompt(
 ): string {
   if (variant === 'legacy') return SYSTEM_PROMPT;
   const core = variant === 'compact' ? SHISO_CORE_PROMPT : SHISO_CRAFT_CORE_PROMPT;
-  return shisoNeedsNutritionModule(body)
-    ? `${core}\n\n${SHISO_NUTRITION_MODULE}`
-    : core;
+  const modules: string[] = [];
+  if (shisoNeedsNutritionModule(body)) modules.push(SHISO_NUTRITION_MODULE);
+  if (shisoNeedsResearchModule(body)) modules.push(SHISO_RESEARCH_MODULE);
+  return modules.length > 0 ? `${core}\n\n${modules.join('\n\n')}` : core;
 }
 
 const SYSTEM_PROMPT = [
@@ -742,6 +788,33 @@ function compactObservationDataForPrompt(
       source["nutrition"] = compactNutritionObservationForPrompt(nutrition);
     }
   }
+  if (tool === "research_culinary") {
+    const findings = Array.isArray(source["findings"]) ? source["findings"].slice(0, 6) : [];
+    source["findings"] = findings.map((entry) => {
+      const row = objectRecord(entry) ?? {};
+      return {
+        claim: String(row["claim"] ?? "").slice(0, 500),
+        source_title: String(row["source_title"] ?? "").slice(0, 160),
+        source_url: String(row["source_url"] ?? "").slice(0, 500),
+        quote: String(row["quote"] ?? "").slice(0, 700),
+        applicability: String(row["applicability"] ?? "").slice(0, 300),
+        confidence: row["confidence"],
+        kind: row["kind"],
+        safety_basis: row["safety_basis"],
+        verification: row["verification"],
+      };
+    });
+    if (Array.isArray(source["sources"])) source["sources"] = source["sources"].slice(0, 5);
+    if (Array.isArray(source["skipped_sources"])) source["skipped_sources"] = source["skipped_sources"].slice(0, 5);
+    if (Array.isArray(source["queries"])) source["queries"] = source["queries"].slice(0, 6);
+    if (Array.isArray(source["limitations"])) source["limitations"] = source["limitations"].slice(0, 6);
+    if (Array.isArray(source["unresolved_aspects"])) source["unresolved_aspects"] = source["unresolved_aspects"].slice(0, 6);
+    if (Array.isArray(source["conflicts"])) source["conflicts"] = source["conflicts"].slice(0, 4);
+    const guardian = objectRecord(source["guardian"]);
+    if (guardian && Array.isArray(guardian["notes"])) {
+      source["guardian"] = { ...guardian, notes: guardian["notes"].slice(0, 4) };
+    }
+  }
   return source;
 }
 
@@ -1124,6 +1197,10 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool };
     case 'get_capability_status':
       return { tool };
+    case 'research_culinary':
+      // A malformed research request stays a research request with an empty
+      // question; the executor refuses it precisely and never widens scope.
+      return { tool, question: '' };
     case 'apply_ingredient_edits':
       return { tool, edits: [] };
     case 'scale_recipe':
@@ -1303,6 +1380,35 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       return { tool };
     case 'get_capability_status':
       return { tool };
+    case 'research_culinary': {
+      const question = rec['question'];
+      if (typeof question !== 'string') return null;
+      const trimmed = question.trim().slice(0, SHISO_LIMITS.maxResearchQuestionChars);
+      if (trimmed.length === 0) return null;
+      const rawAspects = rec['aspects'];
+      const aspects: string[] = [];
+      if (Array.isArray(rawAspects)) {
+        const seen = new Set<string>();
+        for (const entry of rawAspects) {
+          if (aspects.length >= SHISO_LIMITS.maxResearchAspects) break;
+          if (typeof entry !== 'string') continue;
+          const aspect = entry.trim().slice(0, SHISO_LIMITS.maxResearchAspectChars);
+          if (!aspect || seen.has(aspect)) continue;
+          seen.add(aspect);
+          aspects.push(aspect);
+        }
+      }
+      const rawContext = rec['context'];
+      const context = typeof rawContext === 'string'
+        ? rawContext.trim().slice(0, SHISO_LIMITS.maxResearchContextChars)
+        : '';
+      return {
+        tool,
+        question: trimmed,
+        ...(aspects.length > 0 ? { aspects } : {}),
+        ...(context.length > 0 ? { context } : {}),
+      };
+    }
     case 'apply_ingredient_edits': {
       // H-2: structured, field-scoped ingredient edits. H-2S: a field is
       // USABLE only when it carries a real value — a `null` (the strict-schema
@@ -1877,6 +1983,17 @@ export async function runShisoTurn(
         message: 'Shiso reached its investigation budget for this turn. Here is what it found so far.',
         aiAttempted: true,
       };
+    }
+    if (decision.tool === 'research_culinary') {
+      const researchUsed = (body.collected ?? []).filter((finding) => finding.tool === 'research_culinary').length;
+      if (researchUsed >= SHISO_LIMITS.maxResearchCallsPerTurn) {
+        return {
+          ok: false,
+          code: 'budget_exhausted',
+          message: 'Shiso reached its research budget for this message. Use the evidence already returned, or start a new message for another investigation.',
+          aiAttempted: true,
+        };
+      }
     }
     return {
       ok: true,

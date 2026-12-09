@@ -38,6 +38,7 @@ let connected = true;
 let planEnabled = true;
 let models: Array<{ id: string; name: string }> = [{ id: MODEL, name: 'ChatGPT Plan Test' }];
 let lastInfer: Record<string, unknown> | null = null;
+let lastResearch: Record<string, unknown> | null = null;
 
 function json(res: http.ServerResponse, status: number, value: unknown) {
   const body = JSON.stringify(value);
@@ -61,6 +62,29 @@ beforeAll(async () => {
         planEnabled,
         activeAccountKey: connected ? ACCOUNT : null,
         models: connected && planEnabled ? models : [],
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/research') {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      req.on('end', () => {
+        lastResearch = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        json(res, 200, {
+          ok: true,
+          value: {
+            requestId: 'test-research',
+            model: MODEL,
+            text: JSON.stringify({ findings: [] }),
+            completed: true,
+            citations: [
+              { url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' },
+              { url: 'https://example.com/x', title: 'Example' },
+            ],
+            queries: ['canning safety'],
+            searchRequests: 1,
+          },
+        });
       });
       return;
     }
@@ -115,6 +139,7 @@ beforeEach(async () => {
   planEnabled = true;
   models = [{ id: MODEL, name: 'ChatGPT Plan Test' }];
   lastInfer = null;
+  lastResearch = null;
   vi.stubEnv('TKC_DESKTOP_RUNTIME', '1');
   vi.stubEnv(CHATGPT_PLAN_BRIDGE_URL_ENV, baseUrl);
   vi.stubEnv(CHATGPT_PLAN_BRIDGE_TOKEN_ENV, TOKEN);
@@ -164,6 +189,23 @@ describe('ChatGPT plan provider', () => {
       accountKey: ACCOUNT,
       model: MODEL,
       input: [{ role: 'user', content: 'hello shiso' }],
+    });
+  });
+
+  it('executes a bounded research turn with provider-backed citations', async () => {
+    const provider = new ChatGptPlanProvider({ accountKey: ACCOUNT });
+    const result = await provider.researchWeb('Research this culinary question.', { model: MODEL });
+    expect(result.text).toContain('findings');
+    expect(result.citations).toEqual([
+      { url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' },
+      { url: 'https://example.com/x', title: 'Example' },
+    ]);
+    expect(result.queries).toEqual(['canning safety']);
+    expect(result.searchRequests).toBe(1);
+    expect(lastResearch).toMatchObject({
+      accountKey: ACCOUNT,
+      model: MODEL,
+      input: [{ role: 'user', content: 'Research this culinary question.' }],
     });
   });
 
@@ -289,6 +331,7 @@ describe('ChatGPT plan selection', () => {
           structuredOutput: false,
           recipeGeneration: false,
           webSearch: false,
+          webResearch: true,
           // LA1: a NARROW operation-specific nutrition text capability. The
           // generic structured-output contract remains false.
           nutritionTextAdapter: true,

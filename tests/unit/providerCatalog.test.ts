@@ -171,6 +171,7 @@ describe("provider catalog (BYOK-1) — curated model truth", () => {
         structuredOutput: true,
         recipeGeneration: true,
         webSearch: true,
+        webResearch: true,
       });
     }
   });

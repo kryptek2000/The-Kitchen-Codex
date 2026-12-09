@@ -293,6 +293,26 @@ export const shisoConversationRateLimiter = rateLimit({
   message: { error: 'Too many chat requests. Please slow down and try again shortly.' },
 });
 
+/**
+ * ACI-04 autonomous culinary research. Research is materially more expensive
+ * than an ordinary turn (a provider web-search turn plus bounded page
+ * retrieval), so it has its own conservative bucket. The per-turn SHISO
+ * research cap is enforced separately by the conversation contract.
+ */
+const shisoResearchStore = new MemoryStore();
+export const shisoResearchRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: () => {
+    const parsed = parseInt(process.env.SHISO_RESEARCH_RATE_LIMIT || '12', 10);
+    return Number.isNaN(parsed) || parsed <= 0 ? 12 : parsed;
+  },
+  store: shisoResearchStore,
+  keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
+  standardHeaders: 'draft-6',
+  legacyHeaders: false,
+  message: { error: 'Too many research requests. Please slow down and try again shortly.' },
+});
+
 export function nutritionPlanRateLimiter(req: Request, res: Response, next: NextFunction) {
   const parsedLimit = parseInt(process.env.NUTRITION_PLAN_RATE_LIMIT || "12", 10);
   const maxRequestsPerWindow = isNaN(parsedLimit) || parsedLimit <= 0 ? 12 : parsedLimit;

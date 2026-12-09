@@ -252,7 +252,9 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     // ACI-03 adds deterministic yield scaling through the trusted working-copy
     // owner; it remains unsaved until an explicit Save.
     expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
-    expect(SHISO_TOOL_NAMES).toHaveLength(24);
+    // ACI-04 adds the read-only bounded research capability.
+    expect(SHISO_TOOL_NAMES).toContain('research_culinary');
+    expect(SHISO_TOOL_NAMES).toHaveLength(25);
     expect([...SHISO_TOOL_NAMES].sort()).toEqual([
       'apply_ingredient_edits',
       'apply_nutrition_corrections',
@@ -271,6 +273,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'investigate_ingredient_amount',
       'investigate_unresolved_ingredients',
       'load_usda_catalog',
+      'research_culinary',
       'run_nutrition_analysis',
       'save_working_recipe',
       'scale_recipe',

@@ -19,6 +19,7 @@ import { interpretWholeRecipeSemantics } from "./wholeRecipeSemanticInterpret.js
 import { bridgeAuthenticatedSemanticsToAdvisorySuggestions } from "./wholeRecipeSemanticUsdaBridge.js";
 import { evaluateAiFirstCandidates } from "./aiFirstCandidateEvaluation.js";
 import { researchNutritionOnServer } from "./nutritionResearch.js";
+import { researchCulinaryOnServer } from "./culinaryResearch.js";
 import { lookupUsdaBrandedFoods, verifyUsdaBrandedContributions } from "./usdaBrandedFoods.js";
 import {
   readBrandedLookupRequest,
@@ -42,6 +43,7 @@ import {
   nutritionResolveRateLimiter,
   nutritionInterpretRateLimiter,
   shisoConversationRateLimiter,
+  shisoResearchRateLimiter,
   nutritionPlanRateLimiter,
   nutritionContextRateLimiter,
   nutritionContextReconcileRateLimiter,
@@ -1759,6 +1761,73 @@ export function createApp(opts: CreateAppOptions): express.Express {
           ok: false,
           code: "internal_error",
           message: "Shiso hit an application error before completing this turn. No Vault changes were made; try again or report the issue.",
+          aiAttempted: false,
+        });
+      } finally {
+        routeState.cleanup();
+      }
+    },
+  );
+
+  // ACI-04 — autonomous culinary research. The route is a TRANSPORT. The
+  // operation owns provider selection, the bounded research turn, SSRF-safe
+  // retrieval of EVERY cited page, verbatim quote verification and Guardian
+  // Pass. A citation is a lead, never evidence. The result is read-only and
+  // carries no Vault, recipe, nutrition or save authority.
+  app.post(
+    "/api/shiso/research",
+    routeCancellationMiddleware,
+    requireAiAccessToken,
+    shisoResearchRateLimiter,
+    textPricingGuard,
+    async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const routeState = cancellationFor(req);
+      const cancellation = routeState.controller;
+      try {
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        const userSelection = parseTextSelectionHeader(req.headers);
+        const result = await researchCulinaryOnServer(req.body, userSelection, cancellation.signal);
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        if (result.ok === true) return res.status(200).json(result);
+        if (result.code === "invalid_request") {
+          return res.status(400).json({
+            ok: false,
+            code: "INVALID_CULINARY_RESEARCH_REQUEST",
+            message: "Invalid culinary research request.",
+            aiAttempted: false,
+          });
+        }
+        if (result.code === "web_unavailable") {
+          return res.status(200).json({
+            ok: false,
+            code: "WEB_RESEARCH_UNAVAILABLE",
+            message: result.message,
+            aiAttempted: false,
+          });
+        }
+        if (result.code === "no_supported_evidence") {
+          return res.status(200).json({
+            ok: false,
+            code: "NO_SUPPORTED_RESEARCH_EVIDENCE",
+            message: result.message,
+            aiAttempted: result.aiAttempted === true,
+            ...(result.skipped_sources ? { skipped_sources: result.skipped_sources } : {}),
+          });
+        }
+        return res.status(503).json({
+          ok: false,
+          code: "CULINARY_RESEARCH_UNAVAILABLE",
+          message: result.message,
+          aiAttempted: result.aiAttempted === true,
+          ...(result.skipped_sources ? { skipped_sources: result.skipped_sources } : {}),
+        });
+      } catch {
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        return res.status(500).json({
+          ok: false,
+          code: "CULINARY_RESEARCH_INTERNAL_ERROR",
+          message: "An unexpected error occurred during culinary research.",
           aiAttempted: false,
         });
       } finally {

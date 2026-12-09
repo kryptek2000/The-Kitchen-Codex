@@ -15,6 +15,8 @@ import type {
   AiGenerateOptions,
   AiJsonSchema,
   AiProvider,
+  AiResearchOptions,
+  AiResearchResult,
   AiStructuredOptions,
 } from "./types.js";
 import {
@@ -23,6 +25,7 @@ import {
   isChatGptPlanAvailable,
   isChatGptPlanBridgeConfigured,
   isValidChatGptPlanAccountKey,
+  researchWithChatGptPlan,
 } from "./chatGptPlanBridge.js";
 
 /**
@@ -40,6 +43,9 @@ const CHATGPT_PLAN_CAPABILITIES: AiCapabilities = {
   structuredOutput: false,
   recipeGeneration: false,
   webSearch: false,
+  // ACI-04: the native plan bridge now owns a narrow, documented Responses
+  // web_search research turn. This is separate from generic webSearch.
+  webResearch: true,
   nutritionTextAdapter: true,
 };
 
@@ -106,6 +112,28 @@ export class ChatGptPlanProvider implements AiProvider {
       "ChatGPT plan does not yet have a verified structured-output contract in The Kitchen Codex.",
       { providerId: this.id, model: options.model },
     );
+  }
+
+  /**
+   * ACI-04 bounded research turn through the trusted native bridge. The bridge
+   * owns the Responses `web_search` tool, entitlement revalidation, cancellation
+   * and citation extraction. It never exposes OAuth tokens to the server.
+   */
+  async researchWeb(prompt: string, options: AiResearchOptions): Promise<AiResearchResult> {
+    if (!this.isAvailable()) {
+      throw new ProviderOperationError(
+        "AUTH",
+        "ChatGPT plan is not connected or its plan usage is unavailable. Reconnect it in AI Studio.",
+        { providerId: this.id, model: options.model },
+      );
+    }
+    return researchWithChatGptPlan({
+      ...(this.accountKey ? { accountKey: this.accountKey } : {}),
+      model: options.model,
+      prompt,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    });
   }
 }
 

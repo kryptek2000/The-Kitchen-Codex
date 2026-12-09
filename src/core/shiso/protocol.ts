@@ -121,6 +121,19 @@ export const SHISO_LIMITS = Object.freeze({
   maxIngredientEditPreparationChars: 160,
   /** Line refs accepted by ONE `apply_nutrition_corrections` call (H-2). */
   maxCorrectionLineRefs: 24,
+  /**
+   * ACI-04 research turns allowed for one user turn. Research is materially
+   * more expensive than a read; the model can refine once, not wander.
+   */
+  maxResearchCallsPerTurn: 2,
+  /** Research question bound for ONE `research_culinary` call. */
+  maxResearchQuestionChars: 800,
+  /** Specific aspects accepted by ONE `research_culinary` call. */
+  maxResearchAspects: 3,
+  /** Per-aspect character bound. */
+  maxResearchAspectChars: 200,
+  /** Optional culinary context bound for ONE `research_culinary` call. */
+  maxResearchContextChars: 600,
   /** Ingredient overrides accepted by ONE `scale_recipe` call (ACI-03). */
   maxScaleAdjustments: 24,
   /** Instruction rewrites accepted by ONE `scale_recipe` call (ACI-03). */
@@ -244,6 +257,9 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'run_nutrition_analysis',
   'complete_nutrition',
   'get_capability_status',
+  // ACI-04 INVESTIGATION. Read-only, bounded provider research with claim-level
+  // evidence. It cannot edit, save, spend, or change permissions.
+  'research_culinary',
   // H-2 AUTHORIZED EDITING. These are the FIRST capabilities that can change
   // application state. They change only the UNSAVED working copy (recipe edits,
   // working nutrition review) or persist an explicitly user-authorized save
@@ -369,6 +385,20 @@ export type ShisoToolArgs =
        * This capability answers that question in one call.
        */
       readonly tool: 'get_capability_status';
+    }
+  | {
+      /**
+       * ACI-04. Investigates one culinary question through a bounded provider
+       * research turn. The application retrieves every cited page, verifies
+       * exact supporting quotes and returns claim-level evidence. It is
+       * read-only: it never edits, saves, applies nutrition or grants authority.
+       */
+      readonly tool: 'research_culinary';
+      readonly question: string;
+      /** Specific aspects to cover. Absent = the question's natural scope. */
+      readonly aspects?: readonly string[];
+      /** Minimal culinary context; never Vault contents or personal data. */
+      readonly context?: string;
     }
   | {
       /**
@@ -681,6 +711,53 @@ export interface ShisoNutritionIngredientCorrectionOutcome {
 // Observations returned to the model. Bounded, verified, and free of authority.
 // ---------------------------------------------------------------------------
 
+/**
+ * ACI-04. One verified research finding. `verification` is only ever
+ * `inspected_source`: the server retrieved the cited page and found the exact
+ * quote. A search-result URL without this verification is not evidence.
+ */
+export interface ShisoResearchFinding {
+  readonly claim: string;
+  readonly source_title: string;
+  readonly source_url: string;
+  readonly quote: string;
+  readonly applicability: string;
+  readonly confidence: 'low' | 'medium' | 'high';
+  readonly kind: 'culinary' | 'food_science' | 'safety' | 'product' | 'tradition';
+  readonly safety_basis: 'authoritative_guidance' | 'general_practice' | 'uncertain' | 'not_applicable';
+  readonly verification: 'inspected_source';
+}
+
+/** Bounded application result of `research_culinary`. Read-only evidence. */
+export interface ShisoCulinaryResearchOutcome {
+  readonly request_version: string;
+  readonly question: string;
+  readonly findings: readonly ShisoResearchFinding[];
+  readonly sources: readonly { readonly title: string; readonly url: string }[];
+  readonly skipped_sources: readonly { readonly url: string; readonly reason: string }[];
+  readonly queries: readonly string[];
+  readonly guardian: {
+    readonly outcome: 'clear' | 'caution' | 'not_applicable';
+    readonly notes: readonly string[];
+  };
+  readonly limitations: readonly string[];
+  readonly unresolved_aspects: readonly string[];
+  readonly conflicts: readonly string[];
+  readonly partial: boolean;
+  readonly cancelled: boolean;
+  readonly research_route: { readonly provider: string; readonly model: string };
+}
+
+/** Client-visible result of one research capability call. */
+export type ShisoCulinaryResearchResult =
+  | ({ readonly ok: true } & ShisoCulinaryResearchOutcome)
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly question?: string;
+    };
+
 export interface ShisoObservationOk {
   readonly ok: true;
   readonly tool: ShisoToolName;
@@ -729,6 +806,10 @@ export type ShisoObservationFailureCode =
     | 'correction_requires_apply'
   | 'no_save_owner'
   | 'save_unavailable'
+  // ACI-04 research is unavailable or returned no verifiable claim. The model
+  // must not convert a search lead into evidence.
+  | 'research_unavailable'
+  | 'research_not_verified'
   // H-2 SECURITY: the user did not authorize saving the current recipe in the
   // current turn (or the authorization belonged to a different recipe). No
   // vault write occurred; Shiso must ask for the explicit instruction.
@@ -845,6 +926,11 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         recipe_id: { type: 'string' },
         line_ref: { type: 'string' },
         cursor: { type: 'string' },
+        // ACI-04 bounded research request. The tool returns evidence only; it
+        // has no edit/save fields and no recipe/Vault payload.
+        question: { type: 'string', maxLength: 800 },
+        aspects: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 200 } },
+        context: { type: 'string', maxLength: 600 },
         include_ingredients: { type: 'boolean' },
         statuses: { type: 'array', items: { type: 'string', enum: ['needs_amount', 'needs_match'] } },
         status: { type: 'string', enum: ['all', 'missing', 'broken', 'valid', 'unknown'] },
