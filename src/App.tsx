@@ -187,6 +187,7 @@ import {
   shisoConversationContextKeyOf,
 } from './application/shisoConversationIdentity';
 import { applyShisoIngredientEdits } from './core/shiso/recipeEditing';
+import { scaleShisoRecipe } from './core/shiso/recipeScaling';
 import {
   extendWorkingRecipe,
   undoLastWorkingEdit,
@@ -234,6 +235,9 @@ import type {
   ShisoIngredientEditArgs,
   ShisoNutritionSourceSelectionOutcome,
   ShisoRecipeEditOutcome,
+  ShisoRecipeInstructionEditArgs,
+  ShisoRecipeScaleAdjustmentArgs,
+  ShisoRecipeScaleOutcome,
   ShisoRecipeSaveOutcome,
 } from './core/shiso/protocol';
 import { playTimerChime } from './utils/audioAlert';
@@ -3172,6 +3176,127 @@ export default function App({
   );
 
   /**
+   * ACI-03 — deterministic saved-recipe scaling through the SAME working-copy
+   * owner as ingredient edits. The core scales unambiguous numeric quantities,
+   * applies explicit absolute overrides for non-linear lines, and rewrites only
+   * the instruction steps the caller explicitly supplied. The result is an
+   * UNSAVED working copy; Save remains separate and explicit.
+   */
+  const scaleShisoWorkingRecipe = useCallback(
+    async (input: {
+      readonly targetServings: number;
+      readonly adjustments: readonly ShisoRecipeScaleAdjustmentArgs[];
+      readonly instructionEdits: readonly ShisoRecipeInstructionEditArgs[];
+    }): Promise<ShisoRecipeScaleOutcome> => {
+      const currentWorking = shisoWorkingRecipeRef.current;
+      if (currentWorking?.historyConflict) {
+        return {
+          ok: false,
+          summary: currentWorking.historyConflict,
+          applied: [],
+          skipped: [],
+          instruction_changes: [],
+          serving_change: null,
+          working_unsaved: true,
+          note: 'Nothing was changed. Discard the conflicted draft and reapply your changes before saving.',
+        };
+      }
+      const base =
+        currentWorking !== null &&
+        selectedRecipe !== null &&
+        sameCanonicalRecipeIdentity(currentWorking.base, selectedRecipe)
+          ? currentWorking.working
+          : selectedRecipe;
+      if (base === null) {
+        return {
+          ok: false,
+          summary: 'No recipe is open to scale.',
+          applied: [],
+          skipped: [],
+          instruction_changes: [],
+          serving_change: null,
+          working_unsaved: false,
+          note: '',
+        };
+      }
+      const boundRecipe = shisoSelectedRecipeForReviewRef.current;
+      if (boundRecipe !== null && !sameCanonicalRecipeIdentity(base, boundRecipe)) {
+        return {
+          ok: false,
+          summary: 'That scaling request was addressed to a different recipe. Nothing was changed.',
+          applied: [],
+          skipped: [],
+          instruction_changes: [],
+          serving_change: null,
+          working_unsaved: currentWorking !== null,
+          note: 'The active recipe changed before the scaling completed; retry it against the current recipe.',
+        };
+      }
+      const result = scaleShisoRecipe(base, {
+        target_servings: input.targetServings,
+        adjustments: input.adjustments,
+        instruction_edits: input.instructionEdits,
+      });
+      if (!result.ok || result.recipe === undefined) {
+        return {
+          ...result,
+          working_unsaved: currentWorking !== null,
+        };
+      }
+      const sameWorking =
+        currentWorking !== null && sameCanonicalRecipeIdentity(currentWorking.base, base)
+          ? currentWorking
+          : null;
+      if (nutritionCorrectionOperationRef.current !== null) {
+        nutritionCorrectionAppliedRef.current = null;
+      }
+      const nextIngredients = Array.isArray(result.recipe['ingredients'])
+        ? (result.recipe['ingredients'] as ParsedIngredient[])
+        : [];
+      const previousIngredients = Array.isArray((base as ObsidianRecipe).ingredients)
+        ? (base as ObsidianRecipe).ingredients
+        : [];
+      const ledger: Array<{ index: number; previous: ParsedIngredient; editId: string }> = [];
+      const changeLines: string[] = [];
+      for (let index = 0; index < nextIngredients.length; index += 1) {
+        const previous = previousIngredients[index];
+        const next = nextIngredients[index];
+        if (previous === undefined || next === undefined) continue;
+        if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+        ledger.push({
+          index,
+          previous,
+          editId: `shiso-scale-${shisoEditSequenceRef.current += 1}`,
+        });
+        changeLines.push(`${previous.original} → ${next.original}`.slice(0, 300));
+      }
+      if (result.serving_change !== null) {
+        changeLines.push(`servings: ${result.serving_change.from} → ${result.serving_change.to}`);
+      }
+      for (const change of result.instruction_changes) {
+        changeLines.push(`step ${change.step_index + 1}: ${change.before} → ${change.after}`.slice(0, 300));
+      }
+      const next = extendWorkingRecipe<ObsidianRecipe, ParsedIngredient>({
+        current: sameWorking,
+        base,
+        working: result.recipe as unknown as ObsidianRecipe,
+        ledger,
+        changeLines,
+        maxChanges: 24,
+      });
+      updateShisoWorkingRecipe(next);
+      return {
+        ...result,
+        working_unsaved: true,
+        note:
+          'The scaled recipe exists only in the UNSAVED working copy. Say so plainly, and tell the user ' +
+          'they can review it and save when they are ready.',
+      };
+    },
+    [selectedRecipe, updateShisoWorkingRecipe],
+  );
+
+  /**
    * NUT-INTEL-01-F1 — trusted, scoped SHISO nutrition ingredient correction.
    *
    * This is NOT the general recipe editor. It:
@@ -3662,10 +3787,11 @@ export default function App({
   useEffect(() => {
     return registerRecipeEditApplier({
       applyEdits: (edits) => applyShisoEdits(edits),
+      scale: (input) => scaleShisoWorkingRecipe(input),
       save: (grant) => saveShisoWorkingRecipe(grant),
       discard: () => updateShisoWorkingRecipe(null),
     });
-  }, [registerRecipeEditApplier, applyShisoEdits, saveShisoWorkingRecipe, updateShisoWorkingRecipe]);
+  }, [registerRecipeEditApplier, applyShisoEdits, scaleShisoWorkingRecipe, saveShisoWorkingRecipe, updateShisoWorkingRecipe]);
 
   // NUT-INTEL-01-F1: the same trusted correction operation is a first-class
   // SHISO entry point as well as the chat tool port. It remains scoped to the
@@ -6857,8 +6983,8 @@ export default function App({
         nutritionSummary={shiso.snapshot?.summary ?? null}
         nutritionUnsaved={shiso.snapshot?.unsaved ?? false}
         settings={settingsAdapter}
-        onSaveCreatedDraft={async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => {
-          const recipeToSave = generatedDraftToObsidianRecipe({ draft, provenance });
+        onSaveCreatedDraft={async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance, preparedRecipe?: ObsidianRecipe) => {
+          const recipeToSave = preparedRecipe ?? generatedDraftToObsidianRecipe({ draft, provenance });
           await handleSaveGeneratedRecipe(recipeToSave);
           // Bind the exact canonical record for the requested image workflow;
           // the raw generated draft is never passed to image recovery.

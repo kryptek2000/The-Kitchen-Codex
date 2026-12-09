@@ -1,0 +1,378 @@
+/**
+ * ACI-03 — deterministic saved-recipe scaling engine.
+ *
+ * PURE and application-owned. It takes the CURRENT recipe (saved or unsaved
+ * working copy) and an explicit target serving count, scales only ingredient
+ * quantities that carry one unambiguous numeric amount, applies explicit
+ * absolute overrides for lines that must not scale linearly, and rewrites only
+ * the instruction steps the caller explicitly supplies.
+ *
+ * It never writes, saves, calls a model, invents an amount or guesses a food.
+ * Identity, title, names, preparation, optionality and all unnamed fields are
+ * preserved. The application shell owns the working-copy and save boundaries.
+ */
+
+import { adaptRecipe } from '../nutritionV2/phase4';
+import { extractTimerMinutes } from '../../utils/markdownParser';
+import {
+  SHISO_LIMITS,
+  type ShisoRecipeInstructionEditApplied,
+  type ShisoRecipeInstructionEditArgs,
+  type ShisoRecipeScaleAdjustmentArgs,
+  type ShisoRecipeScaleApplied,
+  type ShisoRecipeScaleOutcome,
+  type ShisoRecipeScaleSkipped,
+} from './protocol';
+import { applyShisoIngredientEdits, normalizeShisoIngredientEdit } from './recipeEditing';
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const NUMERIC_TOKEN = /(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|[½¼¾⅓⅔⅛⅜⅝⅞])/g;
+
+function numericTokenCount(text: string): number {
+  const matches = text.match(NUMERIC_TOKEN);
+  return matches === null ? 0 : matches.length;
+}
+
+function positiveInteger(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (!Number.isInteger(value) || value < 1 || value > SHISO_LIMITS.maxScaleServings) return null;
+  return value;
+}
+
+function fail(message: string): ShisoRecipeScaleOutcome {
+  return {
+    ok: false,
+    summary: message,
+    message,
+    applied: [],
+    skipped: [],
+    instruction_changes: [],
+    serving_change: null,
+    working_unsaved: false,
+    note: 'Nothing was changed.',
+  };
+}
+
+function normalizeAdjustment(raw: unknown): {
+  readonly ok: true;
+  readonly edit: ShisoRecipeScaleAdjustmentArgs;
+} | {
+  readonly ok: false;
+  readonly message: string;
+} {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'A scaling adjustment must be an object.' };
+  }
+  const record = raw as Record<string, unknown>;
+  const normalized = normalizeShisoIngredientEdit({
+    line_ref: record['line_ref'],
+    ...(record['new_amount'] !== undefined ? { new_amount: record['new_amount'] } : {}),
+    ...(record['new_unit'] !== undefined ? { new_unit: record['new_unit'] } : {}),
+    ...(record['new_preparation'] !== undefined ? { new_preparation: record['new_preparation'] } : {}),
+  });
+  if (normalized.ok !== true) return { ok: false, message: normalized.message };
+  const edit = normalized.edit;
+  return {
+    ok: true,
+    edit: Object.freeze({
+      line_ref: edit.line_ref,
+      ...(edit.new_amount !== undefined ? { new_amount: edit.new_amount } : {}),
+      ...(edit.new_unit !== undefined ? { new_unit: edit.new_unit } : {}),
+      ...(edit.new_preparation !== undefined ? { new_preparation: edit.new_preparation } : {}),
+    }),
+  };
+}
+
+function normalizeInstructionEdit(raw: unknown, totalSteps: number): {
+  readonly ok: true;
+  readonly edit: ShisoRecipeInstructionEditArgs;
+} | {
+  readonly ok: false;
+  readonly message: string;
+} {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'An instruction edit must be an object.' };
+  }
+  const record = raw as Record<string, unknown>;
+  const index = record['step_index'];
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= totalSteps) {
+    return { ok: false, message: `step_index must be an integer from 0 to ${Math.max(0, totalSteps - 1)}.` };
+  }
+  const text = record['new_text'];
+  if (typeof text !== 'string') {
+    return { ok: false, message: 'The corrected instruction must be text.' };
+  }
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > SHISO_LIMITS.maxInstructionTextChars) {
+    return { ok: false, message: 'The corrected instruction is empty or too long.' };
+  }
+  if (CONTROL_CHARS.test(trimmed)) {
+    return { ok: false, message: 'The corrected instruction contains control characters.' };
+  }
+  return { ok: true, edit: Object.freeze({ step_index: index, new_text: trimmed }) };
+}
+
+/**
+ * Scale one recipe to an exact serving count.
+ *
+ * Returns a NEW recipe value. The input is never mutated.
+ */
+export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipeScaleOutcome {
+  if (recipe === null || typeof recipe !== 'object' || Array.isArray(recipe)) {
+    return fail('No recipe is open to scale.');
+  }
+  if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return fail('The scaling request is invalid.');
+  }
+  const args = rawArgs as Record<string, unknown>;
+  const targetServings = positiveInteger(args['target_servings']);
+  if (targetServings === null) {
+    return fail(`Target servings must be a whole number from 1 to ${SHISO_LIMITS.maxScaleServings}.`);
+  }
+  const source = recipe as Record<string, unknown>;
+  const currentServings = typeof source['servings'] === 'number' && Number.isFinite(source['servings'])
+    ? source['servings']
+    : null;
+  if (currentServings === null || currentServings <= 0) {
+    return fail('This recipe has no valid serving count, so it cannot be scaled proportionally.');
+  }
+  const ratio = targetServings / currentServings;
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio > SHISO_LIMITS.maxScaleRatio || ratio < 1 / SHISO_LIMITS.maxScaleRatio) {
+    return fail(`The requested change from ${currentServings} to ${targetServings} servings is outside the safe scaling range.`);
+  }
+
+  const rawAdjustments = args['adjustments'];
+  const adjustmentsRaw = rawAdjustments === undefined ? [] : rawAdjustments;
+  if (!Array.isArray(adjustmentsRaw) || adjustmentsRaw.length > SHISO_LIMITS.maxScaleAdjustments) {
+    return fail(`At most ${SHISO_LIMITS.maxScaleAdjustments} explicit adjustments are allowed.`);
+  }
+  const adjustments: ShisoRecipeScaleAdjustmentArgs[] = [];
+  const adjustmentRefs = new Set<string>();
+  for (const raw of adjustmentsRaw) {
+    const normalized = normalizeAdjustment(raw);
+    if (normalized.ok !== true) return fail(normalized.message);
+    if (adjustmentRefs.has(normalized.edit.line_ref)) {
+      return fail('The same ingredient line was adjusted more than once.');
+    }
+    adjustmentRefs.add(normalized.edit.line_ref);
+    adjustments.push(normalized.edit);
+  }
+
+  const steps = Array.isArray(source['instructions']) ? source['instructions'] : [];
+  const rawInstructionEdits = args['instruction_edits'];
+  const instructionEditsRaw = rawInstructionEdits === undefined ? [] : rawInstructionEdits;
+  if (!Array.isArray(instructionEditsRaw) || instructionEditsRaw.length > SHISO_LIMITS.maxScaleInstructionEdits) {
+    return fail(`At most ${SHISO_LIMITS.maxScaleInstructionEdits} instruction edits are allowed.`);
+  }
+  const instructionEdits: ShisoRecipeInstructionEditArgs[] = [];
+  const instructionIndices = new Set<number>();
+  for (const raw of instructionEditsRaw) {
+    const normalized = normalizeInstructionEdit(raw, steps.length);
+    if (normalized.ok !== true) return fail(normalized.message);
+    if (instructionIndices.has(normalized.edit.step_index)) {
+      return fail('The same instruction step was edited more than once.');
+    }
+    instructionIndices.add(normalized.edit.step_index);
+    instructionEdits.push(normalized.edit);
+  }
+  if (targetServings === currentServings && adjustments.length === 0 && instructionEdits.length === 0) {
+    return fail(`This recipe already serves ${currentServings}; nothing would change.`);
+  }
+
+  // --- explicit absolute adjustments first ---------------------------------
+  let adjustedRecipe: Record<string, unknown> = source;
+  const overrideIndices = new Set<number>();
+  const applied: ShisoRecipeScaleApplied[] = [];
+  if (adjustments.length > 0) {
+    const sourceAdaptation = adaptRecipe(source);
+    if (!sourceAdaptation.ok) return fail("This recipe's ingredients could not be read safely for scaling.");
+    const indexByRef = new Map(sourceAdaptation.recipe.adapted.map((entry, index) => [entry.line_ref, index]));
+    const effectiveAdjustments: ShisoRecipeScaleAdjustmentArgs[] = [];
+    for (const edit of adjustments) {
+      const index = indexByRef.get(edit.line_ref);
+      if (index === undefined) {
+        return fail('An adjusted ingredient is no longer part of this recipe.');
+      }
+      const entry = sourceAdaptation.recipe.adapted[index]!;
+      const amountUnchanged = edit.new_amount === undefined || edit.new_amount === entry.ingredient.amount;
+      const unitUnchanged = edit.new_unit === undefined || edit.new_unit === (entry.ingredient.unit ?? '').toLowerCase();
+      const preparationUnchanged = edit.new_preparation === undefined || edit.new_preparation === (entry.ingredient.note ?? '');
+      if (amountUnchanged && unitUnchanged && preparationUnchanged) {
+        // "Keep this line at its current amount" is a meaningful override even
+        // though it produces no edit: the line must not be scaled.
+        overrideIndices.add(index);
+        applied.push(Object.freeze({
+          line_ref: edit.line_ref,
+          before: entry.ingredient.original,
+          after: entry.ingredient.original,
+          kind: 'override' as const,
+        }));
+      } else {
+        effectiveAdjustments.push(edit);
+      }
+    }
+    if (effectiveAdjustments.length > 0) {
+      const adjustmentResult = applyShisoIngredientEdits(
+        source,
+        effectiveAdjustments.map((edit) => ({ ...edit })),
+      );
+      if (adjustmentResult.ok !== true) return fail(adjustmentResult.message);
+      if (adjustmentResult.refused.length > 0) {
+        return fail(
+          adjustmentResult.refused
+            .map((entry) => entry.message)
+            .join(' '),
+        );
+      }
+      adjustedRecipe = adjustmentResult.recipe;
+      for (const entry of adjustmentResult.ledger) overrideIndices.add(entry.index);
+      for (const entry of adjustmentResult.applied) {
+        applied.push(
+          Object.freeze({
+            line_ref: entry.line_ref,
+            before: entry.before,
+            after: entry.after,
+            kind: 'override' as const,
+          }),
+        );
+      }
+    }
+  }
+
+  // --- proportional scaling for every remaining unambiguous line -----------
+  const skipped: ShisoRecipeScaleSkipped[] = [];
+  if (ratio !== 1) {
+    const adjustment = adaptRecipe(adjustedRecipe);
+    if (!adjustment.ok) {
+      return fail("This recipe's ingredients could not be read safely for scaling.");
+    }
+    const scalingEdits: Array<{ line_ref: string; new_amount: number }> = [];
+    for (let index = 0; index < adjustment.recipe.adapted.length; index += 1) {
+      const entry = adjustment.recipe.adapted[index]!;
+      const lineRef = entry.line_ref;
+      const amount = entry.ingredient.amount;
+      const original = entry.ingredient.original;
+      if (overrideIndices.has(index)) continue;
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+        skipped.push(Object.freeze({
+          line_ref: lineRef,
+          text: original,
+          reason: 'No numeric amount; left at the authored quantity for manual review.',
+        }));
+        continue;
+      }
+      if (numericTokenCount(original) > 1) {
+        skipped.push(Object.freeze({
+          line_ref: lineRef,
+          text: original,
+          reason: 'The authored line contains a range, alternative or second measurement; left unchanged for manual review.',
+        }));
+        continue;
+      }
+      const scaled = amount * ratio;
+      if (!Number.isFinite(scaled) || scaled <= 0) {
+        skipped.push(Object.freeze({
+          line_ref: lineRef,
+          text: original,
+          reason: 'The scaled amount was not a usable positive quantity.',
+        }));
+        continue;
+      }
+      scalingEdits.push({ line_ref: lineRef, new_amount: scaled });
+    }
+    if (scalingEdits.length > 0) {
+      const scalingResult = applyShisoIngredientEdits(adjustedRecipe, scalingEdits);
+      if (scalingResult.ok !== true) return fail(scalingResult.message);
+      adjustedRecipe = scalingResult.recipe;
+      for (const entry of scalingResult.applied) {
+        applied.push(
+          Object.freeze({
+            line_ref: entry.line_ref,
+            before: entry.before,
+            after: entry.after,
+            kind: 'scaled' as const,
+          }),
+        );
+      }
+      for (const entry of scalingResult.refused) {
+        skipped.push(Object.freeze({
+          line_ref: entry.line_ref,
+          text: entry.message,
+          reason: entry.message,
+        }));
+      }
+    }
+  } else {
+    // Same servings: still report lines that cannot be scaled if the caller
+    // supplied no overrides, so the result is never a silent no-op.
+    const adjustment = adaptRecipe(adjustedRecipe);
+    if (adjustment.ok) {
+      for (const entry of adjustment.recipe.adapted) {
+        if (overrideIndices.has(adjustment.recipe.adapted.indexOf(entry))) continue;
+        if (typeof entry.ingredient.amount !== 'number') {
+          skipped.push(Object.freeze({
+            line_ref: entry.line_ref,
+            text: entry.ingredient.original,
+            reason: 'No numeric amount; unchanged.',
+          }));
+        }
+      }
+    }
+  }
+
+  // --- explicit instruction edits ------------------------------------------
+  const instructionChanges: ShisoRecipeInstructionEditApplied[] = [];
+  if (instructionEdits.length > 0) {
+    const nextSteps = Array.isArray(adjustedRecipe['instructions'])
+      ? [...(adjustedRecipe['instructions'] as Array<Record<string, unknown>>)]
+      : [];
+    for (const edit of instructionEdits) {
+      const previous = nextSteps[edit.step_index];
+      if (previous === undefined) return fail('An instruction step no longer exists.');
+      const before = typeof previous['text'] === 'string' ? previous['text'] : '';
+      const timerMinutes = extractTimerMinutes(edit.new_text);
+      nextSteps[edit.step_index] = {
+        ...previous,
+        text: edit.new_text,
+        timerMinutes: timerMinutes ?? null,
+      };
+      instructionChanges.push(
+        Object.freeze({
+          step_index: edit.step_index,
+          before,
+          after: edit.new_text,
+        }),
+      );
+    }
+    adjustedRecipe = { ...adjustedRecipe, instructions: nextSteps };
+  }
+
+  const nextRecipe: Record<string, unknown> = {
+    ...adjustedRecipe,
+    servings: targetServings,
+    rawMarkdown: '',
+  };
+
+  const overrideCount = applied.filter((entry) => entry.kind === 'override').length;
+  const scaledCount = applied.filter((entry) => entry.kind === 'scaled').length;
+  const summary =
+    `Scaled from ${currentServings} to ${targetServings} servings: ` +
+    `${scaledCount} ingredient line${scaledCount === 1 ? '' : 's'} scaled` +
+    `${overrideCount > 0 ? `, ${overrideCount} explicit override${overrideCount === 1 ? '' : 's'}` : ''}` +
+    `${skipped.length > 0 ? `, ${skipped.length} left for manual review` : ''}` +
+    `${instructionChanges.length > 0 ? `, ${instructionChanges.length} instruction step${instructionChanges.length === 1 ? '' : 's'} updated` : ''}.`;
+
+  return {
+    ok: true,
+    summary,
+    recipe: nextRecipe,
+    applied: Object.freeze(applied),
+    skipped: Object.freeze(skipped),
+    instruction_changes: Object.freeze(instructionChanges),
+    serving_change: Object.freeze({ from: currentServings, to: targetServings }),
+    working_unsaved: true,
+    note:
+      'This scaled recipe exists only in the UNSAVED working copy. Save it explicitly through the normal Vault path; ' +
+      'the saved recipe is unchanged until that succeeds.',
+  };
+}

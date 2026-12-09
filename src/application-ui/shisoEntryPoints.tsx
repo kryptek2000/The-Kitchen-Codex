@@ -35,6 +35,9 @@ import type {
   ShisoNutritionIngredientCorrectionOutcome,
   ShisoNutritionSourceSelectionOutcome,
   ShisoRecipeEditOutcome,
+  ShisoRecipeInstructionEditArgs,
+  ShisoRecipeScaleAdjustmentArgs,
+  ShisoRecipeScaleOutcome,
   ShisoRecipeSaveOutcome,
 } from '../core/shiso/protocol';
 import type { ShisoApplyResult } from '../core/shiso/proposalActions';
@@ -136,6 +139,11 @@ export interface ShisoWorkingRecipeSummary {
  */
 export interface ShisoRecipeEditApplier {
   readonly applyEdits: (edits: readonly ShisoIngredientEditArgs[]) => Promise<ShisoRecipeEditOutcome>;
+  readonly scale?: (input: {
+    readonly targetServings: number;
+    readonly adjustments: readonly ShisoRecipeScaleAdjustmentArgs[];
+    readonly instructionEdits: readonly ShisoRecipeInstructionEditArgs[];
+  }) => Promise<ShisoRecipeScaleOutcome>;
   readonly save: (grant: ShisoSaveGrant) => Promise<ShisoRecipeSaveOutcome>;
   readonly discard: () => void;
 }
@@ -221,6 +229,13 @@ export interface ShisoEntryPoints {
     edits: readonly ShisoIngredientEditArgs[],
   ) => Promise<ShisoRecipeEditOutcome>;
   readonly canApplyIngredientEdits: boolean;
+  /** ACI-03: scales the current saved/working recipe; nothing is persisted. */
+  readonly scaleRecipe: (input: {
+    readonly targetServings: number;
+    readonly adjustments: readonly ShisoRecipeScaleAdjustmentArgs[];
+    readonly instructionEdits: readonly ShisoRecipeInstructionEditArgs[];
+  }) => Promise<ShisoRecipeScaleOutcome>;
+  readonly canScaleRecipe: boolean;
   readonly registerRecipeEditApplier: (applier: ShisoRecipeEditApplier) => () => void;
   /** NUT-INTEL-01-F1: trusted nutrition-specific ingredient correction. */
   readonly correctNutritionIngredient: (input: {
@@ -314,6 +329,17 @@ const INERT: ShisoEntryPoints = {
     note: '',
   }),
   canApplyIngredientEdits: false,
+  scaleRecipe: async () => ({
+    ok: false,
+    summary: 'No recipe is open to scale.',
+    applied: [],
+    skipped: [],
+    instruction_changes: [],
+    serving_change: null,
+    working_unsaved: false,
+    note: '',
+  }),
+  canScaleRecipe: false,
   registerRecipeEditApplier: () => () => {},
   correctNutritionIngredient: async () => ({
     ok: false,
@@ -540,6 +566,28 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     },
     [recipeEditApplier],
   );
+  const scaleRecipe = useCallback(
+    async (input: {
+      readonly targetServings: number;
+      readonly adjustments: readonly ShisoRecipeScaleAdjustmentArgs[];
+      readonly instructionEdits: readonly ShisoRecipeInstructionEditArgs[];
+    }): Promise<ShisoRecipeScaleOutcome> => {
+      if (recipeEditApplier === null || recipeEditApplier.scale === undefined) {
+        return {
+          ok: false,
+          summary: 'No recipe is open to scale.',
+          applied: [],
+          skipped: [],
+          instruction_changes: [],
+          serving_change: null,
+          working_unsaved: false,
+          note: '',
+        };
+      }
+      return recipeEditApplier.scale(input);
+    },
+    [recipeEditApplier],
+  );
   const saveWorkingRecipe = useCallback(
     async (request?: ShisoSaveRequest): Promise<ShisoRecipeSaveOutcome> => {
       if (recipeEditApplier === null) {
@@ -714,6 +762,8 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       registerNutritionReviewStateSource,
       applyIngredientEdits,
       canApplyIngredientEdits: recipeEditApplier !== null,
+      scaleRecipe,
+      canScaleRecipe: recipeEditApplier !== null && recipeEditApplier.scale !== undefined,
       registerRecipeEditApplier,
       correctNutritionIngredient,
       canCorrectNutritionIngredient: nutritionIngredientCorrectionApplier !== null,
@@ -741,7 +791,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyProposal, applier, registerApplier, runAnalysis, analysisApplier,
       registerAnalysisApplier, applyNutritionReview, nutritionReviewApplier, registerNutritionReviewApplier,
       getNutritionReviewState, registerNutritionReviewStateSource,
-      applyIngredientEdits, recipeEditApplier,
+      applyIngredientEdits, recipeEditApplier, scaleRecipe,
       registerRecipeEditApplier, correctNutritionIngredient, nutritionIngredientCorrectionApplier,
       registerNutritionIngredientCorrectionApplier, saveWorkingRecipe, issueSaveAuthorizationEntry,
       clearSaveAuthorizationEntry, discardWorkingRecipe,

@@ -249,7 +249,10 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     // ingredient correction capability. It may change only the unsaved working
     // copy and cannot independently Apply or persist a recipe.
     expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
-    expect(SHISO_TOOL_NAMES).toHaveLength(23);
+    // ACI-03 adds deterministic yield scaling through the trusted working-copy
+    // owner; it remains unsaved until an explicit Save.
+    expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
+    expect(SHISO_TOOL_NAMES).toHaveLength(24);
     expect([...SHISO_TOOL_NAMES].sort()).toEqual([
       'apply_ingredient_edits',
       'apply_nutrition_corrections',
@@ -270,6 +273,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'load_usda_catalog',
       'run_nutrition_analysis',
       'save_working_recipe',
+      'scale_recipe',
       'search_usda_foods',
       'search_vault_recipes',
       'select_usda_nutrition_source',
