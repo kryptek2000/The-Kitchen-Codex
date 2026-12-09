@@ -1381,6 +1381,10 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
     case 'get_capability_status':
       return { tool };
     case 'research_culinary': {
+      // Closed per-tool argument allowlist. Unknown keys are refused rather
+      // than silently ignored, so a malformed request can never smuggle a
+      // different operation through the research tool.
+      if (Object.keys(rec).some((key) => !['question', 'aspects', 'context'].includes(key))) return null;
       const question = rec['question'];
       if (typeof question !== 'string') return null;
       const trimmed = question.trim().slice(0, SHISO_LIMITS.maxResearchQuestionChars);
@@ -1806,12 +1810,16 @@ export async function runShisoTurn(
       proposals: [],
       model_invocations_used: body.model_invocations_used,
       tool_calls_used: body.tool_calls_used,
+      ...(typeof body.research_calls_used === 'number' ? { research_calls_used: body.research_calls_used } : {}),
     };
   }
   const modelInvocations = body.model_invocations_used + 1;
   const used = {
     model_invocations_used: modelInvocations,
     tool_calls_used: body.tool_calls_used,
+    research_calls_used: typeof body.research_calls_used === 'number' && Number.isFinite(body.research_calls_used)
+      ? Math.max(0, Math.floor(body.research_calls_used))
+      : 0,
   };
 
   if (modelInvocations > SHISO_LIMITS.maxModelInvocationsPerTurn) {
@@ -1985,8 +1993,7 @@ export async function runShisoTurn(
       };
     }
     if (decision.tool === 'research_culinary') {
-      const researchUsed = (body.collected ?? []).filter((finding) => finding.tool === 'research_culinary').length;
-      if (researchUsed >= SHISO_LIMITS.maxResearchCallsPerTurn) {
+      if (used.research_calls_used >= SHISO_LIMITS.maxResearchCallsPerTurn) {
         return {
           ok: false,
           code: 'budget_exhausted',
@@ -1994,6 +2001,16 @@ export async function runShisoTurn(
           aiAttempted: true,
         };
       }
+      // Reserve the attempt before returning it. A malformed or failed research
+      // request still counts; it cannot be used to bypass the cap.
+      return {
+        ok: true,
+        kind: 'tool_request',
+        tool: decision.tool,
+        args: decision.args,
+        ...used,
+        research_calls_used: used.research_calls_used + 1,
+      };
     }
     return {
       ok: true,

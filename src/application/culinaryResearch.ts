@@ -84,6 +84,17 @@ function readFinding(raw: unknown): ShisoResearchFinding | null {
   };
 }
 
+function readStringArray(value: unknown, maxItems: number, maxChars: number): string[] | null {
+  if (!Array.isArray(value) || value.length > maxItems) return null;
+  const out: string[] = [];
+  for (const entry of value) {
+    const text = bounded(entry, maxChars);
+    if (!text) return null;
+    out.push(text);
+  }
+  return out;
+}
+
 function readOutcome(data: Record<string, unknown>): ShisoCulinaryResearchOutcome | null {
   if (data['request_version'] !== CULINARY_RESEARCH_VERSION) return null;
   const question = bounded(data['question'], 800);
@@ -95,33 +106,49 @@ function readOutcome(data: Record<string, unknown>): ShisoCulinaryResearchOutcom
     if (!finding) return null;
     findings.push(finding);
   }
-  const rawSources = Array.isArray(data['sources']) ? data['sources'] : [];
-  const sources = rawSources
-    .map((entry) => {
-      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
-      const row = entry as Record<string, unknown>;
-      const title = bounded(row['title'], 300);
-      const url = httpsUrl(row['url']);
-      return title && url ? { title, url } : null;
-    })
-    .filter((entry): entry is { title: string; url: string } => entry !== null)
-    .slice(0, 5);
-  if (sources.length === 0) return null;
-  const skippedSources = (Array.isArray(data['skipped_sources']) ? data['skipped_sources'] : [])
-    .map((entry) => {
+  const rawSources = data['sources'];
+  if (!Array.isArray(rawSources) || rawSources.length === 0 || rawSources.length > 5) return null;
+  const sources: Array<{ title: string; url: string }> = [];
+  const sourceUrls = new Set<string>();
+  for (const entry of rawSources) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+    const row = entry as Record<string, unknown>;
+    const title = bounded(row['title'], 300);
+    const url = httpsUrl(row['url']);
+    if (!title || !url || sourceUrls.has(url)) return null;
+    sourceUrls.add(url);
+    sources.push({ title, url });
+  }
+  // A finding must point at a source the application actually inspected.
+  for (const finding of findings) {
+    if (!sourceUrls.has(finding.source_url)) return null;
+  }
+  const skippedSources: Array<{ url: string; reason: string }> = [];
+  if (data['skipped_sources'] !== undefined) {
+    const rawSkipped = data['skipped_sources'];
+    if (!Array.isArray(rawSkipped) || rawSkipped.length > 5) return null;
+    for (const entry of rawSkipped) {
       if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
       const row = entry as Record<string, unknown>;
       const url = httpsUrl(row['url']);
       const reason = bounded(row['reason'], 120);
-      return url && reason ? { url, reason } : null;
-    })
-    .filter((entry): entry is { url: string; reason: string } => entry !== null)
-    .slice(0, 5);
+      if (!url || !reason || sourceUrls.has(url)) return null;
+      skippedSources.push({ url, reason });
+    }
+  }
   const guardianRaw = data['guardian'];
   if (typeof guardianRaw !== 'object' || guardianRaw === null || Array.isArray(guardianRaw)) return null;
   const guardian = guardianRaw as Record<string, unknown>;
   const outcome = guardian['outcome'];
   if (outcome !== 'clear' && outcome !== 'caution' && outcome !== 'not_applicable') return null;
+  const notes = readStringArray(guardian['notes'], 4, 500);
+  if (notes === null) return null;
+  const queries = readStringArray(data['queries'], 8, 300);
+  const limitations = readStringArray(data['limitations'], 10, 400);
+  const unresolvedAspects = readStringArray(data['unresolved_aspects'], 6, 400);
+  const conflicts = readStringArray(data['conflicts'], 6, 500);
+  if (queries === null || limitations === null || unresolvedAspects === null || conflicts === null) return null;
+  if (typeof data['partial'] !== 'boolean' || typeof data['cancelled'] !== 'boolean') return null;
   const routeRaw = data['research_route'];
   if (typeof routeRaw !== 'object' || routeRaw === null || Array.isArray(routeRaw)) return null;
   const route = routeRaw as Record<string, unknown>;
@@ -134,16 +161,16 @@ function readOutcome(data: Record<string, unknown>): ShisoCulinaryResearchOutcom
     findings,
     sources,
     skipped_sources: skippedSources,
-    queries: stringList(data['queries'], 8, 300),
+    queries,
     guardian: {
       outcome,
-      notes: stringList(guardian['notes'], 4, 500),
+      notes,
     },
-    limitations: stringList(data['limitations'], 10, 400),
-    unresolved_aspects: stringList(data['unresolved_aspects'], 6, 400),
-    conflicts: stringList(data['conflicts'], 6, 500),
-    partial: data['partial'] === true,
-    cancelled: data['cancelled'] === true,
+    limitations,
+    unresolved_aspects: unresolvedAspects,
+    conflicts,
+    partial: data['partial'],
+    cancelled: data['cancelled'],
     research_route: { provider, model },
   };
 }
@@ -197,7 +224,12 @@ export async function requestCulinaryResearch(args: {
     const message = bounded(response?.data?.['message'], 600) ?? fallback;
     return { ok: false, code, message, question };
   }
-  const rawBytes = JSON.stringify(response.data);
+  let rawBytes: string;
+  try {
+    rawBytes = JSON.stringify(response.data);
+  } catch {
+    return { ok: false, code: 'INVALID_CULINARY_RESEARCH_RESPONSE', message: 'The research response was not serializable.', question };
+  }
   if (rawBytes.length > MAX_RESPONSE_BYTES) {
     return { ok: false, code: 'INVALID_CULINARY_RESEARCH_RESPONSE', message: 'The research response was too large to use.', question };
   }

@@ -79,6 +79,54 @@ describe('ACI-04 — browser research transport', () => {
     expect(result.ok).toBe(false);
   });
 
+  it('rejects a finding whose URL is not in the inspected sources', async () => {
+    const response = validResponse();
+    response.findings[0]!.source_url = 'https://evil.example/not-inspected';
+    const result = await requestCulinaryResearch({
+      network: networkWith(response),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects malformed source rows and non-boolean partial/cancelled fields', async () => {
+    const malformedSource = validResponse();
+    malformedSource.sources = [{ title: '', url: 'https://nchfp.uga.edu/how/can' }];
+    const sourceResult = await requestCulinaryResearch({
+      network: networkWith(malformedSource),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(sourceResult.ok).toBe(false);
+
+    const badBoolean = validResponse() as unknown as Record<string, unknown>;
+    badBoolean['partial'] = 'false';
+    const booleanResult = await requestCulinaryResearch({
+      network: networkWith(badBoolean),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(booleanResult.ok).toBe(false);
+  });
+
+  it('rejects a skipped source that is also claimed as inspected', async () => {
+    const response = validResponse();
+    response.skipped_sources = [{ url: response.sources[0]!.url, reason: 'source_unavailable' }];
+    const result = await requestCulinaryResearch({
+      network: networkWith(response),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it('returns a bounded invalid-response result for unserializable data', async () => {
+    const cyclic: Record<string, unknown> = { ok: true, request_version: 'shiso_culinary_research_v1' };
+    cyclic['self'] = cyclic;
+    const result = await requestCulinaryResearch({
+      network: networkWith(cyclic),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it('reports transport unavailability without inventing evidence', async () => {
     const result = await requestCulinaryResearch({
       network: {

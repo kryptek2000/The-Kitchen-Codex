@@ -74,6 +74,19 @@ describe('ACI-04 — SHISO research capability integration', () => {
     expect(args.question).toBe('');
   });
 
+  it('refuses unknown research arguments instead of silently ignoring them', () => {
+    const decision = parseShisoDecision({
+      kind: 'tool_request',
+      tool: 'research_culinary',
+      args: { question: 'What is epazote?', save: true, target_servings: 6 },
+    });
+    expect(decision?.kind).toBe('tool_request');
+    if (decision?.kind !== 'tool_request') return;
+    expect(decision.tool).toBe('research_culinary');
+    const args = decision.args as Extract<typeof decision.args, { tool: 'research_culinary' }>;
+    expect(args.question).toBe('');
+  });
+
   it('executes a read-only research observation and never adds save/edit fields', async () => {
     const researchCulinary = vi.fn(async () => ({
       ok: true as const,

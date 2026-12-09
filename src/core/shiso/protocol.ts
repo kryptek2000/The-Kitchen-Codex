@@ -1049,6 +1049,8 @@ export interface ShisoTurnRequestBody {
   readonly finalize?: boolean;
   readonly model_invocations_used: number;
   readonly tool_calls_used: number;
+  /** Every research tool request granted this turn, including failed attempts. */
+  readonly research_calls_used?: number;
 }
 
 /**
@@ -1111,6 +1113,7 @@ export type ShisoTurnResponse =
       readonly proposals: readonly ShisoProposal[];
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
+      readonly research_calls_used?: number;
     }
   | {
       readonly ok: true;
@@ -1119,6 +1122,7 @@ export type ShisoTurnResponse =
       readonly args: ShisoToolArgs;
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
+      readonly research_calls_used?: number;
     }
   | {
       readonly ok: false;

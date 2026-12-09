@@ -259,7 +259,6 @@ describe('ACI-04 — research operation boundaries', () => {
       conflicts: [],
     });
     const result = await researchCulinaryOnServer(request);
-    if (!result.ok) console.log('CAUTION_FAILURE', result);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.guardian.outcome).toBe('caution');

@@ -102,9 +102,11 @@ beforeAll(async () => {
           return;
         }
         const prompt = body.input?.[0]?.content || '';
-        const text = prompt.includes('Return exactly one JSON object')
-          ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
-          : `reply:${prompt}`;
+        const text = prompt.includes('REQUEST_RESEARCH')
+          ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { question: 'test research' } })
+          : prompt.includes('Return exactly one JSON object')
+            ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
+            : `reply:${prompt}`;
         json(res, 200, {
           ok: true,
           value: {
@@ -271,6 +273,32 @@ describe('ChatGPT plan selection', () => {
     expect(String((lastInfer?.input as Array<{ content?: string }>)?.[0]?.content)).toContain(
       'You are SHISO, the Master Culinary Companion'
     );
+  });
+
+  it('reserves and caps research attempts independently of collected findings', async () => {
+    const base = {
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'REQUEST_RESEARCH',
+      history: [],
+      context: { recipe: null, nutrition: { available: false } },
+      model_invocations_used: 0,
+      tool_calls_used: 0,
+    };
+    const firstBody = readShisoTurnRequest({ ...base, research_calls_used: 1 });
+    if (!firstBody) throw new Error('valid research turn did not parse');
+    const first = await runShisoTurn(firstBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(first).toMatchObject({ ok: true, kind: 'tool_request', tool: 'research_culinary', research_calls_used: 2 });
+
+    const secondBody = readShisoTurnRequest({ ...base, research_calls_used: 2 });
+    if (!secondBody) throw new Error('valid capped research turn did not parse');
+    const second = await runShisoTurn(secondBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(second).toMatchObject({ ok: false, code: 'budget_exhausted' });
   });
 
   it('does not route structured nutrition work to ChatGPT and never falls back to Gemini', () => {
