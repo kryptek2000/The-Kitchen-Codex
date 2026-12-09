@@ -1817,9 +1817,14 @@ export async function runShisoTurn(
   const used = {
     model_invocations_used: modelInvocations,
     tool_calls_used: body.tool_calls_used,
-    research_calls_used: typeof body.research_calls_used === 'number' && Number.isFinite(body.research_calls_used)
-      ? Math.max(0, Math.floor(body.research_calls_used))
-      : 0,
+    research_calls_used: Math.max(
+      typeof body.research_calls_used === 'number' && Number.isFinite(body.research_calls_used)
+        ? Math.max(0, Math.floor(body.research_calls_used))
+        : 0,
+      // The collected findings are a second witness. A reset client counter
+      // cannot make already-executed research disappear from the turn budget.
+      (body.collected ?? []).filter((finding) => finding.tool === 'research_culinary').length,
+    ),
   };
 
   if (modelInvocations > SHISO_LIMITS.maxModelInvocationsPerTurn) {

@@ -1047,6 +1047,13 @@ export interface ShisoTurnRequestBody {
    * tool is refused rather than looping.
    */
   readonly finalize?: boolean;
+  /**
+   * Cumulative turn counters. They are a UX/spend bound, not an adversarial
+   * billing boundary: this transport is stateless and the browser supplies the
+   * cumulative values. The server still enforces the per-request ceilings, the
+   * browser repeats the same checks, and the HTTP route has its own rate limit.
+   * A future stateful turn token would make the cumulative count authoritative.
+   */
   readonly model_invocations_used: number;
   readonly tool_calls_used: number;
   /** Every research tool request granted this turn, including failed attempts. */

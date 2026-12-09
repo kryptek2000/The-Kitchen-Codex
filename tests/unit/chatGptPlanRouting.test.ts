@@ -299,6 +299,22 @@ describe('ChatGPT plan selection', () => {
       userSelection: selection(),
     });
     expect(second).toMatchObject({ ok: false, code: 'budget_exhausted' });
+
+    // A reset client counter cannot erase already-executed research evidence.
+    const resetBody = readShisoTurnRequest({
+      ...base,
+      research_calls_used: 0,
+      collected: [
+        { tool: 'research_culinary', ok: true, summary: 'research one' },
+        { tool: 'research_culinary', ok: true, summary: 'research two' },
+      ],
+    });
+    if (!resetBody) throw new Error('valid reset research turn did not parse');
+    const reset = await runShisoTurn(resetBody, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(reset).toMatchObject({ ok: false, code: 'budget_exhausted' });
   });
 
   it('does not route structured nutrition work to ChatGPT and never falls back to Gemini', () => {

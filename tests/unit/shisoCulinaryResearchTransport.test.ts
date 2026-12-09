@@ -34,7 +34,10 @@ function validResponse() {
     sources: [{ title: 'NCHFP', url: 'https://nchfp.uga.edu/how/can' }],
     skipped_sources: [],
     queries: ['canning safety'],
-    guardian: { outcome: 'clear', notes: [] },
+    guardian: {
+      outcome: 'clear',
+      notes: ['Safety evidence supports guidance, not a certification that the food is safe or allergen-free. State the applicable conditions and residual uncertainty; never guarantee an outcome.'],
+    },
     limitations: [],
     unresolved_aspects: [],
     conflicts: [],
@@ -72,6 +75,26 @@ describe('ACI-04 — browser research transport', () => {
   it('rejects a non-https source URL', async () => {
     const response = validResponse();
     response.sources[0]!.url = 'http://example.com/insecure';
+    const result = await requestCulinaryResearch({
+      network: networkWith(response),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects a safety finding without the mandatory Guardian non-certification note', async () => {
+    const response = validResponse();
+    response.guardian = { outcome: 'clear', notes: [] };
+    const result = await requestCulinaryResearch({
+      network: networkWith(response),
+      question: 'Is water-bath canning safe?',
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects a response whose question does not match the submitted question', async () => {
+    const response = validResponse();
+    response.question = 'A different question.';
     const result = await requestCulinaryResearch({
       network: networkWith(response),
       question: 'Is water-bath canning safe?',

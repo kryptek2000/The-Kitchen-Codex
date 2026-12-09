@@ -95,10 +95,10 @@ function readStringArray(value: unknown, maxItems: number, maxChars: number): st
   return out;
 }
 
-function readOutcome(data: Record<string, unknown>): ShisoCulinaryResearchOutcome | null {
+function readOutcome(data: Record<string, unknown>, expectedQuestion: string): ShisoCulinaryResearchOutcome | null {
   if (data['request_version'] !== CULINARY_RESEARCH_VERSION) return null;
   const question = bounded(data['question'], 800);
-  if (!question) return null;
+  if (!question || question !== expectedQuestion) return null;
   if (!Array.isArray(data['findings']) || data['findings'].length === 0 || data['findings'].length > 8) return null;
   const findings: ShisoResearchFinding[] = [];
   for (const entry of data['findings']) {
@@ -143,6 +143,10 @@ function readOutcome(data: Record<string, unknown>): ShisoCulinaryResearchOutcom
   if (outcome !== 'clear' && outcome !== 'caution' && outcome !== 'not_applicable') return null;
   const notes = readStringArray(guardian['notes'], 4, 500);
   if (notes === null) return null;
+  const hasSafetyFinding = findings.some((finding) => finding.kind === 'safety');
+  if (hasSafetyFinding && !notes.some((note) => /not a certification|certification that the food is safe|never guarantee/i.test(note))) {
+    return null;
+  }
   const queries = readStringArray(data['queries'], 8, 300);
   const limitations = readStringArray(data['limitations'], 10, 400);
   const unresolvedAspects = readStringArray(data['unresolved_aspects'], 6, 400);
@@ -233,7 +237,7 @@ export async function requestCulinaryResearch(args: {
   if (rawBytes.length > MAX_RESPONSE_BYTES) {
     return { ok: false, code: 'INVALID_CULINARY_RESEARCH_RESPONSE', message: 'The research response was too large to use.', question };
   }
-  const outcome = readOutcome(response.data);
+  const outcome = readOutcome(response.data, question);
   if (!outcome) {
     return { ok: false, code: 'INVALID_CULINARY_RESEARCH_RESPONSE', message: 'The research response did not match the evidence contract.', question };
   }
