@@ -54,6 +54,7 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(isAuthoritativeSafetySource('https://www.fda.gov/food/guidance')).toBe(true);
     expect(isAuthoritativeSafetySource('https://nchfp.uga.edu/how/can')).toBe(true);
     expect(isAuthoritativeSafetySource('https://extension.psu.edu/food-safety')).toBe(true);
+    expect(isAuthoritativeSafetySource('https://extension.usu.edu/food-preservation')).toBe(true);
     expect(isAuthoritativeSafetySource('https://example.com/food-safety')).toBe(false);
     expect(isAuthoritativeSafetySource('https://fda.gov.example.com/claim')).toBe(false);
   });

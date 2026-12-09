@@ -288,6 +288,8 @@ const AUTHORITATIVE_SAFETY_HOSTS = Object.freeze([
   'extension.umn.edu',
   'extension.msstate.edu',
   'extension.uga.edu',
+  'extension.usu.edu',
+  'usu.edu',
   'unl.edu',
 ]);
 
