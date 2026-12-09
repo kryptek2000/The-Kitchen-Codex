@@ -179,80 +179,29 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
     return fail(`This recipe already serves ${currentServings}; nothing would change.`);
   }
 
-  // --- explicit absolute adjustments first ---------------------------------
-  let adjustedRecipe: Record<string, unknown> = source;
-  const overrideIndices = new Set<number>();
-  const applied: ShisoRecipeScaleApplied[] = [];
-  if (adjustments.length > 0) {
-    const sourceAdaptation = adaptRecipe(source);
-    if (!sourceAdaptation.ok) return fail("This recipe's ingredients could not be read safely for scaling.");
-    const indexByRef = new Map(sourceAdaptation.recipe.adapted.map((entry, index) => [entry.line_ref, index]));
-    const effectiveAdjustments: ShisoRecipeScaleAdjustmentArgs[] = [];
-    for (const edit of adjustments) {
-      const index = indexByRef.get(edit.line_ref);
-      if (index === undefined) {
-        return fail('An adjusted ingredient is no longer part of this recipe.');
-      }
-      const entry = sourceAdaptation.recipe.adapted[index]!;
-      const amountUnchanged = edit.new_amount === undefined || edit.new_amount === entry.ingredient.amount;
-      const unitUnchanged = edit.new_unit === undefined || edit.new_unit === (entry.ingredient.unit ?? '').toLowerCase();
-      const preparationUnchanged = edit.new_preparation === undefined || edit.new_preparation === (entry.ingredient.note ?? '');
-      if (amountUnchanged && unitUnchanged && preparationUnchanged) {
-        // "Keep this line at its current amount" is a meaningful override even
-        // though it produces no edit: the line must not be scaled.
-        overrideIndices.add(index);
-        applied.push(Object.freeze({
-          line_ref: edit.line_ref,
-          before: entry.ingredient.original,
-          after: entry.ingredient.original,
-          kind: 'override' as const,
-        }));
-      } else {
-        effectiveAdjustments.push(edit);
-      }
-    }
-    if (effectiveAdjustments.length > 0) {
-      const adjustmentResult = applyShisoIngredientEdits(
-        source,
-        effectiveAdjustments.map((edit) => ({ ...edit })),
-      );
-      if (adjustmentResult.ok !== true) return fail(adjustmentResult.message);
-      if (adjustmentResult.refused.length > 0) {
-        return fail(
-          adjustmentResult.refused
-            .map((entry) => entry.message)
-            .join(' '),
-        );
-      }
-      adjustedRecipe = adjustmentResult.recipe;
-      for (const entry of adjustmentResult.ledger) overrideIndices.add(entry.index);
-      for (const entry of adjustmentResult.applied) {
-        applied.push(
-          Object.freeze({
-            line_ref: entry.line_ref,
-            before: entry.before,
-            after: entry.after,
-            kind: 'override' as const,
-          }),
-        );
-      }
-    }
+  const sourceAdaptation = adaptRecipe(source);
+  if (!sourceAdaptation.ok) return fail("This recipe's ingredients could not be read safely for scaling.");
+  const adjustmentByIndex = new Map<number, ShisoRecipeScaleAdjustmentArgs>();
+  for (const edit of adjustments) {
+    const index = sourceAdaptation.recipe.adapted.findIndex((entry) => entry.line_ref === edit.line_ref);
+    if (index < 0) return fail('An adjusted ingredient is no longer part of this recipe.');
+    if (adjustmentByIndex.has(index)) return fail('The same ingredient line was adjusted more than once.');
+    adjustmentByIndex.set(index, edit);
   }
 
-  // --- proportional scaling for every remaining unambiguous line -----------
   const skipped: ShisoRecipeScaleSkipped[] = [];
+  const applied: ShisoRecipeScaleApplied[] = [];
+  let adjustedRecipe: Record<string, unknown> = source;
+
+  // --- proportional scaling FIRST, excluding explicit override lines --------
   if (ratio !== 1) {
-    const adjustment = adaptRecipe(adjustedRecipe);
-    if (!adjustment.ok) {
-      return fail("This recipe's ingredients could not be read safely for scaling.");
-    }
     const scalingEdits: Array<{ line_ref: string; new_amount: number }> = [];
-    for (let index = 0; index < adjustment.recipe.adapted.length; index += 1) {
-      const entry = adjustment.recipe.adapted[index]!;
+    for (let index = 0; index < sourceAdaptation.recipe.adapted.length; index += 1) {
+      const entry = sourceAdaptation.recipe.adapted[index]!;
+      if (adjustmentByIndex.has(index)) continue;
       const lineRef = entry.line_ref;
       const amount = entry.ingredient.amount;
       const original = entry.ingredient.original;
-      if (overrideIndices.has(index)) continue;
       if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
         skipped.push(Object.freeze({
           line_ref: lineRef,
@@ -281,18 +230,16 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
       scalingEdits.push({ line_ref: lineRef, new_amount: scaled });
     }
     if (scalingEdits.length > 0) {
-      const scalingResult = applyShisoIngredientEdits(adjustedRecipe, scalingEdits);
+      const scalingResult = applyShisoIngredientEdits(source, scalingEdits);
       if (scalingResult.ok !== true) return fail(scalingResult.message);
-      adjustedRecipe = scalingResult.recipe;
+      if (scalingResult.applied.length > 0) adjustedRecipe = scalingResult.recipe;
       for (const entry of scalingResult.applied) {
-        applied.push(
-          Object.freeze({
-            line_ref: entry.line_ref,
-            before: entry.before,
-            after: entry.after,
-            kind: 'scaled' as const,
-          }),
-        );
+        applied.push(Object.freeze({
+          line_ref: entry.line_ref,
+          before: entry.before,
+          after: entry.after,
+          kind: 'scaled' as const,
+        }));
       }
       for (const entry of scalingResult.refused) {
         skipped.push(Object.freeze({
@@ -302,22 +249,66 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
         }));
       }
     }
-  } else {
-    // Same servings: still report lines that cannot be scaled if the caller
-    // supplied no overrides, so the result is never a silent no-op.
-    const adjustment = adaptRecipe(adjustedRecipe);
-    if (adjustment.ok) {
-      for (const entry of adjustment.recipe.adapted) {
-        if (overrideIndices.has(adjustment.recipe.adapted.indexOf(entry))) continue;
-        if (typeof entry.ingredient.amount !== 'number') {
-          skipped.push(Object.freeze({
-            line_ref: entry.line_ref,
-            text: entry.ingredient.original,
-            reason: 'No numeric amount; unchanged.',
-          }));
-        }
+  }
+
+  // --- explicit absolute overrides AFTER scaling ----------------------------
+  // The override is addressed by the PRE-SCALE line_ref, but applied to the
+  // scaled recipe's CURRENT line_ref at the same adapted position. That avoids
+  // assuming a content-derived reference survives a quantity change and prevents
+  // an override from exempting the wrong line if adaptation changes.
+  if (adjustmentByIndex.size > 0) {
+    const scaledAdaptation = adaptRecipe(adjustedRecipe);
+    if (!scaledAdaptation.ok) return fail("This recipe's ingredients could not be read safely after scaling.");
+    if (scaledAdaptation.recipe.adapted.length !== sourceAdaptation.recipe.adapted.length) {
+      return fail('The ingredient list changed while scaling, so explicit overrides could not be applied safely.');
+    }
+    const overrideEdits: Array<{ line_ref: string; new_amount?: number; new_unit?: string; new_preparation?: string }> = [];
+    const overrideNoops: ShisoRecipeScaleApplied[] = [];
+    for (const [index, edit] of adjustmentByIndex) {
+      const sourceEntry = sourceAdaptation.recipe.adapted[index]!;
+      const scaledEntry = scaledAdaptation.recipe.adapted[index]!;
+      if (sourceEntry.ingredient.name !== scaledEntry.ingredient.name) {
+        return fail('An adjusted ingredient changed identity while scaling, so the override was not applied.');
+      }
+      const amountSame = edit.new_amount === undefined || edit.new_amount === scaledEntry.ingredient.amount;
+      const unitSame = edit.new_unit === undefined || edit.new_unit === (scaledEntry.ingredient.unit ?? '').toLowerCase();
+      const preparationSame = edit.new_preparation === undefined || edit.new_preparation === (scaledEntry.ingredient.note ?? '');
+      if (amountSame && unitSame && preparationSame) {
+        overrideNoops.push(Object.freeze({
+          line_ref: scaledEntry.line_ref,
+          before: scaledEntry.ingredient.original,
+          after: scaledEntry.ingredient.original,
+          kind: 'override' as const,
+        }));
+      } else {
+        overrideEdits.push({
+          line_ref: scaledEntry.line_ref,
+          ...(edit.new_amount !== undefined ? { new_amount: edit.new_amount } : {}),
+          ...(edit.new_unit !== undefined ? { new_unit: edit.new_unit } : {}),
+          ...(edit.new_preparation !== undefined ? { new_preparation: edit.new_preparation } : {}),
+        });
       }
     }
+    if (overrideEdits.length > 0) {
+      const overrideResult = applyShisoIngredientEdits(adjustedRecipe, overrideEdits);
+      if (overrideResult.ok !== true) return fail(overrideResult.message);
+      if (overrideResult.refused.length > 0) {
+        return fail(overrideResult.refused.map((entry) => entry.message).join(' '));
+      }
+      adjustedRecipe = overrideResult.recipe;
+      for (const entry of overrideResult.applied) {
+        applied.push(Object.freeze({
+          line_ref: entry.line_ref,
+          before: entry.before,
+          after: entry.after,
+          kind: 'override' as const,
+        }));
+      }
+    }
+    applied.push(...overrideNoops);
+  } else if (ratio === 1) {
+    // A same-servings request with no overrides/instructions is rejected above.
+    // No extra skip ledger is needed here.
   }
 
   // --- explicit instruction edits ------------------------------------------

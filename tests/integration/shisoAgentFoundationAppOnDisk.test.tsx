@@ -2411,6 +2411,101 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     expect(savedMarkdown).toContain('codex_nutrition:');
   }, 120000);
 
+  it('does not carry an applied draft nutrition block across a newer draft revision', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci03-draft-stale-'));
+    roots.push(rootPath);
+    const placeholderPath = join(rootPath, 'Recipes', 'Dinner', 'Placeholder.md');
+    await mkdir(dirname(placeholderPath), { recursive: true });
+    await writeFile(placeholderPath, '---\ntitle: "Placeholder"\nservings: 1\n---\n# Placeholder\n## Ingredients\n- 1 cup water\n## Instructions\n1. Boil.\n', 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-03 Draft Stale Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 9101, dataType: 'foundation', description: 'Chicken broth', portions: [{ amount: 1, measure: 'cup', gram_weight: 240, sequence: 1 }] },
+      { fdcId: 9102, dataType: 'foundation', description: 'Rice, white, cooked', portions: [{ amount: 1, measure: 'cup', gram_weight: 158, sequence: 1 }] },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: created.session,
+      metadata: created.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+    const draft = {
+      title: 'Draft Stale Nutrition Bowl',
+      servings: 2,
+      ingredients: [
+        { amount: 2, unit: 'cups', name: 'chicken broth' },
+        { amount: 1, unit: 'cup', name: 'white rice', preparation: 'cooked' },
+      ],
+      steps: [{ text: 'Warm the broth.' }, { text: 'Fold in the rice.' }],
+    };
+    let step = 0;
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path === '/api/recipes/generate') {
+          return { status: 200, ok: true, data: { draft, provenance: { generated: true, providerId: 'fixture', model: 'fixture-draft' } } };
+        }
+        if (path === '/api/nutrition/product-access') {
+          return { status: 200, ok: true, data: { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' } };
+        }
+        if (path === '/api/providers') return { status: 200, ok: true, data: { providers: [] } };
+        if (path !== '/api/shiso/turn') return { status: 200, ok: true, data: { ok: true, access: 'entitled', available: true } };
+        const request = (body ?? {}) as Record<string, unknown>;
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'run_nutrition_analysis', args: { tool: 'run_nutrition_analysis' }, model_invocations_used: 1, tool_calls_used: 1 } };
+        }
+        if (step === 1) {
+          expect(observation?.['tool']).toBe('run_nutrition_analysis');
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'apply_nutrition_review', args: { tool: 'apply_nutrition_review' }, model_invocations_used: 2, tool_calls_used: 2 } };
+        }
+        expect(observation?.['tool']).toBe('apply_nutrition_review');
+        expect(observation?.['ok']).toBe(true);
+        step += 1;
+        return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'The draft nutrition is applied and unsaved.', proposals: [], model_invocations_used: 3, tool_calls_used: 2 } };
+      },
+      get: async () => ({ status: 200, ok: true, data: {} }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoNutritionBundleLoaderOverride={loader} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-03 Draft Stale Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    const send = async (message: string) => {
+      fireEvent.change(composer, { target: { value: message } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    };
+    await send('Create a simple chicken and rice bowl for two.');
+    await screen.findByTestId('shiso-created-recipe-draft', {}, { timeout: 30000 });
+    await send('Analyze and apply the nutrition for this draft.');
+    await screen.findByText(/draft nutrition is applied and unsaved/i, {}, { timeout: 30000 });
+
+    const ingredientEditor = await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement;
+    fireEvent.change(ingredientEditor, { target: { value: '3 cups chicken broth\n1 cup white rice, cooked' } });
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(document.body.textContent).toMatch(/saved successfully to the Vault/i), { timeout: 30000 });
+
+    const savedMarkdown = await readFile(join(rootPath, 'Draft Stale Nutrition Bowl.md'), 'utf8');
+    expect(savedMarkdown).toContain('3 cups chicken broth');
+    expect(savedMarkdown).not.toContain('codex_nutrition:');
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    expect(persisted.recipes.find((entry) => entry.title === 'Draft Stale Nutrition Bowl')?.codexNutrition).toBeUndefined();
+  }, 120000);
+
   it('completes live-style AI nutrition on a draft through run_nutrition_analysis and carries it through save', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci03-draft-ai-'));

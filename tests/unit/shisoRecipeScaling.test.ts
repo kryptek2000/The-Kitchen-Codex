@@ -75,6 +75,22 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect(result.applied.find((entry) => entry.kind === 'override')?.line_ref).toBe(chilliRef);
   });
 
+  it('applies an override after scaling using the scaled line identity, not the pre-scale identity', () => {
+    const recipe = soup();
+    const adapted = adaptRecipe(recipe as never);
+    if (!adapted.ok) throw new Error('fixture did not adapt');
+    const chilliRef = adapted.recipe.adapted[3]!.line_ref;
+    const result = scaleShisoRecipe(recipe, {
+      target_servings: 6,
+      adjustments: [{ line_ref: chilliRef, new_amount: 2, new_unit: 'tbsp' }],
+    });
+    expect(result.ok).toBe(true);
+    const scaled = result.recipe as any;
+    expect(scaled.servings).toBe(6);
+    expect(scaled.ingredients[0].original).toBe('1 1/2 tbsp olive oil');
+    expect(scaled.ingredients[3].original).toBe('2 tbsp chilli flakes');
+  });
+
   it('fails closed for an unknown override line reference', () => {
     const result = scaleShisoRecipe(soup(), {
       target_servings: 6,

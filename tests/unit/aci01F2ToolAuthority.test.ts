@@ -755,6 +755,19 @@ describe('ACI-01-F2 — closed tool contracts', () => {
       tool: 'scale_recipe',
       args: { tool: 'scale_recipe', target_servings: 0 },
     });
+    // A malformed or unknown override must not be silently omitted and then
+    // turned into proportional scaling of the line the user wanted to protect.
+    for (const badArgs of [
+      { tool: 'scale_recipe', target_servings: 6, adjustments: [{ line_ref: 'ing:3:abc', new_amount: '2' }] },
+      { tool: 'scale_recipe', target_servings: 6, adjustments: [{ line_ref: 'ing:3:abc', new_amount: 2, surprise: true }] },
+      { tool: 'scale_recipe', target_servings: 6, instruction_edits: [{ step_index: 1, new_text: 'x', surprise: true }] },
+    ]) {
+      expect(parseShisoDecision({ kind: 'tool_request', tool: 'scale_recipe', args: badArgs })).toMatchObject({
+        kind: 'tool_request',
+        tool: 'scale_recipe',
+        args: { tool: 'scale_recipe', target_servings: 0 },
+      });
+    }
   });
 
   it('preserves a bounded failure message and modern failure code on the wire', () => {

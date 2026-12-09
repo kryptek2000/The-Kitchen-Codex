@@ -1397,20 +1397,31 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       if (Array.isArray(rawAdjustments)) {
         if (rawAdjustments.length > SHISO_LIMITS.maxScaleAdjustments) return null;
         for (const entry of rawAdjustments) {
-          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
           const edit = entry as Record<string, unknown>;
+          if (Object.keys(edit).some((key) => !['line_ref', 'new_amount', 'new_unit', 'new_preparation'].includes(key))) return null;
           const lineRef = typeof edit['line_ref'] === 'string' ? edit['line_ref'].trim() : '';
-          if (lineRef.length === 0 || lineRef.length > 200) continue;
-          const newAmount = typeof edit['new_amount'] === 'number' && Number.isFinite(edit['new_amount']) && edit['new_amount'] > 0 && edit['new_amount'] <= 100000
-            ? edit['new_amount']
-            : undefined;
-          const newUnit = typeof edit['new_unit'] === 'string' && edit['new_unit'].trim().length > 0 && edit['new_unit'].trim().length <= SHISO_LIMITS.maxIngredientEditUnitChars
-            ? edit['new_unit'].trim().toLowerCase()
-            : undefined;
-          const newPreparation = typeof edit['new_preparation'] === 'string' && edit['new_preparation'].trim().length > 0 && edit['new_preparation'].trim().length <= SHISO_LIMITS.maxIngredientEditPreparationChars
-            ? edit['new_preparation'].trim()
-            : undefined;
-          if (newAmount === undefined && newUnit === undefined && newPreparation === undefined) continue;
+          if (lineRef.length === 0 || lineRef.length > 200) return null;
+          let newAmount: number | undefined;
+          if (edit['new_amount'] !== undefined) {
+            if (typeof edit['new_amount'] !== 'number' || !Number.isFinite(edit['new_amount']) || edit['new_amount'] <= 0 || edit['new_amount'] > 100000) return null;
+            newAmount = edit['new_amount'];
+          }
+          let newUnit: string | undefined;
+          if (edit['new_unit'] !== undefined) {
+            if (typeof edit['new_unit'] !== 'string') return null;
+            const trimmed = edit['new_unit'].trim().toLowerCase();
+            if (trimmed.length === 0 || trimmed.length > SHISO_LIMITS.maxIngredientEditUnitChars) return null;
+            newUnit = trimmed;
+          }
+          let newPreparation: string | undefined;
+          if (edit['new_preparation'] !== undefined) {
+            if (typeof edit['new_preparation'] !== 'string') return null;
+            const trimmed = edit['new_preparation'].trim();
+            if (trimmed.length === 0 || trimmed.length > SHISO_LIMITS.maxIngredientEditPreparationChars) return null;
+            newPreparation = trimmed;
+          }
+          if (newAmount === undefined && newUnit === undefined && newPreparation === undefined) return null;
           adjustments.push({
             line_ref: lineRef,
             ...(newAmount !== undefined ? { new_amount: newAmount } : {}),
@@ -1425,16 +1436,14 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       if (Array.isArray(rawInstructionEdits)) {
         if (rawInstructionEdits.length > SHISO_LIMITS.maxScaleInstructionEdits) return null;
         for (const entry of rawInstructionEdits) {
-          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
           const edit = entry as Record<string, unknown>;
-          const stepIndex = typeof edit['step_index'] === 'number' && Number.isInteger(edit['step_index']) && edit['step_index'] >= 0
-            ? edit['step_index']
-            : undefined;
-          const newText = typeof edit['new_text'] === 'string' && edit['new_text'].trim().length > 0 && edit['new_text'].trim().length <= SHISO_LIMITS.maxInstructionTextChars
-            ? edit['new_text'].trim()
-            : undefined;
-          if (stepIndex === undefined || newText === undefined) continue;
-          instructionEdits.push({ step_index: stepIndex, new_text: newText });
+          if (Object.keys(edit).some((key) => !['step_index', 'new_text'].includes(key))) return null;
+          if (typeof edit['step_index'] !== 'number' || !Number.isInteger(edit['step_index']) || edit['step_index'] < 0) return null;
+          if (typeof edit['new_text'] !== 'string') return null;
+          const newText = edit['new_text'].trim();
+          if (newText.length === 0 || newText.length > SHISO_LIMITS.maxInstructionTextChars) return null;
+          instructionEdits.push({ step_index: edit['step_index'], new_text: newText });
         }
       }
       return {
