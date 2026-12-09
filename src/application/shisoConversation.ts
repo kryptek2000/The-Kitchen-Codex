@@ -2011,7 +2011,9 @@ export async function runShisoConversationTurn(
         observation = cached;
         continue;
       }
-      toolCalls += 1;
+      // The server reserves the tool-call budget for a research request; all
+      // other tools are charged here when they actually execute.
+      if (turn.tool !== 'research_culinary') toolCalls += 1;
       let executed: ShisoObservation;
       let correctionGrantId: string | undefined;
       if (turn.tool === 'correct_nutrition_ingredient') {

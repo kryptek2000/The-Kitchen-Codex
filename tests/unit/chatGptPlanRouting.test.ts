@@ -104,7 +104,9 @@ beforeAll(async () => {
         const prompt = body.input?.[0]?.content || '';
         const text = prompt.includes('REQUEST_RESEARCH')
           ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { question: 'test research' } })
-          : prompt.includes('Return exactly one JSON object')
+          : prompt.includes('REQUEST_MALFORMED_RESEARCH')
+            ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { aspects: ['x'] } })
+            : prompt.includes('Return exactly one JSON object')
             ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
             : `reply:${prompt}`;
         json(res, 200, {
@@ -299,6 +301,32 @@ describe('ChatGPT plan selection', () => {
       userSelection: selection(),
     });
     expect(second).toMatchObject({ ok: false, code: 'budget_exhausted' });
+
+    // A malformed research request is still reserved, then the cap refuses a
+    // second one; malformed salvage cannot bypass the research budget.
+    const malformed = readShisoTurnRequest({
+      ...base,
+      user_message: 'REQUEST_MALFORMED_RESEARCH',
+      research_calls_used: 1,
+    });
+    if (!malformed) throw new Error('valid malformed research turn did not parse');
+    const malformedFirst = await runShisoTurn(malformed, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(malformedFirst).toMatchObject({ ok: true, kind: 'tool_request', tool: 'research_culinary', research_calls_used: 2 });
+
+    const malformedSecond = readShisoTurnRequest({
+      ...base,
+      user_message: 'REQUEST_MALFORMED_RESEARCH',
+      research_calls_used: 2,
+    });
+    if (!malformedSecond) throw new Error('valid capped malformed research turn did not parse');
+    const malformedCapped = await runShisoTurn(malformedSecond, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(malformedCapped).toMatchObject({ ok: false, code: 'budget_exhausted' });
 
     // A reset client counter cannot erase already-executed research evidence.
     const resetBody = readShisoTurnRequest({

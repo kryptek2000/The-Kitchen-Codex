@@ -2015,6 +2015,9 @@ export async function runShisoTurn(
         args: decision.args,
         ...used,
         research_calls_used: used.research_calls_used + 1,
+        // Reserve the general tool-call budget too. The browser does not
+        // double-count this reservation for research.
+        tool_calls_used: used.tool_calls_used + 1,
       };
     }
     return {

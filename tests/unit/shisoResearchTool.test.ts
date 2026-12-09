@@ -118,6 +118,89 @@ describe('ACI-04 — SHISO research capability integration', () => {
     expect(researchCulinary).toHaveBeenCalledTimes(1);
   });
 
+  it('marks cancelled or partial research as incomplete in the observation summary', async () => {
+    const researchCulinary = vi.fn(async () => ({
+      ok: true as const,
+      request_version: 'shiso_culinary_research_v1',
+      question: 'Is water-bath canning safe?',
+      findings: [finding],
+      sources: [{ title: 'NCHFP', url: 'https://nchfp.uga.edu/how/can' }],
+      skipped_sources: [],
+      queries: [],
+      guardian: { outcome: 'clear' as const, notes: ['not a certification'] },
+      limitations: ['One source could not be retrieved.'],
+      unresolved_aspects: ['A second source was unavailable.'],
+      conflicts: [],
+      partial: true,
+      cancelled: true,
+      research_route: { provider: 'fixture', model: 'fixture-model' },
+    }));
+    const observation = await executeShisoTool(
+      { tool: 'research_culinary', question: 'Is water-bath canning safe?' },
+      context(researchCulinary),
+    );
+    expect(observation.ok).toBe(true);
+    if (!observation.ok) return;
+    expect(observation.summary).toMatch(/cancelled before completion/i);
+    expect(observation.summary).toMatch(/partial verified findings/i);
+  });
+
+  it('bounds a research question before calling the application port', async () => {
+    let received = '';
+    const researchCulinary = vi.fn(async ({ question }) => {
+      received = question;
+      return {
+        ok: false as const,
+        code: 'NO_SUPPORTED_RESEARCH_EVIDENCE',
+        message: 'No claim could be verified.',
+      };
+    });
+    await executeShisoTool(
+      { tool: 'research_culinary', question: 'x'.repeat(2000) },
+      context(researchCulinary),
+    );
+    expect(received.length).toBe(800);
+  });
+
+  it('reports a thrown port as unavailable instead of inventing evidence', async () => {
+    const observation = await executeShisoTool(
+      { tool: 'research_culinary', question: 'What is epazote?' },
+      context(async () => { throw new Error('offline'); }),
+    );
+    expect(observation.ok).toBe(false);
+    const failed = observation as Extract<typeof observation, { ok: false }>;
+    expect(failed.code).toBe('research_unavailable');
+  });
+
+  it('does not present an aborted research call as completed', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const researchCulinary = vi.fn(async () => ({
+      ok: true as const,
+      request_version: 'shiso_culinary_research_v1',
+      question: 'What is epazote?',
+      findings: [finding],
+      sources: [{ title: 'NCHFP', url: 'https://nchfp.uga.edu/how/can' }],
+      skipped_sources: [],
+      queries: [],
+      guardian: { outcome: 'not_applicable' as const, notes: [] },
+      limitations: [],
+      unresolved_aspects: [],
+      conflicts: [],
+      partial: false,
+      cancelled: false,
+      research_route: { provider: 'fixture', model: 'fixture-model' },
+    }));
+    const observation = await executeShisoTool(
+      { tool: 'research_culinary', question: 'What is epazote?' },
+      context(researchCulinary),
+      controller.signal,
+    );
+    expect(observation.ok).toBe(false);
+    const failed = observation as Extract<typeof observation, { ok: false }>;
+    expect(failed.message).toMatch(/cancelled/i);
+  });
+
   it('reports unavailable research honestly when no port is mounted', async () => {
     const observation = await executeShisoTool(
       { tool: 'research_culinary', question: 'What is epazote?' },

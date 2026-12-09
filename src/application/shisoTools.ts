@@ -2586,9 +2586,14 @@ async function researchCulinary(
   const caution = result.guardian.notes.length > 0
     ? ' Guardian notes are mandatory caveats; relay them.'
     : '';
+  const completeness = result.cancelled
+    ? ' The investigation was cancelled before completion; these are partial verified findings, not a completed answer.'
+    : result.partial
+      ? ' The investigation is partial; some sources or claims were unresolved.'
+      : '';
   return ok(
     'research_culinary',
-    `Researched the question and verified ${result.findings.length} claim${result.findings.length === 1 ? '' : 's'} against ${result.sources.length} inspected source${result.sources.length === 1 ? '' : 's'}.${caution}`,
+    `Researched the question and verified ${result.findings.length} claim${result.findings.length === 1 ? '' : 's'} against ${result.sources.length} inspected source${result.sources.length === 1 ? '' : 's'}.${completeness}${caution}`,
     {
       request_version: result.request_version,
       question: result.question,
