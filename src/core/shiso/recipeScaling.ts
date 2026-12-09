@@ -13,7 +13,7 @@
  */
 
 import { adaptRecipe } from '../nutritionV2/phase4';
-import { extractTimerMinutes } from '../../utils/markdownParser';
+import { extractTimerMinutes, parseIngredientLine } from '../../utils/markdownParser';
 import {
   SHISO_LIMITS,
   type ShisoRecipeInstructionEditApplied,
@@ -31,6 +31,12 @@ const NUMERIC_TOKEN = /(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|[½�
 function numericTokenCount(text: string): number {
   const matches = text.match(NUMERIC_TOKEN);
   return matches === null ? 0 : matches.length;
+}
+
+function measurementPrefix(original: string, parsedName: string): string | null {
+  const trimmed = original.trim();
+  if (parsedName.length === 0 || !trimmed.endsWith(parsedName)) return null;
+  return trimmed.slice(0, trimmed.length - parsedName.length).trim();
 }
 
 function positiveInteger(value: unknown): number | null {
@@ -213,11 +219,21 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
         }));
         continue;
       }
-      if (numericTokenCount(original) > 1) {
+      const parsed = parseIngredientLine(original);
+      const prefix = measurementPrefix(original, parsed.name);
+      if (prefix === null) {
         skipped.push(Object.freeze({
           line_ref: lineRef,
           text: original,
-          reason: 'The authored line contains a range, alternative or second measurement; left unchanged for manual review.',
+          reason: 'The authored measurement could not be isolated from the food name; left unchanged for manual review.',
+        }));
+        continue;
+      }
+      if (/\d+\s*[-–—]\s*\d+/.test(prefix) || numericTokenCount(prefix) > 1) {
+        skipped.push(Object.freeze({
+          line_ref: lineRef,
+          text: original,
+          reason: 'The authored line contains a range, alternative or second measurement in its quantity; left unchanged for manual review.',
         }));
         continue;
       }
@@ -266,7 +282,6 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
       return fail('The ingredient list changed while scaling, so explicit overrides could not be applied safely.');
     }
     const overrideEdits: Array<{ line_ref: string; new_amount?: number; new_unit?: string; new_preparation?: string }> = [];
-    const overrideNoops: ShisoRecipeScaleApplied[] = [];
     for (const [index, edit] of adjustmentByIndex) {
       const sourceEntry = sourceAdaptation.recipe.adapted[index]!;
       const scaledEntry = scaledAdaptation.recipe.adapted[index]!;
@@ -277,11 +292,10 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
       const unitSame = edit.new_unit === undefined || edit.new_unit === (scaledEntry.ingredient.unit ?? '').toLowerCase();
       const preparationSame = edit.new_preparation === undefined || edit.new_preparation === (scaledEntry.ingredient.note ?? '');
       if (amountSame && unitSame && preparationSame) {
-        overrideNoops.push(Object.freeze({
+        skipped.push(Object.freeze({
           line_ref: scaledEntry.line_ref,
-          before: scaledEntry.ingredient.original,
-          after: scaledEntry.ingredient.original,
-          kind: 'override' as const,
+          text: scaledEntry.ingredient.original,
+          reason: 'Explicit override kept this line at its authored amount; it was not scaled.',
         }));
       } else {
         overrideEdits.push({
@@ -308,7 +322,6 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
         }));
       }
     }
-    applied.push(...overrideNoops);
   } else if (ratio === 1) {
     // A same-servings request with no overrides/instructions is rejected above.
     // No extra skip ledger is needed here.
@@ -347,6 +360,9 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
     rawMarkdown: '',
   };
 
+  if (targetServings === currentServings && applied.length === 0 && instructionChanges.length === 0) {
+    return fail('No ingredient, instruction or serving change was needed.');
+  }
   const overrideCount = applied.filter((entry) => entry.kind === 'override').length;
   const scaledCount = applied.filter((entry) => entry.kind === 'scaled').length;
   const summary =
@@ -363,7 +379,7 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
     applied: Object.freeze(applied),
     skipped: Object.freeze(skipped),
     instruction_changes: Object.freeze(instructionChanges),
-    serving_change: Object.freeze({ from: currentServings, to: targetServings }),
+    serving_change: targetServings === currentServings ? null : Object.freeze({ from: currentServings, to: targetServings }),
     working_unsaved: true,
     note:
       'This scaled recipe exists only in the UNSAVED working copy. Save it explicitly through the normal Vault path; ' +

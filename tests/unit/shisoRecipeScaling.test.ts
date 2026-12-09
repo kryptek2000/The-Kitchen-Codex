@@ -72,7 +72,8 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect(scaled.ingredients[0].original).toBe('1 1/2 tbsp olive oil');
     expect(scaled.ingredients[2].original).toBe('3 cups chicken stock');
     expect(scaled.ingredients[3].original).toBe('2 tsp chilli flakes');
-    expect(result.applied.find((entry) => entry.kind === 'override')?.line_ref).toBe(chilliRef);
+    expect(result.applied.some((entry) => entry.kind === 'override')).toBe(false);
+    expect(result.skipped.some((entry) => entry.reason.includes('Explicit override'))).toBe(true);
   });
 
   it('applies an override after scaling using the scaled line identity, not the pre-scale identity', () => {
@@ -89,6 +90,29 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect(scaled.servings).toBe(6);
     expect(scaled.ingredients[0].original).toBe('1 1/2 tbsp olive oil');
     expect(scaled.ingredients[3].original).toBe('2 tbsp chilli flakes');
+  });
+
+  it('reports no serving change when only an override changes at the same yield', () => {
+    const recipe = soup();
+    const adapted = adaptRecipe(recipe as never);
+    if (!adapted.ok) throw new Error('fixture did not adapt');
+    const chilliRef = adapted.recipe.adapted[3]!.line_ref;
+    const result = scaleShisoRecipe(recipe, {
+      target_servings: 4,
+      adjustments: [{ line_ref: chilliRef, new_amount: 1 }],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.serving_change).toBeNull();
+    expect((result.recipe as any).ingredients[3].original).toBe('1 tsp chilli flakes');
+  });
+
+  it('scales a measurement prefix even when the food name contains another number', () => {
+    const result = scaleShisoRecipe({
+      ...soup(),
+      ingredients: [{ original: '2 cups chicken stock (15 oz can)', amount: 2, unit: 'cups', name: 'chicken stock (15 oz can)' }],
+    }, { target_servings: 6 });
+    expect(result.ok).toBe(true);
+    expect((result.recipe as any).ingredients[0].original).toBe('3 cups chicken stock (15 oz can)');
   });
 
   it('fails closed for an unknown override line reference', () => {

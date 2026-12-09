@@ -1573,6 +1573,7 @@ export default function App({
     readonly historyLengthBefore: number;
     readonly afterHistoryLength: number;
     readonly afterChangesLength: number;
+    readonly afterWorking: ObsidianRecipe;
   } | null>(null);
   // NUT-AUTH-02: the authority for the CURRENT nutrition Apply operation. It is
   // created only after a successful Apply and cleared on save/discard/switch.
@@ -1589,9 +1590,9 @@ export default function App({
   const shisoEditSequenceRef = useRef(0);
   const updateShisoWorkingRecipe = useCallback((
     next: ShisoWorkingRecipeState | null,
-    options?: { readonly bumpEpoch?: boolean; readonly invalidateOperation?: boolean },
+    options?: { readonly bumpEpoch?: boolean; readonly invalidateOperation?: boolean; readonly preserveScaleUndo?: boolean },
   ) => {
-    shisoScaleUndoRef.current = null;
+    if (options?.preserveScaleUndo !== true) shisoScaleUndoRef.current = null;
     shisoWorkingRecipeRef.current = next;
     shisoDraftGenerationRef.current += 1;
     if (next === null) {
@@ -3166,7 +3167,9 @@ export default function App({
       const currentForEdit = sameWorking !== null
         && pendingScale !== null
         && pendingScale.identity === recipeIdentityOf(sameWorking.base)
+        && sameWorking.working === pendingScale.afterWorking
         && sameWorking.history.length === pendingScale.afterHistoryLength
+        && sameWorking.changes.length === pendingScale.afterChangesLength
         ? { ...sameWorking, history: sameWorking.history.slice(0, pendingScale.historyLengthBefore) }
         : sameWorking;
       const next = extendWorkingRecipe<ObsidianRecipe, ParsedIngredient>({
@@ -3306,13 +3309,14 @@ export default function App({
         maxChanges: 24,
       });
       const beforeScale = sameWorking;
-      updateShisoWorkingRecipe(next);
+      updateShisoWorkingRecipe(next, { preserveScaleUndo: true });
       shisoScaleUndoRef.current = {
         identity: recipeIdentityOf(base),
         before: beforeScale ?? null,
         historyLengthBefore: beforeScale?.history.length ?? 0,
         afterHistoryLength: next.history.length,
         afterChangesLength: next.changes.length,
+        afterWorking: next.working,
       };
       return {
         ...result,
@@ -3524,6 +3528,7 @@ export default function App({
     if (
       scaleUndo !== null
       && recipeIdentityOf(current.base) === scaleUndo.identity
+      && current.working === scaleUndo.afterWorking
       && current.history.length === scaleUndo.afterHistoryLength
       && current.changes.length === scaleUndo.afterChangesLength
     ) {

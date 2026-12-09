@@ -64,12 +64,12 @@ describe('ACI-03 draft capability revision race', () => {
     if (!created.ok) throw new Error('fixture session failed');
 
     const { result, rerender } = renderHook(
-      (props: { draft: GeneratedRecipeDraft }) => useShisoDraftCapabilities({
+      (props: { draft: GeneratedRecipeDraft; provenance: typeof provenance }) => useShisoDraftCapabilities({
         draft: props.draft,
-        provenance,
+        provenance: props.provenance,
         session: created.session,
       }),
-      { initialProps: { draft: draftA } },
+      { initialProps: { draft: draftA, provenance } },
     );
 
     await act(async () => {
@@ -89,7 +89,7 @@ describe('ACI-03 draft capability revision race', () => {
 
     // The draft changes while Apply is still pending. Its old review must not
     // become the prepared recipe for the newer draft.
-    rerender({ draft: draftB });
+    rerender({ draft: draftB, provenance });
 
     await act(async () => {
       resolveApply({ ok: true, result: { mode: 'create' } });
@@ -99,5 +99,30 @@ describe('ACI-03 draft capability revision race', () => {
     expect(result.current.getPreparedRecipe()).toBeNull();
     expect(result.current.hasAppliedNutrition()).toBe(false);
     expect(result.current.getNutritionContext()).toBeNull();
+  });
+
+  it('invalidates a draft owner when provenance changes without a content change', async () => {
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 9911, dataType: 'foundation', description: 'Butter, unsalted' },
+      { fdcId: 9912, dataType: 'sr_legacy', description: 'Salt, table' },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture session failed');
+    const { result, rerender } = renderHook(
+      (props: { draft: GeneratedRecipeDraft; provenance: typeof provenance }) => useShisoDraftCapabilities({
+        draft: props.draft,
+        provenance: props.provenance,
+        session: created.session,
+      }),
+      { initialProps: { draft: draftA, provenance } },
+    );
+    await act(async () => {
+      const analysis = await result.current.analyze();
+      expect(analysis.ok).toBe(true);
+    });
+    expect(result.current.getNutritionContext()).not.toBeNull();
+    rerender({ draft: draftA, provenance: { ...provenance, model: 'different-model' } });
+    expect(result.current.getNutritionContext()).toBeNull();
+    expect(result.current.getPreparedRecipe()).toBeNull();
   });
 });

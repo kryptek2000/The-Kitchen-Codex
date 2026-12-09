@@ -1387,6 +1387,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       return { tool, line_refs: lineRefs };
     }
     case 'scale_recipe': {
+      if (Object.keys(rec).some((key) => !['tool', 'target_servings', 'adjustments', 'instruction_edits'].includes(key))) return null;
       const rawTarget = rec['target_servings'];
       if (typeof rawTarget !== 'number' || !Number.isInteger(rawTarget) || rawTarget < 1 || rawTarget > SHISO_LIMITS.maxScaleServings) {
         return null;
