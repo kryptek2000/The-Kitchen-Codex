@@ -78,8 +78,12 @@ describe('ACI-03 draft capability revision race', () => {
     });
 
     let resolveApply!: (value: unknown) => void;
-    vi.mocked(applyAdvancedNutrition).mockImplementationOnce(() => new Promise((resolve) => {
-      resolveApply = resolve;
+    let capturedRequest: { write?: (recipe: ObsidianRecipe) => Promise<void> } | null = null;
+    vi.mocked(applyAdvancedNutrition).mockImplementationOnce(((request: { write?: (recipe: ObsidianRecipe) => Promise<void> }) => {
+      capturedRequest = request;
+      return new Promise((resolve) => {
+        resolveApply = resolve;
+      });
     }) as never);
 
     let applyPromise!: Promise<unknown>;
@@ -90,6 +94,10 @@ describe('ACI-03 draft capability revision race', () => {
     // The draft changes while Apply is still pending. Its old review must not
     // become the prepared recipe for the newer draft.
     rerender({ draft: draftB, provenance });
+
+    // The coordinator's write boundary must also reject once the producing
+    // revision has been revoked, not only the post-await attachment check.
+    await expect(capturedRequest!.write!({} as ObsidianRecipe)).rejects.toThrow(/draft revision changed/);
 
     await act(async () => {
       resolveApply({ ok: true, result: { mode: 'create' } });

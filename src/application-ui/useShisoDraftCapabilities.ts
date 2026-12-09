@@ -75,6 +75,7 @@ interface DraftOwner {
   session: AdvancedNutritionSession;
   analyzed: boolean;
   applied: boolean;
+  revoked: boolean;
 }
 
 function splitPreparation(name: string): { name: string; preparation?: string } {
@@ -174,6 +175,7 @@ export function useShisoDraftCapabilities(input: {
   // applyEdits has already advanced draftKeyRef, so its matching rerender is not
   // a reset.
   if (renderedDraftKey !== draftKeyRef.current) {
+    if (ownerRef.current !== null) ownerRef.current.revoked = true;
     draftKeyRef.current = renderedDraftKey;
     ownerRef.current = null;
   }
@@ -202,7 +204,7 @@ export function useShisoDraftCapabilities(input: {
     if (draft === null || provenanceRef.current === null) return null;
     const key = draftOwnerKey(draft, provenanceRef.current);
     const existing = ownerRef.current;
-    if (existing !== null && existing.draftKey === key) return existing;
+    if (existing !== null && existing.draftKey === key && !existing.revoked) return existing;
     const session = await ensureSession();
     if (session === null) return null;
     const currentDraft = draftRef.current;
@@ -211,7 +213,7 @@ export function useShisoDraftCapabilities(input: {
     if (recipe === null) return null;
     const controller = createShisoNutritionReviewController(recipe, session);
     if (controller === null) return null;
-    const owner: DraftOwner = { draftKey: key, recipe, controller, session, analyzed: false, applied: false };
+    const owner: DraftOwner = { draftKey: key, recipe, controller, session, analyzed: false, applied: false, revoked: false };
     ownerRef.current = owner;
     draftKeyRef.current = key;
     return owner;
@@ -226,7 +228,7 @@ export function useShisoDraftCapabilities(input: {
 
   const getNutritionContext = useCallback((): ShisoNutritionSnapshot | null => {
     const owner = ownerRef.current;
-    if (owner === null || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) return null;
+    if (owner === null || owner.revoked || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) return null;
     const snapshot = owner.controller.getSnapshot();
     if (snapshot === null) return null;
     return { ...snapshot, workingCopyApplied: owner.applied };
@@ -248,7 +250,7 @@ export function useShisoDraftCapabilities(input: {
         message: 'The authenticated nutrition catalogue is not available, so this draft cannot be analysed yet.',
       };
     }
-    if (owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) {
+    if (owner.revoked || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) {
       return {
         ok: false,
         analyzed: false,
@@ -272,7 +274,7 @@ export function useShisoDraftCapabilities(input: {
 
   const accept = useCallback((contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]): boolean => {
     const owner = ownerRef.current;
-    if (owner === null || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) return false;
+    if (owner === null || owner.revoked || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current)) return false;
     const accepted = owner.controller.acceptAiNutrition(contributions, supplements);
     if (accepted) owner.applied = false;
     return accepted;
@@ -281,7 +283,7 @@ export function useShisoDraftCapabilities(input: {
   const applyReview = useCallback(async (): Promise<ShisoNutritionReviewApplyResult> => {
     const owner = ownerRef.current;
     const reviewKey = draftOwnerKey(draftRef.current, provenanceRef.current);
-    if (owner === null || owner.draftKey !== reviewKey) {
+    if (owner === null || owner.revoked || owner.draftKey !== reviewKey) {
       return { ok: false, applied: false, message: 'No current draft nutrition review is available to apply.' };
     }
     // Capture the EXACT producing owner and revision. The owner object is
@@ -298,6 +300,7 @@ export function useShisoDraftCapabilities(input: {
       expectedMode: 'create',
       write: async (next: ObsidianRecipe) => {
         const stillProducing = ownerRef.current === producingOwner
+          && !producingOwner.revoked
           && producingOwner.draftKey === producingRevision
           && draftOwnerKey(draftRef.current, provenanceRef.current) === producingRevision;
         if (!stillProducing) throw new Error('draft revision changed before apply write');
@@ -312,6 +315,7 @@ export function useShisoDraftCapabilities(input: {
       return { ok: false, applied: false, message: 'Apply completed without a draft recipe value. Nothing was attached.' };
     }
     const stillCurrent = ownerRef.current === producingOwner
+      && !producingOwner.revoked
       && producingOwner.draftKey === producingRevision
       && draftOwnerKey(draftRef.current, provenanceRef.current) === producingRevision;
     if (!stillCurrent) {
@@ -348,8 +352,9 @@ export function useShisoDraftCapabilities(input: {
     draftRef.current = nextDraft;
     // Do not repurpose the live owner in place: an in-flight Apply captures
     // this exact object, and mutating its revision identity would make stale
-    // completion harder to reject. Clearing it forces a fresh owner/controller
-    // on the next analysis and makes owner identity an immutable operation token.
+    // completion harder to reject. Revoke it and clear it so a fresh owner is
+    // required and any late completion can never attach to it.
+    if (ownerRef.current !== null) ownerRef.current.revoked = true;
     ownerRef.current = null;
     onDraftChangedRef.current?.(nextDraft);
     return {
@@ -366,13 +371,13 @@ export function useShisoDraftCapabilities(input: {
 
   const getPreparedRecipe = useCallback((): ObsidianRecipe | null => {
     const owner = ownerRef.current;
-    if (owner === null || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current) || !owner.applied) return null;
+    if (owner === null || owner.revoked || owner.draftKey !== draftOwnerKey(draftRef.current, provenanceRef.current) || !owner.applied) return null;
     return owner.recipe;
   }, []);
 
   const hasAppliedNutrition = useCallback((): boolean => {
     const owner = ownerRef.current;
-    return owner !== null && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current) && owner.applied;
+    return owner !== null && !owner.revoked && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current) && owner.applied;
   }, []);
 
   return {
@@ -383,11 +388,11 @@ export function useShisoDraftCapabilities(input: {
       && (sessionRef.current !== null || loadBundleRef.current !== undefined),
     canAccept: () => {
       const owner = ownerRef.current;
-      return owner !== null && owner.analyzed && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current);
+      return owner !== null && !owner.revoked && owner.analyzed && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current);
     },
     canApply: () => {
       const owner = ownerRef.current;
-      return owner !== null && owner.analyzed && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current);
+      return owner !== null && !owner.revoked && owner.analyzed && owner.draftKey === draftOwnerKey(draftRef.current, provenanceRef.current);
     },
     canEdit: () => draftRef.current !== null && provenanceRef.current !== null,
     analyze,

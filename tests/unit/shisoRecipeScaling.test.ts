@@ -106,13 +106,14 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect((result.recipe as any).ingredients[3].original).toBe('1 tsp chilli flakes');
   });
 
-  it('scales a measurement prefix even when the food name contains another number', () => {
+  it('skips a package-size number in the food name as ambiguous', () => {
     const result = scaleShisoRecipe({
       ...soup(),
       ingredients: [{ original: '2 cups chicken stock (15 oz can)', amount: 2, unit: 'cups', name: 'chicken stock (15 oz can)' }],
     }, { target_servings: 6 });
     expect(result.ok).toBe(true);
-    expect((result.recipe as any).ingredients[0].original).toBe('3 cups chicken stock (15 oz can)');
+    expect((result.recipe as any).ingredients[0].original).toBe('2 cups chicken stock (15 oz can)');
+    expect(result.skipped).toHaveLength(1);
   });
 
   it('fails closed for an unknown override line reference', () => {
@@ -164,11 +165,12 @@ describe('ACI-03 deterministic recipe scaling', () => {
         { original: '1 or 2 tbsp olive oil', amount: 1, unit: 'tbsp', name: 'olive oil' },
         { original: '1 to 2 cups chicken stock', amount: 1, unit: 'cups', name: 'chicken stock' },
         { original: '2 x 400 g cans tomatoes', amount: 2, unit: 'cans', name: 'tomatoes' },
+        { original: '1 14-ounce can tomatoes', amount: 1, unit: 'can', name: 'tomatoes' },
       ],
     }, { target_servings: 6 });
     expect(result.ok).toBe(true);
     expect(result.applied).toHaveLength(0);
-    expect(result.skipped).toHaveLength(3);
+    expect(result.skipped).toHaveLength(4);
   });
 
   it('rejects unknown top-level scaling fields at the core boundary', () => {

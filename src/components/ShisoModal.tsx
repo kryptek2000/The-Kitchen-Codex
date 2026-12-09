@@ -1242,7 +1242,7 @@ export function ShisoModal({
     try {
       const servings = createdServings.trim() ? Number(createdServings) : createdDraft.servings;
       if (servings !== undefined && (!Number.isInteger(servings) || servings < 1 || servings > 100)) {
-        return createdDraft;
+        return null;
       }
       return normalizeGeneratedRecipeDraft({
         ...parseEditedDraftLines(createdDraft, createdIngredients, createdSteps),
@@ -1251,7 +1251,7 @@ export function ShisoModal({
         ...(servings !== undefined ? { servings } : {}),
       });
     } catch {
-      return createdDraft;
+      return null;
     }
   }, [createdDraft, createdTitle, createdDescription, createdServings, createdIngredients, createdSteps]);
 

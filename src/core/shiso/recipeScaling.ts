@@ -236,6 +236,7 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
         || /\b(?:or|to)\b/i.test(prefix)
         || /[x×]/i.test(prefix)
         || (/^\s*(?:or|to|x|×)\b/i.test(parsed.name) && /\d/.test(parsed.name))
+        || numericTokenCount(parsed.name) > 0
         || numericTokenCount(prefix) !== 1) {
         skipped.push(Object.freeze({
           line_ref: lineRef,
