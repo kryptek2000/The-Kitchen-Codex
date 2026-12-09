@@ -375,9 +375,17 @@ export function useShisoDraftCapabilities(input: {
   return {
     getRecipeContext,
     getNutritionContext,
-    canAnalyze: () => draftRef.current !== null && provenanceRef.current !== null,
-    canAccept: () => draftRef.current !== null && provenanceRef.current !== null,
-    canApply: () => draftRef.current !== null && provenanceRef.current !== null,
+    canAnalyze: () => draftRef.current !== null
+      && provenanceRef.current !== null
+      && (sessionRef.current !== null || loadBundleRef.current !== undefined),
+    canAccept: () => {
+      const owner = ownerRef.current;
+      return owner !== null && owner.analyzed && owner.draftKey === draftRecipeKey(draftRef.current);
+    },
+    canApply: () => {
+      const owner = ownerRef.current;
+      return owner !== null && owner.analyzed && owner.draftKey === draftRecipeKey(draftRef.current);
+    },
     canEdit: () => draftRef.current !== null && provenanceRef.current !== null,
     analyze,
     accept,
