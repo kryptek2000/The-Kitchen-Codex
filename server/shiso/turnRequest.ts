@@ -17,6 +17,7 @@ import {
   type ShisoConversationContinuation,
   type ShisoConversationContext,
   type ShisoConversationMessage,
+  type ShisoDraftContext,
   type ShisoObservation,
   type ShisoToolName,
   type ShisoTurnRequestBody,
@@ -57,10 +58,32 @@ function boundedInt(value: unknown, max: number): number {
   return Math.max(0, Math.min(max, Math.floor(value)));
 }
 
+function readDraft(raw: unknown): ShisoDraftContext | null {
+  if (!isPlainObject(raw)) return null;
+  const ingredients = Array.isArray(raw["ingredients"])
+    ? raw["ingredients"]
+        .filter((entry): entry is string => typeof entry === "string")
+        .slice(0, 40)
+        .map((entry) => entry.slice(0, 160))
+    : [];
+  const title = typeof raw["title"] === "string" ? raw["title"].slice(0, 200) : "";
+  if (title.length === 0 && ingredients.length === 0) return null;
+  return {
+    title,
+    servings: typeof raw["servings"] === "number" ? Number(raw["servings"]) : null,
+    ingredientCount: boundedInt(raw["ingredientCount"], 1000),
+    ingredients,
+    stepCount: boundedInt(raw["stepCount"], 1000),
+    unsaved: raw["unsaved"] !== false,
+    imageRequested: raw["imageRequested"] === true,
+  };
+}
+
 function readContext(raw: unknown): ShisoConversationContext {
   const c = isPlainObject(raw) ? raw : {};
   const recipe = isPlainObject(c["recipe"]) ? (c["recipe"] as Record<string, unknown>) : null;
   const nutrition = isPlainObject(c["nutrition"]) ? (c["nutrition"] as Record<string, unknown>) : {};
+  const draft = readDraft(c["draft"]);
   return {
     recipe: recipe === null
       ? null
@@ -78,6 +101,7 @@ function readContext(raw: unknown): ShisoConversationContext {
       needsMatchCount: boundedInt(nutrition["needsMatchCount"], 1000),
       unsavedWorkingReview: nutrition["unsavedWorkingReview"] === true,
     },
+    ...(draft !== null ? { draft } : {}),
     recipeKey: typeof c["recipeKey"] === "string" ? String(c["recipeKey"]).slice(0, 200) : null,
     sessionIdentity: typeof c["sessionIdentity"] === "string" ? String(c["sessionIdentity"]).slice(0, 200) : null,
   };

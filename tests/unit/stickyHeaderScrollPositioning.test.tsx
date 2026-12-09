@@ -47,7 +47,6 @@ function renderHeader() {
       onOpenRecipeGrabber={() => {}}
       onOpenVaultIntelligence={() => {}}
       onOpenAskMyKitchen={() => {}}
-      onOpenCreateForMe={() => {}}
       onRefreshVault={() => {}}
       recipeCount={3}
       noteCount={0}

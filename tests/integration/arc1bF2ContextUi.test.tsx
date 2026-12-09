@@ -299,7 +299,7 @@ describe('ARC-1B-F2 context reproduction', () => {
       </ShisoEntryProvider>,
     );
 
-    const composer = await screen.findByPlaceholderText(/Describe the recipe/) as HTMLTextAreaElement;
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Create a recipe for Original Title.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByTestId('shiso-created-recipe-draft')).toBeTruthy();

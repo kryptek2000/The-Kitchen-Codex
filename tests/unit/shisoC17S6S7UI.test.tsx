@@ -130,7 +130,7 @@ describe('S6 — Signature recipe result', () => {
       : reply('done'));
     render(<CreateHost network={network} />);
     fireEvent.click(screen.getByText('open create'));
-    fireEvent.change(screen.getByPlaceholderText(/Describe the recipe/), { target: { value: 'Create a skillet chicken supper' } });
+    fireEvent.change(screen.getByPlaceholderText('Ask Shiso…'), { target: { value: 'Create a skillet chicken supper' } });
     fireEvent.click(screen.getByText('Send'));
 
     const result = await screen.findByTestId('shiso-recipe-result');
@@ -191,24 +191,16 @@ describe('S7 — SHISO avatar', () => {
   });
 });
 
-describe('Flagship workspace — conversational recipe creation entry', () => {
-  it('switches the shared provider into creation mode and back', async () => {
+describe('Flagship workspace — one unified conversation', () => {
+  it('does not expose a separate creation mode or mode-switching control', async () => {
     const network = networkWith(async () => reply('done'));
     render(<Probe network={network} presentation="fullpage" />);
-    expect(screen.getByTestId('shiso-workspace-create-entry')).toBeTruthy();
-    expect(screen.queryByTestId('shiso-workspace-chat-entry')).toBeNull();
     expect(document.querySelector('.kc-shiso-workspace-title')?.textContent).toBe('Chat with SHISO');
-
-    fireEvent.click(screen.getByTestId('shiso-workspace-create-entry'));
-    expect(await screen.findByText('Create with SHISO')).toBeTruthy();
-    expect(screen.getByTestId('shiso-workspace-chat-entry')).toBeTruthy();
-    expect(screen.getByPlaceholderText(/Describe the recipe/)).toBeTruthy();
+    expect(screen.queryByTestId('shiso-workspace-create-entry')).toBeNull();
+    expect(screen.queryByTestId('shiso-workspace-chat-entry')).toBeNull();
+    expect(screen.getByPlaceholderText('Ask Shiso…')).toBeTruthy();
     // One engine: the full-page surface is still the single SHISO workspace.
     expect(document.querySelectorAll('.kc-shiso-workspace')).toHaveLength(1);
-
-    fireEvent.click(screen.getByTestId('shiso-workspace-chat-entry'));
-    await waitFor(() => expect(screen.getByTestId('shiso-workspace-create-entry')).toBeTruthy());
-    expect(screen.getByPlaceholderText('Ask Shiso…')).toBeTruthy();
   });
 });
 

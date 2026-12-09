@@ -112,6 +112,7 @@ import {
   setDesktopActiveVault,
 } from './platform/desktop';
 import { saveGeneratedRecipeImageToVault, hashCanonicalMarkdown, type GeneratedImageSaveResult } from './application/recipeImageSave';
+import { shisoDraftVaultScopeFor } from './application/shisoDraftVaultScope';
 import { hydrateAiSelections } from './application/aiSelection';
 import type { SettingsAdapter } from './application/adapters/SettingsAdapter';
 import {
@@ -240,7 +241,6 @@ import { buildGalleryRoute, buildRecipeRoute, parseRecipeRoute } from './utils/r
 import { APP_VERSION } from './version';
 import ProviderSettings from './application-ui/ProviderSettings';
 import { CodexAtelier } from './components/CodexAtelier';
-import { CreateForMeModal } from './components/CreateForMeModal';
 import { generatedDraftToObsidianRecipe, saveGeneratedRecipeToVault, GeneratedRecipePathCollisionError } from './application/createForMe';
 import type { GeneratedRecipeDraft, GeneratedRecipeProvenance } from './schema/generatedRecipe';
 import {
@@ -1170,6 +1170,17 @@ export default function App({
   }, [vaultStatus.accessType, vaultStatus.folderHandle, vaultStatus.isConnected, vaultStatus.vaultPath]);
   const nutritionAuthorityActive = nutritionAuthorityEnabled(nutritionAuthorityRecord, nutritionAuthorityScope);
 
+  // ACI-02C: stable, opaque Vault identity for device-local draft continuity.
+  // The live lifecycle remains a separate write guard; this scope survives
+  // close/reopen and restart for the SAME Vault while never crossing Vaults.
+  const shisoDraftVaultScope = useMemo(() => shisoDraftVaultScopeFor({
+    nutritionAuthorityScope,
+    accessType: vaultStatus.accessType,
+    isConnected: vaultStatus.isConnected,
+    vaultPath: vaultStatus.vaultPath,
+    rememberedVaultName: vaultStatus.rememberedVaultName,
+  }), [nutritionAuthorityScope, vaultStatus.accessType, vaultStatus.isConnected, vaultStatus.vaultPath, vaultStatus.rememberedVaultName]);
+
   const setNutritionAuthority = useCallback(async (enabled: boolean) => {
     shisoLifecycleEpochRef.current += 1;
     if (!enabled) {
@@ -1255,7 +1266,6 @@ export default function App({
   const [isConnectVaultOpen, setIsConnectVaultOpen] = useState(false);
   const [isAboutUpdatesOpen, setIsAboutUpdatesOpen] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
-  const [isCreateForMeOpen, setIsCreateForMeOpen] = useState(false);
   // C1.7 S2: full-page SHISO workspace. The compact modal and this workspace
   // are mutually exclusive presentations of the SAME engine and entry context.
   const [isShisoWorkspaceOpen, setIsShisoWorkspaceOpen] = useState(false);
@@ -3868,7 +3878,6 @@ export default function App({
     // Insert/update by canonical vault-path identity (never basename), so a root
     // `Dish.md` can never replace `B/Dish.md` on a basename match.
     setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, recipe));
-    setIsCreateForMeOpen(false);
   };
 
   // Update Nutrition on a recipe and save to Obsidian Markdown frontmatter
@@ -5893,7 +5902,6 @@ export default function App({
           setIsEditorOpen(true);
         }}
         onOpenAskMyKitchen={() => setIsAskMyKitchenOpen(true)}
-        onOpenCreateForMe={() => setIsCreateForMeOpen(true)}
         onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
         onOpenVaultIntelligence={() => {
           setVaultIntelligenceRecipeId(null);
@@ -5945,7 +5953,6 @@ export default function App({
           setIsVaultIntelligenceOpen(true);
         }}
         onOpenAskMyKitchen={() => setIsAskMyKitchenOpen(true)}
-        onOpenCreateForMe={() => shiso.open('create')}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onRefreshVault={async () => {
           if (vaultAuthority.writesBlocked()) {
@@ -6805,6 +6812,7 @@ export default function App({
         conversationHistory={conversationHistoryProps}
         network={networkAdapter}
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
+        vaultScope={shisoDraftVaultScope}
         onVaultRecipeSelected={handleShisoVaultRecipeSelected}
         getSaveAuthorizationRecipe={getShisoSaveAuthorizationRecipe}
         imageRecovery={recipeImageRecoverySupport}
@@ -6876,14 +6884,6 @@ export default function App({
           setIsAskMyKitchenOpen(false);
           setIsGrabberOpen(true);
         }}
-      />
-
-      {/* Create for Me Modal */}
-      <CreateForMeModal
-        isOpen={isCreateForMeOpen}
-        onClose={() => setIsCreateForMeOpen(false)}
-        network={networkAdapter}
-        onSaveRecipe={handleSaveGeneratedRecipe}
       />
     </div>
     </VaultAssetScopeProvider>

@@ -39,7 +39,6 @@ function nav(onOpenShisoWorkspace: () => void) {
       onOpenConnectVaultModal={() => {}}
       onOpenNewRecipeModal={() => {}}
       onOpenAskMyKitchen={() => {}}
-      onOpenCreateForMe={() => {}}
       onOpenRecipeGrabber={() => {}}
       onOpenVaultIntelligence={() => {}}
       onShisoOpen={() => {}}

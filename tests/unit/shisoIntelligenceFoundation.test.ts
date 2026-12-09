@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SHISO_CORE_PROMPT,
+  SHISO_CRAFT_CORE_PROMPT,
   SHISO_SYSTEM_PROMPT,
   SHISO_NUTRITION_MODULE,
   buildShisoSystemPrompt,
@@ -41,15 +42,25 @@ function turnBody(overrides: Partial<ShisoTurnRequestBody> = {}): ShisoTurnReque
 }
 
 describe('SHISO intelligence foundation — prompt selection', () => {
-  it('uses the compact culinary core when there is no nutrition context', () => {
+  it('uses the richer culinary craft core by default when there is no nutrition context', () => {
     const prompt = buildShisoSystemPrompt(turnBody());
-    expect(prompt).toBe(SHISO_CORE_PROMPT);
+    expect(prompt).toBe(SHISO_CRAFT_CORE_PROMPT);
     expect(prompt).not.toContain('CANONICAL NUTRITION TOTALS');
     expect(prompt.length).toBeLessThan(SHISO_SYSTEM_PROMPT.length / 2);
     expect(prompt).toContain('Culinary knowledge, judgment and ordinary cooking advice');
     expect(prompt).toContain('CAPABILITY INDEX');
     expect(prompt).toContain('STOP DISCOVERING');
     expect(prompt).toContain('final permitted model call is reserved for synthesis');
+    expect(prompt).toContain('CULINARY CRAFT');
+    expect(prompt).toContain('Cook by cues as well as clocks');
+    expect(prompt).toContain('RECIPE DEVELOPMENT');
+  });
+
+  it('keeps the compact core available for controlled comparison', () => {
+    const compact = buildShisoSystemPrompt(turnBody(), 'compact');
+    expect(compact).toBe(SHISO_CORE_PROMPT);
+    expect(compact.length).toBeLessThan(SHISO_CRAFT_CORE_PROMPT.length);
+    expect(compact).not.toContain('CULINARY CRAFT');
   });
 
   it('keeps the culinary core present across entering, discovering, continuing and returning', () => {
@@ -68,26 +79,26 @@ describe('SHISO intelligence foundation — prompt selection', () => {
         sessionIdentity: 's',
       },
     }));
-    expect(entering.startsWith(SHISO_CORE_PROMPT)).toBe(true);
+    expect(entering.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
     expect(entering).toContain(SHISO_NUTRITION_MODULE);
     expect(entering).not.toContain('You are Shiso, the kitchen companion inside The Kitchen Codex.');
 
     const discovered = buildShisoSystemPrompt(turnBody({
       observation: { ok: true, tool: 'search_usda_foods', summary: 'results', data: {} } as never,
     }));
-    expect(discovered.startsWith(SHISO_CORE_PROMPT)).toBe(true);
+    expect(discovered.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
     expect(discovered).toContain(SHISO_NUTRITION_MODULE);
 
     const continuing = buildShisoSystemPrompt(turnBody({
       collected: [{ tool: 'get_nutrition_review', ok: true, summary: 'review' }] as never,
     }));
-    expect(continuing.startsWith(SHISO_CORE_PROMPT)).toBe(true);
+    expect(continuing.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
     expect(continuing).toContain(SHISO_NUTRITION_MODULE);
 
     const returning = buildShisoSystemPrompt(turnBody({
       user_message: 'Now tell me how to keep the chicken moist.',
     }));
-    expect(returning).toBe(SHISO_CORE_PROMPT);
+    expect(returning).toBe(SHISO_CRAFT_CORE_PROMPT);
     expect(returning).not.toContain('NUTRITION CAPABILITY MODULE');
   });
 
@@ -107,7 +118,7 @@ describe('SHISO intelligence foundation — prompt selection', () => {
         sessionIdentity: 's',
       },
     }));
-    expect(available).toContain(SHISO_CORE_PROMPT);
+    expect(available).toContain(SHISO_CRAFT_CORE_PROMPT);
     expect(available).toContain(SHISO_NUTRITION_MODULE);
     expect(available).toContain('CANONICAL NUTRITION TOTALS');
     expect(available).toContain('A count or yield portion is never compatible');
@@ -120,7 +131,7 @@ describe('SHISO intelligence foundation — prompt selection', () => {
         data: {},
       } as never,
     }));
-    expect(observed).toContain(SHISO_CORE_PROMPT);
+    expect(observed).toContain(SHISO_CRAFT_CORE_PROMPT);
     expect(observed).toContain(SHISO_NUTRITION_MODULE);
     expect(observed).toContain('A count or yield portion is never compatible');
   });

@@ -32,7 +32,6 @@ interface SideNavProps {
   onOpenConnectVaultModal: () => void;
   onOpenNewRecipeModal: () => void;
   onOpenAskMyKitchen: () => void;
-  onOpenCreateForMe: () => void;
   onOpenRecipeGrabber: () => void;
   onOpenVaultIntelligence: () => void;
   legacyRecipeCount?: number;

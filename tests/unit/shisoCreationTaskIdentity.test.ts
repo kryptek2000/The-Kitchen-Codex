@@ -32,6 +32,12 @@ describe('SHISO creation task identity', () => {
     expect(extractRequestedDish(message)).toBe(expected);
   });
 
+  it('extracts the dish before a trailing recipe or serving clause', () => {
+    expect(extractRequestedDish('Create a pork and cabbage mandu recipe for four people.')).toBe('pork and cabbage mandu');
+    expect(extractRequestedDish('Create a recipe for pork and cabbage mandu for four people.')).toBe('pork and cabbage mandu');
+    expect(extractRequestedDish('Create a spicy Mexican chicken casserole for six people.')).toBe('spicy Mexican chicken casserole');
+  });
+
   it('extracts explicit replacement dishes but not serving changes', () => {
     expect(extractReplacementDish('Actually change it to Blackened Catfish.')).toBe('Blackened Catfish');
     expect(extractReplacementDish('Use shrimp instead.')).toBe('shrimp');
