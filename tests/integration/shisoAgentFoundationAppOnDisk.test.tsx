@@ -2274,6 +2274,69 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     expect(recipe?.ingredients.find((entry) => entry.original.includes('chicken stock'))?.original).toContain('3 cups');
   }, 120000);
 
+  it('undoes a scale with serving and instruction changes as one coherent recipe operation', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci03-scale-undo-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Chicken Soup.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    const markdown = [
+      '---', 'title: "Chicken Soup"', 'tags:', '  - food/recipes',
+      'category: Dinner', 'servings: 4', '---', '# Chicken Soup',
+      '## Ingredients',
+      '- 1 tbsp olive oil',
+      '- 2 cups chicken stock',
+      '- 2 tsp chilli flakes',
+      '## Instructions',
+      '1. Soften the onion in the oil.',
+      '2. Add the stock and simmer for 20 minutes.',
+      '',
+    ].join('\n');
+    await writeFile(recipePath, markdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-03 Scale Undo Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const network = scriptedNetwork([{ ok: true, kind: 'reply', text: 'No provider step required.', proposals: [] }], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    let current: ShisoEntryPoints | null = null;
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+        <CaptureShiso onReady={(value) => { current = value; }} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-03 Scale Undo Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chicken Soup' }));
+
+    const loaded = await loadVaultContent(createBrowserVaultAdapter(root));
+    const recipe = loaded.recipes.find((entry) => entry.title === 'Chicken Soup');
+    if (!recipe) throw new Error('recipe missing');
+    const adaptation = adaptRecipe(recipe);
+    if (!adaptation.ok) throw new Error('adaptation failed');
+    const chilliRef = adaptation.recipe.adapted[2]!.line_ref;
+    await act(async () => {
+      const result = await current!.scaleRecipe({
+        targetServings: 6,
+        adjustments: [{ line_ref: chilliRef, new_amount: 4 }],
+        instructionEdits: [{ step_index: 1, new_text: 'Add the stock and simmer for 25 minutes.' }],
+      });
+      expect(result).toMatchObject({ ok: true, serving_change: { from: 4, to: 6 } });
+    });
+    await waitFor(() => expect(current?.workingRecipe?.unsaved).toBe(true));
+    fireEvent.click(screen.getByTestId('shiso-banner-undo'));
+    await waitFor(() => expect(current?.workingRecipe).toBeNull());
+    const restored = await readFile(recipePath, 'utf8');
+    expect(restored).toContain('servings: 4');
+    expect(restored).toContain('2 tsp chilli flakes');
+    expect(restored).toContain('20 minutes');
+    expect(restored).not.toContain('6 servings');
+  }, 120000);
+
   it('analyzes and applies nutrition to an unsaved generated draft, then saves it with canonical nutrition readback', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci03-draft-nutrition-'));

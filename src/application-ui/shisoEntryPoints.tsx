@@ -125,6 +125,8 @@ export interface ShisoWorkingRecipeSummary {
   readonly change_count: number;
   /** Human-readable change lines, oldest first, bounded by the applier. */
   readonly changes: readonly string[];
+  /** True when the latest working-copy operation can be undone coherently. */
+  readonly can_undo?: boolean;
 }
 
 /**

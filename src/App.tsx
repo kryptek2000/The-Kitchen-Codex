@@ -1561,6 +1561,19 @@ export default function App({
   // working copy rather than a stale render closure.
   const [shisoWorkingRecipe, setShisoWorkingRecipe] = useState<ShisoWorkingRecipeState | null>(null);
   const shisoWorkingRecipeRef = useRef<ShisoWorkingRecipeState | null>(null);
+  /**
+   * ACI-03: one coherent scale operation must undo servings and instruction
+   * edits together with ingredient changes. The ingredient ledger alone cannot
+   * represent those fields, so this snapshot restores the complete prior working
+   * state. It is valid only while the scaled state remains the latest mutation.
+   */
+  const shisoScaleUndoRef = useRef<{
+    readonly identity: string;
+    readonly before: ShisoWorkingRecipeState | null;
+    readonly historyLengthBefore: number;
+    readonly afterHistoryLength: number;
+    readonly afterChangesLength: number;
+  } | null>(null);
   // NUT-AUTH-02: the authority for the CURRENT nutrition Apply operation. It is
   // created only after a successful Apply and cleared on save/discard/switch.
   const nutritionWriteAuthorityRef = useRef<NutritionWriteAuthority | null>(null);
@@ -1578,6 +1591,7 @@ export default function App({
     next: ShisoWorkingRecipeState | null,
     options?: { readonly bumpEpoch?: boolean; readonly invalidateOperation?: boolean },
   ) => {
+    shisoScaleUndoRef.current = null;
     shisoWorkingRecipeRef.current = next;
     shisoDraftGenerationRef.current += 1;
     if (next === null) {
@@ -3148,8 +3162,15 @@ export default function App({
       if (nutritionCorrectionOperationRef.current !== null) {
         nutritionCorrectionAppliedRef.current = null;
       }
+      const pendingScale = shisoScaleUndoRef.current;
+      const currentForEdit = sameWorking !== null
+        && pendingScale !== null
+        && pendingScale.identity === recipeIdentityOf(sameWorking.base)
+        && sameWorking.history.length === pendingScale.afterHistoryLength
+        ? { ...sameWorking, history: sameWorking.history.slice(0, pendingScale.historyLengthBefore) }
+        : sameWorking;
       const next = extendWorkingRecipe<ObsidianRecipe, ParsedIngredient>({
-        current: sameWorking,
+        current: currentForEdit,
         base,
         working: result.recipe as unknown as ObsidianRecipe,
         ledger: result.ledger.map((entry) => ({
@@ -3284,7 +3305,15 @@ export default function App({
         changeLines,
         maxChanges: 24,
       });
+      const beforeScale = sameWorking;
       updateShisoWorkingRecipe(next);
+      shisoScaleUndoRef.current = {
+        identity: recipeIdentityOf(base),
+        before: beforeScale ?? null,
+        historyLengthBefore: beforeScale?.history.length ?? 0,
+        afterHistoryLength: next.history.length,
+        afterChangesLength: next.changes.length,
+      };
       return {
         ...result,
         working_unsaved: true,
@@ -3491,6 +3520,20 @@ export default function App({
   const undoLastShisoEdit = useCallback(() => {
     const current = shisoWorkingRecipeRef.current;
     if (current === null || current.historyConflict) return;
+    const scaleUndo = shisoScaleUndoRef.current;
+    if (
+      scaleUndo !== null
+      && recipeIdentityOf(current.base) === scaleUndo.identity
+      && current.history.length === scaleUndo.afterHistoryLength
+      && current.changes.length === scaleUndo.afterChangesLength
+    ) {
+      // One coherent scale operation: restore servings, instructions, ingredient
+      // quantities and the prior undo/change history together.
+      shisoScaleUndoRef.current = null;
+      updateShisoWorkingRecipe(scaleUndo.before);
+      return;
+    }
+    shisoScaleUndoRef.current = null;
     const next = undoLastWorkingEdit<ObsidianRecipe, ParsedIngredient>(current, (working, index, previous) => {
       const ingredients = [...(working.ingredients as ParsedIngredient[])];
       if (ingredients[index] === undefined) return null;
@@ -3873,6 +3916,7 @@ export default function App({
         JSON.stringify(shisoWorkingForSelected.base.codexNutrition ?? null),
       change_count: shisoWorkingChangeLines.length,
       changes: shisoWorkingChangeLines,
+      can_undo: shisoWorkingForSelected.history.length > 0 || shisoScaleUndoRef.current !== null,
     });
   }, [shisoWorkingForSelected, shisoWorkingChangeLines, publishWorkingRecipe]);
 
@@ -6214,11 +6258,11 @@ export default function App({
                       <button
                         type="button"
                         data-testid="shiso-banner-undo"
-                        disabled={Boolean(shisoWorkingForSelected.historyConflict) || shisoWorkingForSelected.history.length === 0}
+                        disabled={Boolean(shisoWorkingForSelected.historyConflict) || (shisoWorkingForSelected.history.length === 0 && shisoScaleUndoRef.current === null)}
                         onClick={undoLastShisoEdit}
                         className="text-[11px] px-2.5 py-1 rounded-lg border border-white/15 text-gray-200 hover:bg-white/5 disabled:opacity-40"
                       >
-                        Undo last ingredient change
+                        Undo last recipe change
                       </button>
                       <button
                         type="button"
