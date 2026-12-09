@@ -529,6 +529,18 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     expect(prompt).toContain('SHISO_RESEARCH_MODULE');
     expect(prompt).toContain('maxResearchCallsPerTurn');
     expect(prompt).toContain('Never present a search lead as a verified source');
+
+    const app = readFileSync(join(__dirname, '../../server/app.ts'), 'utf8');
+    const routeStart = app.indexOf('"/api/shiso/research"');
+    expect(routeStart).toBeGreaterThan(-1);
+    const route = app.slice(routeStart, routeStart + 2500);
+    expect(route).toContain('routeCancellationMiddleware');
+    expect(route).toContain('requireAiAccessToken');
+    expect(route).toContain('shisoResearchRateLimiter');
+    expect(route).toContain('textPricingGuard');
+    // General culinary research is not an Advanced Nutrition entitlement.
+    expect(route).not.toContain('requireNutritionProductFeature');
+    expect(route).not.toContain('save');
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {
