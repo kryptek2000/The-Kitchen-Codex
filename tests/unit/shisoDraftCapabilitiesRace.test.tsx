@@ -7,10 +7,11 @@ vi.mock('../../src/application/advancedNutritionApply', () => ({
 }));
 
 import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
-import { useShisoDraftCapabilities } from '../../src/application-ui/useShisoDraftCapabilities';
+import { draftFromRecipe, useShisoDraftCapabilities } from '../../src/application-ui/useShisoDraftCapabilities';
 import { createAdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/session';
 import { buildMatchingBundle } from '../fixtures/usdaMatchingFixtures';
 import type { GeneratedRecipeDraft } from '../../src/schema/generatedRecipe';
+import type { ObsidianRecipe } from '../../src/types';
 
 const provenance = { generated: true as const, providerId: 'fixture', model: 'fixture' };
 const draftA: GeneratedRecipeDraft = {
@@ -31,6 +32,29 @@ const draftB: GeneratedRecipeDraft = {
 };
 
 describe('ACI-03 draft capability revision race', () => {
+  it('preserves optionality and preparation when reconstructing an edited draft', () => {
+    const original: GeneratedRecipeDraft = {
+      title: 'Draft Rice',
+      servings: 2,
+      ingredients: [
+        { amount: 1, unit: 'cup', name: 'rice', preparation: 'cooked' },
+        { amount: 1, unit: 'tbsp', name: 'sesame oil', optional: true },
+      ],
+      steps: [{ text: 'Mix.' }],
+    };
+    const recipe = {
+      title: 'Draft Rice',
+      servings: 2,
+      ingredients: [
+        { original: '1 cup rice, cooked', amount: 1, unit: 'cup', name: 'rice', note: 'cooked' },
+        { original: '1 tbsp sesame oil', amount: 1, unit: 'tbsp', name: 'sesame oil' },
+      ],
+      instructions: [{ stepNumber: 1, text: 'Mix.' }],
+    } as unknown as ObsidianRecipe;
+    const next = draftFromRecipe(original, recipe);
+    expect(next.ingredients[0]).toMatchObject({ amount: 1, unit: 'cup', name: 'rice', preparation: 'cooked' });
+    expect(next.ingredients[1]).toMatchObject({ amount: 1, unit: 'tbsp', name: 'sesame oil', optional: true });
+  });
   it('does not attach an in-flight Apply to a newer draft revision', async () => {
     const { manifest, records } = buildMatchingBundle([
       { fdcId: 9901, dataType: 'foundation', description: 'Butter, unsalted' },
