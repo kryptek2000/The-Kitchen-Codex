@@ -283,26 +283,37 @@ export function useShisoDraftCapabilities(input: {
     if (owner === null || owner.draftKey !== reviewKey) {
       return { ok: false, applied: false, message: 'No current draft nutrition review is available to apply.' };
     }
+    // Capture the EXACT producing owner and revision. The owner object is
+    // mutated in place by applyEdits, so checking its current draftKey after an
+    // await is not sufficient. Success is committed only if this same owner is
+    // still live for the same review key.
+    const producingOwner = owner;
+    const producingRevision = reviewKey;
     let updated: ObsidianRecipe | null = null;
     const result = await applyAdvancedNutrition({
-      session: owner.session,
-      recipe: owner.recipe,
-      state: owner.controller.getState(),
+      session: producingOwner.session,
+      recipe: producingOwner.recipe,
+      state: producingOwner.controller.getState(),
       expectedMode: 'create',
       write: async (next: ObsidianRecipe) => {
         updated = next;
-        owner.recipe = next;
       },
-      readBack: async () => serializeRecipeToObsidianMarkdown(updated ?? owner.recipe),
+      readBack: async () => serializeRecipeToObsidianMarkdown(updated ?? producingOwner.recipe),
     });
     if (result.ok !== true) {
       return { ok: false, applied: false, message: (result as { failure: { message: string } }).failure.message };
     }
-    if (owner.draftKey !== draftRecipeKey(draftRef.current)) {
+    if (updated === null) {
+      return { ok: false, applied: false, message: 'Apply completed without a draft recipe value. Nothing was attached.' };
+    }
+    const stillCurrent = ownerRef.current === producingOwner
+      && producingOwner.draftKey === producingRevision
+      && draftRecipeKey(draftRef.current) === producingRevision;
+    if (!stillCurrent) {
       return { ok: false, applied: false, message: 'The draft changed while Apply was completing. Nothing was attached to the newer draft.' };
     }
-    if (updated !== null) owner.recipe = updated;
-    owner.applied = true;
+    producingOwner.recipe = updated;
+    producingOwner.applied = true;
     return {
       ok: true,
       applied: true,

@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../src/application/advancedNutritionApply', () => ({
+  applyAdvancedNutrition: vi.fn(),
+}));
+
+import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
+import { useShisoDraftCapabilities } from '../../src/application-ui/useShisoDraftCapabilities';
+import { createAdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/session';
+import { buildMatchingBundle } from '../fixtures/usdaMatchingFixtures';
+import type { GeneratedRecipeDraft } from '../../src/schema/generatedRecipe';
+
+const provenance = { generated: true as const, providerId: 'fixture', model: 'fixture' };
+const draftA: GeneratedRecipeDraft = {
+  title: 'Draft Butter Toast',
+  servings: 2,
+  ingredients: [
+    { amount: 57, unit: 'g', name: 'unsalted butter' },
+    { amount: 5, unit: 'g', name: 'salt' },
+  ],
+  steps: [{ text: 'Mix and cook.' }],
+};
+const draftB: GeneratedRecipeDraft = {
+  ...draftA,
+  ingredients: [
+    { amount: 60, unit: 'g', name: 'unsalted butter' },
+    { amount: 5, unit: 'g', name: 'salt' },
+  ],
+};
+
+describe('ACI-03 draft capability revision race', () => {
+  it('does not attach an in-flight Apply to a newer draft revision', async () => {
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 9901, dataType: 'foundation', description: 'Butter, unsalted' },
+      { fdcId: 9902, dataType: 'sr_legacy', description: 'Salt, table' },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture session failed');
+
+    const { result, rerender } = renderHook(
+      (props: { draft: GeneratedRecipeDraft }) => useShisoDraftCapabilities({
+        draft: props.draft,
+        provenance,
+        session: created.session,
+      }),
+      { initialProps: { draft: draftA } },
+    );
+
+    await act(async () => {
+      const analysis = await result.current.analyze();
+      expect(analysis.ok).toBe(true);
+    });
+
+    let resolveApply!: (value: unknown) => void;
+    vi.mocked(applyAdvancedNutrition).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveApply = resolve;
+    }) as never);
+
+    let applyPromise!: Promise<unknown>;
+    act(() => {
+      applyPromise = result.current.applyReview();
+    });
+
+    // The draft changes while Apply is still pending. Its old review must not
+    // become the prepared recipe for the newer draft.
+    rerender({ draft: draftB });
+
+    await act(async () => {
+      resolveApply({ ok: true, result: { mode: 'create' } });
+      await applyPromise;
+    });
+
+    expect(result.current.getPreparedRecipe()).toBeNull();
+    expect(result.current.hasAppliedNutrition()).toBe(false);
+    expect(result.current.getNutritionContext()).toBeNull();
+  });
+});
