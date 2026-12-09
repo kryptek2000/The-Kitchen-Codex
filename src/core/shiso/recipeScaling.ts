@@ -130,11 +130,14 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
     return fail(`Target servings must be a whole number from 1 to ${SHISO_LIMITS.maxScaleServings}.`);
   }
   const source = recipe as Record<string, unknown>;
-  const currentServings = typeof source['servings'] === 'number' && Number.isFinite(source['servings'])
+  const currentServings = typeof source['servings'] === 'number'
+    && Number.isInteger(source['servings'])
+    && source['servings'] > 0
+    && source['servings'] <= SHISO_LIMITS.maxScaleServings
     ? source['servings']
     : null;
-  if (currentServings === null || currentServings <= 0) {
-    return fail('This recipe has no valid serving count, so it cannot be scaled proportionally.');
+  if (currentServings === null) {
+    return fail('This recipe does not have a whole-number serving count, so it cannot be scaled proportionally.');
   }
   const ratio = targetServings / currentServings;
   if (!Number.isFinite(ratio) || ratio <= 0 || ratio > SHISO_LIMITS.maxScaleRatio || ratio < 1 / SHISO_LIMITS.maxScaleRatio) {

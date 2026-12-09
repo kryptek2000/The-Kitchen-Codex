@@ -133,6 +133,12 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect(result.summary).toContain('already serves 4');
   });
 
+  it('rejects a fractional current serving count', () => {
+    const result = scaleShisoRecipe(soup({ servings: 4.5 }), { target_servings: 6 });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain('whole-number serving count');
+  });
+
   it('rejects an out-of-range scaling ratio', () => {
     const result = scaleShisoRecipe(soup({ servings: 1 }), { target_servings: 1000 });
     expect(result.ok).toBe(false);
