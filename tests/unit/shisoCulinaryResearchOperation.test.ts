@@ -209,6 +209,16 @@ describe('ACI-04 — research operation boundaries', () => {
     expect(result.findings[0]?.verification).toBe('inspected_source');
   });
 
+  it('reports cancellation distinctly when the first retrieval is aborted', async () => {
+    const controller = new AbortController();
+    mocks.state.controller = controller;
+    mocks.state.abortOnFetch = 1;
+    const result = await researchCulinaryOnServer(request, undefined, controller.signal);
+    expect(result.ok).toBe(false);
+    const failed = result as CulinaryResearchFailure;
+    expect(failed.code).toBe('cancelled');
+  });
+
   it('returns useful partial evidence when retrieval is cancelled after one source', async () => {
     mocks.state.citations = [
       { url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' },

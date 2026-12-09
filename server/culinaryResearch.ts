@@ -303,6 +303,16 @@ export function isAuthoritativeSafetySource(url: string): boolean {
   return AUTHORITATIVE_SAFETY_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
+const SAFETY_RELEVANCE_PATTERN = /\b(?:botulism|botulinum|foodborne|food[- ]poisoning|salmonella|listeria|e\.\s*coli|toxic|toxin|poison(?:ing|ous)?|allergen|allergy|allergic|cross[- ]contact|anaphyla|canning|canned|pressure[- ]canner|water[- ]bath|ferment(?:ation|ed)?|curing|cured|preserv(?:e|ation|ing)|reheat(?:ing)?|leftovers?|danger zone|internal temperature|undercooked|raw (?:meat|poultry|egg|fish|milk)|unpasteuri[sz]ed|mold|mould|safe|unsafe|safety)\b/i;
+
+const ALLERGEN_PATTERN = /\b(?:allergen|allergy|allergic|allergen[- ]free|cross[- ]contact|anaphyla|gluten[- ]free|nut[- ]free|dairy[- ]free)\b/i;
+
+/** Safety relevance is determined by the CONTENT, not only the model's label. */
+export function isSafetyRelevantFinding(finding: Pick<CulinaryResearchFinding, 'claim' | 'quote' | 'applicability' | 'kind'>): boolean {
+  if (finding.kind === 'safety') return true;
+  return SAFETY_RELEVANCE_PATTERN.test(`${finding.claim} ${finding.quote} ${finding.applicability}`);
+}
+
 const ABSOLUTE_SAFETY_LANGUAGE =
   /\b(?:guaranteed|guarantee|100\s*%\s*safe|always\s+safe|completely\s+safe|perfectly\s+safe|allergen[- ]free|cannot\s+make\s+you\s+sick|no\s+risk)\b/i;
 
@@ -311,8 +321,8 @@ const GUARDIAN_NON_CERTIFICATION_NOTE =
 const GUARDIAN_ALLERGEN_NOTE =
   'Allergen and cross-contact risk cannot be excluded from a recipe or source. Never call the result allergen-free or safe for a specific allergy.';
 
-function guardianCautionsFor(finding: CulinaryResearchFinding): string[] {
-  if (finding.kind !== 'safety') return [];
+function guardianCautionsFor(finding: CulinaryResearchFinding, safetyRelevant: boolean): string[] {
+  if (!safetyRelevant) return [];
   const cautions: string[] = [];
   if (ABSOLUTE_SAFETY_LANGUAGE.test(finding.claim) || ABSOLUTE_SAFETY_LANGUAGE.test(finding.quote)) {
     cautions.push('A safety claim uses absolute language. Do not repeat it as a guarantee; state the evidence, conditions and residual uncertainty.');
@@ -326,7 +336,7 @@ function guardianCautionsFor(finding: CulinaryResearchFinding): string[] {
   if (finding.safety_basis === 'general_practice' || finding.safety_basis === 'uncertain') {
     cautions.push('A safety claim is based on general practice or uncertain evidence. Present it as a precaution, not established guidance.');
   }
-  if (/allergen|allergy|allergen[- ]free|gluten[- ]free|nut[- ]free|dairy[- ]free/i.test(finding.claim) || /allergen|allergy|allergen[- ]free|gluten[- ]free|nut[- ]free|dairy[- ]free/i.test(finding.quote)) {
+  if (ALLERGEN_PATTERN.test(finding.claim) || ALLERGEN_PATTERN.test(finding.quote)) {
     cautions.push(GUARDIAN_ALLERGEN_NOTE);
   }
   return cautions;
@@ -504,16 +514,21 @@ export function verifyCulinaryFindings(
       safety_basis: finding.safety_basis,
       verification: 'inspected_source',
     };
-    if (enriched.kind === 'safety') {
+    const safetyRelevant = isSafetyRelevantFinding(enriched);
+    if (safetyRelevant) {
       if (!notes.includes(GUARDIAN_NON_CERTIFICATION_NOTE)) notes.push(GUARDIAN_NON_CERTIFICATION_NOTE);
-      for (const caution of guardianCautionsFor(enriched)) {
+      if (enriched.kind !== 'safety') {
+        const mislabel = `A claim that appears safety-related was labeled ${enriched.kind}. Treat it as safety guidance and verify it against an authoritative source.`;
+        if (!notes.includes(mislabel)) notes.push(mislabel);
+      }
+      for (const caution of guardianCautionsFor(enriched, safetyRelevant)) {
         if (!notes.includes(caution)) notes.push(caution);
         if (!cautions.includes(caution)) cautions.push(caution);
       }
     }
     verified.push(enriched);
   }
-  const safetyFindings = verified.filter((finding) => finding.kind === 'safety');
+  const safetyFindings = verified.filter((finding) => isSafetyRelevantFinding(finding));
   const outcome: CulinaryResearchGuardian['outcome'] = safetyFindings.length === 0
     ? 'not_applicable'
     : cautions.length > 0
@@ -697,6 +712,9 @@ export async function researchCulinaryOnServer(
     // inspected source so a provider citation that resolves there still matches.
     const finalCanonical = canonicalResearchUrl(fetched.url);
     if (finalCanonical && finalCanonical !== url) sources.set(finalCanonical, fetched);
+  }
+  if (signal?.aborted && sources.size === 0) {
+    return failure('cancelled', 'The culinary research was cancelled before a source could be inspected.', true, skippedSources);
   }
   if (sources.size === 0) {
     return failure(

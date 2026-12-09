@@ -217,6 +217,55 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(verified.guardian.notes.join(' ')).toMatch(/labeled not_applicable/i);
   });
 
+  it('detects safety relevance from content even when the model mislabels the kind', () => {
+    const sources = new Map([
+      ['https://example.com/food', {
+        url: 'https://example.com/food',
+        title: 'Example',
+        text: 'Water-bath canning low-acid soup is safe if you boil it long enough.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'Water-bath canning low-acid soup is safe.',
+        source_url: 'https://example.com/food',
+        quote: 'Water-bath canning low-acid soup is safe if you boil it long enough.',
+        applicability: 'Canning guidance.',
+        confidence: 'low',
+        kind: 'culinary',
+        safety_basis: 'not_applicable',
+      },
+    ], sources);
+    expect(verified.verified).toHaveLength(1);
+    expect(verified.guardian.outcome).toBe('caution');
+    expect(verified.guardian.notes.join(' ')).toMatch(/appears safety-related/i);
+    expect(verified.guardian.notes.join(' ')).toMatch(/not from a recognized public-health/i);
+    expect(verified.guardian.notes.join(' ')).toMatch(/not a certification/i);
+  });
+
+  it('does not over-classify an ordinary cooking-temperature claim as safety', () => {
+    const sources = new Map([
+      ['https://example.com/oil', {
+        url: 'https://example.com/oil',
+        title: 'Example',
+        text: 'The smoke point of this oil is about 400°F.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'The smoke point of this oil is about 400°F.',
+        source_url: 'https://example.com/oil',
+        quote: 'The smoke point of this oil is about 400°F.',
+        applicability: 'Frying guidance.',
+        confidence: 'medium',
+        kind: 'food_science',
+        safety_basis: 'not_applicable',
+      },
+    ], sources);
+    expect(verified.guardian.outcome).toBe('not_applicable');
+    expect(verified.guardian.notes).toHaveLength(0);
+  });
+
   it('builds a bounded prompt that marks the question and pages as untrusted data', () => {
     const prompt = buildCulinaryResearchPrompt({
       request_version: CULINARY_RESEARCH_VERSION,

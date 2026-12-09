@@ -24,7 +24,7 @@ process.env.TKC_DESKTOP_RUNTIME = '1';
 process.env.TKC_CHATGPT_PLAN_BRIDGE_URL = endpoint.url;
 process.env.TKC_CHATGPT_PLAN_BRIDGE_TOKEN = endpoint.token;
 
-const MODEL = 'gpt-6-luna';
+const MODEL = process.env.TKC_ACI04_MODEL || 'gpt-6-luna';
 const MAX_MODEL_CALLS = Number(process.env.TKC_ACI04_MAX_MODEL_CALLS || 24);
 const OUT = process.env.TKC_ACI04_LIVE_OUT || '/tmp/opencode/aci04-live-evaluation.json';
 const ONLY = (process.env.TKC_ACI04_ONLY || '').split(',').map((value) => value.trim()).filter(Boolean);
