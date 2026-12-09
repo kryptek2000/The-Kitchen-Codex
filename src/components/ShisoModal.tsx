@@ -1157,7 +1157,8 @@ export function ShisoModal({
       // analyzer/calculator through a read-only handoff instead of requiring a
       // manual modal open.
       runAnalysis: async (signal) => {
-        if (shisoRef.current.canRunAnalysis && nutritionSession !== null) {
+        const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
+        if (!correctionOwnsReview && shisoRef.current.canRunAnalysis && nutritionSession !== null) {
           activateIndependentReview(false);
           return shisoRef.current.runAnalysis();
         }
@@ -1203,12 +1204,17 @@ export function ShisoModal({
         });
         if (!checked.ok) return { ok: false, message: 'The AI nutrition response did not match the current recipe.' };
         if (options?.apply !== false) {
+          const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
           const independentReview = getIndependentNutritionSnapshot?.();
-          const accepted = independentReview !== null && independentReview !== undefined
-            ? acceptIndependentNutrition?.(checked.contributions) ?? false
+          const accepted = correctionOwnsReview
+            ? independentReview !== null && independentReview !== undefined
+              ? acceptIndependentNutrition?.(checked.contributions) ?? false
+              : false
             : shisoRef.current.canAcceptAiNutrition
               ? shisoRef.current.acceptAiNutrition(checked.contributions)
-              : false;
+              : independentReview !== null && independentReview !== undefined
+                ? acceptIndependentNutrition?.(checked.contributions) ?? false
+                : false;
           if (!accepted) return { ok: false, message: 'The application-owned nutrition review is not available for this recipe; the estimate was not applied.' };
         }
         return { ok: true, contributions: checked.contributions, totals: sumAiNutrientContributions(checked.contributions) };
@@ -1242,12 +1248,22 @@ export function ShisoModal({
         return { ok: false, code: (result as { code?: string }).code, message: result.message, skipped: result.skipped };
       },
       acceptNutritionContributions: (contributions, supplements) => {
+        const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
         const independentReview = getIndependentNutritionSnapshot?.();
-        if (independentReview !== null && independentReview !== undefined) {
-          return acceptIndependentNutrition?.(contributions, supplements) ?? false;
+        // The ACTIVE review owner decides. A mounted card is not necessarily the
+        // open review: global chat can initialize the independent review while
+        // the card remains registered. Prefer the independent owner when it is
+        // active, or when a pending correction already owns the revision.
+        if (independentReviewActiveRef.current || correctionOwnsReview) {
+          return independentReview !== null && independentReview !== undefined
+            ? acceptIndependentNutrition?.(contributions, supplements) ?? false
+            : false;
         }
-        return shisoRef.current.canAcceptAiNutrition
-          ? shisoRef.current.acceptAiNutrition(contributions, supplements)
+        if (shisoRef.current.canAcceptAiNutrition) {
+          return shisoRef.current.acceptAiNutrition(contributions, supplements);
+        }
+        return independentReview !== null && independentReview !== undefined
+          ? acceptIndependentNutrition?.(contributions, supplements) ?? false
           : false;
       },
       get researchEligibleRefs() {
@@ -1297,7 +1313,8 @@ export function ShisoModal({
             }
             return result;
           }
-          result = cardOwnerAvailable
+          const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
+          result = cardOwnerAvailable && !correctionOwnsReview
             ? await shisoRef.current.applyNutritionSourceSelection(input)
             : await applyIndependentNutritionSourceSelection!(input);
           // A mounted recipe card can be registered while its own review has
@@ -1364,7 +1381,44 @@ export function ShisoModal({
           readonly line_ref: string;
           readonly corrected_text: string;
           readonly authorization_id?: string;
-        }) => correctIndependentNutritionIngredient(input);
+        }) => {
+          const outcome = await correctIndependentNutritionIngredient(input);
+          if (outcome.ok) {
+            // The corrected recipe revision is authoritative immediately, even
+            // before React commits the next render. Update the same-turn tool
+            // context so the NEXT tool can use the new line reference without a
+            // stale recipe/review check.
+            activateIndependentReview(true);
+            const currentRecipe = latest.current.recipeContext;
+            if (currentRecipe !== null) {
+              latest.current.recipeContext = {
+                ...currentRecipe,
+                ingredients: currentRecipe.ingredients.map((ingredient) =>
+                  ingredient.line_ref === input.line_ref
+                    ? {
+                        ...ingredient,
+                        line_ref: outcome.line_ref,
+                        text: outcome.after_text,
+                        name: outcome.after_text,
+                      }
+                    : ingredient
+                ),
+              };
+            }
+            const snapshot = getIndependentNutritionSnapshot?.();
+            if (snapshot !== null && snapshot !== undefined) {
+              latest.current.nutritionRows = snapshot.rows;
+              latest.current.nutritionReviewRows = snapshot.reviewRows;
+              latest.current.nutritionAiContributions = snapshot.aiContributions ?? [];
+              latest.current.nutritionSummary = snapshot.summary;
+              latest.current.nutritionUnsaved = snapshot.unsaved;
+              latest.current.nutritionPreview = snapshot.preview ?? null;
+              latest.current.recipeDigest = snapshot.recipeDigest ?? null;
+              latest.current.reviewIdentity = snapshot.reviewIdentity;
+            }
+          }
+          return outcome;
+        };
       },
       get issueCorrectionAuthorization() {
         if (issueCorrectionAuthorization === undefined) return undefined;

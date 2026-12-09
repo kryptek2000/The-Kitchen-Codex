@@ -495,6 +495,17 @@ export function deriveCountRequirement(
   queryTokens?: ReadonlyArray<string>
 ): CountRequirement | null {
   if (amount === null || !isPositiveFinite(amount)) return null;
+  // An explicit mass or volume unit is a complete measurement requirement.
+  // A count identity must never be inferred from the food tokens when the
+  // author already wrote `2 tsp`, `2 cups` or `2 oz`: doing so turned
+  // `2 tsp lime juice` into `2 yield` and produced 88 g from two 44 g yields.
+  // This is a general dimensional rule, not an ingredient exception.
+  const explicitMeasurementKind = rawUnit
+    ? getMeasurementKind(normalizeUnit(rawUnit))
+    : 'unknown';
+  if (explicitMeasurementKind === 'mass' || explicitMeasurementKind === 'volume') {
+    return null;
+  }
   const explicitUnit = canonicalCountUnit(rawUnit ?? null);
   // The named-noun rule exists for the size-before-unit gap, so it is scoped to
   // exactly that: a line with no size qualifier keeps its previous derivation.

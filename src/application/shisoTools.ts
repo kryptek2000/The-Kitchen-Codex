@@ -3410,6 +3410,7 @@ async function selectUsdaNutritionSource(
     ...(outcome.description ? { description: outcome.description } : {}),
     ...(outcome.portion ? { portion: outcome.portion } : {}),
     ...(outcome.resolved_grams !== undefined ? { resolved_grams: outcome.resolved_grams } : {}),
+    changed: outcome.changed === true,
     recalculation: outcome.recalculation,
     working_unsaved: outcome.working_unsaved,
   });
@@ -3439,8 +3440,12 @@ async function applyNutritionReview(ctx: ShisoToolContext): Promise<ShisoObserva
   if (!outcome.ok || !outcome.applied) {
     return fail('apply_nutrition_review', 'analysis_unavailable', outcome.message);
   }
+  const appliedLineRefs = (ctx.nutrition?.rows ?? [])
+    .filter((row) => row.resolved_grams !== undefined)
+    .map((row) => row.line_ref);
   return ok('apply_nutrition_review', outcome.message, {
     applied: true,
+    applied_line_refs: appliedLineRefs,
     working_unsaved: true,
     honesty_note: 'The nutrition review is applied to the UNSAVED working recipe. Nothing is persisted until a separate authorized save succeeds.',
   });
@@ -3495,8 +3500,12 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
   // canonical collection synchronously, so a same-turn question must not fall
   // back to the pre-Apply snapshot captured at turn start.
   const savedNutrition = savedNutritionForContext(ctx);
+  const resolvedLineRefs = (ctx.nutrition?.rows ?? [])
+    .filter((row) => row.resolved_grams !== undefined)
+    .map((row) => row.line_ref);
   return ok('save_working_recipe', outcome.message, {
     saved: true,
+    resolved_line_refs: resolvedLineRefs,
     message: outcome.message,
     ...(savedNutrition !== null
       ? {

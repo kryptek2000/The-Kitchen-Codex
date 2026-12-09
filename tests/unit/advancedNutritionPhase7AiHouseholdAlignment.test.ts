@@ -1282,16 +1282,16 @@ describe('phase 7 — builder mass-and-volume exclusion (F-2)', () => {
       fdcId: live.selected_fdc_id as number,
       householdRequirementHint: { unit: null, size: 'medium', state: null },
     });
-    // Without the builder volume guard the canonical lookup context WOULD bind
-    // `tomato|item|medium|null` for this line (the parser consumes `cup`), so
-    // this assertion is load-bearing.
+    // The approved dimensional rule makes the explicit volume measurement
+    // authoritative at the requirement layer. Even with a household size hint,
+    // no count/household lookup context is derived for this line.
     expect(
       deriveHouseholdLookupContext(f.adapted[0].ingredient, {
         unit: null,
         size: 'medium',
         state: null,
       })
-    ).toBeDefined();
+    ).toBeUndefined();
     expect(built.ok).toBe(false);
   });
 

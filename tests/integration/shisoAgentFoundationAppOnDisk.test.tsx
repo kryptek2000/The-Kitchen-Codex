@@ -1623,3 +1623,269 @@ describe('SHISO agent foundation real App save closure', () => {
   }, 120000);
 
 });
+
+describe('ACI-01-F2 — Chicken & Black Bean Soup targeted correction through the real App', () => {
+  it('corrects 2 tsp lime juice with a compatible volume portion, preserves the review, saves and reopens', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci-f2-soup-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Chicken & Black Bean Soup.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    const markdown = [
+      '---', 'title: "Chicken & Black Bean Soup"', 'tags:', '  - food/recipes',
+      'category: Dinner', 'servings: 4', '---', '# Chicken & Black Bean Soup',
+      '## Ingredients',
+      '- 2 cups shredded rotisserie chicken',
+      '- 1 cup canned black beans',
+      '- 2 tsp lime juice',
+      '- 1 tsp salt',
+      '## Instructions', '1. Simmer and serve.', '',
+    ].join('\n');
+    await writeFile(recipePath, markdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-01-F2 Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 8101, dataType: 'foundation', description: 'Chicken, rotisserie', portions: [{ amount: 1, measure: 'cup', gram_weight: 135, sequence: 1 }] },
+      { fdcId: 8102, dataType: 'foundation', description: 'Black beans, canned', portions: [{ amount: 1, measure: 'cup', gram_weight: 240, sequence: 1 }] },
+      { fdcId: 8103, dataType: 'foundation', description: 'Lime juice, raw', portions: [
+        { amount: 1, measure: 'fl oz', gram_weight: 30.8, sequence: 2 },
+        { amount: 1, measure: 'yield', gram_weight: 44, sequence: 1 },
+      ] },
+      { fdcId: 8104, dataType: 'foundation', description: 'Salt, table', portions: [{ amount: 1, measure: 'tsp', gram_weight: 6, sequence: 1 }] },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: created.session,
+      metadata: created.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+    const network = scriptedNetwork([
+      { ok: true, kind: 'reply', text: 'Disposable test transport.', proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    let current: ShisoEntryPoints | null = null;
+
+    render(
+      <ShisoEntryProvider>
+        <App
+          shisoNetworkAdapterOverride={network}
+          shisoNutritionBundleLoaderOverride={loader}
+          shisoSettingsAdapterOverride={settings}
+        />
+        <CaptureShiso onReady={(value) => { current = value; }} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-01-F2 Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chicken & Black Bean Soup' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(current?.canApplyNutritionSourceSelection).toBe(true);
+      expect(current?.canApplyNutritionReview).toBe(true);
+      expect(current?.snapshot?.reviewRows.length).toBe(4);
+      expect(current?.getNutritionReviewState?.()?.state.rows.length).toBe(4);
+    });
+
+    const recipe = (await loadVaultContent(createBrowserVaultAdapter(root))).recipes.find((entry) => entry.title === 'Chicken & Black Bean Soup');
+    if (!recipe) throw new Error('disposable soup recipe was not loaded');
+    const adaptation = adaptRecipe(recipe);
+    if (!adaptation.ok) throw new Error('soup recipe adaptation failed');
+    const [chickenRef, beansRef, limeRef, saltRef] = adaptation.recipe.adapted.map((entry) => entry.line_ref);
+    if (!chickenRef || !beansRef || !limeRef || !saltRef) throw new Error('soup line refs missing');
+
+    let limeSelected!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionSourceSelection']>>;
+    await act(async () => {
+      for (const selection of [
+        { lineRef: chickenRef, fdcId: 8101, portionIndex: 0 },
+        { lineRef: beansRef, fdcId: 8102, portionIndex: 0 },
+        { lineRef: limeRef, fdcId: 8103, portionIndex: 0 },
+        { lineRef: saltRef, fdcId: 8104, portionIndex: 0 },
+      ]) {
+        const selected = await current!.applyNutritionSourceSelection(selection);
+        expect(selected.ok).toBe(true);
+        if (selection.lineRef === limeRef) limeSelected = selected;
+      }
+    });
+
+    expect(limeSelected).toMatchObject({ ok: true, fdc_id: 8103 });
+    expect(limeSelected.resolved_grams).toBeCloseTo(10.27, 1);
+
+    let applied!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionReview']>>;
+    let saved!: Awaited<ReturnType<ShisoEntryPoints['saveWorkingRecipe']>>;
+    await act(async () => {
+      applied = await current!.applyNutritionReview();
+      saved = await current!.saveWorkingRecipe({ via: 'ui' });
+    });
+    expect(applied).toMatchObject({ ok: true, applied: true });
+    expect(saved).toMatchObject({ ok: true, saved: true });
+
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    const nutrition = persisted.recipes.find((entry) => entry.title === 'Chicken & Black Bean Soup')?.codexNutrition as
+      | { readonly status?: string; readonly ingredients?: ReadonlyArray<{ readonly line_ref?: string; readonly amount?: { readonly value?: number } }> }
+      | undefined;
+    expect(nutrition?.status).toBeTruthy();
+    const lime = nutrition?.ingredients?.find((entry) => entry.line_ref === limeRef);
+    expect(lime?.amount?.value).toBeCloseTo(10.27, 1);
+    expect(JSON.stringify(nutrition)).not.toContain('"value":88');
+  }, 120000);
+});
+
+
+describe('ACI-01-F2 — ten-line saved-review continuity', () => {
+  it('corrects lime from a saved ten-line review while retaining nine unaffected lines and two AI contributions', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci-f2-ten-'));
+    roots.push(rootPath);
+    const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Chicken & Black Bean Soup.md');
+    await mkdir(dirname(recipePath), { recursive: true });
+    const lines = [
+      '2 tbsp olive oil',
+      '1 cup diced onion',
+      '1 tbsp minced garlic',
+      '2 cups shredded rotisserie chicken',
+      '1 cup canned black beans, drained',
+      '4 cups chicken broth',
+      '2 tsp ground cumin',
+      '2 tsp lime juice',
+      '1 pinch saffron threads',
+      '1 tbsp chopped parsley',
+    ];
+    const markdown = [
+      '---', 'title: "Chicken & Black Bean Soup"', 'tags:', '  - food/recipes',
+      'category: Dinner', 'servings: 4', '---', '# Chicken & Black Bean Soup',
+      '## Ingredients', ...lines.map((line) => `- ${line}`),
+      '## Instructions', '1. Simmer and serve.', '',
+    ].join('\n');
+    await writeFile(recipePath, markdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable Ten-Line Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const { manifest, records } = buildMatchingBundle([
+      { fdcId: 9301, dataType: 'foundation', description: 'Oil, olive', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 14, sequence: 1 }] },
+      { fdcId: 9302, dataType: 'foundation', description: 'Onion, raw', portions: [{ amount: 1, measure: 'cup', gram_weight: 160, sequence: 1 }] },
+      { fdcId: 9303, dataType: 'foundation', description: 'Garlic, raw', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 9, sequence: 1 }] },
+      { fdcId: 9304, dataType: 'foundation', description: 'Chicken, rotisserie', portions: [{ amount: 1, measure: 'cup', gram_weight: 135, sequence: 1 }] },
+      { fdcId: 9305, dataType: 'foundation', description: 'Black beans, canned', portions: [{ amount: 1, measure: 'cup', gram_weight: 240, sequence: 1 }] },
+      { fdcId: 9306, dataType: 'foundation', description: 'Chicken broth', portions: [{ amount: 1, measure: 'cup', gram_weight: 240, sequence: 1 }] },
+      { fdcId: 9307, dataType: 'foundation', description: 'Cumin, ground', portions: [{ amount: 1, measure: 'tsp', gram_weight: 2.1, sequence: 1 }] },
+      { fdcId: 9308, dataType: 'foundation', description: 'Lime juice, raw', portions: [
+        { amount: 1, measure: 'tsp', gram_weight: 44, sequence: 1 },
+        { amount: 1, measure: 'fl oz', gram_weight: 30.8, sequence: 2 },
+      ] },
+      { fdcId: 9309, dataType: 'foundation', description: 'Saffron' },
+      { fdcId: 9310, dataType: 'foundation', description: 'Parsley, fresh' },
+    ]);
+    const created = createAdvancedNutritionSession(manifest, records);
+    if (!created.ok) throw new Error('fixture USDA session failed');
+    const loader = vi.fn(async (): Promise<RuntimeBundleResult> => ({
+      ok: true,
+      session: created.session,
+      metadata: created.session.metadata(),
+      attribution: USDA_ATTRIBUTION,
+    }));
+    const network = scriptedNetwork([{ ok: true, kind: 'reply', text: 'Disposable test transport.', proposals: [] }], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    let current: ShisoEntryPoints | null = null;
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoNutritionBundleLoaderOverride={loader} shisoSettingsAdapterOverride={settings} />
+        <CaptureShiso onReady={(value) => { current = value; }} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable Ten-Line Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chicken & Black Bean Soup' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(current?.snapshot?.reviewRows.length).toBe(10));
+
+    const recipe = (await loadVaultContent(createBrowserVaultAdapter(root))).recipes.find((entry) => entry.title === 'Chicken & Black Bean Soup');
+    if (!recipe) throw new Error('ten-line soup recipe missing');
+    const adaptation = adaptRecipe(recipe);
+    if (!adaptation.ok) throw new Error('ten-line soup adaptation failed');
+    const refs = adaptation.recipe.adapted.map((entry) => entry.line_ref);
+    const limeRef = refs[7]!;
+    const fdcIds = [9301, 9302, 9303, 9304, 9305, 9306, 9307, 9308, 9309, 9310];
+    let limeWrongSelection!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionSourceSelection']>>;
+    await act(async () => {
+      for (let index = 0; index < refs.length - 2; index += 1) {
+        const selected = await current!.applyNutritionSourceSelection({
+          lineRef: refs[index]!,
+          fdcId: fdcIds[index]!,
+          portionIndex: 0,
+        });
+        expect(selected.ok).toBe(true);
+        if (index === 7) limeWrongSelection = selected;
+      }
+    });
+    expect(limeWrongSelection.resolved_grams).toBeCloseTo(88, 1);
+
+    const contributions = [8, 9].map((index) => ({
+      line_ref: refs[index]!,
+      ingredient: lines[index]!,
+      quantity_basis: 'authored',
+      disposition: 'edible' as const,
+      exclusion_role: 'none' as const,
+      exclusion_assumption: '',
+      classification: 'ai_estimate' as const,
+      nutrients: { calories: { amount: 10, unit: 'kcal' as const } },
+      unknown_nutrients: [],
+      assumptions: ['disposable test contribution'],
+      confidence: 'medium' as const,
+      sources: [],
+    }));
+    expect(current!.acceptAiNutrition(contributions)).toBe(true);
+    await waitFor(() => expect(current!.getNutritionReviewState?.()?.state.aiNutrition?.contributions.length).toBe(2));
+    expect(current!.getNutritionReviewState?.()?.state.aiNutrition?.contributions.length).toBe(2);
+
+    let applied!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionReview']>>;
+    let saved!: Awaited<ReturnType<ShisoEntryPoints['saveWorkingRecipe']>>;
+    await act(async () => {
+      applied = await current!.applyNutritionReview();
+      saved = await current!.saveWorkingRecipe({ via: 'ui' });
+    });
+    expect(applied).toMatchObject({ ok: true, applied: true });
+    expect(saved).toMatchObject({ ok: true, saved: true });
+    const first = await loadVaultContent(createBrowserVaultAdapter(root));
+    const firstNutrition = first.recipes.find((entry) => entry.title === 'Chicken & Black Bean Soup')?.codexNutrition as any;
+    expect(firstNutrition?.status).toBeTruthy();
+    expect(firstNutrition?.ai_contributions).toHaveLength(2);
+    expect(firstNutrition?.unresolved).toHaveLength(0);
+
+    const corrected = await current!.applyNutritionSourceSelection({ lineRef: limeRef, fdcId: 9308, portionIndex: 1 });
+    expect(corrected.ok).toBe(true);
+    expect(corrected.resolved_grams).toBeCloseTo(10.27, 1);
+    expect(current!.getNutritionReviewState?.()?.state.aiNutrition?.contributions.length).toBe(2);
+    await act(async () => {
+      applied = await current!.applyNutritionReview();
+      saved = await current!.saveWorkingRecipe({ via: 'ui' });
+    });
+    expect(applied).toMatchObject({ ok: true, applied: true });
+    expect(saved).toMatchObject({ ok: true, saved: true });
+    const reopened = await loadVaultContent(createBrowserVaultAdapter(root));
+    const nutrition = reopened.recipes.find((entry) => entry.title === 'Chicken & Black Bean Soup')?.codexNutrition as any;
+    const lime = nutrition?.ingredients?.find((entry: any) => entry.line_ref === limeRef);
+    expect(nutrition?.status).toBeTruthy();
+    expect(nutrition?.ai_contributions).toHaveLength(2);
+    expect(nutrition?.unresolved).toHaveLength(0);
+    expect(lime?.amount?.value).toBeCloseTo(10.27, 1);
+    expect(JSON.stringify(nutrition)).not.toContain('"value":88');
+  }, 120000);
+});

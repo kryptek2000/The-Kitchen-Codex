@@ -117,7 +117,7 @@ describe('SHISO AI-estimated nutrition resolution', () => {
         nutrition: { available: true, summary: null, unresolvedCount: 8, needsAmountCount: 4, needsMatchCount: 4, unsavedWorkingReview: true },
         recipeKey: 'oats', sessionIdentity: 'session' },
     }, initialShisoConversation(), 'Fix the nutrition');
-    expect(result.message).toContain('made no coverage progress: 5 of 13');
+    expect(result.message).toContain('changed nothing in the working review: 5 of 13');
     expect(result.message).toContain('Nothing was saved');
     expect(tools.applyNutritionCorrections).toHaveBeenCalledTimes(1);
     expect(network.post).toHaveBeenCalledTimes(1);
@@ -150,7 +150,7 @@ describe('SHISO AI-estimated nutrition resolution', () => {
         nutrition: { available: true, summary: null, unresolvedCount: 8, needsAmountCount: 4, needsMatchCount: 4, unsavedWorkingReview: true },
         recipeKey: 'oats', sessionIdentity: 'session' },
     }, initialShisoConversation(), 'Fix the nutrition');
-    expect(result.message).toContain('made no coverage progress: 5 of 13');
+    expect(result.message).toContain('changed nothing in the working review: 5 of 13');
     expect(result.message).toContain('Nothing was saved');
     expect(tools.applyNutritionCorrections).toHaveBeenCalledTimes(2);
     expect(network.post).toHaveBeenCalledTimes(2);

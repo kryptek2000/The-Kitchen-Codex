@@ -544,6 +544,8 @@ export interface ShisoNutritionSourceSelectionOutcome {
   readonly description?: string;
   readonly resolved_grams?: number;
   readonly portion?: string;
+  /** True only when the working selection actually changed. */
+  readonly changed?: boolean;
   readonly summary: string;
   readonly recalculation: 'complete' | 'partial' | 'absent';
   readonly working_unsaved: boolean;
