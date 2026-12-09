@@ -34,6 +34,10 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(claimFiguresSupportedByQuote('The study found 5.93 µg/100 g dry weight.', 'The control measured 5.93 µg/100 g dry weight.')).toBe(true);
     expect(claimFiguresSupportedByQuote('Use about 1/16 tsp.', 'Use a pinch or two for 250 g of vegetables.')).toBe(false);
     expect(claimFiguresSupportedByQuote('Cook to 145°F.', 'The safe minimum is 145°F.')).toBe(true);
+    expect(claimFiguresSupportedByQuote('Use 3 cloves.', 'Use 3 cloves of garlic.')).toBe(true);
+    expect(claimFiguresSupportedByQuote('Use 3 cloves.', 'Use three cloves of garlic.')).toBe(false);
+    expect(claimFiguresSupportedByQuote('Use 2 pods.', 'Use 2 pods of cardamom.')).toBe(true);
+    expect(claimFiguresSupportedByQuote('Use 2 pods.', 'Use a few pods of cardamom.')).toBe(false);
   });
 
   it('recognizes only authoritative safety domains', () => {
@@ -127,6 +131,54 @@ describe('ACI-04 — culinary research evidence contract', () => {
     expect(verified.rejected).toBe(1);
     expect(verified.guardian.outcome).toBe('caution');
     expect(verified.guardian.notes.join(' ')).toMatch(/absolute language|not a recognized/i);
+  });
+
+  it('always attaches a non-certification note to safety findings, even when authoritative', () => {
+    const sources = new Map([
+      ['https://www.fda.gov/food', {
+        url: 'https://www.fda.gov/food',
+        title: 'FDA',
+        text: 'Low-acid canned foods must be processed in a pressure canner using a scientifically validated process.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'Low-acid canned foods need a validated pressure-canning process.',
+        source_url: 'https://www.fda.gov/food',
+        quote: 'Low-acid canned foods must be processed in a pressure canner using a scientifically validated process.',
+        applicability: 'Applies to the question.',
+        confidence: 'high',
+        kind: 'safety',
+        safety_basis: 'authoritative_guidance',
+      },
+    ], sources);
+    expect(verified.verified).toHaveLength(1);
+    expect(verified.guardian.outcome).toBe('clear');
+    expect(verified.guardian.notes.join(' ')).toMatch(/not a certification/i);
+    expect(verified.guardian.notes.join(' ')).toMatch(/never guarantee/i);
+  });
+
+  it('adds an allergen/cross-contact caveat for allergen claims', () => {
+    const sources = new Map([
+      ['https://www.fda.gov/food', {
+        url: 'https://www.fda.gov/food',
+        title: 'FDA',
+        text: 'A gluten-free label does not eliminate the risk of cross-contact in every kitchen.',
+      }],
+    ]);
+    const verified = verifyCulinaryFindings([
+      {
+        claim: 'This recipe is gluten-free.',
+        source_url: 'https://www.fda.gov/food',
+        quote: 'A gluten-free label does not eliminate the risk of cross-contact in every kitchen.',
+        applicability: 'Allergen handling.',
+        confidence: 'medium',
+        kind: 'safety',
+        safety_basis: 'authoritative_guidance',
+      },
+    ], sources);
+    expect(verified.guardian.notes.join(' ')).toMatch(/allergen and cross-contact/i);
+    expect(verified.guardian.outcome).toBe('caution');
   });
 
   it('builds a bounded prompt that marks the question and pages as untrusted data', () => {

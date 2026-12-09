@@ -2583,8 +2583,8 @@ async function researchCulinary(
       'The search found sources, but no claim could be verified against the retrieved text. Do not present a search lead as evidence.',
     );
   }
-  const caution = result.guardian.outcome === 'caution'
-    ? ' Guardian Pass requires cautious wording on at least one safety claim.'
+  const caution = result.guardian.notes.length > 0
+    ? ' Guardian notes are mandatory caveats; relay them.'
     : '';
   return ok(
     'research_culinary',

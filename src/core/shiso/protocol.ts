@@ -737,7 +737,9 @@ export interface ShisoCulinaryResearchOutcome {
   readonly skipped_sources: readonly { readonly url: string; readonly reason: string }[];
   readonly queries: readonly string[];
   readonly guardian: {
+    /** `clear` means no specific caution was found, never a safety certification. */
     readonly outcome: 'clear' | 'caution' | 'not_applicable';
+    /** Mandatory caveats. A safety result always carries a non-certification note. */
     readonly notes: readonly string[];
   };
   readonly limitations: readonly string[];

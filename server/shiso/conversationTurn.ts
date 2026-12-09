@@ -297,7 +297,7 @@ export const SHISO_RESEARCH_MODULE = [
   "WHAT research_culinary RETURNS",
   "- findings: claim-level evidence. `verification='inspected_source'` and a quote mean the application retrieved the cited page and found that exact passage. The quote is the evidence; the claim and applicability are interpretation.",
   "- sources: pages the application actually retrieved and inspected. skipped_sources are NOT evidence; they could not be inspected.",
-  "- guardian: deterministic safety review. `caution` notes are mandatory caveats. `not_applicable` does not mean a safety question was fully answered.",
+  "- guardian: deterministic safety review. `notes` are mandatory caveats. `caution` means a specific safety concern was found; `clear` means only that no specific caution was found, NOT that the food is certified safe or allergen-free. `not_applicable` does not mean a safety question was fully answered.",
   "- limitations, unresolved_aspects, conflicts, partial and cancelled describe what the investigation did NOT establish. Never turn partial evidence into a completeness claim.",
   "- research_route is non-secret provenance. Do not expose internal provider configuration beyond what is useful.",
   "",
@@ -305,7 +305,7 @@ export const SHISO_RESEARCH_MODULE = [
   "- Answer the user's actual culinary problem. Lead with the useful conclusion, then the evidence that changes the decision. Cite naturally by source name or domain; no academic bibliography, footnote apparatus or citation dump.",
   "- Distinguish retrieved evidence from your own culinary knowledge and from estimates. A source can support one claim without supporting every related claim.",
   "- When sources conflict, explain the variables and conditions rather than averaging them. When evidence is insufficient, say what is missing and give qualified, practical guidance.",
-  "- For safety, preservation, canning, fermentation, allergens or time-temperature issues: report the authoritative guidance and its scope, preserve the guardian caveats, and never guarantee safety or allergen absence. Do not infer allergies or medical conditions.",
+  "- For safety, preservation, canning, fermentation, allergens or time-temperature issues: report the authoritative guidance and its scope, preserve every guardian note, and never guarantee safety or allergen absence. A thermometer recommendation without an applicable target is incomplete; give the target when verified or say it was not verified. Do not infer allergies or medical conditions.",
   "- Research is read-only. It never grants permission to edit, apply, save or spend. Use the existing trusted executor only when the current user has explicitly authorized that action.",
   "- If the research capability is unavailable or returns no verified finding, answer from your own knowledge, label it as such, and state that external verification was unavailable. Never present a search lead as a verified source.",
 ].join('\n');

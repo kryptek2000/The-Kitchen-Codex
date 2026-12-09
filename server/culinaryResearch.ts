@@ -237,21 +237,30 @@ function canonicalFigureText(value: string): string {
     .replace(/(\d)([a-z])/g, '$1 $2')
     .replace(/([a-z])(\d)/g, '$1 $2')
     .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s*\/\s*/g, '/')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-const CLAIM_FIGURE_PATTERN = /(\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*°?\s*(mg|g|kg|ug|ml|l|%|tbsp|tsp|cup|lb|oz|min|hr|f|c)\b/gi;
+const CLAIM_UNIT_PATTERN = /(\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*°?\s*(mg|g|kg|ug|ml|l|%|tbsp|tsp|cup|lb|oz|min|hr|f|c)\b/gi;
+const CLAIM_ANY_NUMBER_PATTERN = /\b\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d+)?\b/g;
 
 /**
- * Every number/unit pair in the claim must appear in the quote. This closes the
- * "quote exists but does not support the asserted figure" gap. Estimates belong
- * in `applicability`, not in the source-backed claim.
+ * Every numeric token in the claim must appear in the quote, and every known
+ * number/unit pair must appear as that pair. This closes the gap where a bare
+ * number or an unrecognized unit was silently skipped. It is still not a
+ * semantic entailment proof; that residual limitation is documented and tested.
  */
 export function claimFiguresSupportedByQuote(claim: string, quote: string): boolean {
   const canonicalQuote = canonicalFigureText(quote);
-  for (const match of claim.matchAll(CLAIM_FIGURE_PATTERN)) {
-    const number = String(match[1] ?? '').replace(/\s+/g, '').replace(/,/g, '');
+  const canonicalClaim = canonicalFigureText(claim);
+  for (const match of canonicalClaim.matchAll(CLAIM_ANY_NUMBER_PATTERN)) {
+    const number = String(match[0] ?? '').replace(/\s+/g, '').replace(/,/g, '').replace(/\s*\/\s*/g, '/');
+    if (!number) continue;
+    if (!canonicalQuote.includes(number)) return false;
+  }
+  for (const match of claim.matchAll(CLAIM_UNIT_PATTERN)) {
+    const number = String(match[1] ?? '').replace(/\s+/g, '').replace(/,/g, '').replace(/\s*\/\s*/g, '/');
     const unit = String(match[2] ?? '').toLowerCase();
     if (!number || !unit) continue;
     if (!canonicalQuote.includes(`${number} ${unit}`)) return false;
@@ -290,18 +299,27 @@ export function isAuthoritativeSafetySource(url: string): boolean {
 const ABSOLUTE_SAFETY_LANGUAGE =
   /\b(?:guaranteed|guarantee|100\s*%\s*safe|always\s+safe|completely\s+safe|perfectly\s+safe|allergen[- ]free|cannot\s+make\s+you\s+sick|no\s+risk)\b/i;
 
-function guardianNoteFor(finding: CulinaryResearchFinding): string | null {
-  if (finding.kind !== 'safety') return null;
+const GUARDIAN_NON_CERTIFICATION_NOTE =
+  'Safety evidence supports guidance, not a certification that the food is safe or allergen-free. State the applicable conditions and residual uncertainty; never guarantee an outcome.';
+const GUARDIAN_ALLERGEN_NOTE =
+  'Allergen and cross-contact risk cannot be excluded from a recipe or source. Never call the result allergen-free or safe for a specific allergy.';
+
+function guardianCautionsFor(finding: CulinaryResearchFinding): string[] {
+  if (finding.kind !== 'safety') return [];
+  const cautions: string[] = [];
   if (ABSOLUTE_SAFETY_LANGUAGE.test(finding.claim) || ABSOLUTE_SAFETY_LANGUAGE.test(finding.quote)) {
-    return 'A safety claim uses absolute language. Do not repeat it as a guarantee; state the evidence, conditions and residual uncertainty.';
+    cautions.push('A safety claim uses absolute language. Do not repeat it as a guarantee; state the evidence, conditions and residual uncertainty.');
   }
   if (finding.safety_basis === 'authoritative_guidance' && !isAuthoritativeSafetySource(finding.source_url)) {
-    return 'A safety claim was labeled authoritative but its source is not a recognized public-health or extension authority. Treat it as uncertain guidance.';
+    cautions.push('A safety claim was labeled authoritative but its source is not a recognized public-health or extension authority. Treat it as uncertain guidance.');
   }
   if (finding.safety_basis === 'general_practice' || finding.safety_basis === 'uncertain') {
-    return 'A safety claim is based on general practice or uncertain evidence. Present it as a precaution, not established guidance.';
+    cautions.push('A safety claim is based on general practice or uncertain evidence. Present it as a precaution, not established guidance.');
   }
-  return null;
+  if (/allergen|allergy|allergen[- ]free|gluten[- ]free|nut[- ]free|dairy[- ]free/i.test(finding.claim) || /allergen|allergy|allergen[- ]free|gluten[- ]free|nut[- ]free|dairy[- ]free/i.test(finding.quote)) {
+    cautions.push(GUARDIAN_ALLERGEN_NOTE);
+  }
+  return cautions;
 }
 
 /** Builds the bounded research prompt. The question is untrusted data. */
@@ -453,6 +471,7 @@ export function verifyCulinaryFindings(
 } {
   const verified: CulinaryResearchFinding[] = [];
   const notes: string[] = [];
+  const cautions: string[] = [];
   let rejected = 0;
   for (const finding of findings) {
     const source = sources.get(finding.source_url);
@@ -475,14 +494,19 @@ export function verifyCulinaryFindings(
       safety_basis: finding.safety_basis,
       verification: 'inspected_source',
     };
-    const note = guardianNoteFor(enriched);
-    if (note !== null && !notes.includes(note)) notes.push(note);
+    if (enriched.kind === 'safety') {
+      if (!notes.includes(GUARDIAN_NON_CERTIFICATION_NOTE)) notes.push(GUARDIAN_NON_CERTIFICATION_NOTE);
+      for (const caution of guardianCautionsFor(enriched)) {
+        if (!notes.includes(caution)) notes.push(caution);
+        if (!cautions.includes(caution)) cautions.push(caution);
+      }
+    }
     verified.push(enriched);
   }
   const safetyFindings = verified.filter((finding) => finding.kind === 'safety');
   const outcome: CulinaryResearchGuardian['outcome'] = safetyFindings.length === 0
     ? 'not_applicable'
-    : notes.length > 0
+    : cautions.length > 0
       ? 'caution'
       : 'clear';
   return {
