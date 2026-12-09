@@ -86,7 +86,7 @@ import { buildIdentityDisclosure } from '../core/shiso/disclosure';
 import { classifySaveIntent, recipeIdentityOf } from '../core/shiso/saveAuthorization';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
 import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../schema/generatedRecipe';
-import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE } from '../application/createForMe';
+import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE, generatedDraftToObsidianRecipe } from '../application/createForMe';
 import { ShisoHistoryRail, type ShisoHistoryRailProps } from './ShisoHistoryRail';
 import { ShisoAvatar, type ShisoAvatarState } from './ShisoAvatar';
 import { resolveShisoAvatarState, resolveShisoAvatarVariant } from './shisoAnimation';
@@ -305,6 +305,23 @@ interface ImageWorkflowSession {
 }
 
 const CREATED_SAVE_SEPARATE_NOTICE = 'Your earlier recipe was saved to My Recipe Vault. Your newer edits are still unsaved. Saving this draft will create a separate recipe. To update the original, open it from your Recipe Vault and use Edit.';
+
+/** The prepared nutrition-bearing recipe is usable only for the exact visible draft. */
+function preparedDraftMatchesVisibleDraft(
+  prepared: ObsidianRecipe,
+  draft: GeneratedRecipeDraft,
+  provenance: GeneratedRecipeProvenance,
+): boolean {
+  try {
+    const fresh = generatedDraftToObsidianRecipe({ draft, provenance });
+    return fresh.title === prepared.title
+      && fresh.servings === prepared.servings
+      && JSON.stringify(fresh.ingredients.map((entry) => entry.original)) === JSON.stringify(prepared.ingredients.map((entry) => entry.original))
+      && JSON.stringify(fresh.instructions.map((entry) => entry.text)) === JSON.stringify(prepared.instructions.map((entry) => entry.text));
+  } catch {
+    return false;
+  }
+}
 
 interface CreatedSaveOutcome {
   readonly saved: boolean;
@@ -1956,9 +1973,13 @@ export function ShisoModal({
           );
       }
       const preparedDraftRecipe = draftCapabilities.getPreparedRecipe();
-      const savedResult = preparedDraftRecipe === null
+      const preparedForSave = preparedDraftRecipe !== null
+        && preparedDraftMatchesVisibleDraft(preparedDraftRecipe, draft, createdProvenance)
+        ? preparedDraftRecipe
+        : null;
+      const savedResult = preparedForSave === null
         ? await onSaveCreatedDraft(draft, createdProvenance)
-        : await onSaveCreatedDraft(draft, createdProvenance, preparedDraftRecipe);
+        : await onSaveCreatedDraft(draft, createdProvenance, preparedForSave);
       const savedRecipe = (savedResult as ObsidianRecipe | undefined) ?? null;
       // The save crossed its canonical persistence boundary. From here on, it
       // is never represented as cancelled. It may only publish into the exact

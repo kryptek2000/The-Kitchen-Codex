@@ -157,6 +157,26 @@ describe('ACI-03 deterministic recipe scaling', () => {
     expect(result.summary).toContain('already serves 4');
   });
 
+  it('skips textual alternatives and unsupported quantity forms', () => {
+    const result = scaleShisoRecipe({
+      ...soup(),
+      ingredients: [
+        { original: '1 or 2 tbsp olive oil', amount: 1, unit: 'tbsp', name: 'olive oil' },
+        { original: '1 to 2 cups chicken stock', amount: 1, unit: 'cups', name: 'chicken stock' },
+        { original: '2 x 400 g cans tomatoes', amount: 2, unit: 'cans', name: 'tomatoes' },
+      ],
+    }, { target_servings: 6 });
+    expect(result.ok).toBe(true);
+    expect(result.applied).toHaveLength(0);
+    expect(result.skipped).toHaveLength(3);
+  });
+
+  it('rejects unknown top-level scaling fields at the core boundary', () => {
+    const result = scaleShisoRecipe(soup(), { target_servings: 6, surprise: true });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain('unsupported field');
+  });
+
   it('rejects a fractional current serving count', () => {
     const result = scaleShisoRecipe(soup({ servings: 4.5 }), { target_servings: 6 });
     expect(result.ok).toBe(false);

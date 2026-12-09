@@ -346,16 +346,11 @@ export function useShisoDraftCapabilities(input: {
     const nextKey = draftOwnerKey(nextDraft, provenanceRef.current);
     draftKeyRef.current = nextKey;
     draftRef.current = nextDraft;
-    const current = ownerRef.current;
-    if (current !== null) {
-      current.draftKey = nextKey;
-      current.recipe = nextRecipe;
-      current.analyzed = false;
-      current.applied = false;
-      const controller = createShisoNutritionReviewController(nextRecipe, current.session);
-      if (controller !== null) current.controller = controller;
-      else ownerRef.current = null;
-    }
+    // Do not repurpose the live owner in place: an in-flight Apply captures
+    // this exact object, and mutating its revision identity would make stale
+    // completion harder to reject. Clearing it forces a fresh owner/controller
+    // on the next analysis and makes owner identity an immutable operation token.
+    ownerRef.current = null;
     onDraftChangedRef.current?.(nextDraft);
     return {
       ok: true,

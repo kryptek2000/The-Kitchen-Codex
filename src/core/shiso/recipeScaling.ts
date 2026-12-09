@@ -26,7 +26,7 @@ import {
 import { applyShisoIngredientEdits, normalizeShisoIngredientEdit } from './recipeEditing';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-const NUMERIC_TOKEN = /(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|[½¼¾⅓⅔⅛⅜⅝⅞])/g;
+const NUMERIC_TOKEN = /(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+\.\d+|\.\d+|\d+|[½¼¾⅓⅔⅛⅜⅝⅞])/g;
 
 function numericTokenCount(text: string): number {
   const matches = text.match(NUMERIC_TOKEN);
@@ -131,6 +131,9 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
     return fail('The scaling request is invalid.');
   }
   const args = rawArgs as Record<string, unknown>;
+  if (Object.keys(args).some((key) => !['target_servings', 'adjustments', 'instruction_edits'].includes(key))) {
+    return fail('The scaling request contains an unsupported field.');
+  }
   const targetServings = positiveInteger(args['target_servings']);
   if (targetServings === null) {
     return fail(`Target servings must be a whole number from 1 to ${SHISO_LIMITS.maxScaleServings}.`);
@@ -229,7 +232,11 @@ export function scaleShisoRecipe(recipe: unknown, rawArgs: unknown): ShisoRecipe
         }));
         continue;
       }
-      if (/\d+\s*[-–—]\s*\d+/.test(prefix) || numericTokenCount(prefix) > 1) {
+      if (/\d+\s*[-–—]\s*\d+/.test(prefix)
+        || /\b(?:or|to)\b/i.test(prefix)
+        || /[x×]/i.test(prefix)
+        || (/^\s*(?:or|to|x|×)\b/i.test(parsed.name) && /\d/.test(parsed.name))
+        || numericTokenCount(prefix) !== 1) {
         skipped.push(Object.freeze({
           line_ref: lineRef,
           text: original,
