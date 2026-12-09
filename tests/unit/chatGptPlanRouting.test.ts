@@ -227,7 +227,7 @@ describe('ChatGPT plan selection', () => {
     expect(response).toMatchObject({ ok: true, kind: 'reply', text: 'Native Shiso reply' });
     expect(lastInfer).toMatchObject({ accountKey: ACCOUNT, model: MODEL });
     expect(String((lastInfer?.input as Array<{ content?: string }>)?.[0]?.content)).toContain(
-      'Shiso'
+      'You are SHISO, the Master Culinary Companion'
     );
   });
 

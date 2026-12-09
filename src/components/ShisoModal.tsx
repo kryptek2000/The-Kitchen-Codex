@@ -1250,14 +1250,20 @@ export function ShisoModal({
       acceptNutritionContributions: (contributions, supplements) => {
         const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
         const independentReview = getIndependentNutritionSnapshot?.();
-        if (!correctionOwnsReview && shisoRef.current.canAcceptAiNutrition) {
+        // The ACTIVE review owner decides. A mounted card is not necessarily the
+        // open review: global chat can initialize the independent review while
+        // the card remains registered. Prefer the independent owner when it is
+        // active, or when a pending correction already owns the revision.
+        if (independentReviewActiveRef.current || correctionOwnsReview) {
+          return independentReview !== null && independentReview !== undefined
+            ? acceptIndependentNutrition?.(contributions, supplements) ?? false
+            : false;
+        }
+        if (shisoRef.current.canAcceptAiNutrition) {
           return shisoRef.current.acceptAiNutrition(contributions, supplements);
         }
-        if (independentReview !== null && independentReview !== undefined) {
-          return acceptIndependentNutrition?.(contributions, supplements) ?? false;
-        }
-        return shisoRef.current.canAcceptAiNutrition
-          ? shisoRef.current.acceptAiNutrition(contributions, supplements)
+        return independentReview !== null && independentReview !== undefined
+          ? acceptIndependentNutrition?.(contributions, supplements) ?? false
           : false;
       },
       get researchEligibleRefs() {
