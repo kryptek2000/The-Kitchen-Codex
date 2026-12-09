@@ -1051,8 +1051,10 @@ export interface ShisoTurnRequestBody {
    * Cumulative turn counters. They are a UX/spend bound, not an adversarial
    * billing boundary: this transport is stateless and the browser supplies the
    * cumulative values. The server still enforces the per-request ceilings, the
-   * browser repeats the same checks, and the HTTP route has its own rate limit.
-   * A future stateful turn token would make the cumulative count authoritative.
+   * browser repeats the same checks, and the research HTTP route has its own
+   * independent per-IP rate limit (`shisoResearchRateLimiter`, 12/min by
+   * default). Provider plan limits add a further independent bound. A future
+   * stateful turn token would make the cumulative count authoritative.
    */
   readonly model_invocations_used: number;
   readonly tool_calls_used: number;
