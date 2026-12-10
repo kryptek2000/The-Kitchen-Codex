@@ -1544,6 +1544,8 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
         const recipeId = recipeIdRaw;
         const recipeTitle = recipeTitleRaw;
+        if (recipeId && recipeTitle) return null;
+        if (remove && (recipeId || recipeTitle)) return null;
         const servingsRaw = edit['servings'];
         const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
           ? servingsRaw

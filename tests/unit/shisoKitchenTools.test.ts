@@ -141,6 +141,8 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     };
     expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Funday', meal: 'dinner', recipe_title: 'X' }] }).plan_edits).toEqual([]);
     expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'brunch', recipe_title: 'X' }] }).plan_edits).toEqual([]);
+    expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'a', recipe_title: 'A' }] }).plan_edits).toEqual([]);
+    expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'A', remove: true }] }).plan_edits).toEqual([]);
     expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X', servings: 0 }] }).plan_edits).toEqual([]);
     expect(plan({
       expected_revision: 'r',

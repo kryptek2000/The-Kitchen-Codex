@@ -191,6 +191,46 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).not.toContain('Timers: Roast');
   });
 
+  it('reconciles cooking and timers from a later kitchen context', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (tool: string, data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool, summary: tool, data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation('manage_timer', { action: 'start', timer: { id: 'stale', label: 'Old timer', remaining_seconds: 60, running: true } }));
+    captureShisoTaskEvidence(store, observation('start_cooking_mode', { recipe_title: 'Old Recipe', servings: 2 }));
+    captureShisoTaskEvidence(store, observation('get_kitchen_context', {
+      plan_revision: 'p',
+      shopping_revision: 's',
+      meal_plan: [],
+      shopping: [],
+      timers: [{ id: 'live', label: 'Live timer', remaining_seconds: 300, running: true }],
+      cooking: { recipe_title: 'Live Recipe', servings: 4 },
+    }));
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).not.toContain('Timers: Old timer');
+    expect(rendered).toContain('Live timer (300s, running)');
+    expect(rendered).not.toContain('Cooking Mode: Old Recipe');
+    expect(rendered).toContain('Cooking Mode: Live Recipe at 4 servings');
+  });
+
+  it('bounds oversized nested kitchen observations in rendered evidence', () => {
+    const store = createShisoTaskEvidenceStore();
+    const huge = 'x'.repeat(20000);
+    captureShisoTaskEvidence(store, {
+      ok: true,
+      tool: 'get_kitchen_context',
+      summary: 'kitchen',
+      data: {
+        plan_revision: huge,
+        shopping_revision: huge,
+        meal_plan: Array.from({ length: 50 }, () => ({ day: 'Monday', meal: 'dinner', recipe_title: huge, servings: 2, resolved: true })),
+        shopping: Array.from({ length: 200 }, () => ({ category: huge, text: huge, checked: false })),
+        timers: Array.from({ length: 50 }, () => ({ id: huge, label: huge, remaining_seconds: 60, running: true })),
+        cooking: { recipe_title: huge, servings: 2 },
+      },
+    } as ShisoObservation);
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered.length).toBeLessThanOrEqual(5000);
+  });
+
   it('ignores non-recipe and failed observations', () => {
     const store = createShisoTaskEvidenceStore();
     captureShisoTaskEvidence(store, { ok: true, tool: 'search_vault_recipes', summary: 'search', data: { results: [] } } as ShisoObservation);

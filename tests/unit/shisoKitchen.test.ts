@@ -120,6 +120,18 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(allFailed.plan[1]?.dinner).toBeUndefined();
   });
 
+  it('omits invalid recipe default yields and invalid persisted slot servings', () => {
+    const zero = { ...chickenSoup, id: 'zero-default', title: 'Zero Default', servings: 0 };
+    const edit = applyMealPlanEdits([], [{ day: 'Monday', meal: 'dinner', recipe_id: 'zero-default' }], [zero]);
+    expect(edit.plan[0]?.dinner?.servings).toBeUndefined();
+    expect(edit.applied[0]?.servings).toBeUndefined();
+
+    const persisted: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeId: 'chicken-soup', recipeTitle: 'Chicken Soup', servings: 150 } }];
+    const result = aggregateShoppingFromMealPlan(persisted, [chickenSoup]);
+    expect(result.ambiguous.some((entry) => entry.reason.startsWith('invalid_planned_servings'))).toBe(true);
+    expect(result.categories.flatMap((group) => group.items)).toHaveLength(0);
+  });
+
   it('changes the plan revision when only a custom-text slot changes', () => {
     const first: MealPlanDay[] = [{ dayName: 'Monday', breakfast: { customText: 'Yogurt bowl' } }];
     const second: MealPlanDay[] = [{ dayName: 'Monday', breakfast: { customText: 'Eggs on toast' } }];

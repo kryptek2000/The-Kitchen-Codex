@@ -330,7 +330,11 @@ export function applyMealPlanEdits(
       [edit.meal]: {
         recipeId: recipe.id,
         recipeTitle: recipe.title,
-        ...(servings !== undefined ? { servings } : recipe.servings !== undefined ? { servings: recipe.servings } : {}),
+        ...(servings !== undefined
+          ? { servings }
+          : typeof recipe.servings === 'number' && Number.isInteger(recipe.servings) && recipe.servings >= 1 && recipe.servings <= 100
+            ? { servings: recipe.servings }
+            : {}),
       },
     };
     applied.push({
@@ -339,7 +343,11 @@ export function applyMealPlanEdits(
       action: 'set',
       recipe_id: recipe.id,
       recipe_title: recipe.title,
-      ...(servings !== undefined ? { servings } : recipe.servings !== undefined ? { servings: recipe.servings } : {}),
+      ...(servings !== undefined
+        ? { servings }
+        : typeof recipe.servings === 'number' && Number.isInteger(recipe.servings) && recipe.servings >= 1 && recipe.servings <= 100
+          ? { servings: recipe.servings }
+          : {}),
     });
   }
   return { plan, applied, failed };
@@ -518,6 +526,10 @@ export function aggregateShoppingFromMealPlan(
       const recipe = resolved.recipe;
       const plannedServings = slot.servings;
       const baseServings = recipe.servings;
+      if (plannedServings !== undefined && (!Number.isInteger(plannedServings) || plannedServings < 1 || plannedServings > 100)) {
+        ambiguous.push({ ingredient: recipe.title, reason: 'invalid_planned_servings; ingredients omitted' });
+        continue;
+      }
       let ratio = 1;
       if (plannedServings !== undefined) {
         if (baseServings === undefined || !Number.isFinite(baseServings) || baseServings <= 0) {

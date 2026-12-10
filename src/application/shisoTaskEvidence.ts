@@ -84,6 +84,21 @@ function kitchenSlots(data: Record<string, unknown>): KitchenSlotEvidence[] {
   });
 }
 
+function timerEvidenceRows(entries: readonly unknown[]): KitchenEvidence['timers'] {
+  return entries.slice(0, 8).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    const label = text(row['label'], 120);
+    if (!label) return [];
+    return [{
+      ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
+      label,
+      remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
+      running: row['running'] === true,
+    }];
+  });
+}
+
 function ensureKitchen(store: ShisoTaskEvidenceStore): KitchenEvidence {
   if (store.kitchen === null) {
     store.kitchen = { planRevision: '', shoppingRevision: '', slots: [], actions: [], timers: [] };
@@ -163,8 +178,17 @@ export function captureShisoTaskEvidence(
     const data = observation.data;
     const kitchen = ensureKitchen(store);
     if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
-      if (observation.tool === 'get_kitchen_context' && (data['cooking'] === null || data['cooking'] === undefined)) {
-        delete kitchen.cooking;
+      if (observation.tool === 'get_kitchen_context') {
+        if (Array.isArray(data['timers'])) kitchen.timers = timerEvidenceRows(data['timers']);
+        const cookingRow = data['cooking'] !== null && typeof data['cooking'] === 'object' && !Array.isArray(data['cooking'])
+          ? data['cooking'] as Record<string, unknown>
+          : null;
+        const cookingTitle = cookingRow ? text(cookingRow['recipe_title'], 200) : '';
+        if (cookingTitle) {
+          kitchen.cooking = { title: cookingTitle, servings: typeof cookingRow?.['servings'] === 'number' ? cookingRow['servings'] : 0 };
+        } else {
+          delete kitchen.cooking;
+        }
       }
       kitchen.planRevision = text(data['plan_revision'], 80);
       kitchen.shoppingRevision = text(data['shopping_revision'], 80);
@@ -204,20 +228,7 @@ export function captureShisoTaskEvidence(
     }
     if (observation.tool === 'manage_timer') {
       const action = text(data['action'], 20);
-      if (Array.isArray(data['timers'])) {
-        kitchen.timers = data['timers'].slice(0, 8).flatMap((entry) => {
-          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
-          const row = entry as Record<string, unknown>;
-          const label = text(row['label'], 120);
-          if (!label) return [];
-          return [{
-            ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
-            label,
-            remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
-            running: row['running'] === true,
-          }];
-        });
-      }
+      if (Array.isArray(data['timers'])) kitchen.timers = timerEvidenceRows(data['timers']);
       const timer = data['timer'];
       if (timer !== null && typeof timer === 'object' && !Array.isArray(timer)) {
         const row = timer as Record<string, unknown>;
