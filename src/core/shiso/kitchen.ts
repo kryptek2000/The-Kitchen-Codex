@@ -417,8 +417,12 @@ export function aggregateShoppingFromMealPlan(
   );
   const preservedNames = preservedIngredientNames(preserved);
   const rawAlreadyHave = options.alreadyHave ?? [];
-  const alreadyHave = rawAlreadyHave
+  const boundedAlreadyHave = rawAlreadyHave
     .slice(0, SHISO_LIMITS.maxAlreadyHaveTerms)
+    .map((term) => term.trim());
+  const alreadyHaveTruncated = boundedAlreadyHave.some((term) => term.length > SHISO_LIMITS.maxShoppingTermChars);
+  const alreadyHave = boundedAlreadyHave
+    .map((term) => term.slice(0, SHISO_LIMITS.maxShoppingTermChars))
     .map(singularIngredient)
     .filter(Boolean);
   const rawExtraItems = options.extraItems ?? [];
@@ -443,6 +447,9 @@ export function aggregateShoppingFromMealPlan(
   }
   if (rawExtraItems.length > SHISO_LIMITS.maxShoppingExtraItems) {
     skipped.push({ text: '', reason: 'excess_extra_items' });
+  }
+  if (alreadyHaveTruncated) {
+    skipped.push({ text: '', reason: 'already_have_term_truncated' });
   }
   const ambiguous: Array<{ ingredient: string; reason: string }> = [];
   const kindsByName = new Map<string, Set<string>>();

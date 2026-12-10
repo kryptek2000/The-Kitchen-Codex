@@ -179,6 +179,10 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     });
     expect(result.skipped.some((entry) => entry.reason === 'excess_extra_items')).toBe(true);
     expect(result.skipped.some((entry) => entry.reason === 'excess_already_have_terms')).toBe(true);
+    const longTerm = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], {
+      alreadyHave: ['x'.repeat(500)],
+    });
+    expect(longTerm.skipped.some((entry) => entry.reason === 'already_have_term_truncated')).toBe(true);
     expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.startsWith('extra ')).length).toBe(12);
   });
 

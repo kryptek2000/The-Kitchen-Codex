@@ -148,6 +148,8 @@ export const SHISO_LIMITS = Object.freeze({
   maxShoppingExtraItems: 12,
   /** ACI-05 explicit already-have terms accepted by one shopping call. */
   maxAlreadyHaveTerms: 24,
+  /** ACI-05 maximum characters retained for one already-have term. */
+  maxShoppingTermChars: 120,
   /** ACI-05 recipe entries returned by one kitchen-context read. */
   maxKitchenRecipesInContext: 80,
   /** ACI-05 shopping items returned by one kitchen-context read. */
