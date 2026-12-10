@@ -171,6 +171,20 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(result.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth') && item.text !== '2 cups chicken broth')).toBe(false);
   });
 
+  it('adds only the outstanding quantity when a preserved line covers part of a requirement', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'broth-part', text: '1 cup chicken broth', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    const generatedBroth = result.categories
+      .filter((group) => group.category.startsWith('Planned Meals'))
+      .flatMap((group) => group.items)
+      .filter((item) => item.text.toLowerCase().includes('chicken broth'));
+    expect(generatedBroth).toHaveLength(1);
+    expect(generatedBroth[0]?.text).toBe('1 cup chicken broth');
+    expect(result.ambiguous.some((entry) => entry.reason.startsWith('partially_on_shopping_list'))).toBe(true);
+  });
+
   it('keeps a planned ingredient when a preserved item has the same name but an incompatible measure', () => {
     const previous: ShoppingCategoryGroup[] = [
       { category: 'Custom', items: [{ id: 'milk-volume', text: '1 cup milk', recipeSources: ['Custom'], isChecked: false }] },

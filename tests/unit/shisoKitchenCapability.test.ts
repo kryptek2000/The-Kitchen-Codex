@@ -318,6 +318,39 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(h.shopping).toBe(before);
   });
 
+  it('refuses every timer mutation action while a plan write is pending', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const started = await capability.manageTimer({ action: 'start', label: 'Existing', minutes: 5 });
+    expect(started.ok).toBe(true);
+    if (!started.ok || !started.timer) return;
+    const timerId = started.timer.id;
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const pending = capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    for (const action of ['start', 'pause', 'resume', 'cancel'] as const) {
+      const result = await capability.manageTimer(
+        action === 'start'
+          ? { action, label: 'Blocked', minutes: 5 }
+          : { action, timerId },
+      );
+      expect(result).toMatchObject({ ok: false, code: 'timer_unavailable' });
+    }
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    const list = await capability.manageTimer({ action: 'list' });
+    expect(list.ok).toBe(true);
+    if (list.ok) expect(list.timers?.[0]?.running).toBe(true);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

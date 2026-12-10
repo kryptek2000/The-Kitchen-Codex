@@ -357,10 +357,17 @@ interface AggregatedItem {
   checked: boolean;
 }
 
-function storedShoppingIdentity(value: string): string {
+interface StoredShoppingMeasure {
+  readonly identity: string;
+  readonly name: string;
+  readonly amount: number | null;
+}
+
+/** Canonical identity + quantity for one preserved (non-generated) line. */
+function storedShoppingMeasure(value: string): StoredShoppingMeasure {
   const parsed = parseIngredientLine(value);
   const name = singularIngredient(parsed.name || value);
-  if (!name) return `text|${normalizedText(value)}`;
+  if (!name) return { identity: `text|${normalizedText(value)}`, name: '', amount: null };
   const measurement = normalizeIngredientMeasurement({
     amount: parsed.amount ?? null,
     unit: parsed.unit ?? null,
@@ -371,10 +378,16 @@ function storedShoppingIdentity(value: string): string {
   if (kind === 'unknown' && !measurement.rawUnit && typeof measurement.amount === 'number' && measurement.amount > 0) {
     kind = 'count';
   }
-  if (kind === 'mass') return `mass|${name}`;
-  if (kind === 'volume') return `volume|${name}`;
-  if (kind === 'count') return `count|${name}|${singularIngredient(measurement.rawUnit ?? '')}`;
-  return `text|${normalizedText(value)}`;
+  if (kind === 'mass') return { identity: `mass|${name}`, name, amount: measurement.grams ?? null };
+  if (kind === 'volume') return { identity: `volume|${name}`, name, amount: measurement.milliliters ?? null };
+  if (kind === 'count') {
+    return { identity: `count|${name}|${singularIngredient(measurement.rawUnit ?? '')}`, name, amount: measurement.amount ?? null };
+  }
+  return { identity: `text|${normalizedText(value)}`, name, amount: null };
+}
+
+function storedShoppingIdentity(value: string): string {
+  return storedShoppingMeasure(value).identity;
 }
 
 function aggregatedItemIdentity(item: AggregatedItem): string {
@@ -396,14 +409,17 @@ function preservedIngredientNames(preserved: readonly ShoppingCategoryGroup[]): 
   return names;
 }
 
-function preservedShoppingIdentities(preserved: readonly ShoppingCategoryGroup[]): Set<string> {
-  const identities = new Set<string>();
+/** Quantities already on preserved lines, summed by canonical requirement identity. */
+function preservedRequirementTotals(preserved: readonly ShoppingCategoryGroup[]): Map<string, number> {
+  const totals = new Map<string, number>();
   for (const group of preserved) {
     for (const item of group.items) {
-      identities.add(storedShoppingIdentity(item.text));
+      const measure = storedShoppingMeasure(item.text);
+      if (measure.amount === null || measure.amount <= 0 || measure.identity.startsWith('text|')) continue;
+      totals.set(measure.identity, (totals.get(measure.identity) ?? 0) + measure.amount);
     }
   }
-  return identities;
+  return totals;
 }
 
 /**
@@ -426,7 +442,7 @@ export function aggregateShoppingFromMealPlan(
     preserved.flatMap((group) => group.items.map((item) => normalizedText(item.text))),
   );
   const preservedNames = preservedIngredientNames(preserved);
-  const preservedIdentities = preservedShoppingIdentities(preserved);
+  const preservedTotals = preservedRequirementTotals(preserved);
   const rawAlreadyHave = options.alreadyHave ?? [];
   const boundedAlreadyHave = rawAlreadyHave
     .slice(0, SHISO_LIMITS.maxAlreadyHaveTerms)
@@ -665,6 +681,22 @@ export function aggregateShoppingFromMealPlan(
 
   for (const item of aggregated.values()) {
     const category = `${GENERATED_CATEGORY_PREFIX}${categorizeShoppingIngredient(item.name)}`;
+    // A preserved line covers this requirement only up to its parsed quantity.
+    // Subtract what is already on the list; add only the outstanding remainder.
+    const preservedAmount = preservedTotals.get(aggregatedItemIdentity(item));
+    if (preservedAmount !== undefined) {
+      if (preservedAmount >= item.baseAmount) {
+        skipped.push({ text: item.name, reason: 'already_present_in_shopping_list' });
+        continue;
+      }
+      item.baseAmount -= preservedAmount;
+      ambiguous.push({ ingredient: item.name, reason: 'partially_on_shopping_list; added remaining requirement' });
+    } else if (preservedNames.has(singularIngredient(item.name))) {
+      // Same ingredient name but a different measurement dimension or count
+      // unit. The preserved line cannot stand in for this requirement, so keep
+      // both and disclose the conflict instead of assuming pantry coverage.
+      ambiguous.push({ ingredient: item.name, reason: 'already_present_with_incompatible_measurement; kept as separate line' });
+    }
     let text: string;
     if (item.kind === 'mass') text = `${formatMass(item.baseAmount)} ${item.name}`;
     else if (item.kind === 'volume') text = `${formatVolume(item.baseAmount)} ${item.name}`;
@@ -679,16 +711,6 @@ export function aggregateShoppingFromMealPlan(
         : pluralizeFoodName(item.name, item.baseAmount);
       text = `${formatAmount(item.baseAmount)} ${unit}${displayName}`;
     } else text = item.original;
-    if (preservedIdentities.has(aggregatedItemIdentity(item))) {
-      skipped.push({ text, reason: 'already_present_in_shopping_list' });
-      continue;
-    }
-    if (preservedNames.has(singularIngredient(item.name))) {
-      // Same ingredient name but a different measurement dimension or count
-      // unit. The preserved line cannot stand in for this requirement, so keep
-      // both and disclose the conflict instead of assuming pantry coverage.
-      ambiguous.push({ ingredient: item.name, reason: 'already_present_with_incompatible_measurement; kept as separate line' });
-    }
     if (!addItem(text, category, item.sources, item.checked)) continue;
     if (item.sources.length > 1) combined.push({ text, category, from: [...item.sources] });
     else added.push({ text, category });
