@@ -174,12 +174,22 @@ export function captureShisoTaskEvidence(
   observation: ShisoObservation,
 ): void {
   if (!observation.ok) return;
-  if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan' || observation.tool === 'prepare_shopping_list' || observation.tool === 'start_cooking_mode' || observation.tool === 'manage_timer') {
+  if (observation.tool === 'get_kitchen_context' || observation.tool === 'propose_kitchen_task' || observation.tool === 'update_meal_plan' || observation.tool === 'prepare_shopping_list' || observation.tool === 'start_cooking_mode' || observation.tool === 'manage_timer') {
     const data = observation.data;
     // A success receipt without the authoritative plan snapshot cannot be paired
     // with previously captured slots; ignore it rather than advance revisions.
     if ((observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') && !Array.isArray(data['meal_plan'])) return;
     const kitchen = ensureKitchen(store);
+    if (observation.tool === 'propose_kitchen_task') {
+      const receipts = Array.isArray(data['receipts']) ? data['receipts'] : [];
+      for (const entry of receipts.slice(0, 8)) {
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const receipt = entry as Record<string, unknown>;
+        const summary = text(receipt['summary'], 300);
+        if (summary) kitchenAction(store, `kitchen task: ${summary}`);
+      }
+      return;
+    }
     if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
       if (observation.tool === 'get_kitchen_context') {
         if (Array.isArray(data['timers'])) kitchen.timers = timerEvidenceRows(data['timers']);

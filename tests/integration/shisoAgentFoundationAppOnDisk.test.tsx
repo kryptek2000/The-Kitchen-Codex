@@ -321,6 +321,10 @@ function CaptureShiso({ onReady }: { readonly onReady: (value: ShisoEntryPoints)
 const roots: string[] = [];
 const failWriteSuffixes = new Set<string>();
 
+beforeEach(() => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+});
+
 describe('SHISO agent foundation real App save closure', () => {
   beforeEach(() => {
     // The coordinated authority intentionally lives for the backing store's
@@ -2824,31 +2828,16 @@ type: shopping-list
             data: {
               ok: true,
               kind: 'tool_request',
-              tool: 'update_meal_plan',
+              tool: 'propose_kitchen_task',
               args: {
-                tool: 'update_meal_plan',
-                expected_revision: data['plan_revision'],
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
                 plan_edits: [
                   { day: 'Monday', meal: 'dinner', recipe_title: 'Chicken Soup', servings: 2 },
                   { day: 'Tuesday', meal: 'dinner', recipe_title: 'Tomato Pasta', servings: 2 },
                 ],
-              },
-            },
-          };
-        }
-        if (step === 2) {
-          step += 1;
-          return {
-            status: 200,
-            ok: true,
-            data: {
-              ok: true,
-              kind: 'tool_request',
-              tool: 'prepare_shopping_list',
-              args: {
-                tool: 'prepare_shopping_list',
-                expected_plan_revision: data['plan_revision'],
-                expected_shopping_revision: data['shopping_revision'],
+                shopping: {},
               },
             },
           };
@@ -2901,7 +2890,7 @@ type: shopping-list
     expect(shopping.toLowerCase()).toContain('tomatoes');
     const brothLines = shopping.split('\n').filter((line) => line.toLowerCase().includes('chicken broth'));
     expect(brothLines).toHaveLength(1);
-    expect(turns).toHaveLength(4);
+    expect(turns).toHaveLength(3);
   }, 120000);
 
 
@@ -2943,33 +2932,26 @@ servings: 2
         }
         if (step === 1) {
           step += 1;
+          const contextData = (((request['observation'] ?? {}) as Record<string, unknown>)['data'] ?? {}) as Record<string, unknown>;
           return {
             status: 200,
             ok: true,
             data: {
               ok: true,
               kind: 'tool_request',
-              tool: 'start_cooking_mode',
-              args: { tool: 'start_cooking_mode', recipe_title: 'Skillet Chicken', servings: 2 },
-            },
-          };
-        }
-        if (step === 2) {
-          step += 1;
-          return {
-            status: 200,
-            ok: true,
-            data: {
-              ok: true,
-              kind: 'tool_request',
-              tool: 'manage_timer',
+              tool: 'propose_kitchen_task',
               args: {
-                tool: 'manage_timer',
-                action: 'start',
-                label: 'Sear chicken',
-                minutes: 10,
-                recipe_title: 'Skillet Chicken',
-                semantic_key: 'skillet::step:1',
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: contextData['plan_revision'],
+                expected_shopping_revision: contextData['shopping_revision'],
+                cooking: { recipe_title: 'Skillet Chicken', servings: 2 },
+                timers: [{
+                  action: 'start',
+                  label: 'Sear chicken',
+                  minutes: 10,
+                  recipe_title: 'Skillet Chicken',
+                  semantic_key: 'skillet::step:1',
+                }],
               },
             },
           };
@@ -3009,11 +2991,13 @@ servings: 2
 
     const timerTurn = turns.find((turn) => {
       const observation = turn['observation'] as Record<string, unknown> | undefined;
-      return observation?.['tool'] === 'manage_timer';
+      return observation?.['tool'] === 'propose_kitchen_task';
     });
     const timerObservation = (timerTurn?.['observation'] ?? {}) as Record<string, unknown>;
     const timerData = (timerObservation['data'] ?? {}) as Record<string, unknown>;
-    const timer = (timerData['timer'] ?? {}) as Record<string, unknown>;
+    const receipts = Array.isArray(timerData['receipts']) ? timerData['receipts'] as Array<Record<string, unknown>> : [];
+    const receiptData = receipts.map((entry) => (entry['data'] ?? {}) as Record<string, unknown>);
+    const timer = (receiptData.find((entry) => entry['timer'] !== undefined)?.['timer'] ?? {}) as Record<string, unknown>;
     expect(timerObservation['ok']).toBe(true);
     expect(timer['label']).toBe('Sear chicken');
     expect(timer['running']).toBe(true);
@@ -3071,10 +3055,11 @@ servings: 2
             data: {
               ok: true,
               kind: 'tool_request',
-              tool: 'update_meal_plan',
+              tool: 'propose_kitchen_task',
               args: {
-                tool: 'update_meal_plan',
-                expected_revision: data['plan_revision'],
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
                 plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Write Failure Chicken', servings: 2 }],
               },
             },
@@ -3111,14 +3096,17 @@ servings: 2
 
     const updateTurn = turns.find((turn) => {
       const observation = turn['observation'] as Record<string, unknown> | undefined;
-      return observation?.['tool'] === 'update_meal_plan';
+      return observation?.['tool'] === 'propose_kitchen_task';
     });
     const updateObservation = (updateTurn?.['observation'] ?? {}) as Record<string, unknown>;
-    const updateData = (updateObservation['data'] ?? {}) as Record<string, unknown>;
+    const updateReceipts = Array.isArray(((updateObservation['data'] ?? {}) as Record<string, unknown>)['receipts'])
+      ? (((updateObservation['data'] ?? {}) as Record<string, unknown>)['receipts'] as Array<Record<string, unknown>>)
+      : [];
+    const planReceipt = (updateReceipts[0]?.['data'] ?? {}) as Record<string, unknown>;
     expect(updateObservation['ok']).toBe(true);
-    expect(updateData['persisted']).toBe(false);
-    expect(updateData['persistence']).toBe('failed');
-    expect(updateData['partial']).toBe(true);
+    expect(planReceipt['persisted']).toBe(false);
+    expect(planReceipt['persistence']).toBe('failed');
+    expect(planReceipt['partial']).toBe(true);
 
     const persisted = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
     expect(persisted).not.toContain('Write Failure Chicken');
@@ -3197,28 +3185,13 @@ type: shopping-list
             data: {
               ok: true,
               kind: 'tool_request',
-              tool: 'update_meal_plan',
+              tool: 'propose_kitchen_task',
               args: {
-                tool: 'update_meal_plan',
-                expected_revision: data['plan_revision'],
-                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Shopping Failure Chicken', servings: 2 }],
-              },
-            },
-          };
-        }
-        if (step === 2) {
-          step += 1;
-          return {
-            status: 200,
-            ok: true,
-            data: {
-              ok: true,
-              kind: 'tool_request',
-              tool: 'prepare_shopping_list',
-              args: {
-                tool: 'prepare_shopping_list',
+                tool: 'propose_kitchen_task',
                 expected_plan_revision: data['plan_revision'],
                 expected_shopping_revision: data['shopping_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Shopping Failure Chicken', servings: 2 }],
+                shopping: {},
               },
             },
           };
@@ -3254,21 +3227,25 @@ type: shopping-list
 
     const updateTurn = turns.find((turn) => {
       const observation = turn['observation'] as Record<string, unknown> | undefined;
-      return observation?.['tool'] === 'update_meal_plan';
+      return observation?.['tool'] === 'propose_kitchen_task';
     });
     const updateData = (((updateTurn?.['observation'] ?? {}) as Record<string, unknown>)['data'] ?? {}) as Record<string, unknown>;
-    expect(updateData['persisted']).toBe(true);
+    const updateReceipts = Array.isArray(updateData['receipts']) ? updateData['receipts'] as Array<Record<string, unknown>> : [];
+    expect(updateReceipts.length).toBeGreaterThan(0);
 
     const prepareTurn = turns.find((turn) => {
       const observation = turn['observation'] as Record<string, unknown> | undefined;
-      return observation?.['tool'] === 'prepare_shopping_list';
+      return observation?.['tool'] === 'propose_kitchen_task';
     });
     const prepareObservation = (prepareTurn?.['observation'] ?? {}) as Record<string, unknown>;
-    const prepareData = (prepareObservation['data'] ?? {}) as Record<string, unknown>;
+    const prepareReceipts = Array.isArray(((prepareObservation['data'] ?? {}) as Record<string, unknown>)['receipts'])
+      ? (((prepareObservation['data'] ?? {}) as Record<string, unknown>)['receipts'] as Array<Record<string, unknown>>)
+      : [];
+    const shoppingReceipt = (prepareReceipts[prepareReceipts.length - 1]?.['data'] ?? {}) as Record<string, unknown>;
     expect(prepareObservation['ok']).toBe(true);
-    expect(prepareData['persisted']).toBe(false);
-    expect(prepareData['persistence']).toBe('failed');
-    expect(prepareData['partial']).toBe(true);
+    expect(shoppingReceipt['persisted']).toBe(false);
+    expect(shoppingReceipt['persistence']).toBe('failed');
+    expect(shoppingReceipt['partial']).toBe(true);
 
     const persistedShopping = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
     expect(persistedShopping).not.toContain('chicken thighs');
@@ -3388,33 +3365,18 @@ type: shopping-list
               data: {
                 ok: true,
                 kind: 'tool_request',
-                tool: 'update_meal_plan',
+                tool: 'propose_kitchen_task',
                 args: {
-                  tool: 'update_meal_plan',
-                  expected_revision: data['plan_revision'],
+                  tool: 'propose_kitchen_task',
+                  expected_plan_revision: data['plan_revision'],
+                  expected_shopping_revision: data['shopping_revision'],
                   plan_edits: phase === 1
                     ? [
                         { day: 'Monday', meal: 'dinner', recipe_id: weekendChickenId, servings: 2 },
                         { day: 'Tuesday', meal: 'dinner', recipe_id: pastaId, servings: 2 },
                       ]
                     : [{ day: 'Tuesday', meal: 'dinner', recipe_id: riceId, servings: 2 }],
-                },
-              },
-            };
-          }
-          if (step === 2) {
-            step += 1;
-            return {
-              status: 200,
-              ok: true,
-              data: {
-                ok: true,
-                kind: 'tool_request',
-                tool: 'prepare_shopping_list',
-                args: {
-                  tool: 'prepare_shopping_list',
-                  expected_plan_revision: data['plan_revision'],
-                  expected_shopping_revision: data['shopping_revision'],
+                  shopping: {},
                 },
               },
             };

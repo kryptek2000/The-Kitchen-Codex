@@ -474,7 +474,7 @@ describe('H-1F — security invariants', () => {
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES.length).toBe(30);
+    expect(SHISO_TOOL_NAMES.length).toBe(31);
     for (const forbidden of [
       'generate_image', 'create_image', 'edit_image', 'write_vault', 'save_recipe',
       'run_command', 'read_file', 'exec', 'spawn', 'apply_proposal', 'dispatch_action',

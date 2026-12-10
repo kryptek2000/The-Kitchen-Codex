@@ -81,7 +81,7 @@ export const SHISO_CORE_PROMPT = [
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
-  "- get_kitchen_context, update_meal_plan, prepare_shopping_list, start_cooking_mode, manage_timer",
+  "- get_kitchen_context, propose_kitchen_task (read-only task proposal; owner approves once, application executes and returns receipts)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
@@ -95,10 +95,10 @@ export const SHISO_CORE_PROMPT = [
   "KITCHEN COORDINATION",
   "- For a multi-step kitchen objective (plan meals, prepare shopping, cook now), first inspect get_kitchen_context and use the actual planner, shopping, cooking and timer state. Never invent Vault recipes, pantry inventory, planned meals or timers.",
   "- The user's scoped request authorizes ordinary planner/shopping/cooking operations. Do not ask for confirmation for every slot when the whole objective is already authorized. Preserve unmentioned entries; require explicit authorization for destructive replacement, cost or material ambiguity.",
-  "- Update the Meal Planner through update_meal_plan using the current plan revision, then prepare shopping through prepare_shopping_list using the returned revisions. Report only actual receipts, including per-item failures and whether the Vault save completed.",
-  "- For cooking, open the existing Cooking Mode and use manage_timer. Never claim a timer started, paused or cancelled without its returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
+  "- For any material kitchen change, call propose_kitchen_task with the exact complete task: plan edits, shopping refresh/extras, Cooking Mode and timer operations, all with current revisions. The application shows the owner one approval bound to those exact operations; after approval it executes and returns receipts. Do not call update_meal_plan, prepare_shopping_list, start_cooking_mode or timer mutations directly.",
+  "- For cooking, propose the exact Cooking Mode recipe/servings and, when a timed step actually begins, the exact timer operation. Never claim a timer started, paused or cancelled without the returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
   "- The kitchen-context recipe index is enough to choose meals. Read a specific recipe only when its ingredient detail is needed; never re-read the same recipe. After a small number of targeted reads, apply the plan in ONE update_meal_plan batch.",
-  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan; call prepare_shopping_list as well only when the user asked for shopping preparation or the objective clearly includes it. A cooking turn must reach start_cooking_mode, and start a timer only for a step that is actually beginning. Do not re-read state after a successful receipt.",
+  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then propose ONE complete kitchen task. For Quiet Week, include the plan and shopping in the same proposal so the owner approves once. Do not re-read state after a successful receipt.",
   "",
   "INVESTIGATION AND EVIDENCE",
   "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
@@ -185,7 +185,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
-  "- get_kitchen_context, update_meal_plan, prepare_shopping_list, start_cooking_mode, manage_timer",
+  "- get_kitchen_context, propose_kitchen_task (read-only task proposal; owner approves once, application executes and returns receipts)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
@@ -199,10 +199,10 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "KITCHEN COORDINATION",
   "- For a multi-step kitchen objective (plan meals, prepare shopping, cook now), first inspect get_kitchen_context and use the actual planner, shopping, cooking and timer state. Never invent Vault recipes, pantry inventory, planned meals or timers.",
   "- The user's scoped request authorizes ordinary planner/shopping/cooking operations. Do not ask for confirmation for every slot when the whole objective is already authorized. Preserve unmentioned entries; require explicit authorization for destructive replacement, cost or material ambiguity.",
-  "- Update the Meal Planner through update_meal_plan using the current plan revision, then prepare shopping through prepare_shopping_list using the returned revisions. Report only actual receipts, including per-item failures and whether the Vault save completed.",
-  "- For cooking, open the existing Cooking Mode and use manage_timer. Never claim a timer started, paused or cancelled without its returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
+  "- For any material kitchen change, call propose_kitchen_task with the exact complete task: plan edits, shopping refresh/extras, Cooking Mode and timer operations, all with current revisions. The application shows the owner one approval bound to those exact operations; after approval it executes and returns receipts. Do not call update_meal_plan, prepare_shopping_list, start_cooking_mode or timer mutations directly.",
+  "- For cooking, propose the exact Cooking Mode recipe/servings and, when a timed step actually begins, the exact timer operation. Never claim a timer started, paused or cancelled without the returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
   "- The kitchen-context recipe index is enough to choose meals. Read a specific recipe only when its ingredient detail is needed; never re-read the same recipe. After a small number of targeted reads, apply the plan in ONE update_meal_plan batch.",
-  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan; call prepare_shopping_list as well only when the user asked for shopping preparation or the objective clearly includes it. A cooking turn must reach start_cooking_mode, and start a timer only for a step that is actually beginning. Do not re-read state after a successful receipt.",
+  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then propose ONE complete kitchen task. For Quiet Week, include the plan and shopping in the same proposal so the owner approves once. Do not re-read state after a successful receipt.",
   "",
   "INVESTIGATION AND EVIDENCE",
   "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
@@ -347,6 +347,7 @@ export const SHISO_KITCHEN_MODULE = [
   "",
   "WHAT THE KITCHEN CAPABILITIES RETURN",
   "- get_kitchen_context: live plan_revision and shopping_revision; resolved meal slots; bounded saved-recipe index; shopping items; current Cooking Mode recipe; active timers; whether the Vault is connected and writable.",
+  "- propose_kitchen_task { expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers? }: validates and normalizes the exact intended operations, then asks the owner for one task-level approval. It never mutates. After approval the application executes the exact normalized task through the existing owners and returns receipts.",
   "- update_meal_plan { expected_revision | expected_plan_revision, plan_edits: [{ day, meal, recipe_id?, recipe_title?, servings?, remove? }] }: applied and failed slot edits, the resulting plan, the new plan_revision, shopping_revision, partial status, and whether the Meal Plan note was actually saved (persistence: vault, local_only or failed).",
   "- prepare_shopping_list { expected_plan_revision, expected_shopping_revision, already_have?, extra_items? }: added and combined items, preserved unrelated categories, skipped items, ambiguous/incompatible measurements, the resulting shopping list, new shopping_revision, and actual persistence.",
   "- start_cooking_mode { recipe_id? | recipe_title?, servings? }: the exact recipe and servings opened in the existing Cooking Mode.",
@@ -355,14 +356,14 @@ export const SHISO_KITCHEN_MODULE = [
   "MEAL-PLAN METHOD",
   "- Read the kitchen context first. Use actual saved recipes; never invent a title, recipe id, ingredient, pantry item or nutrition total.",
   "- Reason about variety, the user's explicitly stated preferences and dietary requirements, household servings, prep time, ingredient reuse, leftovers, nutrition goals and enjoyment. Existing meals are preserved unless the user authorizes replacement.",
-  "- Bounded Quiet Week sequence: get_kitchen_context once; choose from its recipe index; optionally read at most one or two recipes only when a constraint needs ingredient detail; update_meal_plan once; when the request includes shopping, prepare_shopping_list once with the returned revisions; answer. Do not search the Vault again for the same collection and do not re-read the plan after the shopping receipt.",
+  "- Bounded Quiet Week sequence: get_kitchen_context once; choose from its recipe index; optionally read at most one or two recipes only when a constraint needs ingredient detail; propose ONE propose_kitchen_task containing the exact plan edits and, when requested, the shopping refresh; answer after the owner approval and execution receipts. Do not search the Vault again for the same collection or re-read the plan after the receipts.",
   "- Name the actual planned dinners by day and dish in the final answer, and state the key shopping result and any unresolved items. Do not only report counts.",
-  "- Apply the plan in one bounded update_meal_plan batch with exact day/meal slots and servings. Use the returned plan_revision; do not reuse a stale revision. If a slot fails, correct only that target and preserve the applied edits.",
-  "- If update_meal_plan returns shopping_needs_refresh=true, the saved shopping list still reflects the previous plan. Call prepare_shopping_list with the new revisions, or explicitly tell the user the shopping list is stale. Never imply it is current.",
-  "- If update_meal_plan or prepare_shopping_list returns superseded=true, another change landed before the receipt returned. Say that the receipt describes the snapshot written, not the current live state, and re-read the kitchen context before further action.",
-  "- After the plan receipt, call prepare_shopping_list with the CURRENT plan_revision and shopping_revision returned by the application. Inspect added/combined/skipped/ambiguous outcomes. Do not claim a complete shopping list when items were skipped or measurements were incompatible.",
-  "- A scoped request such as 'plan five dinners and prepare my shopping list' authorizes the ordinary plan slots and shopping derivation. Do not ask for confirmation for each slot. Ask only when the objective requires destructive replacement, a costly action, or a materially ambiguous choice.",
-  "- If a kitchen mutation returns kitchen_not_authorized, the current request did not name that operation or target. Do not retry the same out-of-scope target; ask one specific, natural question or use only the exact operation the user stated.",
+  "- Put the complete plan change in one propose_kitchen_task with exact day/meal slots, canonical recipe IDs/titles and servings. Use the live plan_revision; a stale proposal is refused before approval.",
+  "- If the approved task changes the plan and the shopping list was not included, say the saved shopping list still reflects the previous plan; propose a shopping task or tell the user it is stale. Never imply it is current.",
+  "- If an execution receipt reports a stale revision, partial or superseded result, say exactly what the application reported and re-read the kitchen context before proposing another task.",
+  "- After an approved task, report only the returned receipts. Inspect added/combined/skipped/ambiguous shopping outcomes. Do not claim a complete shopping list when items were skipped or measurements were incompatible.",
+  "- A scoped request such as 'plan five dinners and prepare my shopping list' should become ONE proposal containing the whole task. The owner approves once; do not ask for per-slot or per-tool confirmation.",
+  "- A direct material mutation returns kitchen_approval_required. Do not retry it directly; formulate the exact complete task and call propose_kitchen_task. If the owner declines or the task is stale, ask one specific question or re-read the context.",
   "",
   "SHOPPING METHOD",
   "- The application derives requirements from the actual planned recipes and planned servings. It combines compatible mass/volume/count quantities, preserves unrelated shopping categories and items, and avoids duplicate additions on retries.",
@@ -370,11 +371,11 @@ export const SHISO_KITCHEN_MODULE = [
   "- Explain skipped items and incompatible units plainly. Never invent a purchasing quantity for an unmeasured line.",
   "",
   "COOKING METHOD",
-  "- Bounded Chef's Counter sequence: get_kitchen_context once; use the selected/current recipe (one bounded recipe read is enough); start_cooking_mode once; give the step cue and start a timer only when that timed step actually begins (wait for the user's confirmation when they are not yet there); answer with the sequence and receipts. Do not re-read the recipe or list timers after starting them.",
-  "- For 'help me cook this now', inspect the current recipe instructions and the active timers, then open the existing Cooking Mode for the exact recipe and servings.",
+  "- Bounded Chef's Counter sequence: get_kitchen_context once; use the selected/current recipe (one bounded recipe read is enough); propose the exact Cooking Mode task with recipe and servings; give the step cue. When a timed step actually begins, propose the exact timer operation as a new task. Answer with the sequence and receipts. Do not re-read the recipe or list timers after starting them.",
+  "- For 'help me cook this now', inspect the current recipe instructions and active timers, then propose Cooking Mode for the exact recipe and servings.",
   "- Build a practical sequence from the recipe: preparation dependencies, concurrent tasks, resting/holding, sensory cues and realistic adjustments. Use the existing timer authority for appropriate steps; use a stable semantic_key for a step timer so restarting replaces rather than duplicates it.",
-  "- Start, pause, resume or cancel timers only through manage_timer. A timer receipt is the only proof it started or changed. Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.",
-  "- Cancel a timer only when the user asked to stop or replace it, or the scoped request clearly includes clearing that timer. Never cancel an unrelated active timer without explicit confirmation.",
+  "- Start, pause, resume or cancel timers only through an approved propose_kitchen_task. A timer receipt is the only proof it started or changed. Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.",
+  "- Propose a timer change only for the timer the user identified or the exact cooking step in progress. Never cancel or alter an unrelated active timer.",
   "- Start a timed step only when that step is actually beginning. Do not start a roast, bake, simmer or rest timer while the user is still preheating, prepping or assembling; give the cue and wait for the user's confirmation. A timer receipt proves the timer started, not that the food is in the oven.",
   "- Adapt to user feedback during cooking; update timers or explain a revised sequence. If a capability is unavailable, say so and continue with useful culinary guidance.",
   "",
@@ -1325,6 +1326,8 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool, question: '' };
     case 'get_kitchen_context':
       return { tool };
+    case 'propose_kitchen_task':
+      return { tool, expected_plan_revision: '', expected_shopping_revision: '' };
     case 'update_meal_plan':
       return { tool, expected_revision: '', plan_edits: [] };
     case 'prepare_shopping_list':
@@ -1382,6 +1385,128 @@ export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
     return { kind: "tool_request", tool, args: args ?? salvageToolArgs(tool) };
   }
   return null;
+}
+
+function readKitchenPlanEdits(raw: unknown): ShisoMealPlanEditArgs[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > SHISO_LIMITS.maxMealPlanEditsPerCall) return null;
+  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+  const plan_edits: ShisoMealPlanEditArgs[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const edit = entry as Record<string, unknown>;
+    if (Object.keys(edit).some((key) => !['day', 'meal', 'recipe_id', 'recipe_title', 'servings', 'remove'].includes(key))) return null;
+    const rawDay = typeof edit['day'] === 'string' ? edit['day'].trim().toLowerCase() : '';
+    const day = days.find((value) => value.toLowerCase() === rawDay);
+    const mealRaw = edit['meal'];
+    const meal = mealRaw === 'breakfast' || mealRaw === 'lunch' || mealRaw === 'dinner' ? mealRaw : null;
+    if (!day || !meal) return null;
+    if ('remove' in edit && typeof edit['remove'] !== 'boolean') return null;
+    const remove = edit['remove'] === true;
+    const recipeIdRaw = typeof edit['recipe_id'] === 'string' ? edit['recipe_id'].trim() : '';
+    if (recipeIdRaw.length > 300) return null;
+    const recipeTitleRaw = typeof edit['recipe_title'] === 'string' ? edit['recipe_title'].trim() : '';
+    if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
+    if (recipeIdRaw && recipeTitleRaw) return null;
+    if (remove && (recipeIdRaw || recipeTitleRaw)) return null;
+    const servingsRaw = edit['servings'];
+    const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
+      ? servingsRaw
+      : undefined;
+    if (servingsRaw !== undefined && servings === undefined) return null;
+    if (!remove && !recipeIdRaw && !recipeTitleRaw) return null;
+    plan_edits.push({
+      day,
+      meal,
+      ...(recipeIdRaw ? { recipe_id: recipeIdRaw } : {}),
+      ...(recipeTitleRaw ? { recipe_title: recipeTitleRaw } : {}),
+      ...(servings !== undefined ? { servings } : {}),
+      ...(remove ? { remove: true } : {}),
+    });
+  }
+  return plan_edits;
+}
+
+function readKitchenShoppingInputs(source: Record<string, unknown>): {
+  already_have?: string[];
+  extra_items?: Array<{ text: string; category?: string }>;
+} | null {
+  const alreadyRaw = source['already_have'];
+  const already_have: string[] = [];
+  if (alreadyRaw !== undefined && alreadyRaw !== null) {
+    if (!Array.isArray(alreadyRaw) || alreadyRaw.length > SHISO_LIMITS.maxAlreadyHaveTerms) return null;
+    for (const term of alreadyRaw) {
+      if (typeof term !== 'string') return null;
+      const trimmed = term.trim();
+      if (trimmed.length > 120) return null;
+      if (trimmed) already_have.push(trimmed);
+    }
+  }
+  const extraRaw = source['extra_items'];
+  const extra_items: Array<{ text: string; category?: string }> = [];
+  if (extraRaw !== undefined && extraRaw !== null) {
+    if (!Array.isArray(extraRaw) || extraRaw.length > SHISO_LIMITS.maxShoppingExtraItems) return null;
+    for (const entry of extraRaw) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
+      const item = entry as Record<string, unknown>;
+      if (Object.keys(item).some((key) => !['text', 'category'].includes(key))) return null;
+      const text = typeof item['text'] === 'string' ? item['text'].trim() : '';
+      if (!text || text.length > 240) return null;
+      const categoryRaw = typeof item['category'] === 'string' ? item['category'].trim() : '';
+      if (categoryRaw.length > 80) return null;
+      extra_items.push({ text, ...(categoryRaw ? { category: categoryRaw } : {}) });
+    }
+  }
+  return {
+    ...(already_have.length > 0 ? { already_have } : {}),
+    ...(extra_items.length > 0 ? { extra_items } : {}),
+  };
+}
+
+type ProposalTimerArgs = {
+  readonly action: 'start';
+  readonly label: string;
+  readonly minutes: number;
+  readonly recipe_title?: string;
+  readonly semantic_key?: string;
+} | {
+  readonly action: 'pause' | 'resume' | 'cancel';
+  readonly timer_id: string;
+};
+
+function readKitchenTaskTimers(raw: unknown): ProposalTimerArgs[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 6) return null;
+  const timers: ProposalTimerArgs[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const row = entry as Record<string, unknown>;
+    if (Object.keys(row).some((key) => !['action', 'label', 'minutes', 'recipe_title', 'semantic_key', 'timer_id'].includes(key))) return null;
+    const action = row['action'];
+    if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'cancel') return null;
+    if (action === 'start') {
+      if ('timer_id' in row) return null;
+      const labelRaw = typeof row['label'] === 'string' ? row['label'].trim() : '';
+      const minutes = row['minutes'];
+      if (!labelRaw || labelRaw.length > SHISO_LIMITS.maxTimerLabelChars) return null;
+      if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0.05 || minutes > SHISO_LIMITS.maxTimerMinutes) return null;
+      const recipeTitleRaw = typeof row['recipe_title'] === 'string' ? row['recipe_title'].trim() : '';
+      if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
+      const semanticRaw = typeof row['semantic_key'] === 'string' ? row['semantic_key'].trim() : '';
+      if (semanticRaw.length > 200) return null;
+      timers.push({
+        action,
+        label: labelRaw,
+        minutes,
+        ...(recipeTitleRaw ? { recipe_title: recipeTitleRaw } : {}),
+        ...(semanticRaw ? { semantic_key: semanticRaw } : {}),
+      });
+    } else {
+      if (['label', 'minutes', 'recipe_title', 'semantic_key'].some((key) => key in row)) return null;
+      const timerId = typeof row['timer_id'] === 'string' ? row['timer_id'].trim() : '';
+      if (!timerId || timerId.length > 200) return null;
+      timers.push({ action, timer_id: timerId });
+    }
+  }
+  return timers as never;
 }
 
 function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
@@ -1516,6 +1641,74 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       return { tool };
     case 'get_kitchen_context':
       return Object.keys(rec).length === 0 ? { tool } : null;
+    case 'propose_kitchen_task': {
+      if (Object.keys(rec).some((key) => !['expected_plan_revision', 'expected_shopping_revision', 'plan_edits', 'shopping', 'cooking', 'timers'].includes(key))) return null;
+      const planRaw = rec['expected_plan_revision'];
+      const shoppingRaw = rec['expected_shopping_revision'];
+      if (typeof planRaw !== 'string' || typeof shoppingRaw !== 'string') return null;
+      const expectedPlanRevision = planRaw.trim();
+      const expectedShoppingRevision = shoppingRaw.trim();
+      if (!expectedPlanRevision || !expectedShoppingRevision || expectedPlanRevision.length > 80 || expectedShoppingRevision.length > 80) return null;
+
+      let plan_edits: ShisoMealPlanEditArgs[] | undefined;
+      if (rec['plan_edits'] !== undefined) {
+        const parsed = readKitchenPlanEdits(rec['plan_edits']);
+        if (parsed === null) return null;
+        plan_edits = parsed;
+      }
+
+      let shopping: { already_have?: string[]; extra_items?: Array<{ text: string; category?: string }> } | undefined;
+      if (rec['shopping'] !== undefined) {
+        const row = rec['shopping'];
+        if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+        const obj = row as Record<string, unknown>;
+        if (Object.keys(obj).some((key) => !['already_have', 'extra_items'].includes(key))) return null;
+        const parsed = readKitchenShoppingInputs(obj);
+        if (parsed === null) return null;
+        shopping = parsed;
+      }
+
+      let cooking: { recipe_id?: string; recipe_title?: string; servings?: number } | undefined;
+      if (rec['cooking'] !== undefined) {
+        const row = rec['cooking'];
+        if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+        const obj = row as Record<string, unknown>;
+        if (Object.keys(obj).some((key) => !['recipe_id', 'recipe_title', 'servings'].includes(key))) return null;
+        const recipeId = typeof obj['recipe_id'] === 'string' ? obj['recipe_id'].trim() : '';
+        const recipeTitle = typeof obj['recipe_title'] === 'string' ? obj['recipe_title'].trim() : '';
+        if (recipeId.length > 300 || recipeTitle.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
+        if (recipeId && recipeTitle) return null;
+        if (!recipeId && !recipeTitle) return null;
+        const servingsRaw = obj['servings'];
+        const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
+          ? servingsRaw
+          : undefined;
+        if (servingsRaw !== undefined && servings === undefined) return null;
+        cooking = {
+          ...(recipeId ? { recipe_id: recipeId } : {}),
+          ...(recipeTitle ? { recipe_title: recipeTitle } : {}),
+          ...(servings !== undefined ? { servings } : {}),
+        };
+      }
+
+      let timers: ProposalTimerArgs[] | undefined;
+      if (rec['timers'] !== undefined) {
+        const parsed = readKitchenTaskTimers(rec['timers']);
+        if (parsed === null) return null;
+        timers = parsed;
+      }
+
+      if ((plan_edits?.length ?? 0) === 0 && shopping === undefined && cooking === undefined && (timers?.length ?? 0) === 0) return null;
+      return {
+        tool,
+        expected_plan_revision: expectedPlanRevision,
+        expected_shopping_revision: expectedShoppingRevision,
+        ...(plan_edits !== undefined ? { plan_edits } : {}),
+        ...(shopping !== undefined ? { shopping } : {}),
+        ...(cooking !== undefined ? { cooking } : {}),
+        ...(timers !== undefined ? { timers } : {}),
+      };
+    }
     case 'update_meal_plan': {
       if (Object.keys(rec).some((key) => !['expected_revision', 'expected_plan_revision', 'plan_edits'].includes(key))) return null;
       // Accept the explicit plan-revision spelling the model naturally uses;
@@ -1530,44 +1723,8 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const expectedRaw = expected.trim();
       if (!expectedRaw || expectedRaw.length > 80) return null;
       const expectedRevision = expectedRaw;
-      const rawEdits = rec['plan_edits'];
-      if (!Array.isArray(rawEdits) || rawEdits.length === 0 || rawEdits.length > SHISO_LIMITS.maxMealPlanEditsPerCall) return null;
-      const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
-      const plan_edits: ShisoMealPlanEditArgs[] = [];
-      for (const entry of rawEdits) {
-        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
-        const edit = entry as Record<string, unknown>;
-        if (Object.keys(edit).some((key) => !['day', 'meal', 'recipe_id', 'recipe_title', 'servings', 'remove'].includes(key))) return null;
-        const rawDay = typeof edit['day'] === 'string' ? edit['day'].trim().toLowerCase() : '';
-        const day = days.find((value) => value.toLowerCase() === rawDay);
-        const mealRaw = edit['meal'];
-        const meal = mealRaw === 'breakfast' || mealRaw === 'lunch' || mealRaw === 'dinner' ? mealRaw : null;
-        if (!day || !meal) return null;
-        if ('remove' in edit && typeof edit['remove'] !== 'boolean') return null;
-        const remove = edit['remove'] === true;
-        const recipeIdRaw = typeof edit['recipe_id'] === 'string' ? edit['recipe_id'].trim() : '';
-        if (recipeIdRaw.length > 300) return null;
-        const recipeTitleRaw = typeof edit['recipe_title'] === 'string' ? edit['recipe_title'].trim() : '';
-        if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
-        const recipeId = recipeIdRaw;
-        const recipeTitle = recipeTitleRaw;
-        if (recipeId && recipeTitle) return null;
-        if (remove && (recipeId || recipeTitle)) return null;
-        const servingsRaw = edit['servings'];
-        const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
-          ? servingsRaw
-          : undefined;
-        if (servingsRaw !== undefined && servings === undefined) return null;
-        if (!remove && !recipeId && !recipeTitle) return null;
-        plan_edits.push({
-          day,
-          meal,
-          ...(recipeId ? { recipe_id: recipeId } : {}),
-          ...(recipeTitle ? { recipe_title: recipeTitle } : {}),
-          ...(servings !== undefined ? { servings } : {}),
-          ...(remove ? { remove: true } : {}),
-        });
-      }
+      const plan_edits = readKitchenPlanEdits(rec['plan_edits']);
+      if (plan_edits === null) return null;
       return { tool, expected_revision: expectedRevision, plan_edits };
     }
     case 'prepare_shopping_list': {

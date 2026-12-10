@@ -48,13 +48,7 @@ import {
   type ShisoTimerOutcome,
 } from '../core/shiso/protocol';
 
-import {
-  cookingAuthorizationError,
-  mealPlanAuthorizationError,
-  shoppingAuthorizationError,
-  timerAuthorizationError,
-  type ShisoKitchenAuthorization,
-} from '../core/shiso/kitchenAuthorization';
+import { buildKitchenTask } from './shisoKitchenTask';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
 
@@ -2544,6 +2538,24 @@ function nutritionCompletionAlreadyCurrent(
   );
 }
 
+function proposeKitchenTask(ctx: ShisoToolContext, args: Extract<ShisoToolArgs, { tool: 'propose_kitchen_task' }>): ShisoObservation {
+  if (ctx.kitchen === undefined) {
+    return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners are not mounted on this surface. Nothing was proposed.');
+  }
+  let context;
+  try {
+    context = ctx.kitchen.getContext();
+  } catch {
+    return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners could not be read. Nothing was proposed.');
+  }
+  const built = buildKitchenTask(context, args);
+  if (built.ok !== true) return fail('propose_kitchen_task', built.code, built.message);
+  return ok('propose_kitchen_task', `Prepared a kitchen task for owner approval:\n${built.summary}`, {
+    approval_required: true,
+    kitchen_task: built.task,
+  });
+}
+
 function getKitchenContext(ctx: ShisoToolContext): ShisoObservation {
   if (ctx.kitchen === undefined) {
     return fail('get_kitchen_context', 'kitchen_unavailable', 'The kitchen coordination owners are not mounted on this surface. Open a connected Vault recipe or the Meal Planner and try again.');
@@ -2566,7 +2578,6 @@ async function updateMealPlan(
   expectedRevision: string,
   edits: ReadonlyArray<ShisoMealPlanEditArgs>,
   signal?: AbortSignal,
-  authorization?: ShisoKitchenAuthorization | null,
 ): Promise<ShisoObservation> {
   if (ctx.kitchen === undefined) {
     return fail('update_meal_plan', 'kitchen_unavailable', 'The Meal Planner owner is not mounted on this surface. Nothing was changed.');
@@ -2574,8 +2585,6 @@ async function updateMealPlan(
   if (signal?.aborted) {
     return fail('update_meal_plan', 'invalid_request', 'The meal-plan update was cancelled. Nothing was changed.');
   }
-  const planDenial = mealPlanAuthorizationError(authorization, edits);
-  if (planDenial) return fail('update_meal_plan', 'kitchen_not_authorized', planDenial);
   let result: ShisoMealPlanUpdateOutcome;
   try {
     result = await ctx.kitchen.updateMealPlan({ expectedRevision, edits }, signal);
@@ -2604,7 +2613,6 @@ async function prepareShoppingList(
   alreadyHave: ReadonlyArray<string> | undefined,
   extraItems: ReadonlyArray<ShisoShoppingExtraItem> | undefined,
   signal?: AbortSignal,
-  authorization?: ShisoKitchenAuthorization | null,
 ): Promise<ShisoObservation> {
   if (ctx.kitchen === undefined) {
     return fail('prepare_shopping_list', 'kitchen_unavailable', 'The Shopping List owner is not mounted on this surface. Nothing was changed.');
@@ -2612,8 +2620,6 @@ async function prepareShoppingList(
   if (signal?.aborted) {
     return fail('prepare_shopping_list', 'invalid_request', 'The shopping-list preparation was cancelled. Nothing was changed.');
   }
-  const shoppingDenial = shoppingAuthorizationError(authorization, alreadyHave, extraItems);
-  if (shoppingDenial) return fail('prepare_shopping_list', 'kitchen_not_authorized', shoppingDenial);
   let result: ShisoShoppingOutcome;
   try {
     result = await ctx.kitchen.prepareShoppingList({
@@ -2646,7 +2652,6 @@ async function startCookingMode(
   ctx: ShisoToolContext,
   args: { readonly recipeId?: string; readonly recipeTitle?: string; readonly servings?: number },
   signal?: AbortSignal,
-  authorization?: ShisoKitchenAuthorization | null,
 ): Promise<ShisoObservation> {
   if (ctx.kitchen === undefined) {
     return fail('start_cooking_mode', 'cooking_unavailable', 'Cooking Mode is not available on this surface. No recipe was opened.');
@@ -2654,8 +2659,6 @@ async function startCookingMode(
   if (signal?.aborted) {
     return fail('start_cooking_mode', 'invalid_request', 'Opening Cooking Mode was cancelled. No recipe was opened.');
   }
-  const cookingDenial = cookingAuthorizationError(authorization, args);
-  if (cookingDenial) return fail('start_cooking_mode', 'kitchen_not_authorized', cookingDenial);
   let result: ShisoCookingOutcome;
   try {
     result = await ctx.kitchen.startCooking(args, signal);
@@ -2682,7 +2685,6 @@ async function manageTimer(
     readonly timerId?: string;
   },
   signal?: AbortSignal,
-  authorization?: ShisoKitchenAuthorization | null,
 ): Promise<ShisoObservation> {
   if (ctx.kitchen === undefined) {
     return fail('manage_timer', 'timer_unavailable', 'The existing timer authority is not mounted on this surface. No timer was changed.');
@@ -2690,8 +2692,6 @@ async function manageTimer(
   if (signal?.aborted) {
     return fail('manage_timer', 'invalid_request', 'The timer operation was cancelled. No timer was changed.');
   }
-  const timerDenial = timerAuthorizationError(authorization, args);
-  if (timerDenial) return fail('manage_timer', 'kitchen_not_authorized', timerDenial);
   let result: ShisoTimerOutcome;
   try {
     result = await ctx.kitchen.manageTimer(args, signal);
@@ -4022,7 +4022,6 @@ export function executeShisoTool(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
   signal?: AbortSignal,
-  kitchenAuthorization?: ShisoKitchenAuthorization | null,
 ): ShisoObservation | Promise<ShisoObservation> {
   try {
     switch (args.tool) {
@@ -4083,46 +4082,17 @@ export function executeShisoTool(
         return getCapabilityStatus(ctx);
       case 'get_kitchen_context':
         return getKitchenContext(ctx);
+      case 'propose_kitchen_task':
+        return proposeKitchenTask(ctx, args);
       case 'update_meal_plan':
-        return updateMealPlan(ctx, args.expected_revision, args.plan_edits, signal, kitchenAuthorization);
+        return fail('update_meal_plan', 'kitchen_approval_required', 'Material kitchen changes require one owner-approved task. Call propose_kitchen_task with the exact intended operations; nothing was changed.');
       case 'prepare_shopping_list':
-        return prepareShoppingList(
-          ctx,
-          args.expected_plan_revision,
-          args.expected_shopping_revision,
-          args.already_have,
-          args.extra_items,
-          signal,
-          kitchenAuthorization,
-        );
+        return fail('prepare_shopping_list', 'kitchen_approval_required', 'Material kitchen changes require one owner-approved task. Call propose_kitchen_task with the exact intended operations; nothing was changed.');
       case 'start_cooking_mode':
-        return startCookingMode(
-          ctx,
-          {
-            ...(args.recipe_id !== undefined ? { recipeId: args.recipe_id } : {}),
-            ...(args.recipe_title !== undefined ? { recipeTitle: args.recipe_title } : {}),
-            ...(args.servings !== undefined ? { servings: args.servings } : {}),
-          },
-          signal,
-          kitchenAuthorization,
-        );
+        return fail('start_cooking_mode', 'kitchen_approval_required', 'Opening Cooking Mode requires one owner-approved task. Call propose_kitchen_task with the exact intended recipe; nothing was opened.');
       case 'manage_timer':
-        return manageTimer(
-          ctx,
-          args.action === 'start'
-            ? {
-                action: 'start',
-                label: args.label,
-                minutes: args.minutes,
-                ...(args.recipe_title !== undefined ? { recipeTitle: args.recipe_title } : {}),
-                ...(args.semantic_key !== undefined ? { semanticKey: args.semantic_key } : {}),
-              }
-            : args.action === 'list'
-              ? { action: 'list' }
-              : { action: args.action, timerId: args.timer_id },
-          signal,
-          kitchenAuthorization,
-        );
+        if (args.action === 'list') return manageTimer(ctx, { action: 'list' }, signal);
+        return fail('manage_timer', 'kitchen_approval_required', 'Timer changes require one owner-approved task. Call propose_kitchen_task with the exact intended timer operation; nothing was changed.');
       case 'research_culinary':
         return researchCulinary(ctx, args.question, args.aspects, args.context, signal);
       case 'apply_ingredient_edits':

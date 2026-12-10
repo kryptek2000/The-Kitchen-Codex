@@ -284,6 +284,10 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   // Meal Planner, Shopping List, Cooking Mode and timer owners. No new
   // subsystem, no background activity, no implicit pantry inventory.
   'get_kitchen_context',
+  // ACI-05-F2-R2. Read-only task proposal: the model describes the exact
+  // intended operations; the application asks the owner for one task-level
+  // approval before any mutation.
+  'propose_kitchen_task',
   'update_meal_plan',
   'prepare_shopping_list',
   'start_cooking_mode',
@@ -452,6 +456,34 @@ export type ShisoToolArgs =
   | {
       /** ACI-05. Read the actual planner, shopping, cooking and timer state. */
       readonly tool: 'get_kitchen_context';
+    }
+  | {
+      /**
+       * ACI-05-F2-R2. Read-only kitchen task proposal. It never mutates. The
+       * application validates and normalizes the exact operations, then asks
+       * the owner for one task-level approval bound to that normalized task.
+       */
+      readonly tool: 'propose_kitchen_task';
+      readonly expected_plan_revision: string;
+      readonly expected_shopping_revision: string;
+      readonly plan_edits?: ReadonlyArray<ShisoMealPlanEditArgs>;
+      readonly shopping?: {
+        readonly already_have?: ReadonlyArray<string>;
+        readonly extra_items?: ReadonlyArray<ShisoShoppingExtraItem>;
+      };
+      readonly cooking?: {
+        readonly recipe_id?: string;
+        readonly recipe_title?: string;
+        readonly servings?: number;
+      };
+      readonly timers?: ReadonlyArray<{
+        readonly action: 'start' | 'pause' | 'resume' | 'cancel';
+        readonly label?: string;
+        readonly minutes?: number;
+        readonly recipe_title?: string;
+        readonly semantic_key?: string;
+        readonly timer_id?: string;
+      }>;
     }
   | {
       /**
@@ -878,6 +910,35 @@ export interface ShisoKitchenSlotView {
   readonly resolved: boolean;
 }
 
+/** ACI-05-F2-R2. Application-normalized kitchen task awaiting owner approval. */
+export interface ShisoKitchenTaskTimer {
+  readonly action: 'start' | 'pause' | 'resume' | 'cancel';
+  readonly label?: string;
+  readonly minutes?: number;
+  readonly recipe_title?: string;
+  readonly semantic_key?: string;
+  readonly timer_id?: string;
+  /** Application-derived readable target for the approval summary. */
+  readonly timer_label?: string;
+  readonly timer_recipe_title?: string;
+}
+
+export interface ShisoKitchenTask {
+  readonly plan_revision: string;
+  readonly shopping_revision: string;
+  readonly plan_edits: readonly ShisoMealPlanEditArgs[];
+  readonly shopping?: {
+    readonly already_have?: readonly string[];
+    readonly extra_items?: readonly ShisoShoppingExtraItem[];
+  };
+  readonly cooking?: {
+    readonly recipe_id: string;
+    readonly recipe_title: string;
+    readonly servings: number;
+  };
+  readonly timers: readonly ShisoKitchenTaskTimer[];
+}
+
 /** ACI-05. Bounded recipe index entry for planning. */
 export interface ShisoKitchenRecipeView {
   readonly id: string;
@@ -1073,6 +1134,8 @@ export type ShisoObservationFailureCode =
   // recover without inventing plan/shopping/timer state.
   | 'kitchen_unavailable'
   | 'kitchen_not_authorized'
+  | 'kitchen_approval_required'
+  | 'kitchen_task_failed'
   | 'meal_plan_rejected'
   | 'stale_meal_plan'
   | 'shopping_rejected'
@@ -1239,6 +1302,52 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
             properties: {
               text: { type: 'string', maxLength: 240 },
               category: { type: 'string', maxLength: 80 },
+            },
+          },
+        },
+        shopping: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            already_have: { type: 'array', maxItems: 24, items: { type: 'string', maxLength: 120 } },
+            extra_items: {
+              type: 'array',
+              maxItems: 12,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['text'],
+                properties: {
+                  text: { type: 'string', maxLength: 240 },
+                  category: { type: 'string', maxLength: 80 },
+                },
+              },
+            },
+          },
+        },
+        cooking: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            recipe_id: { type: 'string', maxLength: 300 },
+            recipe_title: { type: 'string', maxLength: 200 },
+            servings: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+        },
+        timers: {
+          type: 'array',
+          maxItems: 6,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['action'],
+            properties: {
+              action: { type: 'string', enum: ['start', 'pause', 'resume', 'cancel'] },
+              label: { type: 'string', maxLength: 120 },
+              minutes: { type: 'number' },
+              recipe_title: { type: 'string', maxLength: 200 },
+              semantic_key: { type: 'string', maxLength: 200 },
+              timer_id: { type: 'string', maxLength: 200 },
             },
           },
         },

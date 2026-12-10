@@ -151,11 +151,11 @@ export function categorizeShoppingIngredient(name: string): string {
 }
 
 /** Exact recipe resolution by ID first, then unique case-insensitive title. */
-export function resolveKitchenRecipe(
-  recipes: readonly ObsidianRecipe[],
+export function resolveKitchenRecipe<T extends { readonly id: string; readonly title: string }>(
+  recipes: readonly T[],
   recipeId?: string,
   recipeTitle?: string,
-): { ok: true; recipe: ObsidianRecipe } | { ok: false; reason: 'recipe_not_found' | 'recipe_ambiguous' | 'recipe_target_mismatch' } {
+): { ok: true; recipe: T } | { ok: false; reason: 'recipe_not_found' | 'recipe_ambiguous' | 'recipe_target_mismatch' } {
   const id = typeof recipeId === 'string' ? recipeId.trim() : '';
   const title = typeof recipeTitle === 'string' ? recipeTitle.trim() : '';
   if (id) {
