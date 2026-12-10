@@ -445,6 +445,48 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.partial).toBe(true);
   });
 
+  it('marks a plan receipt superseded when shopping or Cooking Mode changes during the save', async () => {
+    const h = makeHost();
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      h.host.setShopping([{ category: 'Custom', items: [{ id: 'late-shop', text: 'late item', recipeSources: ['Custom'], isChecked: false }] }]);
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const first = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(first.ok && first.superseded).toBe(true);
+
+    const h2 = makeHost();
+    h2.persistMealPlan.mockImplementationOnce(async () => {
+      h2.host.setCookingRecipe({ recipe: chicken, servings: 2 });
+      return { persisted: true };
+    });
+    const capability2 = createShisoKitchenCapability(h2.host);
+    const second = await capability2.updateMealPlan({
+      expectedRevision: capability2.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(second.ok && second.superseded).toBe(true);
+  });
+
+  it('marks a shopping receipt superseded when Cooking Mode changes during the save', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', servings: 2 } }]);
+    h.persistShopping.mockImplementationOnce(async () => {
+      h.host.setCookingRecipe({ recipe: chicken, servings: 2 });
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const result = await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(result.ok && result.superseded).toBe(true);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

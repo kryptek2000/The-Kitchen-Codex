@@ -209,6 +209,8 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         };
       }
       const timersBeforeSave = host.getTimers();
+      const shoppingBeforeSave = host.getShopping();
+      const cookingBeforeSave = host.getCookingRecipe();
       const shoppingNeedsRefresh = host.getShopping().some((group) => group.category.startsWith('Planned Meals · '));
       const nextPlanRevision = mealPlanRevision(result.plan);
       host.setMealPlan(result.plan);
@@ -216,7 +218,9 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       const vault = host.getVaultState();
       const superseded = host.getMealPlan() !== result.plan
         || mealPlanRevision(host.getMealPlan()) !== nextPlanRevision
-        || host.getTimers() !== timersBeforeSave;
+        || host.getTimers() !== timersBeforeSave
+        || host.getShopping() !== shoppingBeforeSave
+        || host.getCookingRecipe() !== cookingBeforeSave;
       const cancelledDuringSave = signal?.aborted === true;
       const persistence = persistenceOf(persisted, vault);
       return {
@@ -292,6 +296,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         };
       }
       const timersBeforeSave = host.getTimers();
+      const cookingBeforeSave = host.getCookingRecipe();
       const aggregation = aggregateShoppingFromMealPlan(plan, recipes, {
         previous: shopping,
         alreadyHave: args.alreadyHave ?? [],
@@ -324,7 +329,8 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         || host.getShopping() !== aggregation.categories
         || mealPlanRevision(host.getMealPlan()) !== planRevision
         || shoppingListRevision(host.getShopping()) !== nextShoppingRevision
-        || host.getTimers() !== timersBeforeSave;
+        || host.getTimers() !== timersBeforeSave
+        || host.getCookingRecipe() !== cookingBeforeSave;
       const cancelledDuringSave = signal?.aborted === true;
       const persistence = persistenceOf(persisted, vault);
       const addedCount = aggregation.added.length;

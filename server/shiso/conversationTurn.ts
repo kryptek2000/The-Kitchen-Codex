@@ -1519,7 +1519,12 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       if (Object.keys(rec).some((key) => !['expected_revision', 'expected_plan_revision', 'plan_edits'].includes(key))) return null;
       // Accept the explicit plan-revision spelling the model naturally uses;
       // `expected_revision` remains the canonical wire field.
-      const expected = rec['expected_revision'] ?? rec['expected_plan_revision'];
+      const revisionA = rec['expected_revision'];
+      const revisionB = rec['expected_plan_revision'];
+      if (revisionA !== undefined && typeof revisionA !== 'string') return null;
+      if (revisionB !== undefined && typeof revisionB !== 'string') return null;
+      if (typeof revisionA === 'string' && typeof revisionB === 'string' && revisionA.trim() !== revisionB.trim()) return null;
+      const expected = typeof revisionA === 'string' ? revisionA : revisionB;
       if (typeof expected !== 'string') return null;
       const expectedRaw = expected.trim();
       if (!expectedRaw || expectedRaw.length > 80) return null;

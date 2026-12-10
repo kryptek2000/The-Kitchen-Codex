@@ -168,6 +168,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(timer({ action: 'pause', timer_id: 't1', minutes: 5 })).toEqual(refused);
     expect(timer({ action: 'cancel', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'cancel', timer_id: 't1' });
     expect(plan({ expected_plan_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }).expected_revision).toBe('r');
+    expect(plan({ expected_revision: 'r', expected_plan_revision: 'other', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] })).toEqual({ tool: 'update_meal_plan', expected_revision: '', plan_edits: [] });
   });
 
   it('salvages malformed requests for every kitchen tool without widening action', () => {
