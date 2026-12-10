@@ -239,11 +239,23 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           shopping_revision: shoppingRevision,
         };
       }
-      if (readMealPlanView(plan, recipes).length === 0) {
+      const planView = readMealPlanView(plan, recipes);
+      if (planView.length === 0) {
         return {
           ok: false,
           code: 'no_planned_meals',
           message: 'There are no planned meals to derive a shopping list from. Nothing was changed.',
+          plan_revision: planRevision,
+          shopping_revision: shoppingRevision,
+        };
+      }
+      // If nothing on the plan resolves to a saved recipe, deriving a list would
+      // silently erase the existing generated categories. Refuse instead.
+      if (!planView.some((slot) => slot.resolved)) {
+        return {
+          ok: false,
+          code: 'no_planned_meals',
+          message: 'None of the planned meals matches a saved recipe, so the shopping list was not changed. Resolve the plan or add the missing recipes first.',
           plan_revision: planRevision,
           shopping_revision: shoppingRevision,
         };

@@ -228,6 +228,24 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(list.ok).toBe(true);
   });
 
+  it('refuses to erase a generated shopping list when no planned recipe resolves', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Ghost Stew' } }]);
+    h.host.setShopping([
+      { category: 'Planned Meals · Produce', items: [{ id: 'old', text: '1 onion', recipeSources: ['SHISO meal plan'], isChecked: false }] },
+      { category: 'Custom', items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: false }] },
+    ]);
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const result = await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(result).toMatchObject({ ok: false, code: 'no_planned_meals' });
+    expect(h.persistShopping).not.toHaveBeenCalled();
+    expect(h.shopping.some((group) => group.category === 'Planned Meals · Produce')).toBe(true);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);
