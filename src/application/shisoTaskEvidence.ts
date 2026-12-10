@@ -176,6 +176,9 @@ export function captureShisoTaskEvidence(
   if (!observation.ok) return;
   if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan' || observation.tool === 'prepare_shopping_list' || observation.tool === 'start_cooking_mode' || observation.tool === 'manage_timer') {
     const data = observation.data;
+    // A success receipt without the authoritative plan snapshot cannot be paired
+    // with previously captured slots; ignore it rather than advance revisions.
+    if ((observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') && !Array.isArray(data['meal_plan'])) return;
     const kitchen = ensureKitchen(store);
     if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
       if (observation.tool === 'get_kitchen_context') {

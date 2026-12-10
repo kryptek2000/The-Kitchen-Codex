@@ -199,6 +199,17 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(tomatoLines[0]?.text).toBe('2 cans tomatoes');
   });
 
+  it('suppresses an unmeasured planned line that already exists verbatim on the list', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'salt', text: 'Salt to taste', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    const saltLines = result.categories.flatMap((group) => group.items).filter((item) => item.text.toLowerCase().includes('salt'));
+    expect(saltLines).toHaveLength(1);
+    expect(saltLines[0]?.text).toBe('Salt to taste');
+    expect(result.skipped.some((entry) => entry.reason === 'already_present_in_shopping_list' && entry.text === 'Salt to taste')).toBe(true);
+  });
+
   it('removes stale generated items on refresh while preserving a user item', () => {
     const previous: ShoppingCategoryGroup[] = [
       { category: 'Custom', items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: false }] },

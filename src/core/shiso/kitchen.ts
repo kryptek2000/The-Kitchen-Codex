@@ -275,7 +275,7 @@ export function applyMealPlanEdits(
   const seenTargets = new Set<string>();
   const duplicateTargets = new Set<string>();
   for (const edit of edits) {
-    const key = `${String(edit.day).toLowerCase()}|${edit.meal}`;
+    const key = `${String(edit.day).trim().toLowerCase()}|${edit.meal}`;
     if (seenTargets.has(key)) duplicateTargets.add(key);
     seenTargets.add(key);
   }
@@ -289,7 +289,7 @@ export function applyMealPlanEdits(
     };
   }
   for (const edit of edits) {
-    const index = dayIndex.get(String(edit.day).toLowerCase());
+    const index = dayIndex.get(String(edit.day).trim().toLowerCase());
     if (index === undefined || !KITCHEN_MEALS.includes(edit.meal)) {
       failed.push({ day: edit.day, meal: edit.meal, reason: 'invalid_planner_target' });
       continue;
@@ -711,6 +711,10 @@ export function aggregateShoppingFromMealPlan(
 
   for (const item of aggregated.values()) {
     const category = `${GENERATED_CATEGORY_PREFIX}${categorizeShoppingIngredient(item.name)}`;
+    if (item.kind === 'unmeasured' && preservedTexts.has(normalizedText(item.original))) {
+      skipped.push({ text: item.original, reason: 'already_present_in_shopping_list' });
+      continue;
+    }
     // A preserved line covers this requirement only up to its parsed quantity.
     // Subtract what is already on the list; add only the outstanding remainder.
     const preservedAmount = preservedTotals.get(aggregatedItemIdentity(item));

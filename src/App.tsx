@@ -1313,7 +1313,7 @@ export default function App({
   }, [isMoreOpen]);
 
   const [selectedRecipe, setSelectedRecipe] = useState<ObsidianRecipe | null>(null);
-  const [cookingRecipe, setCookingRecipe] = useState<{ recipe: ObsidianRecipe; servings: number } | null>(null);
+  const [cookingRecipe, setCookingRecipeState] = useState<{ recipe: ObsidianRecipe; servings: number } | null>(null);
   useEffect(() => {
     setStarterSaveState(null);
   }, [selectedRecipe?.id]);
@@ -1716,6 +1716,10 @@ export default function App({
     const value = typeof next === 'function' ? next(activeTimersRef.current) : next;
     activeTimersRef.current = value;
     setActiveTimersState(value);
+  }, []);
+  const setCookingRecipe = useCallback((next: { recipe: ObsidianRecipe; servings: number } | null) => {
+    cookingRecipeRef.current = next;
+    setCookingRecipeState(next);
   }, []);
   useEffect(() => { mealPlanRef.current = mealPlan; }, [mealPlan]);
   useEffect(() => { shoppingCategoriesRef.current = shoppingCategories; }, [shoppingCategories]);

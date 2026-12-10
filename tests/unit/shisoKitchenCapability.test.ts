@@ -487,6 +487,31 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.ok && result.superseded).toBe(true);
   });
 
+  it('discloses a cancellation that arrives during a shopping save', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', servings: 2 } }]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistShopping.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const controller = new AbortController();
+    const pending = capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    }, controller.signal);
+    controller.abort();
+    release();
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/cancelled while the save was in flight/i);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

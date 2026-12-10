@@ -173,6 +173,28 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).toContain('Rest (600s, running)');
   });
 
+  it('ignores a success receipt that omits the authoritative plan snapshot', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (tool: string, data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool, summary: tool, data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation('get_kitchen_context', {
+      plan_revision: 'plan-1',
+      shopping_revision: 'shop-1',
+      meal_plan: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Old Dinner', servings: 2, resolved: true }],
+      shopping: [],
+      timers: [],
+    }));
+    captureShisoTaskEvidence(store, observation('update_meal_plan', {
+      plan_revision: 'plan-2',
+      shopping_revision: 'shop-1',
+      applied: [{ day: 'Monday', meal: 'dinner', action: 'set' }],
+      failed: [],
+      persistence: 'vault',
+    }));
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('plan_revision: plan-1');
+    expect(rendered).not.toContain('update_meal_plan:');
+  });
+
   it('clears Cooking Mode when a later context reports no active cooking', () => {
     const store = createShisoTaskEvidenceStore();
     const observation = (tool: string, data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool, summary: tool, data } as ShisoObservation);
