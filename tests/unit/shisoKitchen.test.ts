@@ -171,6 +171,19 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(result.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth') && item.text !== '2 cups chicken broth')).toBe(false);
   });
 
+  it('keeps a planned ingredient when a preserved item has the same name but an incompatible measure', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'milk-volume', text: '1 cup milk', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const milkRecipe = { ...chickenSoup, id: 'milk-recipe', title: 'Milk Recipe', servings: 2, ingredients: [{ original: '100 g milk', name: 'milk', amount: 100, unit: 'g' }] };
+    const plan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeTitle: 'Milk Recipe', servings: 2 } }];
+    const result = aggregateShoppingFromMealPlan(plan, [milkRecipe], { previous });
+    const milkLines = result.categories.flatMap((group) => group.items).filter((item) => item.text.toLowerCase().includes('milk'));
+    expect(milkLines).toHaveLength(2);
+    expect(result.ambiguous.some((entry) => entry.reason.startsWith('already_present_with_incompatible_measurement'))).toBe(true);
+    expect(result.skipped.some((entry) => entry.reason === 'already_present_in_shopping_list' && entry.text.includes('milk'))).toBe(false);
+  });
+
   it('bounds explicit shopping input and reports excess', () => {
     const extras = Array.from({ length: 20 }, (_, index) => ({ text: `extra ${index}` }));
     const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], {

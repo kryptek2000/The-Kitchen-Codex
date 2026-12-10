@@ -396,6 +396,16 @@ function preservedIngredientNames(preserved: readonly ShoppingCategoryGroup[]): 
   return names;
 }
 
+function preservedShoppingIdentities(preserved: readonly ShoppingCategoryGroup[]): Set<string> {
+  const identities = new Set<string>();
+  for (const group of preserved) {
+    for (const item of group.items) {
+      identities.add(storedShoppingIdentity(item.text));
+    }
+  }
+  return identities;
+}
+
 /**
  * Derives an aggregated shopping list from planned meals. It scales each recipe
  * by the slot's planned servings, combines compatible mass/volume/count units,
@@ -416,6 +426,7 @@ export function aggregateShoppingFromMealPlan(
     preserved.flatMap((group) => group.items.map((item) => normalizedText(item.text))),
   );
   const preservedNames = preservedIngredientNames(preserved);
+  const preservedIdentities = preservedShoppingIdentities(preserved);
   const rawAlreadyHave = options.alreadyHave ?? [];
   const boundedAlreadyHave = rawAlreadyHave
     .slice(0, SHISO_LIMITS.maxAlreadyHaveTerms)
@@ -668,9 +679,15 @@ export function aggregateShoppingFromMealPlan(
         : pluralizeFoodName(item.name, item.baseAmount);
       text = `${formatAmount(item.baseAmount)} ${unit}${displayName}`;
     } else text = item.original;
-    if (preservedNames.has(singularIngredient(item.name))) {
+    if (preservedIdentities.has(aggregatedItemIdentity(item))) {
       skipped.push({ text, reason: 'already_present_in_shopping_list' });
       continue;
+    }
+    if (preservedNames.has(singularIngredient(item.name))) {
+      // Same ingredient name but a different measurement dimension or count
+      // unit. The preserved line cannot stand in for this requirement, so keep
+      // both and disclose the conflict instead of assuming pantry coverage.
+      ambiguous.push({ ingredient: item.name, reason: 'already_present_with_incompatible_measurement; kept as separate line' });
     }
     if (!addItem(text, category, item.sources, item.checked)) continue;
     if (item.sources.length > 1) combined.push({ text, category, from: [...item.sources] });
