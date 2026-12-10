@@ -936,6 +936,8 @@ export interface ShisoMealPlanUpdateSuccess {
   readonly partial: boolean;
   /** True when an existing generated shopping list still reflects the old plan. */
   readonly shopping_needs_refresh: boolean;
+  /** True when another mutation changed the live state before this receipt returned. */
+  readonly superseded: boolean;
   readonly persisted: boolean;
   readonly persistence: 'vault' | 'local_only' | 'failed';
 }
@@ -961,6 +963,8 @@ export interface ShisoShoppingSuccess {
   readonly shopping_revision: string;
   readonly plan_revision: string;
   readonly partial: boolean;
+  /** True when another mutation changed the live state before this receipt returned. */
+  readonly superseded: boolean;
   readonly persisted: boolean;
   readonly persistence: 'vault' | 'local_only' | 'failed';
 }

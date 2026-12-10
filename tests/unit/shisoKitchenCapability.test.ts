@@ -167,6 +167,25 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     await expect(first).resolves.toMatchObject({ ok: true });
   });
 
+  it('marks a receipt superseded when another mutation lands before the save returns', async () => {
+    const h = makeHost();
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      // Simulate an App-level UI edit landing while the lease write is in flight.
+      h.host.setMealPlan([{ dayName: 'Sunday', dinner: { recipeTitle: 'Late UI Dinner' } }]);
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.superseded).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/changed again before this save returned/i);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);
