@@ -107,6 +107,11 @@ function persistenceOf(
 export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitchenCapability {
   const now = () => (host.now ? host.now() : Date.now());
   let mutationInFlight = false;
+  const beginMutation = (): boolean => {
+    if (mutationInFlight) return false;
+    mutationInFlight = true;
+    return true;
+  };
 
   return {
     getContext(): ShisoKitchenContextOutcome {
@@ -140,14 +145,13 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
     },
 
     async updateMealPlan(args): Promise<ShisoMealPlanUpdateOutcome> {
-      if (mutationInFlight) {
+      if (!beginMutation()) {
         return {
           ok: false,
           code: 'meal_plan_rejected',
           message: 'Another kitchen update is already in progress. Nothing was changed; wait for that receipt and retry if needed.',
         };
       }
-      mutationInFlight = true;
       try {
       const recipes = host.getRecipes();
       const current = host.getMealPlan();
@@ -204,14 +208,13 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
     },
 
     async prepareShoppingList(args): Promise<ShisoShoppingOutcome> {
-      if (mutationInFlight) {
+      if (!beginMutation()) {
         return {
           ok: false,
           code: 'shopping_rejected',
           message: 'Another kitchen update is already in progress. The shopping list was not changed; wait for that receipt and retry if needed.',
         };
       }
-      mutationInFlight = true;
       try {
       const recipes = host.getRecipes();
       const plan = host.getMealPlan();
@@ -296,15 +299,26 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       if (!Number.isInteger(servings) || servings < 1 || servings > 100) {
         return { ok: false, code: 'servings_invalid', message: 'Cooking servings must be a whole number from 1 to 100. Cooking Mode was not opened.' };
       }
-      host.setCookingRecipe({ recipe: resolved.recipe, servings });
-      return {
-        ok: true,
-        summary: `Opened Cooking Mode for "${resolved.recipe.title}" at ${servings} serving${servings === 1 ? '' : 's'}.`,
-        opened: true,
-        recipe_id: resolved.recipe.id,
-        recipe_title: resolved.recipe.title,
-        servings,
-      };
+      if (!beginMutation()) {
+        return {
+          ok: false,
+          code: 'cooking_unavailable',
+          message: 'Another kitchen update is already in progress. Cooking Mode was not opened; wait for that receipt and retry if needed.',
+        };
+      }
+      try {
+        host.setCookingRecipe({ recipe: resolved.recipe, servings });
+        return {
+          ok: true,
+          summary: `Opened Cooking Mode for "${resolved.recipe.title}" at ${servings} serving${servings === 1 ? '' : 's'}.`,
+          opened: true,
+          recipe_id: resolved.recipe.id,
+          recipe_title: resolved.recipe.title,
+          servings,
+        };
+      } finally {
+        mutationInFlight = false;
+      }
     },
 
     async manageTimer(args): Promise<ShisoTimerOutcome> {
@@ -318,6 +332,14 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           timers: timerViews(current, clock),
         };
       }
+      if (!beginMutation()) {
+        return {
+          ok: false,
+          code: 'timer_unavailable',
+          message: 'Another kitchen update is already in progress. No timer was changed; wait for that receipt and retry if needed.',
+        };
+      }
+      try {
       if (args.action === 'start') {
         const label = typeof args.label === 'string' ? args.label.trim().slice(0, SHISO_LIMITS.maxTimerLabelChars) : '';
         const minutes = args.minutes;
@@ -376,6 +398,9 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         action: args.action,
         timer: timerView(updated, clock),
       };
+      } finally {
+        mutationInFlight = false;
+      }
     },
   };
 }

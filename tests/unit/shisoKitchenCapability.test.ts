@@ -201,6 +201,33 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.summary).toMatch(/changed again before this save returned/i);
   });
 
+  it('rejects Cooking Mode and timer mutations while a plan write is pending', async () => {
+    const h = makeHost();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const pending = capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+
+    const cooking = await capability.startCooking({ recipeId: 'chicken' });
+    expect(cooking).toMatchObject({ ok: false, code: 'cooking_unavailable' });
+    const timer = await capability.manageTimer({ action: 'start', label: 'Roast', minutes: 25 });
+    expect(timer).toMatchObject({ ok: false, code: 'timer_unavailable' });
+    expect(h.cooking).toBeNull();
+    expect(h.timers).toHaveLength(0);
+
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    const list = await capability.manageTimer({ action: 'list' });
+    expect(list.ok).toBe(true);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);
