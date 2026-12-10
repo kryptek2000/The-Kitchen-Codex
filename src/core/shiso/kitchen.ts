@@ -256,7 +256,15 @@ export function applyMealPlanEdits(
   current: readonly MealPlanDay[],
   edits: readonly ShisoMealPlanEditArgs[],
   recipes: readonly ObsidianRecipe[],
+  expectedRevision?: string,
 ): KitchenMealPlanEditResult {
+  if (expectedRevision !== undefined && expectedRevision !== mealPlanRevision(current)) {
+    return {
+      plan: normalizeMealPlanDays(current),
+      applied: [],
+      failed: edits.map((edit) => ({ day: edit.day, meal: edit.meal, reason: 'stale_meal_plan' })),
+    };
+  }
   const plan = normalizeMealPlanDays(current);
   const applied: KitchenMealPlanEditResult['applied'] = [];
   const failed: KitchenMealPlanEditResult['failed'] = [];
@@ -437,7 +445,17 @@ export function aggregateShoppingFromMealPlan(
   } = {},
 ): KitchenShoppingAggregation {
   const previous = options.previous ?? [];
-  const preserved = previous.filter((group) => !group.category.startsWith(GENERATED_CATEGORY_PREFIX));
+  const isGeneratedItem = (item: ShoppingCategoryGroup['items'][number]) => item.recipeSources.some((source) => source === GENERATED_SOURCE);
+  const preserved: ShoppingCategoryGroup[] = [];
+  for (const group of previous) {
+    // Generated categories are identified by their application-produced item
+    // provenance, never by the category name alone, so a user category that
+    // happens to share the prefix is not discarded.
+    const items = group.category.startsWith(GENERATED_CATEGORY_PREFIX)
+      ? group.items.filter((item) => !isGeneratedItem(item))
+      : group.items;
+    if (items.length > 0) preserved.push({ ...group, items });
+  }
   const preservedTexts = new Set(
     preserved.flatMap((group) => group.items.map((item) => normalizedText(item.text))),
   );
@@ -462,8 +480,8 @@ export function aggregateShoppingFromMealPlan(
   const checkedByIdentity = new Map<string, boolean>();
   const checkedByText = new Map<string, boolean>();
   for (const group of previous) {
-    if (!group.category.startsWith(GENERATED_CATEGORY_PREFIX)) continue;
     for (const item of group.items) {
+      if (!isGeneratedItem(item)) continue;
       checkedByText.set(normalizedText(item.text), item.isChecked === true);
       checkedByIdentity.set(storedShoppingIdentity(item.text), item.isChecked === true);
     }
@@ -750,8 +768,21 @@ export function aggregateShoppingFromMealPlan(
     .map(([category, items]) => ({ category, items }));
   generated.sort((a, b) => a.category.localeCompare(b.category));
 
+  // Preserved items win their category slot; generated items are appended to a
+  // shared category name instead of creating a duplicate heading.
+  const mergedCategories = new Map<string, ShoppingCategoryGroup['items']>(
+    preserved.map((group) => [group.category, [...group.items]]),
+  );
+  for (const group of generated) {
+    const existing = mergedCategories.get(group.category) ?? [];
+    for (const item of group.items) {
+      if (!existing.some((entry) => entry.id === item.id || normalizedText(entry.text) === normalizedText(item.text))) existing.push(item);
+    }
+    mergedCategories.set(group.category, existing);
+  }
+
   return {
-    categories: [...preserved, ...generated],
+    categories: [...mergedCategories.entries()].map(([category, items]) => ({ category, items })),
     added,
     combined,
     preservedCategories: preserved.length,

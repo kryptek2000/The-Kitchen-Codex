@@ -126,6 +126,58 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(mealPlanRevision(first)).not.toBe(mealPlanRevision(second));
   });
 
+  it('rejects a stale plan revision at the pure edit boundary without changing anything', () => {
+    const current: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeTitle: 'Old Dinner' } }];
+    const result = applyMealPlanEdits(
+      current,
+      [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup' }],
+      [chickenSoup],
+      'stale-revision',
+    );
+    expect(result.applied).toHaveLength(0);
+    expect(result.failed).toMatchObject([{ reason: 'stale_meal_plan' }]);
+    expect(result.plan[0]?.dinner?.recipeTitle).toBe('Old Dinner');
+  });
+
+  it('preserves a user category that shares the generated prefix and refreshes only generated items', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      {
+        category: 'Planned Meals · Snacks',
+        items: [{ id: 'user-snack', text: '1 cup yogurt', recipeSources: ['Custom'], isChecked: false }],
+      },
+      {
+        category: 'Planned Meals · Produce',
+        items: [{ id: 'old-generated', text: '1 onion', recipeSources: ['SHISO meal plan'], isChecked: false }],
+      },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    const snacks = result.categories.find((group) => group.category === 'Planned Meals · Snacks');
+    expect(snacks?.items.map((item) => item.text)).toEqual(['1 cup yogurt']);
+    expect(result.categories.some((group) => group.items.some((item) => item.id === 'old-generated'))).toBe(false);
+  });
+
+  it('aggregates compatible mass and count units from different recipes', () => {
+    const scaleRecipe = { ...tomatoPasta, id: 'scale', title: 'Scale', servings: 2, ingredients: [{ original: '500 g chicken thighs', name: 'chicken thighs', amount: 500, unit: 'g' }] };
+    const massPlan: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeId: 'chicken-soup', recipeTitle: 'Chicken Soup', servings: 2 } },
+      { dayName: 'Tuesday', dinner: { recipeId: 'scale', recipeTitle: 'Scale', servings: 2 } },
+    ];
+    const massResult = aggregateShoppingFromMealPlan(massPlan, [chickenSoup, scaleRecipe]);
+    const thighLines = massResult.categories.flatMap((group) => group.items).filter((item) => item.text.includes('chicken thighs'));
+    expect(thighLines).toHaveLength(1);
+    expect(thighLines[0]?.text).toContain('726.8 g');
+
+    const secondCan = { ...tomatoPasta, id: 'can-two', title: 'Can Two', servings: 2 };
+    const countPlan: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeId: 'tomato-pasta', recipeTitle: 'Tomato Pasta', servings: 2 } },
+      { dayName: 'Tuesday', dinner: { recipeId: 'can-two', recipeTitle: 'Can Two', servings: 2 } },
+    ];
+    const countResult = aggregateShoppingFromMealPlan(countPlan, [tomatoPasta, secondCan]);
+    const tomatoLines = countResult.categories.flatMap((group) => group.items).filter((item) => item.text.includes('tomatoes'));
+    expect(tomatoLines).toHaveLength(1);
+    expect(tomatoLines[0]?.text).toBe('2 cans tomatoes');
+  });
+
   it('preserves servings across the canonical Meal Plan markdown codec', () => {
     const markdown = serializeMealPlanToMarkdown(plan);
     expect(markdown).toContain('[[Chicken Soup]] (serves 2)');

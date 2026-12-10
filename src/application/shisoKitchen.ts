@@ -191,7 +191,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           plan_revision: currentRevision,
         };
       }
-      const result = applyMealPlanEdits(current, args.edits, recipes);
+      const result = applyMealPlanEdits(current, args.edits, recipes, currentRevision);
       if (result.applied.length === 0) {
         return {
           ok: false,
