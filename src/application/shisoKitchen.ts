@@ -103,6 +103,7 @@ function persistenceOf(
 
 export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitchenCapability {
   const now = () => (host.now ? host.now() : Date.now());
+  let mutationInFlight = false;
 
   return {
     getContext(): ShisoKitchenContextOutcome {
@@ -136,6 +137,15 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
     },
 
     async updateMealPlan(args): Promise<ShisoMealPlanUpdateOutcome> {
+      if (mutationInFlight) {
+        return {
+          ok: false,
+          code: 'meal_plan_rejected',
+          message: 'Another kitchen update is already in progress. Nothing was changed; wait for that receipt and retry if needed.',
+        };
+      }
+      mutationInFlight = true;
+      try {
       const recipes = host.getRecipes();
       const current = host.getMealPlan();
       const currentRevision = mealPlanRevision(current);
@@ -177,14 +187,26 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         meal_plan: readMealPlanView(result.plan, recipes),
         plan_revision: nextPlanRevision,
         shopping_revision: shoppingListRevision(host.getShopping()),
-        partial: result.failed.length > 0 || shoppingNeedsRefresh,
+        partial: result.failed.length > 0 || shoppingNeedsRefresh || !persisted.persisted,
         shopping_needs_refresh: shoppingNeedsRefresh,
         persisted: persisted.persisted,
         persistence: persistenceOf(persisted, vault),
       };
+      } finally {
+        mutationInFlight = false;
+      }
     },
 
     async prepareShoppingList(args): Promise<ShisoShoppingOutcome> {
+      if (mutationInFlight) {
+        return {
+          ok: false,
+          code: 'shopping_rejected',
+          message: 'Another kitchen update is already in progress. The shopping list was not changed; wait for that receipt and retry if needed.',
+        };
+      }
+      mutationInFlight = true;
+      try {
       const recipes = host.getRecipes();
       const plan = host.getMealPlan();
       const shopping = host.getShopping();
@@ -242,6 +264,9 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         persisted: persisted.persisted,
         persistence: persistenceOf(persisted, vault),
       };
+      } finally {
+        mutationInFlight = false;
+      }
     },
 
     async startCooking(args): Promise<ShisoCookingOutcome> {

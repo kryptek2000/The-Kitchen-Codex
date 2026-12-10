@@ -93,6 +93,33 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(result.plan[1]?.dinner).toMatchObject({ recipeId: 'tomato-pasta', servings: 2 });
   });
 
+  it('refuses duplicate targets, invalid servings and all-failed batches without changing the plan', () => {
+    const current: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeTitle: 'Old Dinner' } }];
+    const duplicate = applyMealPlanEdits(current, [
+      { day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup' },
+      { day: 'Monday', meal: 'dinner', recipe_id: 'tomato-pasta' },
+    ], [chickenSoup, tomatoPasta]);
+    expect(duplicate.applied).toHaveLength(0);
+    expect(duplicate.failed.every((failure) => failure.reason === 'duplicate_planner_target')).toBe(true);
+    expect(duplicate.plan[0]?.dinner?.recipeTitle).toBe('Old Dinner');
+
+    const invalidServings = applyMealPlanEdits(current, [
+      { day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup', servings: 0 },
+    ], [chickenSoup]);
+    expect(invalidServings.applied).toHaveLength(0);
+    expect(invalidServings.failed).toMatchObject([{ reason: 'servings_must_be_integer_1_to_100' }]);
+    expect(invalidServings.plan[0]?.dinner?.recipeTitle).toBe('Old Dinner');
+
+    const allFailed = applyMealPlanEdits(current, [
+      { day: 'Monday', meal: 'dinner', recipe_title: 'Missing' },
+      { day: 'Tuesday', meal: 'dinner', recipe_title: 'Also Missing' },
+    ], [chickenSoup, tomatoPasta]);
+    expect(allFailed.applied).toHaveLength(0);
+    expect(allFailed.failed).toHaveLength(2);
+    expect(allFailed.plan[0]?.dinner?.recipeTitle).toBe('Old Dinner');
+    expect(allFailed.plan[1]?.dinner).toBeUndefined();
+  });
+
   it('preserves servings across the canonical Meal Plan markdown codec', () => {
     const markdown = serializeMealPlanToMarkdown(plan);
     expect(markdown).toContain('[[Chicken Soup]] (serves 2)');

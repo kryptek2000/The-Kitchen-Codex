@@ -260,6 +260,25 @@ export function applyMealPlanEdits(
   const applied: KitchenMealPlanEditResult['applied'] = [];
   const failed: KitchenMealPlanEditResult['failed'] = [];
   const dayIndex = new Map<string, number>(KITCHEN_DAYS.map((day, index) => [day.toLowerCase(), index]));
+  // A batch must address each slot at most once. Duplicate targets are
+  // ambiguous (last-write-wins would silently discard an authored instruction),
+  // so the whole batch is refused before any slot changes.
+  const seenTargets = new Set<string>();
+  const duplicateTargets = new Set<string>();
+  for (const edit of edits) {
+    const key = `${String(edit.day).toLowerCase()}|${edit.meal}`;
+    if (seenTargets.has(key)) duplicateTargets.add(key);
+    seenTargets.add(key);
+  }
+  if (duplicateTargets.size > 0) {
+    return {
+      plan: normalizeMealPlanDays(current),
+      applied: [],
+      failed: edits
+        .filter((edit) => duplicateTargets.has(`${String(edit.day).toLowerCase()}|${edit.meal}`))
+        .map((edit) => ({ day: edit.day, meal: edit.meal, reason: 'duplicate_planner_target' })),
+    };
+  }
   for (const edit of edits) {
     const index = dayIndex.get(String(edit.day).toLowerCase());
     if (index === undefined || !KITCHEN_MEALS.includes(edit.meal)) {

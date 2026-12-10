@@ -129,6 +129,44 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.summary).toMatch(/shopping list still reflects the previous plan/i);
   });
 
+  it('marks a failed Vault save as partial and never as saved', async () => {
+    const h = makeHost({ vault: { connected: true, writable: true }, persist: false });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persisted).toBe(false);
+    expect(result.persistence).toBe('failed');
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/did not complete/i);
+  });
+
+  it('rejects a concurrent kitchen mutation instead of allowing a write race', async () => {
+    const h = makeHost();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const revision = capability.getContext().plan_revision;
+    const first = capability.updateMealPlan({
+      expectedRevision: revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    const second = await capability.updateMealPlan({
+      expectedRevision: revision,
+      edits: [{ day: 'Tuesday', meal: 'dinner', recipe_id: 'pasta' }],
+    });
+    expect(second).toMatchObject({ ok: false, code: 'meal_plan_rejected' });
+    release();
+    await expect(first).resolves.toMatchObject({ ok: true });
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);
