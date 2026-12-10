@@ -37,6 +37,28 @@ const mealPlan: MealPlanDay[] = [
 ];
 
 describe('MealPlannerView', () => {
+  it('renders and opens an ID-only slot through its exact canonical recipe', () => {
+    const weeknight = { id: 'Recipes/Dinner/Weeknight/Chicken.md', title: 'Chicken' } as any;
+    const weekend = { id: 'Recipes/Dinner/Weekend/Chicken.md', title: 'Chicken' } as any;
+    const onOpenRecipe = vi.fn();
+    render(
+      <MealPlannerView
+        recipes={[weeknight, weekend]}
+        mealPlan={[{ dayName: 'Monday', dinner: { recipeId: weekend.id, servings: 2 } }]}
+        onOpenRecipe={onOpenRecipe}
+        onGenerateDayShoppingList={() => {}}
+        onGenerateWeeklyShoppingList={() => {}}
+        onSelectSlotRecipe={() => {}}
+        onRemoveSlotRecipe={() => {}}
+        onResetMealPlan={() => {}}
+      />,
+    );
+    const title = screen.getByText(/Chicken/);
+    expect(title.textContent).toContain('Chicken');
+    fireEvent.click(title);
+    expect(onOpenRecipe).toHaveBeenCalledWith(weekend.id);
+  });
+
   it('renders seven day cards', () => {
     render(
       <MealPlannerView

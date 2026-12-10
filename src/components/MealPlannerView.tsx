@@ -16,6 +16,7 @@ import { ObsidianRecipe, MealPlanDay } from '../types';
 import { getRecipeImage } from '../utils/imageHelper';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { normalizeMealPlanDays } from '../core/mealPlan';
+import { resolveMealPlanSlotRecipe } from '../core/shiso/kitchen';
 
 interface MealPlannerViewProps {
   recipes: ObsidianRecipe[];
@@ -40,6 +41,14 @@ export function MealPlannerView({
 }: MealPlannerViewProps) {
   const assetScope = useVaultAssetScope();
   const days = useMemo(() => normalizeMealPlanDays(mealPlan), [mealPlan]);
+  const displayFor = (slot: MealPlanDay['breakfast']) => {
+    const resolved = resolveMealPlanSlotRecipe(recipes, slot);
+    const fallbackTitle = slot?.recipeTitle?.trim()
+      || (slot?.recipeId ? (slot.recipeId.split('/').pop() ?? '').replace(/\.md$/i, '').replace(/[-_]+/g, ' ').trim() : '');
+    if (resolved) return { title: resolved.title, recipeId: resolved.id };
+    if (!fallbackTitle) return null;
+    return { title: fallbackTitle, recipeId: slot?.recipeId };
+  };
   const [selectingSlot, setSelectingSlot] = useState<{ dayIndex: number; mealType: 'breakfast' | 'lunch' | 'dinner' } | null>(null);
   const [modalSearchQuery, setModalSearchQuery] = useState('');
 
@@ -192,10 +201,8 @@ export function MealPlannerView({
       {/* 7-day grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 min-[1800px]:grid-cols-7 gap-4">
         {days.map((day, dayIndex) => {
-          const dayRecipeCount =
-            (day.breakfast?.recipeTitle ? 1 : 0) +
-            (day.lunch?.recipeTitle ? 1 : 0) +
-            (day.dinner?.recipeTitle ? 1 : 0);
+          const dayRecipeCount = [day.breakfast, day.lunch, day.dinner]
+            .filter((slot) => displayFor(slot) !== null).length;
 
           return (
             <div
@@ -215,7 +222,8 @@ export function MealPlannerView({
 
               {(['breakfast', 'lunch', 'dinner'] as const).map((mealType) => {
                 const slot = day[mealType];
-                const filled = !!slot?.recipeTitle;
+                const display = displayFor(slot);
+                const filled = display !== null;
                 return (
                   <div key={mealType} className="space-y-1">
                     <span className="text-[10px] font-semibold text-[var(--text-muted,#6B7280)] uppercase tracking-wide">
@@ -224,10 +232,10 @@ export function MealPlannerView({
                     {filled ? (
                       <div className="p-2.5 rounded-xl bg-[var(--bg-elevated,#1E1E1E)] border border-[var(--color-control-border,rgba(255,255,255,0.1))] text-[12px] text-[var(--text-primary,#F3F4F6)] flex items-start justify-between gap-2 group">
                         <span
-                          onClick={() => slot?.recipeId && onOpenRecipe(slot.recipeId)}
+                          onClick={() => display?.recipeId && onOpenRecipe(display.recipeId)}
                           className="font-medium cursor-pointer hover:text-[var(--accent-text,#F59E0B)] leading-tight line-clamp-2 transition-colors"
                         >
-                          {slot!.recipeTitle}
+                          {display!.title}{slot!.servings ? ` · ${slot!.servings} servings` : ''}
                         </span>
                         <button
                           type="button"
@@ -235,8 +243,8 @@ export function MealPlannerView({
                             e.stopPropagation();
                             handleRemoveSlot(dayIndex, mealType);
                           }}
-                          aria-label={`Remove ${slot!.recipeTitle} from ${day.dayName} ${mealType}`}
-                          title={`Remove ${slot!.recipeTitle}`}
+                          aria-label={`Remove ${display!.title} from ${day.dayName} ${mealType}`}
+                          title={`Remove ${display!.title}`}
                           className="shrink-0 w-11 h-11 flex items-center justify-center rounded-lg text-[var(--text-muted,#6B7280)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors duration-[140ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring,#F59E0B)]"
                         >
                           <Trash2 className="w-4 h-4" aria-hidden="true" />

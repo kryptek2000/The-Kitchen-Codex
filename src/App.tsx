@@ -162,6 +162,7 @@ import { useAdvancedNutritionBundle } from './application-ui/useAdvancedNutritio
 import { ShisoEntryProvider, useShiso } from './application-ui/shisoEntryPoints';
 import { ShisoModal } from './components/ShisoModal';
 import { createShisoVaultCapability, type ShisoVaultCapability } from './application/shisoVaultCapabilities';
+import { createShisoKitchenCapability } from './application/shisoKitchen';
 import { createShisoNutritionReviewController, type ShisoNutritionReviewController } from './application/shisoNutritionReview';
 import { adaptRecipe, analyzeRecipe } from './core/nutritionV2/phase4';
 import type { ShisoToolContext } from './application/shisoTools';
@@ -280,6 +281,7 @@ import type {
 import { DataviewTableView } from './components/DataviewTableView';
 import { MealPlannerView } from './components/MealPlannerView';
 import { addRecipeToMealPlan, normalizeMealPlanDays } from './core/mealPlan';
+import { resolveMealPlanSlotRecipe } from './core/shiso/kitchen';
 import { ShoppingListView } from './components/ShoppingListView';
 import { ThemesView, themeBackgroundColor } from './components/ThemesView';
 import { ActiveTimersBar } from './components/ActiveTimersBar';
@@ -1157,6 +1159,71 @@ export default function App({
   };
   const clearVaultError = () => setVaultError(null);
 
+  /**
+   * ACI-05: write the exact snapshot through the SAME canonical adapter writer
+   * and session lease as the auto-save effects. Returns a truthful receipt; a
+   * failed write never becomes a "saved" claim.
+   */
+  const persistMealPlanSnapshot = useCallback(async (
+    next: MealPlanDay[],
+  ): Promise<{ persisted: boolean; reason?: string }> => {
+    const active = activeVaultRef.current;
+    if (active.session.kind !== 'filesystem' || !active.session.writable || !active.adapter) {
+      return { persisted: false, reason: 'no_writable_vault' };
+    }
+    if (!vaultAuthority.isCurrent(active.session) || vaultAuthority.writesBlocked()) {
+      return { persisted: false, reason: 'vault_not_writable' };
+    }
+    const lease = vaultAuthority.beginWrite(active.session);
+    if (!lease) return { persisted: false, reason: 'vault_busy' };
+    try {
+      await saveMealPlanWithVaultAdapter(active.adapter, next);
+      if (!vaultAuthority.isCurrent(active.session)) {
+        return { persisted: false, reason: 'vault_session_changed' };
+      }
+      hydratedMealPlanRef.current = next;
+      vaultAuthority.markCollectionChanged(active.session);
+      return { persisted: true };
+    } catch (error) {
+      if (vaultAuthority.isCurrent(active.session) && !vaultAuthority.writesBlocked()) {
+        reportVaultError('save', 'Meal Plan', error);
+      }
+      return { persisted: false, reason: 'write_failed' };
+    } finally {
+      lease.release();
+    }
+  }, [vaultAuthority]);
+
+  const persistShoppingSnapshot = useCallback(async (
+    next: ShoppingCategoryGroup[],
+  ): Promise<{ persisted: boolean; reason?: string }> => {
+    const active = activeVaultRef.current;
+    if (active.session.kind !== 'filesystem' || !active.session.writable || !active.adapter) {
+      return { persisted: false, reason: 'no_writable_vault' };
+    }
+    if (!vaultAuthority.isCurrent(active.session) || vaultAuthority.writesBlocked()) {
+      return { persisted: false, reason: 'vault_not_writable' };
+    }
+    const lease = vaultAuthority.beginWrite(active.session);
+    if (!lease) return { persisted: false, reason: 'vault_busy' };
+    try {
+      await saveShoppingListWithVaultAdapter(active.adapter, next);
+      if (!vaultAuthority.isCurrent(active.session)) {
+        return { persisted: false, reason: 'vault_session_changed' };
+      }
+      hydratedShoppingRef.current = next;
+      vaultAuthority.markCollectionChanged(active.session);
+      return { persisted: true };
+    } catch (error) {
+      if (vaultAuthority.isCurrent(active.session) && !vaultAuthority.writesBlocked()) {
+        reportVaultError('save', 'Shopping List', error);
+      }
+      return { persisted: false, reason: 'write_failed' };
+    } finally {
+      lease.release();
+    }
+  }, [vaultAuthority]);
+
   // Theme State (persisted via SettingsAdapter; hydrated on mount)
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME_ID);
   const [nutritionAuthorityRecord, setNutritionAuthorityRecord] = useState<ShisoNutritionAuthorityRecord | null>(null);
@@ -1247,7 +1314,7 @@ export default function App({
   }, [isMoreOpen]);
 
   const [selectedRecipe, setSelectedRecipe] = useState<ObsidianRecipe | null>(null);
-  const [cookingRecipe, setCookingRecipe] = useState<{ recipe: ObsidianRecipe; servings: number } | null>(null);
+  const [cookingRecipe, setCookingRecipeState] = useState<{ recipe: ObsidianRecipe; servings: number } | null>(null);
   useEffect(() => {
     setStarterSaveState(null);
   }, [selectedRecipe?.id]);
@@ -1621,11 +1688,44 @@ export default function App({
   const [filters, setFilters] = useState<FilterState>(INITIAL_FILTERS);
 
   // Active Timers (persisted via SettingsAdapter; hydrated on mount)
-  const [activeTimers, setActiveTimers] = useState<ActiveTimer[]>([]);
+  const [activeTimers, setActiveTimersState] = useState<ActiveTimer[]>([]);
 
   // Meal Plan & Shopping List (Canonical Source: Vault Notes `Meal Plan.md` & `Shopping List.md`)
-  const [mealPlan, setMealPlan] = useState<MealPlanDay[]>(() => normalizeMealPlanDays(STARTER_MEAL_PLAN));
-  const [shoppingCategories, setShoppingCategories] = useState<ShoppingCategoryGroup[]>(STARTER_SHOPPING_CATEGORIES);
+  const [mealPlan, setMealPlanState] = useState<MealPlanDay[]>(() => normalizeMealPlanDays(STARTER_MEAL_PLAN));
+  const [shoppingCategories, setShoppingCategoriesState] = useState<ShoppingCategoryGroup[]>(STARTER_SHOPPING_CATEGORIES);
+  /** ACI-05 synchronous mirrors for the kitchen capability. */
+  const mealPlanRef = useRef<MealPlanDay[]>(mealPlan);
+  const shoppingCategoriesRef = useRef<ShoppingCategoryGroup[]>(shoppingCategories);
+  const activeTimersRef = useRef<ActiveTimer[]>(activeTimers);
+  const cookingRecipeRef = useRef<{ recipe: ObsidianRecipe; servings: number } | null>(cookingRecipe);
+  /**
+   * ACI-05. Every state write updates its synchronous mirror in the SAME call,
+   * so a capability receipt awaited across a disk write can never miss an
+   * ordinary UI edit that lands during that await.
+   */
+  const setMealPlan = useCallback((next: MealPlanDay[] | ((prev: MealPlanDay[]) => MealPlanDay[])) => {
+    const value = typeof next === 'function' ? next(mealPlanRef.current) : next;
+    mealPlanRef.current = value;
+    setMealPlanState(value);
+  }, []);
+  const setShoppingCategories = useCallback((next: ShoppingCategoryGroup[] | ((prev: ShoppingCategoryGroup[]) => ShoppingCategoryGroup[])) => {
+    const value = typeof next === 'function' ? next(shoppingCategoriesRef.current) : next;
+    shoppingCategoriesRef.current = value;
+    setShoppingCategoriesState(value);
+  }, []);
+  const setActiveTimers = useCallback((next: ActiveTimer[] | ((prev: ActiveTimer[]) => ActiveTimer[])) => {
+    const value = typeof next === 'function' ? next(activeTimersRef.current) : next;
+    activeTimersRef.current = value;
+    setActiveTimersState(value);
+  }, []);
+  const setCookingRecipe = useCallback((next: { recipe: ObsidianRecipe; servings: number } | null) => {
+    cookingRecipeRef.current = next;
+    setCookingRecipeState(next);
+  }, []);
+  useEffect(() => { mealPlanRef.current = mealPlan; }, [mealPlan]);
+  useEffect(() => { shoppingCategoriesRef.current = shoppingCategories; }, [shoppingCategories]);
+  useEffect(() => { activeTimersRef.current = activeTimers; }, [activeTimers]);
+  useEffect(() => { cookingRecipeRef.current = cookingRecipe; }, [cookingRecipe]);
 
   // Canonical vault integrity (R2). `vaultAuthority` is the ONE identity
   // source for scans, writes, imports, autosaves, and handle persistence.
@@ -1660,6 +1760,7 @@ export default function App({
       setEditingRecipe(null);
     }
     setSelectedRecipe(null);
+    cookingRecipeRef.current = null;
     setCookingRecipe(null);
     setIsGrabberOpen(false);
     setIsVaultIntelligenceOpen(false);
@@ -1688,11 +1789,14 @@ export default function App({
     recipesRef.current = next.recipes;
     committedRecipesRef.current = next.recipes;
     setNotes(next.notes);
+    mealPlanRef.current = next.mealPlan;
+    shoppingCategoriesRef.current = next.shoppingList;
     setMealPlan(next.mealPlan);
     setShoppingCategories(next.shoppingList);
     hydratedMealPlanRef.current = next.mealPlan;
     hydratedShoppingRef.current = next.shoppingList;
     setSelectedRecipe(next.selectedRecipe);
+    cookingRecipeRef.current = next.cookingRecipe;
     setCookingRecipe(next.cookingRecipe);
     setEditingRecipe(next.editingRecipe);
     setVaultStatus({
@@ -5084,22 +5188,39 @@ export default function App({
     // Remove by canonical vault-path identity, never basename (defect B).
     setPersonalRecipes((prev) => removeCanonicalRecipe(prev, recipeToDelete));
     setSelectedRecipe((prev) => (prev && sameCanonicalRecipeIdentity(prev, recipeToDelete) ? null : prev));
-    setCookingRecipe((prev) => (prev && sameCanonicalRecipeIdentity(prev.recipe, recipeToDelete) ? null : prev));
+    if (cookingRecipeRef.current && sameCanonicalRecipeIdentity(cookingRecipeRef.current.recipe, recipeToDelete)) {
+      cookingRecipeRef.current = null;
+      setCookingRecipe(null);
+    }
     markImageMutation();
   };
 
-  // Start Cooking Mode
+  // Start Cooking Mode. The ref makes the change visible synchronously to the
+  // ACI-05 kitchen capability without changing the existing modal flow.
+  const setCookingMode = (next: { recipe: ObsidianRecipe; servings: number } | null) => {
+    cookingRecipeRef.current = next;
+    setCookingRecipe(next);
+  };
   const handleStartCooking = (recipe: ObsidianRecipe, servings?: number) => {
-    setCookingRecipe({
+    setCookingMode({
       recipe,
       servings: servings || recipe.servings || 4,
     });
   };
 
   // Add Timer — single global entry point used by Recipe Detail, Cooking Mode,
-  // and the custom timer UI. `semanticKey` (from Cooking Mode) makes a repeat
-  // start RESTART/REPLACE the same step timer instead of duplicating it.
-  const handleStartTimer = (recipeTitle: string, minutes: number, label: string, semanticKey?: string) => {
+  // the custom timer UI and the ACI-05 kitchen capability. `semanticKey` (from
+  // Cooking Mode) makes a repeat start RESTART/REPLACE the same step timer.
+  const setTimersAndRef = (next: ActiveTimer[]) => {
+    activeTimersRef.current = next;
+    setActiveTimers(next);
+  };
+  const startKitchenTimer = (
+    recipeTitle: string,
+    minutes: number,
+    label: string,
+    semanticKey?: string,
+  ): ActiveTimer => {
     const now = Date.now();
     const totalSecs = Math.round(minutes * 60);
     const newTimer = createTimer(
@@ -5113,17 +5234,23 @@ export default function App({
       },
       now
     );
-    setActiveTimers((prev) => upsertTimer(prev, newTimer, semanticKey));
+    const next = upsertTimer(activeTimersRef.current, newTimer, semanticKey);
+    setTimersAndRef(next);
+    return next.find((timer) => timer.id === newTimer.id || (semanticKey && timer.semanticKey === semanticKey)) ?? newTimer;
+  };
+  const handleStartTimer = (recipeTitle: string, minutes: number, label: string, semanticKey?: string) => {
+    startKitchenTimer(recipeTitle, minutes, label, semanticKey);
   };
 
   const handleToggleTimer = (id: string) => {
-    setActiveTimers((prev) =>
-      prev.map((t) => (t.id === id ? (t.isRunning ? pauseTimer(t, Date.now()) : resumeTimer(t, Date.now())) : t))
+    const now = Date.now();
+    setTimersAndRef(
+      activeTimersRef.current.map((t) => (t.id === id ? (t.isRunning ? pauseTimer(t, now) : resumeTimer(t, now)) : t)),
     );
   };
 
   const handleDeleteTimer = (id: string) => {
-    setActiveTimers((prev) => prev.filter((t) => t.id !== id));
+    setTimersAndRef(activeTimersRef.current.filter((t) => t.id !== id));
   };
 
   const handleAddCustomTimer = () => {
@@ -5528,13 +5655,9 @@ export default function App({
       ];
 
       slots.forEach(({ type, slot }) => {
-        if (!slot?.recipeTitle) return;
+        if (!slot?.recipeId && !slot?.recipeTitle) return;
 
-        const matchingRecipe = recipesList.find(
-          (r) =>
-            (slot.recipeId && r.id === slot.recipeId) ||
-            r.title.toLowerCase() === slot.recipeTitle.toLowerCase()
-        );
+        const matchingRecipe = resolveMealPlanSlotRecipe(recipesList, slot);
 
         if (matchingRecipe && matchingRecipe.ingredients.length > 0) {
           const categoryName = `${day.dayName} ${type}: ${matchingRecipe.title}`;
@@ -5564,59 +5687,60 @@ export default function App({
     mealType: 'breakfast' | 'lunch' | 'dinner',
     recipe: ObsidianRecipe
   ) => {
-    setMealPlan((prev) => {
-      const next = normalizeMealPlanDays(prev);
-      next[dayIndex] = {
-        ...next[dayIndex],
-        [mealType]: {
-          recipeId: recipe.id,
-          recipeTitle: recipe.title,
-        },
-      };
-      setShoppingCategories((prevShop) =>
-        generateShoppingFromMealPlan(next, recipes, prevShop)
-      );
-      return next;
-    });
+    const next = normalizeMealPlanDays(mealPlanRef.current);
+    next[dayIndex] = {
+      ...next[dayIndex],
+      [mealType]: {
+        recipeId: recipe.id,
+        recipeTitle: recipe.title,
+        ...(recipe.servings !== undefined ? { servings: recipe.servings } : {}),
+      },
+    };
+    const nextShopping = generateShoppingFromMealPlan(next, recipesRef.current, shoppingCategoriesRef.current);
+    mealPlanRef.current = next;
+    setMealPlan(next);
+    shoppingCategoriesRef.current = nextShopping;
+    setShoppingCategories(nextShopping);
   };
 
   const handleRemoveSlotRecipe = (
     dayIndex: number,
     mealType: 'breakfast' | 'lunch' | 'dinner'
   ) => {
-    setMealPlan((prev) => {
-      const next = normalizeMealPlanDays(prev);
-      next[dayIndex] = {
-        ...next[dayIndex],
-        [mealType]: undefined,
-      };
-      setShoppingCategories((prevShop) =>
-        generateShoppingFromMealPlan(next, recipes, prevShop)
-      );
-      return next;
-    });
+    const next = normalizeMealPlanDays(mealPlanRef.current);
+    next[dayIndex] = {
+      ...next[dayIndex],
+      [mealType]: undefined,
+    };
+    const nextShopping = generateShoppingFromMealPlan(next, recipesRef.current, shoppingCategoriesRef.current);
+    mealPlanRef.current = next;
+    setMealPlan(next);
+    shoppingCategoriesRef.current = nextShopping;
+    setShoppingCategories(nextShopping);
   };
 
   const handleResetMealPlan = () => {
-    setMealPlan(normalizeMealPlanDays([]));
+    const next = normalizeMealPlanDays([]);
+    mealPlanRef.current = next;
+    shoppingCategoriesRef.current = [];
+    setMealPlan(next);
     setShoppingCategories([]);
   };
 
   const handleAddToMealPlan = (r: ObsidianRecipe) => {
-    setMealPlan((prev) => {
-      const next = addRecipeToMealPlan(prev, r);
-      setShoppingCategories((prevShop) =>
-        generateShoppingFromMealPlan(next, recipes, prevShop)
-      );
-      return next;
-    });
+    const next = addRecipeToMealPlan(mealPlanRef.current, r);
+    const nextShopping = generateShoppingFromMealPlan(next, recipesRef.current, shoppingCategoriesRef.current);
+    mealPlanRef.current = next;
+    setMealPlan(next);
+    shoppingCategoriesRef.current = nextShopping;
+    setShoppingCategories(nextShopping);
     setActiveTab('mealplan');
   };
 
   const handleGenerateWeeklyShoppingList = () => {
-    setShoppingCategories((prevShop) =>
-      generateShoppingFromMealPlan(normalizeMealPlanDays(mealPlan), recipes, prevShop)
-    );
+    const nextShopping = generateShoppingFromMealPlan(normalizeMealPlanDays(mealPlanRef.current), recipesRef.current, shoppingCategoriesRef.current);
+    shoppingCategoriesRef.current = nextShopping;
+    setShoppingCategories(nextShopping);
     setActiveTab('shopping');
   };
 
@@ -5723,49 +5847,28 @@ export default function App({
   };
 
   const handleGenerateShoppingForDay = (day: MealPlanDay) => {
-    const mealSlots: { mealType: string; recipeTitle: string; recipeId?: string }[] = [];
-    if (day.breakfast?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Breakfast',
-        recipeTitle: day.breakfast.recipeTitle,
-        recipeId: day.breakfast.recipeId,
-      });
-    }
-    if (day.lunch?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Lunch',
-        recipeTitle: day.lunch.recipeTitle,
-        recipeId: day.lunch.recipeId,
-      });
-    }
-    if (day.dinner?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Dinner',
-        recipeTitle: day.dinner.recipeTitle,
-        recipeId: day.dinner.recipeId,
-      });
-    }
+    const mealSlots: { mealType: string; slot: MealPlanDay['breakfast'] }[] = [
+      { mealType: 'Breakfast', slot: day.breakfast },
+      { mealType: 'Lunch', slot: day.lunch },
+      { mealType: 'Dinner', slot: day.dinner },
+    ].filter((entry) => entry.slot?.recipeId || entry.slot?.recipeTitle);
 
     if (mealSlots.length === 0) return;
 
     const dayCategoryGroups: ShoppingCategoryGroup[] = [];
 
-    mealSlots.forEach((slot) => {
-      const matchingRecipe = recipes.find(
-        (r) =>
-          (slot.recipeId && r.id === slot.recipeId) ||
-          r.title.toLowerCase() === slot.recipeTitle.toLowerCase()
-      );
+    mealSlots.forEach(({ mealType, slot }) => {
+      const matchingRecipe = resolveMealPlanSlotRecipe(recipes, slot);
 
       if (matchingRecipe && matchingRecipe.ingredients.length > 0) {
         dayCategoryGroups.push({
-          category: `${day.dayName} ${slot.mealType}: ${matchingRecipe.title}`,
+          category: `${day.dayName} ${mealType}: ${matchingRecipe.title}`,
           items: matchingRecipe.ingredients.map((ing, idx) => {
             const cleanText = ing.original.replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').trim();
             return {
               id: `${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
               text: cleanText || ing.name,
-              recipeSources: [`${day.dayName} ${slot.mealType}: ${matchingRecipe.title}`],
+              recipeSources: [`${day.dayName} ${mealType}: ${matchingRecipe.title}`],
               isChecked: false,
             };
           }),
@@ -5774,11 +5877,49 @@ export default function App({
     });
 
     if (dayCategoryGroups.length > 0) {
+      shoppingCategoriesRef.current = dayCategoryGroups;
       setShoppingCategories(dayCategoryGroups);
     }
 
     setActiveTab('shopping');
   };
+
+  /**
+   * ACI-05. One application-owned capability over the EXISTING Meal Planner,
+   * Shopping List, Cooking Mode and timer state. No new storage or subsystem.
+   */
+  const shisoKitchenCapability = useMemo(() => createShisoKitchenCapability({
+    getRecipes: () => recipesRef.current,
+    getMealPlan: () => mealPlanRef.current,
+    getShopping: () => shoppingCategoriesRef.current,
+    getCookingRecipe: () => cookingRecipeRef.current,
+    getTimers: () => activeTimersRef.current,
+    now: () => Date.now(),
+    getVaultState: () => {
+      const session = activeVaultRef.current.session;
+      return {
+        connected: session.kind !== 'starter',
+        writable: session.kind === 'filesystem' && session.writable && !vaultAuthority.writesBlocked(),
+      };
+    },
+    setMealPlan: (next) => {
+      mealPlanRef.current = next;
+      setMealPlan(next);
+    },
+    setShopping: (next) => {
+      shoppingCategoriesRef.current = next;
+      setShoppingCategories(next);
+    },
+    setCookingRecipe: (next) => {
+      cookingRecipeRef.current = next;
+      setCookingMode(next);
+    },
+    setTimers: (next) => {
+      setTimersAndRef(next);
+    },
+    persistMealPlan: persistMealPlanSnapshot,
+    persistShopping: persistShoppingSnapshot,
+  }), [persistMealPlanSnapshot, persistShoppingSnapshot, vaultAuthority]);
 
   // Compute Tags, Cuisines, Categories
   const availableTags = useMemo(() => {
@@ -6853,7 +6994,7 @@ export default function App({
             onToggleTimer={handleToggleTimer}
             onDeleteTimer={handleDeleteTimer}
             onAddCustomTimer={handleAddCustomTimer}
-            onClose={() => setCookingRecipe(null)}
+            onClose={() => setCookingMode(null)}
           />
         </React.Suspense>
       )}
@@ -6987,6 +7128,7 @@ export default function App({
         conversationHistory={conversationHistoryProps}
         network={networkAdapter}
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
+        kitchen={shisoKitchenCapability}
         vaultScope={shisoDraftVaultScope}
         onVaultRecipeSelected={handleShisoVaultRecipeSelected}
         getSaveAuthorizationRecipe={getShisoSaveAuthorizationRecipe}

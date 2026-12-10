@@ -31,12 +31,85 @@ interface RecipeEvidence {
   instructionsTruncated: boolean;
 }
 
+interface KitchenSlotEvidence {
+  readonly day: string;
+  readonly meal: string;
+  readonly title: string;
+  readonly servings?: number;
+  readonly resolved: boolean;
+}
+
+interface KitchenEvidence {
+  planRevision: string;
+  shoppingRevision: string;
+  slots: KitchenSlotEvidence[];
+  actions: string[];
+  shopping?: {
+    added: number;
+    combined: number;
+    preserved: number;
+    skipped: number;
+    ambiguous: number;
+    sample: string[];
+  };
+  cooking?: { title: string; servings: number };
+  timers: Array<{ id?: string; label: string; remainingSeconds: number; running: boolean }>;
+}
+
 export interface ShisoTaskEvidenceStore {
   readonly recipes: Map<string, RecipeEvidence>;
+  kitchen: KitchenEvidence | null;
 }
 
 export function createShisoTaskEvidenceStore(): ShisoTaskEvidenceStore {
-  return { recipes: new Map() };
+  return { recipes: new Map(), kitchen: null };
+}
+
+function kitchenSlots(data: Record<string, unknown>): KitchenSlotEvidence[] {
+  if (!Array.isArray(data['meal_plan'])) return [];
+  return data['meal_plan'].slice(0, 21).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    const day = text(row['day'], 20);
+    const meal = text(row['meal'], 20);
+    const title = text(row['recipe_title'], 200);
+    if (!day || !meal || !title) return [];
+    return [{
+      day,
+      meal,
+      title,
+      ...(typeof row['servings'] === 'number' && Number.isFinite(row['servings']) ? { servings: row['servings'] } : {}),
+      resolved: row['resolved'] === true,
+    }];
+  });
+}
+
+function timerEvidenceRows(entries: readonly unknown[]): KitchenEvidence['timers'] {
+  return entries.slice(0, 8).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    const label = text(row['label'], 120);
+    if (!label) return [];
+    return [{
+      ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
+      label,
+      remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
+      running: row['running'] === true,
+    }];
+  });
+}
+
+function ensureKitchen(store: ShisoTaskEvidenceStore): KitchenEvidence {
+  if (store.kitchen === null) {
+    store.kitchen = { planRevision: '', shoppingRevision: '', slots: [], actions: [], timers: [] };
+  }
+  return store.kitchen;
+}
+
+function kitchenAction(store: ShisoTaskEvidenceStore, action: string): void {
+  const kitchen = ensureKitchen(store);
+  kitchen.actions.push(text(action, 320));
+  if (kitchen.actions.length > 8) kitchen.actions.splice(0, kitchen.actions.length - 8);
 }
 
 function text(value: unknown, limit = 400): string {
@@ -100,7 +173,108 @@ export function captureShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
   observation: ShisoObservation,
 ): void {
-  if (!observation.ok || (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe')) return;
+  if (!observation.ok) return;
+  if (observation.tool === 'get_kitchen_context' || observation.tool === 'propose_kitchen_task' || observation.tool === 'update_meal_plan' || observation.tool === 'prepare_shopping_list' || observation.tool === 'start_cooking_mode' || observation.tool === 'manage_timer') {
+    const data = observation.data;
+    // A success receipt without the authoritative plan snapshot cannot be paired
+    // with previously captured slots; ignore it rather than advance revisions.
+    if ((observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') && !Array.isArray(data['meal_plan'])) return;
+    const kitchen = ensureKitchen(store);
+    if (observation.tool === 'propose_kitchen_task') {
+      const receipts = Array.isArray(data['receipts']) ? data['receipts'] : [];
+      for (const entry of receipts.slice(0, 8)) {
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const receipt = entry as Record<string, unknown>;
+        const summary = text(receipt['summary'], 300);
+        if (summary) kitchenAction(store, `kitchen task: ${summary}`);
+      }
+      return;
+    }
+    if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
+      if (observation.tool === 'get_kitchen_context') {
+        if (Array.isArray(data['timers'])) kitchen.timers = timerEvidenceRows(data['timers']);
+        const cookingRow = data['cooking'] !== null && typeof data['cooking'] === 'object' && !Array.isArray(data['cooking'])
+          ? data['cooking'] as Record<string, unknown>
+          : null;
+        const cookingTitle = cookingRow ? text(cookingRow['recipe_title'], 200) : '';
+        if (cookingTitle) {
+          kitchen.cooking = { title: cookingTitle, servings: typeof cookingRow?.['servings'] === 'number' ? cookingRow['servings'] : 0 };
+        } else {
+          delete kitchen.cooking;
+        }
+      }
+      kitchen.planRevision = text(data['plan_revision'], 80);
+      kitchen.shoppingRevision = text(data['shopping_revision'], 80);
+      const slots = kitchenSlots(data);
+      if (Array.isArray(data['meal_plan'])) kitchen.slots = slots;
+      if (observation.tool === 'update_meal_plan') {
+        const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
+        const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
+        const persistence = text(data['persistence'], 40);
+        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}${data['superseded'] === true ? ', superseded=true' : ''}`);
+      }
+    }
+    if (observation.tool === 'prepare_shopping_list') {
+      kitchen.shoppingRevision = text(data['shopping_revision'], 80);
+      const added = Array.isArray(data['added']) ? data['added'] : [];
+      const combined = Array.isArray(data['combined']) ? data['combined'] : [];
+      const skipped = Array.isArray(data['skipped']) ? data['skipped'] : [];
+      const ambiguous = Array.isArray(data['ambiguous']) ? data['ambiguous'] : [];
+      kitchen.shopping = {
+        added: added.length,
+        combined: combined.length,
+        preserved: typeof data['preserved_categories'] === 'number' ? data['preserved_categories'] : 0,
+        skipped: skipped.length,
+        ambiguous: ambiguous.length,
+        sample: added.slice(0, 8).map((entry) => {
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return '';
+          return text((entry as Record<string, unknown>)['text'], 120);
+        }).filter(Boolean),
+      };
+      kitchenAction(store, `prepare_shopping_list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}${data['superseded'] === true ? ', superseded=true' : ''}`);
+    }
+    if (observation.tool === 'start_cooking_mode') {
+      const title = text(data['recipe_title'], 200);
+      const servings = typeof data['servings'] === 'number' ? data['servings'] : 0;
+      if (title) kitchen.cooking = { title, servings };
+      kitchenAction(store, `start_cooking_mode: ${title} at ${servings} servings`);
+    }
+    if (observation.tool === 'manage_timer') {
+      const action = text(data['action'], 20);
+      if (Array.isArray(data['timers'])) kitchen.timers = timerEvidenceRows(data['timers']);
+      const timer = data['timer'];
+      if (timer !== null && typeof timer === 'object' && !Array.isArray(timer)) {
+        const row = timer as Record<string, unknown>;
+        const label = text(row['label'], 120);
+        if (label) {
+          const view = {
+            ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
+            label,
+            remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
+            running: row['running'] === true,
+          };
+          kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${view.remainingSeconds}s, running=${view.running}`);
+          const index = view.id ? kitchen.timers.findIndex((entry) => entry.id === view.id) : -1;
+          if (index >= 0) {
+            kitchen.timers[index] = view;
+          } else if (action === 'start' || action === 'resume' || action === 'pause') {
+            kitchen.timers = [...kitchen.timers, view].slice(-8);
+          }
+        }
+      } else if (action === 'cancel') {
+        const cancelledId = text(data['cancelled_timer_id'], 120);
+        kitchen.timers = cancelledId ? kitchen.timers.filter((entry) => entry.id !== cancelledId) : kitchen.timers;
+        kitchenAction(store, `manage_timer cancel: ${cancelledId}`);
+      }
+      if (action === 'cancel') {
+        const cancelledId = text(data['cancelled_timer_id'], 120)
+          || (timer !== null && typeof timer === 'object' && !Array.isArray(timer) ? text((timer as Record<string, unknown>)['id'], 120) : '');
+        if (cancelledId) kitchen.timers = kitchen.timers.filter((entry) => entry.id !== cancelledId);
+      }
+    }
+    return;
+  }
+  if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
   const data = observation.data;
   const { title, provenance } = identityFor(data);
   const key = provenance === 'Vault recipe' ? title : provenance;
@@ -155,8 +329,38 @@ function renderRecipe(recipe: RecipeEvidence): string {
  * Renders the bounded evidence sent on every model step. The caller owns the
  * final total cap; this function only guarantees each recipe is bounded.
  */
+function renderKitchen(kitchen: KitchenEvidence): string {
+  const lines = [
+    'KITCHEN STATE (application receipts)',
+    `plan_revision: ${kitchen.planRevision || 'unknown'}`,
+    `shopping_revision: ${kitchen.shoppingRevision || 'unknown'}`,
+  ];
+  if (kitchen.slots.length > 0) {
+    lines.push('Meal plan:');
+    for (const slot of kitchen.slots.slice(0, 21)) {
+      lines.push(`- ${slot.day} ${slot.meal}: ${slot.title}${slot.servings !== undefined ? ` (${slot.servings} servings)` : ''}${slot.resolved ? '' : ' [unresolved recipe]'}`);
+    }
+  }
+  if (kitchen.actions.length > 0) {
+    lines.push('Recent kitchen receipts:');
+    for (const action of kitchen.actions.slice(-6)) lines.push(`- ${action}`);
+  }
+  if (kitchen.shopping) {
+    lines.push(`Shopping: ${kitchen.shopping.added} added, ${kitchen.shopping.combined} combined, ${kitchen.shopping.preserved} preserved categories, ${kitchen.shopping.skipped} skipped, ${kitchen.shopping.ambiguous} ambiguous`);
+    if (kitchen.shopping.sample.length > 0) lines.push(`Sample items: ${kitchen.shopping.sample.join('; ')}`);
+  }
+  if (kitchen.cooking) lines.push(`Cooking Mode: ${kitchen.cooking.title} at ${kitchen.cooking.servings} servings`);
+  if (kitchen.timers.length > 0) {
+    lines.push(`Timers: ${kitchen.timers.map((timer) => `${timer.label} (${timer.remainingSeconds}s, ${timer.running ? 'running' : 'paused'})`).join('; ')}`);
+  }
+  return lines.join('\n');
+}
+
 export function renderShisoTaskEvidence(store: ShisoTaskEvidenceStore): string {
-  const blocks = [...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe);
+  const blocks = [
+    ...(store.kitchen !== null ? [renderKitchen(store.kitchen)] : []),
+    ...[...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe),
+  ];
   if (blocks.length === 0) return '';
   return blocks.join('\n\n').slice(0, SHISO_LIMITS.maxTaskEvidenceChars);
 }

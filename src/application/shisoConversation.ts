@@ -41,6 +41,7 @@ import {
 import type { NetworkAdapter, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
+import { executeKitchenTask } from './shisoKitchenTask';
 import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import {
   captureShisoTaskEvidence,
@@ -520,6 +521,8 @@ export interface ShisoTurnDeps {
   readonly nutritionAuthority?: {
     readonly enabled: boolean;
   };
+  /** Trusted owner approval for one normalized kitchen task. */
+  readonly confirmKitchenTask?: (task: import('../core/shiso/protocol').ShisoKitchenTask) => Promise<boolean> | boolean;
   /**
    * C1.7 S5: optional, read-only progress notifications for REAL engine steps.
    * No token-level or speculative updates; the UI must not imply streaming.
@@ -2054,6 +2057,51 @@ export async function runShisoConversationTurn(
           code: 'unsupported',
           message: 'That capability could not be completed.',
         };
+      }
+      if (turn.tool === 'propose_kitchen_task' && executed.ok) {
+        const proposed = executed.data['kitchen_task'] as import('../core/shiso/protocol').ShisoKitchenTask | undefined;
+        if (proposed !== undefined) {
+          let approved = false;
+          try {
+            approved = deps.confirmKitchenTask !== undefined
+              ? await deps.confirmKitchenTask(proposed) === true
+              : false;
+          } catch {
+            approved = false;
+          }
+          if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+          if (!approved) {
+            executed = {
+              ok: false,
+              tool: 'propose_kitchen_task',
+              code: 'kitchen_approval_required',
+              message: 'The kitchen task was prepared but the owner did not approve it. Nothing was changed.',
+            };
+          } else if (deps.toolContext.kitchen === undefined) {
+            executed = {
+              ok: false,
+              tool: 'propose_kitchen_task',
+              code: 'kitchen_unavailable',
+              message: 'The kitchen owners are not mounted on this surface. Nothing was changed.',
+            };
+          } else {
+            const result = await executeKitchenTask(deps.toolContext.kitchen, proposed, deps.signal);
+            if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+            executed = result.ok
+              ? {
+                  ok: true,
+                  tool: 'propose_kitchen_task',
+                  summary: result.summary,
+                  data: Object.freeze({ approved: true, receipts: result.receipts }),
+                }
+              : {
+                  ok: false,
+                  tool: 'propose_kitchen_task',
+                  code: 'kitchen_task_failed',
+                  message: result.summary,
+                };
+          }
+        }
       }
       // An already-started operation is not rolled back. Do not retain a late
       // result as the current turn or begin another provider/tool iteration.

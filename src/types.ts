@@ -129,6 +129,8 @@ export interface MealPlanSlot {
   recipeId?: string;
   recipeTitle?: string;
   customText?: string;
+  /** ACI-05: planned servings for this slot; absent means the recipe's own yield. */
+  servings?: number;
 }
 
 export interface MealPlanDay {
