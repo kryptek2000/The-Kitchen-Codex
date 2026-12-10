@@ -10,6 +10,9 @@ import {
   parseShisoDecision,
   SHISO_KITCHEN_MODULE,
 } from '../../server/shiso/conversationTurn';
+import { unrestrictedKitchenAuthorization } from '../../src/core/shiso/kitchenAuthorization';
+
+const granted = () => unrestrictedKitchenAuthorization();
 
 function context(kitchen?: ShisoKitchenCapability): ShisoToolContext {
   return {
@@ -219,7 +222,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       tool: 'update_meal_plan',
       expected_revision: 'plan-1',
       plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
-    }, context(kitchen));
+    }, context(kitchen), undefined, granted());
     expect(update.ok).toBe(true);
     if (!update.ok) return;
     expect(update.data['plan_revision']).toBe('plan-2');
@@ -247,7 +250,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       tool: 'update_meal_plan',
       expected_revision: 'old',
       plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
-    }, context(kitchen));
+    }, context(kitchen), undefined, granted());
     expect(stale.ok).toBe(false);
     const staleFailure = stale as Extract<typeof stale, { ok: false }>;
     expect(staleFailure.code).toBe('stale_meal_plan');
@@ -255,7 +258,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     const missing = await executeShisoTool({
       tool: 'start_cooking_mode',
       recipe_id: 'missing',
-    }, context(kitchen));
+    }, context(kitchen), undefined, granted());
     expect(missing.ok).toBe(false);
     const missingFailure = missing as Extract<typeof missing, { ok: false }>;
     expect(missingFailure.code).toBe('recipe_not_found');
@@ -269,7 +272,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       expected_shopping_revision: 'shop-1',
       already_have: ['salt'],
       extra_items: [{ text: 'coffee', category: 'Other' }],
-    }, context(kitchen));
+    }, context(kitchen), undefined, granted());
     expect(shopping.ok).toBe(true);
     expect(kitchen.prepareShoppingList).toHaveBeenCalledWith({
       expectedPlanRevision: 'plan-1',
@@ -285,7 +288,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       minutes: 10,
       recipe_title: 'Chicken',
       semantic_key: 'chicken::step:2',
-    }, context(kitchen));
+    }, context(kitchen), undefined, granted());
     expect(timer.ok).toBe(true);
     expect(kitchen.manageTimer).toHaveBeenCalledWith({
       action: 'start',
@@ -294,6 +297,68 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       recipeTitle: 'Chicken',
       semanticKey: 'chicken::step:2',
     }, undefined);
+  });
+
+  it('refuses every material kitchen mutation without a user-derived grant', async () => {
+    const kitchen = capability();
+    const update = await executeShisoTool({
+      tool: 'update_meal_plan',
+      expected_revision: 'plan-1',
+      plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    }, context(kitchen));
+    expect(update).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.updateMealPlan).not.toHaveBeenCalled();
+
+    const shopping = await executeShisoTool({
+      tool: 'prepare_shopping_list',
+      expected_plan_revision: 'plan-1',
+      expected_shopping_revision: 'shop-1',
+    }, context(kitchen));
+    expect(shopping).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.prepareShoppingList).not.toHaveBeenCalled();
+
+    const cooking = await executeShisoTool({ tool: 'start_cooking_mode', recipe_id: 'chicken' }, context(kitchen));
+    expect(cooking).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.startCooking).not.toHaveBeenCalled();
+
+    const timer = await executeShisoTool({ tool: 'manage_timer', action: 'start', label: 'Roast', minutes: 25 }, context(kitchen));
+    expect(timer).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.manageTimer).not.toHaveBeenCalled();
+  });
+
+  it('enforces day, shopping, cooking and timer target scope', async () => {
+    const kitchen = capability();
+    const mondayOnly = {
+      ...granted(),
+      plan: { days: new Set(['Monday' as const]), meals: new Set(['dinner' as const]), allowRemove: false },
+    };
+    const outsideDay = await executeShisoTool({
+      tool: 'update_meal_plan',
+      expected_revision: 'plan-1',
+      plan_edits: [{ day: 'Tuesday', meal: 'dinner', recipe_id: 'chicken' }],
+    }, context(kitchen), undefined, mondayOnly);
+    expect(outsideDay).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.updateMealPlan).not.toHaveBeenCalled();
+
+    const noShopping = { ...granted(), shopping: undefined };
+    const shopping = await executeShisoTool({
+      tool: 'prepare_shopping_list',
+      expected_plan_revision: 'plan-1',
+      expected_shopping_revision: 'shop-1',
+    }, context(kitchen), undefined, noShopping);
+    expect(shopping).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+
+    const cookingChicken = {
+      ...granted(),
+      cooking: { anyRecipe: false, recipeIds: new Set(['Recipes/Chicken.md']), recipeTitles: new Set(['chicken']) },
+    };
+    const wrongCooking = await executeShisoTool({ tool: 'start_cooking_mode', recipe_id: 'Recipes/Pasta.md' }, context(kitchen), undefined, cookingChicken);
+    expect(wrongCooking).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+
+    const timerOne = { ...granted(), timers: { start: false, controlIds: new Set(['t1']) } };
+    const wrongTimer = await executeShisoTool({ tool: 'manage_timer', action: 'cancel', timer_id: 't2' }, context(kitchen), undefined, timerOne);
+    expect(wrongTimer).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
+    expect(kitchen.manageTimer).not.toHaveBeenCalled();
   });
 
   it('does not start a kitchen mutation when the caller is already cancelled', async () => {
@@ -335,7 +400,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       manageTimer: vi.fn(async () => { throw new Error('timer crashed'); }),
     });
     const controller = new AbortController();
-    const update = await executeShisoTool({ tool: 'update_meal_plan', expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }, context(kitchen), controller.signal);
+    const update = await executeShisoTool({ tool: 'update_meal_plan', expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }, context(kitchen), controller.signal, granted());
     expect(update).toMatchObject({ ok: false, code: 'kitchen_unavailable' });
     expect(kitchen.updateMealPlan).toHaveBeenCalledWith(expect.anything(), controller.signal);
     const timer = await executeShisoTool({ tool: 'manage_timer', action: 'list' }, context(kitchen));

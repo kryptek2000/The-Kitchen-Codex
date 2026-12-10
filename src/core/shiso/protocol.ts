@@ -1072,6 +1072,7 @@ export type ShisoObservationFailureCode =
   // ACI-05 kitchen coordination. Each failure is precise so the model can
   // recover without inventing plan/shopping/timer state.
   | 'kitchen_unavailable'
+  | 'kitchen_not_authorized'
   | 'meal_plan_rejected'
   | 'stale_meal_plan'
   | 'shopping_rejected'

@@ -362,6 +362,7 @@ export const SHISO_KITCHEN_MODULE = [
   "- If update_meal_plan or prepare_shopping_list returns superseded=true, another change landed before the receipt returned. Say that the receipt describes the snapshot written, not the current live state, and re-read the kitchen context before further action.",
   "- After the plan receipt, call prepare_shopping_list with the CURRENT plan_revision and shopping_revision returned by the application. Inspect added/combined/skipped/ambiguous outcomes. Do not claim a complete shopping list when items were skipped or measurements were incompatible.",
   "- A scoped request such as 'plan five dinners and prepare my shopping list' authorizes the ordinary plan slots and shopping derivation. Do not ask for confirmation for each slot. Ask only when the objective requires destructive replacement, a costly action, or a materially ambiguous choice.",
+  "- If a kitchen mutation returns kitchen_not_authorized, the current request did not name that operation or target. Do not retry the same out-of-scope target; ask one specific, natural question or use only the exact operation the user stated.",
   "",
   "SHOPPING METHOD",
   "- The application derives requirements from the actual planned recipes and planned servings. It combines compatible mass/volume/count quantities, preserves unrelated shopping categories and items, and avoids duplicate additions on retries.",

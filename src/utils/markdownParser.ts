@@ -1660,6 +1660,12 @@ const SHOPPING_SOURCES_META = /<!--\s*shiso-sources:\s*([^\s>]+)\s*-->\s*$/i;
 /**
  * Serializes Weekly Meal Plan into an Obsidian Markdown note
  */
+function fallbackRecipeLabel(recipeId: string): string {
+  const file = recipeId.split('/').pop() ?? recipeId;
+  const stem = file.replace(/\.md$/i, '').replace(/[-_]+/g, ' ').trim();
+  return stem || 'Planned meal';
+}
+
 export function serializeMealPlanToMarkdown(mealPlan: MealPlanDay[]): string {
   const frontmatterObj = {
     type: 'meal-plan',
@@ -1672,14 +1678,15 @@ export function serializeMealPlanToMarkdown(mealPlan: MealPlanDay[]): string {
   mealPlan.forEach((day) => {
     md += `## ${day.dayName}\n`;
     const slotLine = (label: string, slot: MealPlanDay['breakfast']) => {
-      if (!slot?.recipeTitle) return '';
+      const explicitTitle = slot?.recipeTitle?.trim() || '';
+      const rawId = typeof slot?.recipeId === 'string' ? slot.recipeId.trim() : '';
+      const recipeTitle = explicitTitle || (rawId ? fallbackRecipeLabel(rawId) : '');
+      if (!recipeTitle) return '';
       const servings = typeof slot.servings === 'number' && Number.isInteger(slot.servings) && slot.servings >= 1 && slot.servings <= 100
         ? ` (serves ${slot.servings})`
         : '';
-      const recipeId = typeof slot.recipeId === 'string' && slot.recipeId.trim()
-        ? ` <!-- shiso-recipe:${encodeKitchenMeta(slot.recipeId.trim())} -->`
-        : '';
-      return `- **${label}**: [[${slot.recipeTitle}]]${servings}${recipeId}\n`;
+      const recipeId = rawId ? ` <!-- shiso-recipe:${encodeKitchenMeta(rawId)} -->` : '';
+      return `- **${label}**: [[${recipeTitle}]]${servings}${recipeId}\n`;
     };
     md += slotLine('Breakfast', day.breakfast);
     md += slotLine('Lunch', day.lunch);
@@ -1739,9 +1746,9 @@ export function parseMealPlanFromMarkdown(text: string): MealPlanDay[] {
           ? parsedServings
           : undefined;
 
-        if (recipeTitle && ['breakfast', 'lunch', 'dinner'].includes(slotType)) {
+        if ((recipeTitle || recipeId !== undefined) && ['breakfast', 'lunch', 'dinner'].includes(slotType)) {
           days[currentDayIndex][slotType] = {
-            recipeTitle,
+            ...(recipeTitle ? { recipeTitle } : {}),
             ...(recipeId !== undefined ? { recipeId } : {}),
             ...(servings !== undefined ? { servings } : {}),
           };

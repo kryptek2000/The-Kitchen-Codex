@@ -3551,4 +3551,65 @@ servings: 2
     expect(await readFile(join(rootPath, 'Shopping List.md'), 'utf8')).toBe(shoppingMarkdown);
   }, 120000);
 
+  it('resolves the exact recipe for ordinary weekly and per-day shopping', async () => {
+    failWriteSuffixes.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-ordinary-shopping-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner', 'Weeknight'), { recursive: true });
+    await mkdir(join(rootPath, 'Recipes', 'Dinner', 'Weekend'), { recursive: true });
+    const chickenFile = (label: string, amount: string) => `---
+title: "Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# ${label}
+## Ingredients
+- ${amount} chicken thighs
+## Instructions
+1. Roast.
+`;
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Weeknight', 'Chicken.md'), chickenFile('Weeknight', '1 lb weeknight'), 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Weekend', 'Chicken.md'), chickenFile('Weekend', '2 lb weekend'), 'utf8');
+    const weekendId = 'Recipes/Dinner/Weekend/Chicken.md';
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---\ntype: meal-plan\n---\n\n## Monday\n- **Dinner**: [[Chicken]] (serves 2) <!-- shiso-recipe:${encodeURIComponent(weekendId).replace(/-/g, '%2D')} -->\n`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---\ntype: shopping-list\n---\n\n## Custom\n- [ ] coffee\n`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Ordinary Shopping Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const network = {
+      post: async (path: string) => ({ status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } }),
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string }) => (await network.post(request.path, undefined)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Ordinary Shopping Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Meal Planner' })[0]);
+    await screen.findByText('Weekly Meal Plan');
+    fireEvent.click(await screen.findByRole('button', { name: /Weekly Shopping List/ }));
+    await waitFor(async () => {
+      const shopping = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+      expect(shopping).toContain('2 lb weekend chicken thighs');
+      expect(shopping).not.toContain('1 lb weeknight chicken thighs');
+    }, { timeout: 15000 });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Meal Planner' })[0]);
+    fireEvent.click(await screen.findByTitle('Generate shopping list for Monday'));
+    await waitFor(async () => {
+      const shopping = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+      expect(shopping).toContain('2 lb weekend chicken thighs');
+      expect(shopping).not.toContain('1 lb weeknight chicken thighs');
+    }, { timeout: 15000 });
+  }, 120000);
+
 });

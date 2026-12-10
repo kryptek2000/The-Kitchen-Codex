@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MealPlanDay, ObsidianRecipe, ShoppingCategoryGroup } from '../../src/types';
 import {
   aggregateShoppingFromMealPlan,
+  resolveMealPlanSlotRecipe,
   applyMealPlanEdits,
   mealPlanRevision,
   readMealPlanView,
@@ -278,6 +279,28 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(readMealPlanView(plan, [renamed])[0]).toMatchObject({ recipe_id: chickenSoup.id, resolved: true });
     const shopping = aggregateShoppingFromMealPlan(plan, [renamed]);
     expect(shopping.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth'))).toBe(true);
+  });
+
+  it('persists an ID-only slot and resolves it through the shared ordinary-planner contract', () => {
+    const plan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeId: chickenSoup.id, servings: 2 } }];
+    const markdown = serializeMealPlanToMarkdown(plan);
+    expect(markdown).toContain('<!-- shiso-recipe:');
+    expect(markdown).toContain('[[chicken soup]]');
+    const parsed = parseMealPlanFromMarkdown(markdown);
+    expect(parsed[0]?.dinner).toMatchObject({ recipeId: chickenSoup.id, servings: 2 });
+    expect(resolveMealPlanSlotRecipe([chickenSoup], parsed[0]?.dinner)?.id).toBe(chickenSoup.id);
+    const idOnlyLine = parseMealPlanFromMarkdown('---\n---\n\n## Tuesday\n- **Dinner**: <!-- shiso-recipe:Recipes%2FDinner%2FChicken.md --> (serves 2)\n');
+    expect(idOnlyLine[1]?.dinner).toMatchObject({ recipeId: 'Recipes/Dinner/Chicken.md', servings: 2 });
+  });
+
+  it('resolves an explicit ID before title and never falls back to a same-title recipe', () => {
+    const weeknight = { ...chickenSoup, id: 'Recipes/Dinner/Weeknight/Chicken.md', title: 'Chicken' };
+    const weekend = { ...chickenSoup, id: 'Recipes/Dinner/Weekend/Chicken.md', title: 'Chicken' };
+    const ordered = [weeknight, weekend];
+    expect(resolveMealPlanSlotRecipe(ordered, { recipeId: weekend.id, recipeTitle: 'Chicken' })?.id).toBe(weekend.id);
+    expect(resolveMealPlanSlotRecipe(ordered, { recipeId: 'Recipes/Missing/Chicken.md', recipeTitle: 'Chicken' })).toBeNull();
+    expect(resolveMealPlanSlotRecipe(ordered, { recipeTitle: 'Chicken' })).toBeNull();
+    expect(resolveMealPlanSlotRecipe([weeknight], { recipeTitle: 'Chicken' })?.id).toBe(weeknight.id);
   });
 
   it('resolves a persisted recipeId-only slot by its canonical identity', () => {

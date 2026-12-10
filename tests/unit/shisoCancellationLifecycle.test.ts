@@ -101,14 +101,24 @@ describe('SHISO conversation cancellation lifecycle', () => {
       recipe: null,
       nutrition: null,
       kitchen: {
-        getContext: vi.fn(),
+        getContext: vi.fn(() => ({
+          plan_revision: 'p',
+          shopping_revision: 's',
+          meal_plan: [],
+          recipes: [],
+          recipe_count: 0,
+          shopping: [],
+          cooking: null,
+          timers: [],
+          vault: { connected: true, writable: true },
+        })),
         updateMealPlan,
         prepareShoppingList: vi.fn(),
         startCooking: vi.fn(),
         manageTimer: vi.fn(),
       },
     } as unknown as ShisoToolContext;
-    const result = run(network(() => pending.promise), controller.signal, tools);
+    const result = run(network(() => pending.promise), controller.signal, tools, 'Plan dinner for Monday.');
     controller.abort();
     pending.resolve({ status: 200, ok: true, data: kitchenRequest });
     expect(await result).toMatchObject({ ok: false, cancelled: true });

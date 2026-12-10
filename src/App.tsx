@@ -281,6 +281,7 @@ import type {
 import { DataviewTableView } from './components/DataviewTableView';
 import { MealPlannerView } from './components/MealPlannerView';
 import { addRecipeToMealPlan, normalizeMealPlanDays } from './core/mealPlan';
+import { resolveMealPlanSlotRecipe } from './core/shiso/kitchen';
 import { ShoppingListView } from './components/ShoppingListView';
 import { ThemesView, themeBackgroundColor } from './components/ThemesView';
 import { ActiveTimersBar } from './components/ActiveTimersBar';
@@ -5654,13 +5655,9 @@ export default function App({
       ];
 
       slots.forEach(({ type, slot }) => {
-        if (!slot?.recipeTitle) return;
+        if (!slot?.recipeId && !slot?.recipeTitle) return;
 
-        const matchingRecipe = recipesList.find(
-          (r) =>
-            (slot.recipeId && r.id === slot.recipeId) ||
-            r.title.toLowerCase() === slot.recipeTitle.toLowerCase()
-        );
+        const matchingRecipe = resolveMealPlanSlotRecipe(recipesList, slot);
 
         if (matchingRecipe && matchingRecipe.ingredients.length > 0) {
           const categoryName = `${day.dayName} ${type}: ${matchingRecipe.title}`;
@@ -5850,49 +5847,28 @@ export default function App({
   };
 
   const handleGenerateShoppingForDay = (day: MealPlanDay) => {
-    const mealSlots: { mealType: string; recipeTitle: string; recipeId?: string }[] = [];
-    if (day.breakfast?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Breakfast',
-        recipeTitle: day.breakfast.recipeTitle,
-        recipeId: day.breakfast.recipeId,
-      });
-    }
-    if (day.lunch?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Lunch',
-        recipeTitle: day.lunch.recipeTitle,
-        recipeId: day.lunch.recipeId,
-      });
-    }
-    if (day.dinner?.recipeTitle) {
-      mealSlots.push({
-        mealType: 'Dinner',
-        recipeTitle: day.dinner.recipeTitle,
-        recipeId: day.dinner.recipeId,
-      });
-    }
+    const mealSlots: { mealType: string; slot: MealPlanDay['breakfast'] }[] = [
+      { mealType: 'Breakfast', slot: day.breakfast },
+      { mealType: 'Lunch', slot: day.lunch },
+      { mealType: 'Dinner', slot: day.dinner },
+    ].filter((entry) => entry.slot?.recipeId || entry.slot?.recipeTitle);
 
     if (mealSlots.length === 0) return;
 
     const dayCategoryGroups: ShoppingCategoryGroup[] = [];
 
-    mealSlots.forEach((slot) => {
-      const matchingRecipe = recipes.find(
-        (r) =>
-          (slot.recipeId && r.id === slot.recipeId) ||
-          r.title.toLowerCase() === slot.recipeTitle.toLowerCase()
-      );
+    mealSlots.forEach(({ mealType, slot }) => {
+      const matchingRecipe = resolveMealPlanSlotRecipe(recipes, slot);
 
       if (matchingRecipe && matchingRecipe.ingredients.length > 0) {
         dayCategoryGroups.push({
-          category: `${day.dayName} ${slot.mealType}: ${matchingRecipe.title}`,
+          category: `${day.dayName} ${mealType}: ${matchingRecipe.title}`,
           items: matchingRecipe.ingredients.map((ing, idx) => {
             const cleanText = ing.original.replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').trim();
             return {
               id: `${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
               text: cleanText || ing.name,
-              recipeSources: [`${day.dayName} ${slot.mealType}: ${matchingRecipe.title}`],
+              recipeSources: [`${day.dayName} ${mealType}: ${matchingRecipe.title}`],
               isChecked: false,
             };
           }),

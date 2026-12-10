@@ -198,6 +198,26 @@ function slotView(
   };
 }
 
+/**
+ * The ONE ordinary-planner/SHISO recipe resolution contract for a meal slot.
+ * An explicit canonical ID is authoritative and never falls back to a title.
+ * Title-only legacy slots resolve only when the title is unique. Unresolved or
+ * ambiguous targets return null and remain visible as unresolved.
+ */
+export function resolveMealPlanSlotRecipe(
+  recipes: readonly ObsidianRecipe[],
+  slot: MealPlanSlot | undefined,
+): ObsidianRecipe | null {
+  if (!slot) return null;
+  const recipeId = typeof slot.recipeId === 'string' ? slot.recipeId.trim() : '';
+  const recipeTitle = typeof slot.recipeTitle === 'string' ? slot.recipeTitle.trim() : '';
+  if (!recipeId && !recipeTitle) return null;
+  const resolved = recipeId
+    ? resolveKitchenRecipe(recipes, recipeId)
+    : resolveKitchenRecipe(recipes, undefined, recipeTitle);
+  return resolved.ok ? resolved.recipe : null;
+}
+
 /** Flattens the canonical week into bounded resolved slot views. */
 export function readMealPlanView(
   plan: readonly MealPlanDay[],

@@ -41,6 +41,7 @@ import {
 import type { NetworkAdapter, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
+import { createShisoKitchenAuthorization } from '../core/shiso/kitchenAuthorization';
 import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import {
   captureShisoTaskEvidence,
@@ -1013,6 +1014,23 @@ export async function runShisoConversationTurn(
   let working: ShisoConversationState = deps.retry === true
     ? state
     : appendShisoMessage(state, { role: 'user', text: trimmed });
+  /**
+   * ACI-05-F2. Authority is derived from the raw user message and live kitchen
+   * state BEFORE the model runs. The model never supplies or broadens it; a new
+   * turn, cancellation or Vault transition expires it.
+   */
+  let kitchenAuthorization = null as ReturnType<typeof createShisoKitchenAuthorization>;
+  if (deps.toolContext.kitchen !== undefined) {
+    try {
+      kitchenAuthorization = createShisoKitchenAuthorization(
+        trimmed,
+        deps.toolContext.kitchen.getContext(),
+        { selectedRecipeTitle: deps.toolContext.recipe?.title ?? null },
+      );
+    } catch {
+      kitchenAuthorization = null;
+    }
+  }
   const toolsUsed: string[] = [];
   /** Verified findings gathered during THIS turn. */
   const collected: ShisoCollectedFinding[] = [];
@@ -2038,7 +2056,7 @@ export async function runShisoConversationTurn(
         } else {
           deps.toolContext.trustedCorrectionGrantId = correctionGrantId;
           try {
-            executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
+            executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal, kitchenAuthorization);
           } catch {
             executed = { ok: false, tool: turn.tool, code: 'unsupported', message: 'That capability could not be completed.' };
           } finally {
@@ -2046,7 +2064,7 @@ export async function runShisoConversationTurn(
           }
         }
       } else try {
-        executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
+        executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal, kitchenAuthorization);
       } catch {
         executed = {
           ok: false,
