@@ -1613,6 +1613,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const recipeTitle = typeof rec['recipe_title'] === 'string' ? rec['recipe_title'].trim() : '';
       if (recipeTitle.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
       if (!recipeId && !recipeTitle) return null;
+      if (recipeId && recipeTitle) return null;
       const servingsRaw = rec['servings'];
       const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
         ? servingsRaw

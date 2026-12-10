@@ -179,6 +179,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(salvage('update_meal_plan', { expected_revision: 'r', plan_edits: [], extra: true })).toMatchObject({ tool: 'update_meal_plan', expected_revision: '', plan_edits: [] });
     expect(salvage('prepare_shopping_list', { extra: true })).toEqual({ tool: 'prepare_shopping_list', expected_plan_revision: '', expected_shopping_revision: '' });
     expect(salvage('start_cooking_mode', { extra: true })).toEqual({ tool: 'start_cooking_mode' });
+    expect(salvage('start_cooking_mode', { recipe_id: 'a', recipe_title: 'A' })).toEqual({ tool: 'start_cooking_mode' });
     expect(salvage('manage_timer', { extra: true })).toEqual({ tool: 'manage_timer', action: 'start', label: '', minutes: 0 });
   });
 
