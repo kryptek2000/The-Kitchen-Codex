@@ -503,10 +503,12 @@ export function aggregateShoppingFromMealPlan(
       const plannedServings = slot.servings;
       const baseServings = recipe.servings;
       let ratio = 1;
-      if (plannedServings !== undefined && baseServings !== undefined && baseServings > 0) {
+      if (plannedServings !== undefined) {
+        if (baseServings === undefined || !Number.isFinite(baseServings) || baseServings <= 0) {
+          ambiguous.push({ ingredient: recipe.title, reason: 'recipe_servings_unavailable; ingredients omitted' });
+          continue;
+        }
         ratio = plannedServings / baseServings;
-      } else if (plannedServings !== undefined && baseServings === undefined) {
-        ambiguous.push({ ingredient: recipe.title, reason: 'recipe_servings_unknown; quantities used as written' });
       }
       if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 20) {
         ambiguous.push({ ingredient: recipe.title, reason: 'servings_scale_outside_safe_range; ingredients omitted' });

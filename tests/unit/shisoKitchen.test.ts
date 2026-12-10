@@ -228,6 +228,14 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.startsWith('extra ')).length).toBe(12);
   });
 
+  it('omits ingredients when a planned-servings recipe has no usable yield', () => {
+    const zero = { ...chickenSoup, id: 'zero-yield', title: 'Zero Yield', servings: 0 };
+    const edited = applyMealPlanEdits([], [{ day: 'Monday', meal: 'dinner', recipe_id: 'zero-yield', servings: 2 }], [zero]);
+    const result = aggregateShoppingFromMealPlan(edited.plan, [zero]);
+    expect(result.ambiguous.some((entry) => entry.reason.startsWith('recipe_servings_unavailable'))).toBe(true);
+    expect(result.categories.flatMap((group) => group.items)).toHaveLength(0);
+  });
+
   it('omits ingredients when the servings scale is outside the safe range', () => {
     const big = applyMealPlanEdits([], [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup', servings: 100 }], [chickenSoup]);
     const result = aggregateShoppingFromMealPlan(big.plan, [chickenSoup, tomatoPasta]);

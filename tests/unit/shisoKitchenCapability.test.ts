@@ -366,6 +366,30 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     if (list.ok) expect(list.timers?.[0]?.running).toBe(true);
   });
 
+  it('refuses every kitchen mutation when the signal is already aborted', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', servings: 2 } }]);
+    const capability = createShisoKitchenCapability(h.host);
+    const controller = new AbortController();
+    controller.abort();
+    const signal = controller.signal;
+    const context = capability.getContext();
+    const initialPlan = h.mealPlan;
+    expect(await capability.updateMealPlan({
+      expectedRevision: context.plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    }, signal)).toMatchObject({ ok: false, code: 'meal_plan_rejected' });
+    expect(await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    }, signal)).toMatchObject({ ok: false, code: 'shopping_rejected' });
+    expect(await capability.startCooking({ recipeId: 'chicken' }, signal)).toMatchObject({ ok: false, code: 'cooking_unavailable' });
+    expect(await capability.manageTimer({ action: 'start', label: 'Roast', minutes: 25 }, signal)).toMatchObject({ ok: false, code: 'timer_unavailable' });
+    expect(h.mealPlan).toBe(initialPlan);
+    expect(h.cooking).toBeNull();
+    expect(h.timers).toHaveLength(0);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

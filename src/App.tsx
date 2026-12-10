@@ -5911,6 +5911,7 @@ export default function App({
       setShoppingCategories(next);
     },
     setCookingRecipe: (next) => {
+      cookingRecipeRef.current = next;
       setCookingMode(next);
     },
     setTimers: (next) => {

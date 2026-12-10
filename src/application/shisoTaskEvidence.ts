@@ -53,7 +53,7 @@ interface KitchenEvidence {
     sample: string[];
   };
   cooking?: { title: string; servings: number };
-  timers: Array<{ label: string; remainingSeconds: number; running: boolean }>;
+  timers: Array<{ id?: string; label: string; remainingSeconds: number; running: boolean }>;
 }
 
 export interface ShisoTaskEvidenceStore {
@@ -166,7 +166,7 @@ export function captureShisoTaskEvidence(
       kitchen.planRevision = text(data['plan_revision'], 80);
       kitchen.shoppingRevision = text(data['shopping_revision'], 80);
       const slots = kitchenSlots(data);
-      if (slots.length > 0) kitchen.slots = slots;
+      if (Array.isArray(data['meal_plan'])) kitchen.slots = slots;
       if (observation.tool === 'update_meal_plan') {
         const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
         const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
@@ -208,6 +208,7 @@ export function captureShisoTaskEvidence(
           const label = text(row['label'], 120);
           if (!label) return [];
           return [{
+            ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
             label,
             remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0,
             running: row['running'] === true,
@@ -219,13 +220,24 @@ export function captureShisoTaskEvidence(
         const row = timer as Record<string, unknown>;
         const label = text(row['label'], 120);
         if (label) {
-          kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0}s, running=${row['running'] === true}`);
-          if (action === 'start' || action === 'resume') {
-            kitchen.timers = [{ label, remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0, running: row['running'] === true }];
+          const view = {
+            ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
+            label,
+            remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0,
+            running: row['running'] === true,
+          };
+          kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${view.remainingSeconds}s, running=${view.running}`);
+          const index = view.id ? kitchen.timers.findIndex((entry) => entry.id === view.id) : -1;
+          if (index >= 0) {
+            kitchen.timers[index] = view;
+          } else if (action === 'start' || action === 'resume' || action === 'pause') {
+            kitchen.timers = [...kitchen.timers, view].slice(0, 8);
           }
         }
       } else if (action === 'cancel') {
-        kitchenAction(store, `manage_timer cancel: ${text(data['cancelled_timer_id'], 120)}`);
+        const cancelledId = text(data['cancelled_timer_id'], 120);
+        kitchen.timers = cancelledId ? kitchen.timers.filter((entry) => entry.id !== cancelledId) : kitchen.timers;
+        kitchenAction(store, `manage_timer cancel: ${cancelledId}`);
       }
     }
     return;

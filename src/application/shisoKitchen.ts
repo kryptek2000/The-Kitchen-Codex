@@ -56,18 +56,18 @@ export interface ShisoKitchenCapability {
   updateMealPlan(args: {
     readonly expectedRevision: string;
     readonly edits: readonly ShisoMealPlanEditArgs[];
-  }): Promise<ShisoMealPlanUpdateOutcome>;
+  }, signal?: AbortSignal): Promise<ShisoMealPlanUpdateOutcome>;
   prepareShoppingList(args: {
     readonly expectedPlanRevision: string;
     readonly expectedShoppingRevision: string;
     readonly alreadyHave?: readonly string[];
     readonly extraItems?: readonly ShisoShoppingExtraItem[];
-  }): Promise<ShisoShoppingOutcome>;
+  }, signal?: AbortSignal): Promise<ShisoShoppingOutcome>;
   startCooking(args: {
     readonly recipeId?: string;
     readonly recipeTitle?: string;
     readonly servings?: number;
-  }): Promise<ShisoCookingOutcome>;
+  }, signal?: AbortSignal): Promise<ShisoCookingOutcome>;
   manageTimer(args: {
     readonly action: 'list' | 'start' | 'pause' | 'resume' | 'cancel';
     readonly label?: string;
@@ -75,7 +75,7 @@ export interface ShisoKitchenCapability {
     readonly recipeTitle?: string;
     readonly semanticKey?: string;
     readonly timerId?: string;
-  }): Promise<ShisoTimerOutcome>;
+  }, signal?: AbortSignal): Promise<ShisoTimerOutcome>;
 }
 
 function timerViews(timers: readonly ActiveTimer[], now: number): ShisoTimerView[] {
@@ -160,7 +160,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       };
     },
 
-    async updateMealPlan(args): Promise<ShisoMealPlanUpdateOutcome> {
+    async updateMealPlan(args, signal): Promise<ShisoMealPlanUpdateOutcome> {
       if (!beginMutation()) {
         return {
           ok: false,
@@ -197,6 +197,14 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           plan_revision: currentRevision,
         };
       }
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          code: 'meal_plan_rejected',
+          message: 'The meal-plan update was cancelled before any change.',
+          plan_revision: currentRevision,
+        };
+      }
       const shoppingNeedsRefresh = host.getShopping().some((group) => group.category.startsWith('Planned Meals · '));
       const nextPlanRevision = mealPlanRevision(result.plan);
       host.setMealPlan(result.plan);
@@ -223,7 +231,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       }
     },
 
-    async prepareShoppingList(args): Promise<ShisoShoppingOutcome> {
+    async prepareShoppingList(args, signal): Promise<ShisoShoppingOutcome> {
       if (!beginMutation()) {
         return {
           ok: false,
@@ -291,6 +299,15 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           shopping_revision: shoppingRevision,
         };
       }
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          code: 'shopping_rejected',
+          message: 'The shopping-list preparation was cancelled before any change.',
+          plan_revision: planRevision,
+          shopping_revision: shoppingRevision,
+        };
+      }
       const nextShoppingRevision = shoppingListRevision(aggregation.categories);
       host.setShopping(aggregation.categories);
       const persisted = await persistSafely(() => host.persistShopping(aggregation.categories));
@@ -321,7 +338,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       }
     },
 
-    async startCooking(args): Promise<ShisoCookingOutcome> {
+    async startCooking(args, signal): Promise<ShisoCookingOutcome> {
       const recipes = host.getRecipes();
       const resolved = resolveKitchenRecipe(recipes, args.recipeId, args.recipeTitle);
       if (resolved.ok !== true) {
@@ -345,6 +362,9 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         };
       }
       try {
+        if (signal?.aborted) {
+          return { ok: false, code: 'cooking_unavailable', message: 'Opening Cooking Mode was cancelled before any change.' };
+        }
         host.setCookingRecipe({ recipe: resolved.recipe, servings });
         return {
           ok: true,
@@ -359,7 +379,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       }
     },
 
-    async manageTimer(args): Promise<ShisoTimerOutcome> {
+    async manageTimer(args, signal): Promise<ShisoTimerOutcome> {
       const current = host.getTimers();
       const clock = now();
       if (args.action === 'list') {
@@ -378,6 +398,9 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         };
       }
       try {
+      if (signal?.aborted) {
+        return { ok: false, code: 'timer_unavailable', message: 'The timer operation was cancelled before any change.' };
+      }
       if (args.action === 'start') {
         const label = typeof args.label === 'string' ? args.label.trim().slice(0, SHISO_LIMITS.maxTimerLabelChars) : '';
         const minutes = args.minutes;

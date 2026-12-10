@@ -359,6 +359,7 @@ export const SHISO_KITCHEN_MODULE = [
   "- Name the actual planned dinners by day and dish in the final answer, and state the key shopping result and any unresolved items. Do not only report counts.",
   "- Apply the plan in one bounded update_meal_plan batch with exact day/meal slots and servings. Use the returned plan_revision; do not reuse a stale revision. If a slot fails, correct only that target and preserve the applied edits.",
   "- If update_meal_plan returns shopping_needs_refresh=true, the saved shopping list still reflects the previous plan. Call prepare_shopping_list with the new revisions, or explicitly tell the user the shopping list is stale. Never imply it is current.",
+  "- If update_meal_plan or prepare_shopping_list returns superseded=true, another change landed before the receipt returned. Say that the receipt describes the snapshot written, not the current live state, and re-read the kitchen context before further action.",
   "- After the plan receipt, call prepare_shopping_list with the CURRENT plan_revision and shopping_revision returned by the application. Inspect added/combined/skipped/ambiguous outcomes. Do not claim a complete shopping list when items were skipped or measurements were incompatible.",
   "- A scoped request such as 'plan five dinners and prepare my shopping list' authorizes the ordinary plan slots and shopping derivation. Do not ask for confirmation for each slot. Ask only when the objective requires destructive replacement, a costly action, or a materially ambiguous choice.",
   "",
@@ -1594,8 +1595,12 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
     case 'manage_timer': {
       if (Object.keys(rec).some((key) => !['action', 'label', 'minutes', 'recipe_title', 'semantic_key', 'timer_id'].includes(key))) return null;
       const action = rec['action'];
-      if (action === 'list') return { tool, action };
+      if (action === 'list') {
+        if (['label', 'minutes', 'recipe_title', 'semantic_key', 'timer_id'].some((key) => key in rec)) return null;
+        return { tool, action };
+      }
       if (action === 'start') {
+        if ('timer_id' in rec) return null;
         const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, SHISO_LIMITS.maxTimerLabelChars) : '';
         const minutes = rec['minutes'];
         if (!label || typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0.05 || minutes > SHISO_LIMITS.maxTimerMinutes) return null;
@@ -1611,6 +1616,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         };
       }
       if (action === 'pause' || action === 'resume' || action === 'cancel') {
+        if (['label', 'minutes', 'recipe_title', 'semantic_key'].some((key) => key in rec)) return null;
         const timerId = typeof rec['timer_id'] === 'string' ? rec['timer_id'].trim().slice(0, 200) : '';
         if (!timerId) return null;
         return { tool, action, timer_id: timerId };

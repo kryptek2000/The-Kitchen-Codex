@@ -153,6 +153,26 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered.length).toBeLessThanOrEqual(5000);
   });
 
+  it('keeps the timer snapshot accurate across start, pause and cancel', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool: 'manage_timer', summary: 'timer', data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation({
+      action: 'list',
+      timers: [
+        { id: 't1', label: 'Roast', remaining_seconds: 1500, running: true },
+        { id: 't2', label: 'Sauce', remaining_seconds: 300, running: true },
+      ],
+    }));
+    captureShisoTaskEvidence(store, observation({ action: 'start', timer: { id: 't3', label: 'Rest', remaining_seconds: 600, running: true } }));
+    captureShisoTaskEvidence(store, observation({ action: 'pause', timer: { id: 't2', label: 'Sauce', remaining_seconds: 120, running: false } }));
+    captureShisoTaskEvidence(store, observation({ action: 'cancel', cancelled_timer_id: 't1' }));
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).not.toContain('Roast');
+    expect(rendered).toContain('Timers: Sauce (120s, paused); Rest (600s, running)');
+    expect(rendered).toContain('Sauce (120s, paused)');
+    expect(rendered).toContain('Rest (600s, running)');
+  });
+
   it('ignores non-recipe and failed observations', () => {
     const store = createShisoTaskEvidenceStore();
     captureShisoTaskEvidence(store, { ok: true, tool: 'search_vault_recipes', summary: 'search', data: { results: [] } } as ShisoObservation);

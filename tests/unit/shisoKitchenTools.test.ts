@@ -133,6 +133,33 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(salvaged.plan_edits).toEqual([]);
   });
 
+  it('bounds kitchen plan and timer arguments without widening scope', () => {
+    const plan = (args: Record<string, unknown>) => {
+      const decision = parseShisoDecision({ kind: 'tool_request', tool: 'update_meal_plan', args });
+      if (decision?.kind !== 'tool_request') throw new Error('expected tool_request');
+      return decision.args as Extract<typeof decision.args, { tool: 'update_meal_plan' }>;
+    };
+    expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Funday', meal: 'dinner', recipe_title: 'X' }] }).plan_edits).toEqual([]);
+    expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'brunch', recipe_title: 'X' }] }).plan_edits).toEqual([]);
+    expect(plan({ expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X', servings: 0 }] }).plan_edits).toEqual([]);
+    expect(plan({
+      expected_revision: 'r',
+      plan_edits: Array.from({ length: 15 }, (_, index) => ({ day: 'Monday', meal: 'dinner', recipe_title: `Dish ${index}` })),
+    }).plan_edits).toEqual([]);
+
+    const timer = (args: Record<string, unknown>) => {
+      const decision = parseShisoDecision({ kind: 'tool_request', tool: 'manage_timer', args });
+      if (decision?.kind !== 'tool_request') throw new Error('expected tool_request');
+      return decision.args as Extract<typeof decision.args, { tool: 'manage_timer' }>;
+    };
+    expect(timer({ action: 'list', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'list' });
+    expect(timer({ action: 'start', label: 'Roast', minutes: 25, timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'list' });
+    expect(timer({ action: 'start', label: 'Roast', minutes: 0 })).toEqual({ tool: 'manage_timer', action: 'list' });
+    expect(timer({ action: 'start', label: 'Roast', minutes: 2000 })).toEqual({ tool: 'manage_timer', action: 'list' });
+    expect(timer({ action: 'pause', timer_id: 't1', minutes: 5 })).toEqual({ tool: 'manage_timer', action: 'list' });
+    expect(timer({ action: 'cancel', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'cancel', timer_id: 't1' });
+  });
+
   it('executes the kitchen context read and plan update through the capability', async () => {
     const kitchen = capability();
     const contextObservation = await executeShisoTool({ tool: 'get_kitchen_context' }, context(kitchen));
@@ -152,7 +179,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(kitchen.updateMealPlan).toHaveBeenCalledWith({
       expectedRevision: 'plan-1',
       edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
-    });
+    }, undefined);
   });
 
   it('maps stale and missing-target failures precisely', async () => {
@@ -202,7 +229,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       expectedShoppingRevision: 'shop-1',
       alreadyHave: ['salt'],
       extraItems: [{ text: 'coffee', category: 'Other' }],
-    });
+    }, undefined);
 
     const timer = await executeShisoTool({
       tool: 'manage_timer',
@@ -219,7 +246,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       minutes: 10,
       recipeTitle: 'Chicken',
       semanticKey: 'chicken::step:2',
-    });
+    }, undefined);
   });
 
   it('does not start a kitchen mutation when the caller is already cancelled', async () => {
@@ -273,5 +300,11 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('AGENTIC KITCHEN MODULE');
     expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.');
     expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('Cancel a timer only when the user asked to stop or replace it');
+    const prompt = buildShisoSystemPrompt(withKitchen, 'craft');
+    expect(prompt).toContain('Name the actual planned dinners by day and dish');
+    expect(prompt).toContain('Start a timed step only when that step is actually beginning.');
+    expect(prompt).toContain('explicitly tell the user the shopping list is stale');
+    expect(prompt).toContain('returns superseded=true');
+    expect(prompt).toContain('natural user-facing prose');
   });
 });
