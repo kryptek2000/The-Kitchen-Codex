@@ -2574,6 +2574,7 @@ async function updateMealPlan(
     plan_revision: result.plan_revision,
     shopping_revision: result.shopping_revision,
     partial: result.partial,
+    shopping_needs_refresh: result.shopping_needs_refresh,
     persisted: result.persisted,
     persistence: result.persistence,
   });

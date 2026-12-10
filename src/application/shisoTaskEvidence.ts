@@ -171,7 +171,7 @@ export function captureShisoTaskEvidence(
         const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
         const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
         const persistence = text(data['persistence'], 40);
-        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}`);
+        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}`);
       }
     }
     if (observation.tool === 'prepare_shopping_list') {

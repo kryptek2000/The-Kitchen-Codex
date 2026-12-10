@@ -378,12 +378,14 @@ const quietShopping = await readFile(join(quiet.root, 'Shopping List.md'), 'utf8
   },
 });
 
-const revisionRun = await runConversation(quiet, 'Swap Thursday dinner to Pasta e Ceci and keep the rest of the plan unchanged.');
+const revisionRun = await runConversation(quiet, 'Swap Thursday dinner to Tomato Orzo Soup and keep the rest of the plan unchanged. Refresh the shopping list if it needs it.');
 const quietPlanAfterRevision = await readFile(join(quiet.root, 'Meal Plan.md'), 'utf8');
+const quietShoppingAfterRevision = await readFile(join(quiet.root, 'Shopping List.md'), 'utf8');
 (results['candidates'] as unknown[]).push({
   id: 'quiet-week-revision',
   run: revisionRun,
   planMarkdown: quietPlanAfterRevision,
+  shoppingMarkdown: quietShoppingAfterRevision,
   state: {
     mealPlan: quiet.mealPlan,
     shopping: quiet.shopping,
@@ -395,10 +397,19 @@ const chef = await makeHarness('chefs-counter', false);
 const selected = chef.recipes.find((recipe) => recipe.title === 'Lemon Herb Chicken');
 if (!selected) throw new Error('chef fixture missing');
 chef.vault.selectRecipe(selected.id);
-const chefRun = await runConversation(chef, 'Help me cook the Lemon Herb Chicken dinner so everything is ready at approximately the same time. Use the existing Cooking Mode and timer tools, and tell me the practical sequence.');
+const chefRun = await runConversation(chef, 'Help me cook the Lemon Herb Chicken dinner so everything is ready at approximately the same time. Open the existing Cooking Mode and tell me the practical sequence. Do not start the roast timer until I tell you the pan is in the oven.');
 (results['candidates'] as unknown[]).push({
   id: 'chefs-counter',
   run: chefRun,
+  state: {
+    cooking: chef.cooking ? { recipe_id: chef.cooking.recipe.id, title: chef.cooking.recipe.title, servings: chef.cooking.servings } : null,
+    timers: chef.timers,
+  },
+});
+const chefTimerRun = await runConversation(chef, 'The chicken and potatoes are on the sheet pan and in the oven now. Start the 25-minute roast timer and confirm the actual timer receipt.');
+(results['candidates'] as unknown[]).push({
+  id: 'chefs-counter-timer',
+  run: chefTimerRun,
   state: {
     cooking: chef.cooking ? { recipe_id: chef.cooking.recipe.id, title: chef.cooking.recipe.title, servings: chef.cooking.servings } : null,
     timers: chef.timers,

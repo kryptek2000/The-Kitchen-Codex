@@ -164,19 +164,21 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           plan_revision: currentRevision,
         };
       }
+      const shoppingNeedsRefresh = host.getShopping().some((group) => group.category.startsWith('Planned Meals · '));
       host.setMealPlan(result.plan);
       const persisted = await host.persistMealPlan(result.plan);
       const vault = host.getVaultState();
       const nextPlanRevision = mealPlanRevision(result.plan);
       return {
         ok: true,
-        summary: `Applied ${result.applied.length} planner edit${result.applied.length === 1 ? '' : 's'}${result.failed.length > 0 ? `; ${result.failed.length} failed` : ''}. ${persisted.persisted ? 'Saved to the Meal Plan note.' : vault.connected || vault.writable ? 'The in-app plan changed, but the Vault save did not complete.' : 'The in-app plan changed; no writable Vault is connected.'}`,
+        summary: `Applied ${result.applied.length} planner edit${result.applied.length === 1 ? '' : 's'}${result.failed.length > 0 ? `; ${result.failed.length} failed` : ''}. ${persisted.persisted ? 'Saved to the Meal Plan note.' : vault.connected || vault.writable ? 'The in-app plan changed, but the Vault save did not complete.' : 'The in-app plan changed; no writable Vault is connected.'}${shoppingNeedsRefresh ? ' The saved shopping list still reflects the previous plan; call prepare_shopping_list with the new revisions or tell the user it needs refreshing.' : ''}`,
         applied: result.applied,
         failed: result.failed,
         meal_plan: readMealPlanView(result.plan, recipes),
         plan_revision: nextPlanRevision,
         shopping_revision: shoppingListRevision(host.getShopping()),
-        partial: result.failed.length > 0,
+        partial: result.failed.length > 0 || shoppingNeedsRefresh,
+        shopping_needs_refresh: shoppingNeedsRefresh,
         persisted: persisted.persisted,
         persistence: persistenceOf(persisted, vault),
       };
