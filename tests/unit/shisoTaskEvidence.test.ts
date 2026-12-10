@@ -173,6 +173,24 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).toContain('Rest (600s, running)');
   });
 
+  it('clears Cooking Mode when a later context reports no active cooking', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (tool: string, data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool, summary: tool, data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation('start_cooking_mode', { recipe_title: 'Skillet Chicken', servings: 2 }));
+    expect(renderShisoTaskEvidence(store)).toContain('Cooking Mode: Skillet Chicken at 2 servings');
+    captureShisoTaskEvidence(store, observation('get_kitchen_context', { plan_revision: 'p', shopping_revision: 's', meal_plan: [], shopping: [], timers: [], cooking: null }));
+    expect(renderShisoTaskEvidence(store)).not.toContain('Cooking Mode: Skillet Chicken');
+  });
+
+  it('removes a cancelled timer when the receipt carries the timer object instead of an id', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool: 'manage_timer', summary: 'timer', data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation({ action: 'list', timers: [{ id: 't1', label: 'Roast', remaining_seconds: 1500, running: true }] }));
+    captureShisoTaskEvidence(store, observation({ action: 'cancel', timer: { id: 't1', label: 'Roast', remaining_seconds: 1500, running: false } }));
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).not.toContain('Timers: Roast');
+  });
+
   it('ignores non-recipe and failed observations', () => {
     const store = createShisoTaskEvidenceStore();
     captureShisoTaskEvidence(store, { ok: true, tool: 'search_vault_recipes', summary: 'search', data: { results: [] } } as ShisoObservation);

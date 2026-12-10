@@ -164,6 +164,20 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(timer({ action: 'start', label: 'x'.repeat(121), minutes: 5 })).toEqual(refused);
     expect(timer({ action: 'pause', timer_id: 't1', minutes: 5 })).toEqual(refused);
     expect(timer({ action: 'cancel', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'cancel', timer_id: 't1' });
+    expect(plan({ expected_plan_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }).expected_revision).toBe('r');
+  });
+
+  it('salvages malformed requests for every kitchen tool without widening action', () => {
+    const salvage = (tool: string, args: Record<string, unknown>) => {
+      const decision = parseShisoDecision({ kind: 'tool_request', tool, args });
+      if (decision?.kind !== 'tool_request') throw new Error('expected tool_request');
+      return decision.args;
+    };
+    expect(salvage('get_kitchen_context', { extra: true })).toEqual({ tool: 'get_kitchen_context' });
+    expect(salvage('update_meal_plan', { expected_revision: 'r', plan_edits: [], extra: true })).toMatchObject({ tool: 'update_meal_plan', expected_revision: '', plan_edits: [] });
+    expect(salvage('prepare_shopping_list', { extra: true })).toEqual({ tool: 'prepare_shopping_list', expected_plan_revision: '', expected_shopping_revision: '' });
+    expect(salvage('start_cooking_mode', { extra: true })).toEqual({ tool: 'start_cooking_mode' });
+    expect(salvage('manage_timer', { extra: true })).toEqual({ tool: 'manage_timer', action: 'start', label: '', minutes: 0 });
   });
 
   it('executes the kitchen context read and plan update through the capability', async () => {
@@ -275,6 +289,30 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(observation.ok).toBe(false);
     const failed = observation as Extract<typeof observation, { ok: false }>;
     expect(failed.code).toBe('kitchen_unavailable');
+  });
+
+  it('fails closed for every kitchen mutation when the owner is absent', async () => {
+    const plan = await executeShisoTool({ tool: 'update_meal_plan', expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }, context());
+    expect(plan).toMatchObject({ ok: false, code: 'kitchen_unavailable' });
+    const shopping = await executeShisoTool({ tool: 'prepare_shopping_list', expected_plan_revision: 'p', expected_shopping_revision: 's' }, context());
+    expect(shopping).toMatchObject({ ok: false, code: 'kitchen_unavailable' });
+    const cooking = await executeShisoTool({ tool: 'start_cooking_mode', recipe_title: 'X' }, context());
+    expect(cooking).toMatchObject({ ok: false, code: 'cooking_unavailable' });
+    const timer = await executeShisoTool({ tool: 'manage_timer', action: 'list' }, context());
+    expect(timer).toMatchObject({ ok: false, code: 'timer_unavailable' });
+  });
+
+  it('turns a rejected kitchen capability into an honest failure and passes the signal', async () => {
+    const kitchen = capability({
+      updateMealPlan: vi.fn(async () => { throw new Error('owner crashed'); }),
+      manageTimer: vi.fn(async () => { throw new Error('timer crashed'); }),
+    });
+    const controller = new AbortController();
+    const update = await executeShisoTool({ tool: 'update_meal_plan', expected_revision: 'r', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] }, context(kitchen), controller.signal);
+    expect(update).toMatchObject({ ok: false, code: 'kitchen_unavailable' });
+    expect(kitchen.updateMealPlan).toHaveBeenCalledWith(expect.anything(), controller.signal);
+    const timer = await executeShisoTool({ tool: 'manage_timer', action: 'list' }, context(kitchen));
+    expect(timer).toMatchObject({ ok: false, code: 'timer_unavailable' });
   });
 
   it('loads the agentic kitchen module only after a kitchen observation', () => {

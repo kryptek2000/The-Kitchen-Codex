@@ -163,6 +163,9 @@ export function captureShisoTaskEvidence(
     const data = observation.data;
     const kitchen = ensureKitchen(store);
     if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
+      if (observation.tool === 'get_kitchen_context' && (data['cooking'] === null || data['cooking'] === undefined)) {
+        delete kitchen.cooking;
+      }
       kitchen.planRevision = text(data['plan_revision'], 80);
       kitchen.shoppingRevision = text(data['shopping_revision'], 80);
       const slots = kitchenSlots(data);
@@ -238,6 +241,11 @@ export function captureShisoTaskEvidence(
         const cancelledId = text(data['cancelled_timer_id'], 120);
         kitchen.timers = cancelledId ? kitchen.timers.filter((entry) => entry.id !== cancelledId) : kitchen.timers;
         kitchenAction(store, `manage_timer cancel: ${cancelledId}`);
+      }
+      if (action === 'cancel') {
+        const cancelledId = text(data['cancelled_timer_id'], 120)
+          || (timer !== null && typeof timer === 'object' && !Array.isArray(timer) ? text((timer as Record<string, unknown>)['id'], 120) : '');
+        if (cancelledId) kitchen.timers = kitchen.timers.filter((entry) => entry.id !== cancelledId);
       }
     }
     return;

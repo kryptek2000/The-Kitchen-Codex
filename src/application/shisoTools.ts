@@ -2565,7 +2565,12 @@ async function updateMealPlan(
   if (signal?.aborted) {
     return fail('update_meal_plan', 'invalid_request', 'The meal-plan update was cancelled. Nothing was changed.');
   }
-  const result: ShisoMealPlanUpdateOutcome = await ctx.kitchen.updateMealPlan({ expectedRevision, edits }, signal);
+  let result: ShisoMealPlanUpdateOutcome;
+  try {
+    result = await ctx.kitchen.updateMealPlan({ expectedRevision, edits }, signal);
+  } catch {
+    return fail('update_meal_plan', 'kitchen_unavailable', 'The Meal Planner owner failed before returning a receipt. Nothing was confirmed.');
+  }
   if (result.ok !== true) return fail('update_meal_plan', result.code, result.message);
   return ok('update_meal_plan', result.summary, {
     applied: result.applied,
@@ -2595,12 +2600,17 @@ async function prepareShoppingList(
   if (signal?.aborted) {
     return fail('prepare_shopping_list', 'invalid_request', 'The shopping-list preparation was cancelled. Nothing was changed.');
   }
-  const result: ShisoShoppingOutcome = await ctx.kitchen.prepareShoppingList({
-    expectedPlanRevision,
-    expectedShoppingRevision,
-    ...(alreadyHave !== undefined ? { alreadyHave } : {}),
-    ...(extraItems !== undefined ? { extraItems } : {}),
-  }, signal);
+  let result: ShisoShoppingOutcome;
+  try {
+    result = await ctx.kitchen.prepareShoppingList({
+      expectedPlanRevision,
+      expectedShoppingRevision,
+      ...(alreadyHave !== undefined ? { alreadyHave } : {}),
+      ...(extraItems !== undefined ? { extraItems } : {}),
+    }, signal);
+  } catch {
+    return fail('prepare_shopping_list', 'kitchen_unavailable', 'The Shopping List owner failed before returning a receipt. Nothing was confirmed.');
+  }
   if (result.ok !== true) return fail('prepare_shopping_list', result.code, result.message);
   return ok('prepare_shopping_list', result.summary, {
     added: result.added,
@@ -2629,7 +2639,12 @@ async function startCookingMode(
   if (signal?.aborted) {
     return fail('start_cooking_mode', 'invalid_request', 'Opening Cooking Mode was cancelled. No recipe was opened.');
   }
-  const result: ShisoCookingOutcome = await ctx.kitchen.startCooking(args, signal);
+  let result: ShisoCookingOutcome;
+  try {
+    result = await ctx.kitchen.startCooking(args, signal);
+  } catch {
+    return fail('start_cooking_mode', 'cooking_unavailable', 'The Cooking Mode owner failed before returning a receipt. No recipe was confirmed open.');
+  }
   if (result.ok !== true) return fail('start_cooking_mode', result.code, result.message);
   return ok('start_cooking_mode', result.summary, {
     opened: result.opened,
@@ -2657,7 +2672,12 @@ async function manageTimer(
   if (signal?.aborted) {
     return fail('manage_timer', 'invalid_request', 'The timer operation was cancelled. No timer was changed.');
   }
-  const result: ShisoTimerOutcome = await ctx.kitchen.manageTimer(args, signal);
+  let result: ShisoTimerOutcome;
+  try {
+    result = await ctx.kitchen.manageTimer(args, signal);
+  } catch {
+    return fail('manage_timer', 'timer_unavailable', 'The timer owner failed before returning a receipt. No timer change was confirmed.');
+  }
   if (result.ok !== true) return fail('manage_timer', result.code, result.message);
   return ok('manage_timer', result.summary, {
     action: result.action,

@@ -917,7 +917,26 @@ function compactObservationDataForPrompt(
   if (tool === "manage_timer" && Array.isArray(source["timers"])) {
     source["timers"] = source["timers"].slice(0, 20);
   }
+  if (tool === "get_kitchen_context" || tool === "update_meal_plan" || tool === "prepare_shopping_list" || tool === "start_cooking_mode" || tool === "manage_timer") {
+    return boundKitchenObservation(source);
+  }
   return source;
+}
+
+/** Bounds nested kitchen observation strings/arrays before prompt inclusion. */
+function boundKitchenObservation(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return value.length > 400 ? value.slice(0, 400) : value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (value === null || value === undefined || typeof value === 'boolean') return value;
+  if (depth >= 3) return '[bounded]';
+  if (Array.isArray(value)) return value.slice(0, 20).map((entry) => boundKitchenObservation(entry, depth + 1));
+  const record = objectRecord(value);
+  if (record === null) return String(value).slice(0, 200);
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record).slice(0, 25)) {
+    out[key.slice(0, 80)] = boundKitchenObservation(entry, depth + 1);
+  }
+  return out;
 }
 
 function essentialNutritionObservationForPrompt(value: unknown): unknown {

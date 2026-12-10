@@ -462,6 +462,8 @@ export type ShisoToolArgs =
        */
       readonly tool: 'update_meal_plan';
       readonly expected_revision: string;
+      /** Accepted wire alias for `expected_revision`; the parser normalizes it. */
+      readonly expected_plan_revision?: string;
       readonly plan_edits: ReadonlyArray<ShisoMealPlanEditArgs>;
     }
   | {

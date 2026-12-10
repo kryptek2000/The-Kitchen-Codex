@@ -451,9 +451,7 @@ export function aggregateShoppingFromMealPlan(
     // Generated categories are identified by their application-produced item
     // provenance, never by the category name alone, so a user category that
     // happens to share the prefix is not discarded.
-    const items = group.category.startsWith(GENERATED_CATEGORY_PREFIX)
-      ? group.items.filter((item) => !isGeneratedItem(item))
-      : group.items;
+    const items = group.items.filter((item) => !isGeneratedItem(item));
     if (items.length > 0) preserved.push({ ...group, items });
   }
   const preservedTexts = new Set(
