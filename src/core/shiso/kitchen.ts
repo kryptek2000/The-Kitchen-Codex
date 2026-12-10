@@ -538,7 +538,7 @@ export function aggregateShoppingFromMealPlan(
         }
         ratio = plannedServings / baseServings;
       }
-      if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 20) {
+      if (!Number.isFinite(ratio) || ratio < 0.05 || ratio > 20) {
         ambiguous.push({ ingredient: recipe.title, reason: 'servings_scale_outside_safe_range; ingredients omitted' });
         continue;
       }

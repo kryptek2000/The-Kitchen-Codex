@@ -331,6 +331,12 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     const result = aggregateShoppingFromMealPlan(big.plan, [chickenSoup, tomatoPasta]);
     expect(result.ambiguous.some((entry) => entry.reason.includes('servings_scale_outside_safe_range'))).toBe(true);
     expect(result.categories.flatMap((group) => group.items)).toHaveLength(0);
+
+    const large = { ...chickenSoup, id: 'large-yield', title: 'Large Yield', servings: 100 };
+    const smallPlan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeId: 'large-yield', recipeTitle: 'Large Yield', servings: 1 } }];
+    const small = aggregateShoppingFromMealPlan(smallPlan, [large]);
+    expect(small.ambiguous.some((entry) => entry.reason.includes('servings_scale_outside_safe_range'))).toBe(true);
+    expect(small.categories.flatMap((group) => group.items)).toHaveLength(0);
   });
 
   it('reports incompatible count units for the same ingredient', () => {

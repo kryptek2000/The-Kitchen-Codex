@@ -1687,16 +1687,36 @@ export default function App({
   const [filters, setFilters] = useState<FilterState>(INITIAL_FILTERS);
 
   // Active Timers (persisted via SettingsAdapter; hydrated on mount)
-  const [activeTimers, setActiveTimers] = useState<ActiveTimer[]>([]);
+  const [activeTimers, setActiveTimersState] = useState<ActiveTimer[]>([]);
 
   // Meal Plan & Shopping List (Canonical Source: Vault Notes `Meal Plan.md` & `Shopping List.md`)
-  const [mealPlan, setMealPlan] = useState<MealPlanDay[]>(() => normalizeMealPlanDays(STARTER_MEAL_PLAN));
-  const [shoppingCategories, setShoppingCategories] = useState<ShoppingCategoryGroup[]>(STARTER_SHOPPING_CATEGORIES);
+  const [mealPlan, setMealPlanState] = useState<MealPlanDay[]>(() => normalizeMealPlanDays(STARTER_MEAL_PLAN));
+  const [shoppingCategories, setShoppingCategoriesState] = useState<ShoppingCategoryGroup[]>(STARTER_SHOPPING_CATEGORIES);
   /** ACI-05 synchronous mirrors for the kitchen capability. */
   const mealPlanRef = useRef<MealPlanDay[]>(mealPlan);
   const shoppingCategoriesRef = useRef<ShoppingCategoryGroup[]>(shoppingCategories);
   const activeTimersRef = useRef<ActiveTimer[]>(activeTimers);
   const cookingRecipeRef = useRef<{ recipe: ObsidianRecipe; servings: number } | null>(cookingRecipe);
+  /**
+   * ACI-05. Every state write updates its synchronous mirror in the SAME call,
+   * so a capability receipt awaited across a disk write can never miss an
+   * ordinary UI edit that lands during that await.
+   */
+  const setMealPlan = useCallback((next: MealPlanDay[] | ((prev: MealPlanDay[]) => MealPlanDay[])) => {
+    const value = typeof next === 'function' ? next(mealPlanRef.current) : next;
+    mealPlanRef.current = value;
+    setMealPlanState(value);
+  }, []);
+  const setShoppingCategories = useCallback((next: ShoppingCategoryGroup[] | ((prev: ShoppingCategoryGroup[]) => ShoppingCategoryGroup[])) => {
+    const value = typeof next === 'function' ? next(shoppingCategoriesRef.current) : next;
+    shoppingCategoriesRef.current = value;
+    setShoppingCategoriesState(value);
+  }, []);
+  const setActiveTimers = useCallback((next: ActiveTimer[] | ((prev: ActiveTimer[]) => ActiveTimer[])) => {
+    const value = typeof next === 'function' ? next(activeTimersRef.current) : next;
+    activeTimersRef.current = value;
+    setActiveTimersState(value);
+  }, []);
   useEffect(() => { mealPlanRef.current = mealPlan; }, [mealPlan]);
   useEffect(() => { shoppingCategoriesRef.current = shoppingCategories; }, [shoppingCategories]);
   useEffect(() => { activeTimersRef.current = activeTimers; }, [activeTimers]);

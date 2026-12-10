@@ -1537,6 +1537,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         const mealRaw = edit['meal'];
         const meal = mealRaw === 'breakfast' || mealRaw === 'lunch' || mealRaw === 'dinner' ? mealRaw : null;
         if (!day || !meal) return null;
+        if ('remove' in edit && typeof edit['remove'] !== 'boolean') return null;
         const remove = edit['remove'] === true;
         const recipeIdRaw = typeof edit['recipe_id'] === 'string' ? edit['recipe_id'].trim() : '';
         if (recipeIdRaw.length > 300) return null;
