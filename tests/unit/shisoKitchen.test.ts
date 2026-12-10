@@ -10,7 +10,9 @@ import {
 } from '../../src/core/shiso/kitchen';
 import {
   parseMealPlanFromMarkdown,
+  parseShoppingListFromMarkdown,
   serializeMealPlanToMarkdown,
+  serializeShoppingListToMarkdown,
 } from '../../src/utils/markdownParser';
 
 function recipe(overrides: Partial<ObsidianRecipe> & Pick<ObsidianRecipe, 'id' | 'title' | 'servings'>): ObsidianRecipe {
@@ -219,6 +221,132 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     const refreshed = aggregateShoppingFromMealPlan([], [], { previous: first.categories });
     const texts = refreshed.categories.flatMap((group) => group.items).map((item) => item.text);
     expect(texts).toEqual(['coffee']);
+  });
+
+  it('round-trips exact recipe identity and refuses to guess ambiguous legacy titles', () => {
+    const weeknight = recipe({
+      id: 'Recipes/Dinner/Weeknight/Chicken.md',
+      title: 'Chicken',
+      servings: 2,
+      ingredients: [{ original: '1 lb chicken', name: 'chicken', amount: 1, unit: 'lb' }],
+    });
+    const weekend = recipe({
+      id: 'Recipes/Dinner/Weekend/Chicken.md',
+      title: 'Chicken',
+      servings: 2,
+      ingredients: [{ original: '2 lb chicken', name: 'chicken', amount: 2, unit: 'lb' }],
+    });
+    const plan: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeId: weekend.id, recipeTitle: 'Chicken', servings: 2 } },
+    ];
+    const md = serializeMealPlanToMarkdown(plan);
+    expect(md).toContain('<!-- shiso-recipe:');
+    const parsed = parseMealPlanFromMarkdown(md);
+    expect(parsed[0]?.dinner?.recipeId).toBe(weekend.id);
+    expect(readMealPlanView(parsed, [weeknight, weekend])[0]).toMatchObject({
+      recipe_id: weekend.id,
+      recipe_title: 'Chicken',
+      resolved: true,
+    });
+    const shopping = aggregateShoppingFromMealPlan(parsed, [weeknight, weekend]);
+    const chicken = shopping.categories.flatMap((group) => group.items).filter((item) => item.text.includes('chicken'));
+    expect(chicken).toHaveLength(1);
+    expect(chicken[0]?.text).toContain('907.18 g');
+
+    const legacy = '---\ntype: meal-plan\n---\n\n## Monday\n- **Dinner**: [[Chicken]] (serves 2)\n';
+    const legacyPlan = parseMealPlanFromMarkdown(legacy);
+    expect(legacyPlan[0]?.dinner?.recipeId).toBeUndefined();
+    expect(readMealPlanView(legacyPlan, [weeknight, weekend])[0]?.resolved).toBe(false);
+    const legacyShopping = aggregateShoppingFromMealPlan(legacyPlan, [weeknight, weekend]);
+    expect(legacyShopping.ambiguous.some((entry) => entry.reason === 'planned_recipe_not_found_in_current_vault')).toBe(true);
+    expect(legacyShopping.categories.flatMap((group) => group.items)).toHaveLength(0);
+  });
+
+  it('reports every edit in a duplicate batch whose day values differ only by whitespace', () => {
+    const result = applyMealPlanEdits([], [
+      { day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup' },
+      { day: ' Monday ' as unknown as 'Monday', meal: 'dinner', recipe_id: 'tomato-pasta' },
+    ], [chickenSoup, tomatoPasta]);
+    expect(result.applied).toHaveLength(0);
+    expect(result.failed).toHaveLength(2);
+    expect(result.failed.every((failure) => failure.reason === 'duplicate_planner_target')).toBe(true);
+  });
+
+  it('treats a persisted recipeId as authoritative when the recipe title changed', () => {
+    const renamed = { ...chickenSoup, title: 'Renamed Chicken Soup' };
+    const plan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeId: chickenSoup.id, recipeTitle: 'Chicken Soup', servings: 2 } }];
+    expect(readMealPlanView(plan, [renamed])[0]).toMatchObject({ recipe_id: chickenSoup.id, resolved: true });
+    const shopping = aggregateShoppingFromMealPlan(plan, [renamed]);
+    expect(shopping.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth'))).toBe(true);
+  });
+
+  it('resolves a persisted recipeId-only slot by its canonical identity', () => {
+    const plan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeId: chickenSoup.id } }];
+    expect(readMealPlanView(plan, [chickenSoup])[0]).toMatchObject({
+      recipe_id: chickenSoup.id,
+      recipe_title: 'Chicken Soup',
+      resolved: true,
+    });
+    const shopping = aggregateShoppingFromMealPlan(plan, [chickenSoup]);
+    expect(shopping.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth'))).toBe(true);
+  });
+
+  it('round-trips shopping provenance, manual items and checked state through Markdown', () => {
+    const generated = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta]);
+    const manual: ShoppingCategoryGroup = {
+      category: 'Custom',
+      items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: true }],
+    };
+    const md = serializeShoppingListToMarkdown([...generated.categories, manual]);
+    expect(md).toContain('<!-- shiso-sources:');
+    const parsed = parseShoppingListFromMarkdown(md);
+    const parsedGenerated = parsed.flatMap((group) => group.items).find((item) => item.text.includes('chicken broth'));
+    expect(parsedGenerated?.recipeSources).toContain('SHISO meal plan');
+    const parsedManual = parsed.find((group) => group.category === 'Custom')?.items[0];
+    expect(parsedManual).toMatchObject({ text: 'coffee', isChecked: true, recipeSources: ['Custom'] });
+
+    const refreshed = aggregateShoppingFromMealPlan([], [], { previous: parsed });
+    const texts = refreshed.categories.flatMap((group) => group.items);
+    expect(texts.some((item) => item.text.includes('chicken broth'))).toBe(false);
+    expect(texts.find((item) => item.text === 'coffee')).toMatchObject({ isChecked: true });
+  });
+
+  it('removes obsolete generated items after a plan revision while preserving manual state', () => {
+    const initial = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta]);
+    const manual: ShoppingCategoryGroup = {
+      category: 'Custom',
+      items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: true }],
+    };
+    const parsed = parseShoppingListFromMarkdown(serializeShoppingListToMarkdown([...initial.categories, manual]));
+    const revision: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeId: tomatoPasta.id, recipeTitle: tomatoPasta.title, servings: 2 } },
+    ];
+    const refreshed = aggregateShoppingFromMealPlan(revision, [chickenSoup, tomatoPasta], { previous: parsed });
+    const texts = refreshed.categories.flatMap((group) => group.items);
+    expect(texts.some((item) => item.text.includes('chicken thighs'))).toBe(false);
+    expect(texts.some((item) => item.text.includes('tomatoes'))).toBe(true);
+    expect(texts.find((item) => item.text === 'coffee')).toMatchObject({ isChecked: true });
+
+    const first = serializeShoppingListToMarkdown(refreshed.categories);
+    const secondParsed = parseShoppingListFromMarkdown(first);
+    const second = aggregateShoppingFromMealPlan(revision, [chickenSoup, tomatoPasta], { previous: secondParsed });
+    expect(second.categories.flatMap((group) => group.items).map((item) => item.text)).toEqual(
+      refreshed.categories.flatMap((group) => group.items).map((item) => item.text),
+    );
+    expect(serializeShoppingListToMarkdown(second.categories)).toBe(first);
+  });
+
+  it('keeps legacy and malformed kitchen notes readable without inventing provenance', () => {
+    const legacyPlan = parseMealPlanFromMarkdown('---\n---\n\n## Monday\n- **Dinner**: [[Lasagna]] (serves 4)\n');
+    expect(legacyPlan[0]?.dinner).toEqual({ recipeTitle: 'Lasagna', servings: 4 });
+    const malformedPlan = parseMealPlanFromMarkdown('---\n---\n\n## Monday\n- **Dinner**: [[Lasagna]] <!-- shiso-recipe:%%%bad%%% -->\n');
+    expect(malformedPlan[0]?.dinner?.recipeId).toBeUndefined();
+    expect(malformedPlan[0]?.dinner?.recipeTitle).toBe('Lasagna');
+
+    const legacyShopping = parseShoppingListFromMarkdown('## Produce\n- [ ] tomatoes\n');
+    expect(legacyShopping[0]?.items[0]).toMatchObject({ text: 'tomatoes', recipeSources: [], isChecked: false });
+    const malformedShopping = parseShoppingListFromMarkdown('## Produce\n- [ ] tomatoes <!-- shiso-sources:%%%bad%%% -->\n');
+    expect(malformedShopping[0]?.items[0]).toMatchObject({ text: 'tomatoes', recipeSources: [] });
   });
 
   it('preserves servings across the canonical Meal Plan markdown codec', () => {

@@ -1637,6 +1637,27 @@ export function parseVaultNoteMarkdown(
 }
 
 /**
+ * ACI-05-F1. Hidden, backward-compatible metadata in canonical kitchen notes.
+ * HTML comments are invisible in Obsidian reading view, survive normal editing,
+ * and are ignored by older readers. Values are URI-encoded (including `-`) so a
+ * value can never terminate the comment early.
+ */
+function encodeKitchenMeta(value: string): string {
+  return encodeURIComponent(value).replace(/-/g, '%2D');
+}
+
+function decodeKitchenMeta(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
+const MEAL_PLAN_RECIPE_META = /<!--\s*shiso-recipe:\s*([^\s>]+)\s*-->/i;
+const SHOPPING_SOURCES_META = /<!--\s*shiso-sources:\s*([^\s>]+)\s*-->\s*$/i;
+
+/**
  * Serializes Weekly Meal Plan into an Obsidian Markdown note
  */
 export function serializeMealPlanToMarkdown(mealPlan: MealPlanDay[]): string {
@@ -1655,7 +1676,10 @@ export function serializeMealPlanToMarkdown(mealPlan: MealPlanDay[]): string {
       const servings = typeof slot.servings === 'number' && Number.isInteger(slot.servings) && slot.servings >= 1 && slot.servings <= 100
         ? ` (serves ${slot.servings})`
         : '';
-      return `- **${label}**: [[${slot.recipeTitle}]]${servings}\n`;
+      const recipeId = typeof slot.recipeId === 'string' && slot.recipeId.trim()
+        ? ` <!-- shiso-recipe:${encodeKitchenMeta(slot.recipeId.trim())} -->`
+        : '';
+      return `- **${label}**: [[${slot.recipeTitle}]]${servings}${recipeId}\n`;
     };
     md += slotLine('Breakfast', day.breakfast);
     md += slotLine('Lunch', day.lunch);
@@ -1702,10 +1726,14 @@ export function parseMealPlanFromMarkdown(text: string): MealPlanDay[] {
       if (match) {
         const slotType = match[1].toLowerCase() as 'breakfast' | 'lunch' | 'dinner';
         const rawContent = match[2].trim();
+        const recipeIdMatch = rawContent.match(MEAL_PLAN_RECIPE_META);
+        const decodedRecipeId = recipeIdMatch ? decodeKitchenMeta(recipeIdMatch[1])?.trim() : undefined;
+        const recipeId = decodedRecipeId ? decodedRecipeId : undefined;
+        const contentWithoutMeta = rawContent.replace(/<!--\s*shiso-recipe:[^>]*-->/gi, '').trim();
         // Extract wikilink title [[Recipe Name]] and optional planned servings.
-        const titleMatch = rawContent.match(/\[\[([^\]]+)\]\]/);
-        const recipeTitle = titleMatch ? titleMatch[1].trim() : rawContent.replace(/^[-\s*]+/, '').trim();
-        const servingsMatch = rawContent.match(/\(serves\s+(\d{1,3})\)/i);
+        const titleMatch = contentWithoutMeta.match(/\[\[([^\]]+)\]\]/);
+        const recipeTitle = titleMatch ? titleMatch[1].trim() : contentWithoutMeta.replace(/^[-\s*]+/, '').trim();
+        const servingsMatch = contentWithoutMeta.match(/\(serves\s+(\d{1,3})\)/i);
         const parsedServings = servingsMatch ? Number(servingsMatch[1]) : undefined;
         const servings = parsedServings !== undefined && Number.isInteger(parsedServings) && parsedServings >= 1 && parsedServings <= 100
           ? parsedServings
@@ -1714,6 +1742,7 @@ export function parseMealPlanFromMarkdown(text: string): MealPlanDay[] {
         if (recipeTitle && ['breakfast', 'lunch', 'dinner'].includes(slotType)) {
           days[currentDayIndex][slotType] = {
             recipeTitle,
+            ...(recipeId !== undefined ? { recipeId } : {}),
             ...(servings !== undefined ? { servings } : {}),
           };
         }
@@ -1741,7 +1770,13 @@ export function serializeShoppingListToMarkdown(groups: ShoppingCategoryGroup[])
       md += `## ${group.category}\n`;
       group.items.forEach((item) => {
         const check = item.isChecked ? '[x]' : '[ ]';
-        md += `- ${check} ${item.text}\n`;
+        const sources = Array.isArray(item.recipeSources)
+          ? item.recipeSources.filter((source): source is string => typeof source === 'string' && source.trim().length > 0)
+          : [];
+        const provenance = sources.length > 0
+          ? ` <!-- shiso-sources:${encodeKitchenMeta(JSON.stringify(sources))} -->`
+          : '';
+        md += `- ${check} ${item.text}${provenance}\n`;
       });
       md += '\n';
     }
@@ -1773,7 +1808,23 @@ export function parseShoppingListFromMarkdown(text: string): ShoppingCategoryGro
       }
     } else if (line.startsWith('- [') || line.startsWith('* [')) {
       const isChecked = line.startsWith('- [x]') || line.startsWith('- [X]') || line.startsWith('* [x]') || line.startsWith('* [X]');
-      const cleanText = line.replace(/^[-*]\s*\[[ xX]\]\s*/, '').trim();
+      const sourcesMatch = line.match(SHOPPING_SOURCES_META);
+      let recipeSources: string[] = [];
+      if (sourcesMatch) {
+        const decoded = decodeKitchenMeta(sourcesMatch[1]);
+        if (decoded !== undefined) {
+          try {
+            const parsed = JSON.parse(decoded);
+            if (Array.isArray(parsed)) {
+              recipeSources = parsed.filter((source): source is string => typeof source === 'string' && source.trim().length > 0).map((source) => source.trim());
+            }
+          } catch {
+            recipeSources = [];
+          }
+        }
+      }
+      const contentWithoutMeta = line.replace(SHOPPING_SOURCES_META, '').trim();
+      const cleanText = contentWithoutMeta.replace(/^[-*]\s*\[[ xX]\]\s*/, '').trim();
 
       if (cleanText) {
         if (!currentGroup) {
@@ -1786,7 +1837,7 @@ export function parseShoppingListFromMarkdown(text: string): ShoppingCategoryGro
         currentGroup.items.push({
           id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           text: cleanText,
-          recipeSources: [],
+          recipeSources,
           isChecked,
         });
       }

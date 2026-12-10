@@ -180,14 +180,19 @@ function slotView(
   slot: MealPlanSlot | undefined,
   recipes: readonly ObsidianRecipe[],
 ): ShisoKitchenSlotView | null {
-  const recipeTitle = slot?.recipeTitle?.trim() || slot?.customText?.trim() || '';
-  if (!recipeTitle) return null;
-  const resolved = resolveKitchenRecipe(recipes, slot?.recipeId, recipeTitle);
+  const explicitTitle = slot?.recipeTitle?.trim() || slot?.customText?.trim() || '';
+  // A persisted canonical ID is authoritative. Do not fail a saved slot merely
+  // because the recipe's title was edited after the plan was written.
+  const resolved = slot?.recipeId
+    ? resolveKitchenRecipe(recipes, slot.recipeId)
+    : resolveKitchenRecipe(recipes, undefined, explicitTitle || undefined);
+  const recipeTitle = explicitTitle || (resolved.ok ? resolved.recipe.title : '');
+  if (!recipeTitle && !slot?.recipeId) return null;
   return {
     day,
     meal,
     ...(slot?.recipeId ? { recipe_id: slot.recipeId } : {}),
-    recipe_title: recipeTitle,
+    recipe_title: recipeTitle || slot?.recipeId || '',
     ...(slot?.servings !== undefined ? { servings: slot.servings } : {}),
     resolved: resolved.ok,
   };
@@ -284,7 +289,7 @@ export function applyMealPlanEdits(
       plan: normalizeMealPlanDays(current),
       applied: [],
       failed: edits
-        .filter((edit) => duplicateTargets.has(`${String(edit.day).toLowerCase()}|${edit.meal}`))
+        .filter((edit) => duplicateTargets.has(`${String(edit.day).trim().toLowerCase()}|${edit.meal}`))
         .map((edit) => ({ day: edit.day, meal: edit.meal, reason: 'duplicate_planner_target' })),
     };
   }
@@ -517,10 +522,13 @@ export function aggregateShoppingFromMealPlan(
   for (const day of normalized) {
     for (const meal of KITCHEN_MEALS) {
       const slot = day[meal];
-      if (!slot?.recipeTitle) continue;
-      const resolved = resolveKitchenRecipe(recipes, slot.recipeId, slot.recipeTitle);
+      if (!slot?.recipeTitle && !slot?.recipeId) continue;
+      const resolved = slot.recipeId
+        ? resolveKitchenRecipe(recipes, slot.recipeId)
+        : resolveKitchenRecipe(recipes, undefined, slot.recipeTitle);
+      const displayTitle = slot.recipeTitle?.trim() || (resolved.ok ? resolved.recipe.title : slot.recipeId || '');
       if (resolved.ok !== true) {
-        ambiguous.push({ ingredient: slot.recipeTitle, reason: 'planned_recipe_not_found_in_current_vault' });
+        ambiguous.push({ ingredient: displayTitle, reason: 'planned_recipe_not_found_in_current_vault' });
         continue;
       }
       const recipe = resolved.recipe;

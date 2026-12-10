@@ -512,6 +512,38 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.summary).toMatch(/cancelled while the save was in flight/i);
   });
 
+  it('changes only the named timer and leaves unrelated timers running', async () => {
+    const h = makeHost();
+    h.host.setTimers([
+      { id: 'keep', recipeTitle: 'Kitchen', label: 'Keep', totalSeconds: 600, remainingSeconds: 600, isRunning: true, createdAt: 1, endsAt: 2 },
+      { id: 'drop', recipeTitle: 'Kitchen', label: 'Drop', totalSeconds: 600, remainingSeconds: 600, isRunning: true, createdAt: 1, endsAt: 2 },
+    ]);
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.manageTimer({ action: 'cancel', timerId: 'drop' });
+    expect(result).toMatchObject({ ok: true, action: 'cancel', cancelled_timer_id: 'drop' });
+    expect(h.timers.map((timer) => timer.id)).toEqual(['keep']);
+    expect(h.timers[0]?.isRunning).toBe(true);
+  });
+
+  it('updates only the named meal slot and leaves unrelated meals and timers untouched', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([
+      { dayName: 'Monday', lunch: { recipeTitle: 'Old Lunch' }, dinner: { recipeTitle: 'Old Dinner' } },
+      { dayName: 'Tuesday', dinner: { recipeTitle: 'Tuesday Dinner' } },
+    ]);
+    h.host.setTimers([{ id: 'keep', recipeTitle: 'Kitchen', label: 'Keep', totalSeconds: 600, remainingSeconds: 600, isRunning: true, createdAt: 1, endsAt: 2 }]);
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    expect(h.mealPlan[0]?.lunch?.recipeTitle).toBe('Old Lunch');
+    expect(h.mealPlan[1]?.dinner?.recipeTitle).toBe('Tuesday Dinner');
+    expect(h.timers).toHaveLength(1);
+    expect(h.timers[0]?.id).toBe('keep');
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

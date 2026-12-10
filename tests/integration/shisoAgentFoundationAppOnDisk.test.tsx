@@ -3277,4 +3277,278 @@ type: shopping-list
   }, 120000);
 
 
+  it('persists kitchen provenance and exact recipe identity across a fresh App reload', async () => {
+    failWriteSuffixes.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-persistence-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner', 'Weeknight'), { recursive: true });
+    await mkdir(join(rootPath, 'Recipes', 'Dinner', 'Weekend'), { recursive: true });
+    const chickenFrontmatter = (label: string, amount: string) => `---
+title: "Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# ${label}
+## Ingredients
+- ${amount} chicken thighs
+- 1 lemon
+## Instructions
+1. Roast the chicken.
+`;
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Weeknight', 'Chicken.md'), chickenFrontmatter('Weeknight Chicken', '1 lb'), 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Weekend', 'Chicken.md'), chickenFrontmatter('Weekend Chicken', '2 lb'), 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Pasta.md'), `---
+title: "Pasta"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Pasta
+## Ingredients
+- 1 can tomatoes
+- 1 tbsp olive oil
+## Instructions
+1. Simmer the sauce.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Rice Bowl.md'), `---
+title: "Rice Bowl"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Rice Bowl
+## Ingredients
+- 1 cup rice
+- 1 avocado
+## Instructions
+1. Cook the rice.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+## Monday
+- **Lunch**: [[Old Lunch]]
+
+## Tuesday
+
+## Wednesday
+
+## Thursday
+
+## Friday
+
+## Saturday
+
+## Sunday
+`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+
+## Custom
+- [x] coffee
+`, 'utf8');
+
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Persistence Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const weekendChickenId = 'Recipes/Dinner/Weekend/Chicken.md';
+    const pastaId = 'Recipes/Dinner/Pasta.md';
+    const riceId = 'Recipes/Dinner/Rice Bowl.md';
+    const encoded = (value: string) => encodeURIComponent(value).replace(/-/g, '%2D');
+
+    const runPhase = async (phase: 1 | 2) => {
+      let step = 0;
+      const turns: Array<Record<string, unknown>> = [];
+      const network = {
+        post: async (path: string, body?: unknown) => {
+          if (path !== '/api/shiso/turn') {
+            return { status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } };
+          }
+          const request = (body ?? {}) as Record<string, unknown>;
+          turns.push(request);
+          const observation = request['observation'] as Record<string, unknown> | undefined;
+          const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+          if (step === 0) {
+            step += 1;
+            return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+          }
+          if (step === 1) {
+            step += 1;
+            return {
+              status: 200,
+              ok: true,
+              data: {
+                ok: true,
+                kind: 'tool_request',
+                tool: 'update_meal_plan',
+                args: {
+                  tool: 'update_meal_plan',
+                  expected_revision: data['plan_revision'],
+                  plan_edits: phase === 1
+                    ? [
+                        { day: 'Monday', meal: 'dinner', recipe_id: weekendChickenId, servings: 2 },
+                        { day: 'Tuesday', meal: 'dinner', recipe_id: pastaId, servings: 2 },
+                      ]
+                    : [{ day: 'Tuesday', meal: 'dinner', recipe_id: riceId, servings: 2 }],
+                },
+              },
+            };
+          }
+          if (step === 2) {
+            step += 1;
+            return {
+              status: 200,
+              ok: true,
+              data: {
+                ok: true,
+                kind: 'tool_request',
+                tool: 'prepare_shopping_list',
+                args: {
+                  tool: 'prepare_shopping_list',
+                  expected_plan_revision: data['plan_revision'],
+                  expected_shopping_revision: data['shopping_revision'],
+                },
+              },
+            };
+          }
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'reply',
+              text: phase === 1
+                ? 'Saved the exact Chicken recipe and the shopping list.'
+                : 'Revised Tuesday and refreshed the shopping list.',
+              proposals: [],
+            },
+          };
+        },
+        get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+        request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+      } as unknown as NetworkAdapter;
+
+      render(
+        <ShisoEntryProvider>
+          <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+        </ShisoEntryProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+      fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+      await screen.findByText(/Connected live to vault "Disposable ACI-05 Persistence Vault"/, {}, { timeout: 15000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+      const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+      fireEvent.change(composer, { target: { value: phase === 1 ? 'Plan Chicken and Pasta for two dinners and prepare my shopping list.' : 'Replace Tuesday with Rice Bowl and refresh the shopping list.' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await screen.findByText(phase === 1 ? 'Saved the exact Chicken recipe and the shopping list.' : 'Revised Tuesday and refreshed the shopping list.', {}, { timeout: 30000 });
+      return turns;
+    };
+
+    await runPhase(1);
+    const planAfterSave = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(planAfterSave).toContain('<!-- shiso-recipe:');
+    expect(planAfterSave).toContain(encoded(weekendChickenId));
+    const shoppingAfterSave = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+    expect(shoppingAfterSave).toContain('<!-- shiso-sources:');
+    expect(shoppingAfterSave).toContain('[x] coffee');
+    expect(shoppingAfterSave).toContain('907.18 g chicken thighs');
+    expect(shoppingAfterSave).not.toContain('453.59 g chicken thighs');
+    expect(shoppingAfterSave).toContain('tomatoes');
+
+    cleanup();
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
+
+    const phase2Turns = await runPhase(2);
+    const kitchenContext = (((phase2Turns[1]?.['observation'] ?? {}) as Record<string, unknown>)['data'] ?? {}) as Record<string, unknown>;
+    const contextPlan = Array.isArray(kitchenContext['meal_plan']) ? kitchenContext['meal_plan'] as Array<Record<string, unknown>> : [];
+    expect(contextPlan.find((slot) => slot['day'] === 'Monday' && slot['meal'] === 'dinner')?.['recipe_id']).toBe(weekendChickenId);
+    expect(contextPlan.find((slot) => slot['day'] === 'Tuesday' && slot['meal'] === 'dinner')?.['recipe_id']).toBe(pastaId);
+    const planAfterReload = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(planAfterReload).toContain('<!-- shiso-recipe:');
+    expect(planAfterReload).toContain(encoded(weekendChickenId));
+    expect(planAfterReload).toContain(encoded(riceId));
+    const shoppingAfterReload = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+    expect(shoppingAfterReload).toContain('907.18 g chicken thighs');
+    expect(shoppingAfterReload).toContain('rice');
+    expect(shoppingAfterReload).not.toContain('tomatoes');
+    expect(shoppingAfterReload).toContain('[x] coffee');
+  }, 120000);
+
+  it('leaves planner and shopping notes untouched for an advice-only reply', async () => {
+    failWriteSuffixes.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-advice-only-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Chicken.md'), `---
+title: "Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Chicken
+## Ingredients
+- 2 chicken thighs
+## Instructions
+1. Roast.
+`, 'utf8');
+    const planMarkdown = `---\ntype: meal-plan\n---\n\n## Monday\n- **Dinner**: [[Chicken]] (serves 2)\n`;
+    const shoppingMarkdown = `---\ntype: shopping-list\n---\n\n# 🛒 Grocery Shopping List\n\n## Custom\n- [x] coffee\n`;
+    await writeFile(join(rootPath, 'Meal Plan.md'), planMarkdown, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), shoppingMarkdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Advice Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    const requests: Array<Record<string, unknown>> = [];
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return { status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } };
+        }
+        requests.push((body ?? {}) as Record<string, unknown>);
+        return {
+          status: 200,
+          ok: true,
+          data: { ok: true, kind: 'reply', text: 'Roast the chicken with lemon and potatoes; no plan changes needed.', proposals: [] },
+        };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Advice Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'What can I make with chicken? Just advice, do not change anything.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('Roast the chicken with lemon and potatoes; no plan changes needed.', {}, { timeout: 30000 });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.['observation']).toBeUndefined();
+    expect(await readFile(join(rootPath, 'Meal Plan.md'), 'utf8')).toBe(planMarkdown);
+    expect(await readFile(join(rootPath, 'Shopping List.md'), 'utf8')).toBe(shoppingMarkdown);
+  }, 120000);
+
 });

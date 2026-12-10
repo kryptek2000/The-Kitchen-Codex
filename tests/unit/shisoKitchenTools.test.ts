@@ -171,6 +171,28 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(plan({ expected_revision: 'r', expected_plan_revision: 'other', plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] })).toEqual({ tool: 'update_meal_plan', expected_revision: '', plan_edits: [] });
   });
 
+  it('bounds shopping arguments and refuses unknown nested keys', () => {
+    const shopping = (args: Record<string, unknown>) => {
+      const decision = parseShisoDecision({ kind: 'tool_request', tool: 'prepare_shopping_list', args });
+      if (decision?.kind !== 'tool_request') throw new Error('expected tool_request');
+      return decision.args;
+    };
+    const refused = { tool: 'prepare_shopping_list', expected_plan_revision: '', expected_shopping_revision: '' };
+    const base = { expected_plan_revision: 'p', expected_shopping_revision: 's' };
+    expect(shopping({ ...base, extra: true })).toEqual(refused);
+    expect(shopping({ ...base, already_have: Array.from({ length: 25 }, (_, index) => `term ${index}`) })).toEqual(refused);
+    expect(shopping({ ...base, already_have: ['x'.repeat(121)] })).toEqual(refused);
+    expect(shopping({ ...base, extra_items: Array.from({ length: 13 }, (_, index) => ({ text: `item ${index}` })) })).toEqual(refused);
+    expect(shopping({ ...base, extra_items: [{ text: 'x', extra: true }] })).toEqual(refused);
+    expect(shopping({ ...base, extra_items: [{ text: 'x'.repeat(241) }] })).toEqual(refused);
+    expect(shopping({ ...base, extra_items: [{ text: 'coffee', category: 'Other' }] })).toMatchObject({
+      tool: 'prepare_shopping_list',
+      expected_plan_revision: 'p',
+      expected_shopping_revision: 's',
+      extra_items: [{ text: 'coffee', category: 'Other' }],
+    });
+  });
+
   it('salvages malformed requests for every kitchen tool without widening action', () => {
     const salvage = (tool: string, args: Record<string, unknown>) => {
       const decision = parseShisoDecision({ kind: 'tool_request', tool, args });
