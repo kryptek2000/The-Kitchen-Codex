@@ -64,6 +64,7 @@ import { buildAiSelectionRequestOptions } from '../application/aiSelection';
 import { requestUsdaBrandedFoodLookup } from '../application/nutritionBrandedFoods';
 import { requestNutritionWebResearch } from '../application/nutritionWebResearch';
 import { requestCulinaryResearch } from '../application/culinaryResearch';
+import type { ShisoKitchenCapability } from '../application/shisoKitchen';
 
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
@@ -110,6 +111,8 @@ export interface ShisoModalProps {
   readonly network: NetworkAdapter;
   /** Shared application-owned Vault capability boundary. */
   readonly vaultCapabilities?: ShisoVaultCapability;
+  /** ACI-05 application-owned Meal Planner, Shopping List, Cooking Mode and timer owners. */
+  readonly kitchen?: ShisoKitchenCapability;
   /**
    * Stable, opaque application-owned Vault scope for device-local draft
    * continuity. Drafts never cross this boundary. Optional for isolated
@@ -355,6 +358,7 @@ export function ShisoModal({
   onClose,
   network,
   vaultCapabilities,
+  kitchen,
   vaultScope,
   onVaultRecipeSelected,
   recipe,
@@ -1360,6 +1364,7 @@ export function ShisoModal({
   const toolContext = useMemo<ShisoToolContext>(
     () => ({
       vault: vaultCapabilities,
+      kitchen,
       onVaultRecipeSelected,
       get catalogueStatus() {
         return latest.current.catalogueStatus;
@@ -1864,7 +1869,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI

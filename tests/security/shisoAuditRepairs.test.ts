@@ -254,7 +254,11 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
     // ACI-04 adds the read-only bounded research capability.
     expect(SHISO_TOOL_NAMES).toContain('research_culinary');
-    expect(SHISO_TOOL_NAMES).toHaveLength(25);
+    // ACI-05 adds coordination over the existing planner/shopping/cooking/timer owners.
+    for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
+      expect(SHISO_TOOL_NAMES).toContain(tool);
+    }
+    expect(SHISO_TOOL_NAMES).toHaveLength(30);
     expect([...SHISO_TOOL_NAMES].sort()).toEqual([
       'apply_ingredient_edits',
       'apply_nutrition_corrections',
@@ -265,6 +269,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'get_branded_evidence',
       'get_capability_status',
       'get_current_recipe',
+      'get_kitchen_context',
       'get_nutrition_review',
       'get_vault_recipe',
       'get_vault_status',
@@ -273,6 +278,8 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'investigate_ingredient_amount',
       'investigate_unresolved_ingredients',
       'load_usda_catalog',
+      'manage_timer',
+      'prepare_shopping_list',
       'research_culinary',
       'run_nutrition_analysis',
       'save_working_recipe',
@@ -281,6 +288,8 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'search_vault_recipes',
       'select_usda_nutrition_source',
       'select_vault_recipe',
+      'start_cooking_mode',
+      'update_meal_plan',
     ].sort());
   });
 });

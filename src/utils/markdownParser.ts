@@ -1650,15 +1650,16 @@ export function serializeMealPlanToMarkdown(mealPlan: MealPlanDay[]): string {
 
   mealPlan.forEach((day) => {
     md += `## ${day.dayName}\n`;
-    if (day.breakfast?.recipeTitle) {
-      md += `- **Breakfast**: [[${day.breakfast.recipeTitle}]]\n`;
-    }
-    if (day.lunch?.recipeTitle) {
-      md += `- **Lunch**: [[${day.lunch.recipeTitle}]]\n`;
-    }
-    if (day.dinner?.recipeTitle) {
-      md += `- **Dinner**: [[${day.dinner.recipeTitle}]]\n`;
-    }
+    const slotLine = (label: string, slot: MealPlanDay['breakfast']) => {
+      if (!slot?.recipeTitle) return '';
+      const servings = typeof slot.servings === 'number' && Number.isInteger(slot.servings) && slot.servings >= 1 && slot.servings <= 100
+        ? ` (serves ${slot.servings})`
+        : '';
+      return `- **${label}**: [[${slot.recipeTitle}]]${servings}\n`;
+    };
+    md += slotLine('Breakfast', day.breakfast);
+    md += slotLine('Lunch', day.lunch);
+    md += slotLine('Dinner', day.dinner);
     if (!day.breakfast?.recipeTitle && !day.lunch?.recipeTitle && !day.dinner?.recipeTitle) {
       md += `*No meals planned*\n`;
     }
@@ -1701,13 +1702,19 @@ export function parseMealPlanFromMarkdown(text: string): MealPlanDay[] {
       if (match) {
         const slotType = match[1].toLowerCase() as 'breakfast' | 'lunch' | 'dinner';
         const rawContent = match[2].trim();
-        // Extract wikilink title [[Recipe Name]]
+        // Extract wikilink title [[Recipe Name]] and optional planned servings.
         const titleMatch = rawContent.match(/\[\[([^\]]+)\]\]/);
         const recipeTitle = titleMatch ? titleMatch[1].trim() : rawContent.replace(/^[-\s*]+/, '').trim();
+        const servingsMatch = rawContent.match(/\(serves\s+(\d{1,3})\)/i);
+        const parsedServings = servingsMatch ? Number(servingsMatch[1]) : undefined;
+        const servings = parsedServings !== undefined && Number.isInteger(parsedServings) && parsedServings >= 1 && parsedServings <= 100
+          ? parsedServings
+          : undefined;
 
         if (recipeTitle && ['breakfast', 'lunch', 'dinner'].includes(slotType)) {
           days[currentDayIndex][slotType] = {
             recipeTitle,
+            ...(servings !== undefined ? { servings } : {}),
           };
         }
       }

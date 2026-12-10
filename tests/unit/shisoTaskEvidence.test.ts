@@ -96,6 +96,60 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).not.toContain('invented');
   });
 
+  it('retains kitchen plan, shopping, cooking and timer receipts across steps', () => {
+    const store = createShisoTaskEvidenceStore();
+    const observation = (tool: string, data: Record<string, unknown>): ShisoObservation => ({ ok: true, tool, summary: tool, data } as ShisoObservation);
+    captureShisoTaskEvidence(store, observation('get_kitchen_context', {
+      plan_revision: 'plan-1',
+      shopping_revision: 'shop-1',
+      meal_plan: [
+        { day: 'Monday', meal: 'dinner', recipe_title: 'Black Bean Tacos', servings: 2, resolved: true },
+        { day: 'Tuesday', meal: 'dinner', recipe_title: 'Lemon Herb Chicken', servings: 2, resolved: true },
+      ],
+      shopping: [],
+      timers: [],
+    }));
+    captureShisoTaskEvidence(store, observation('update_meal_plan', {
+      plan_revision: 'plan-2',
+      shopping_revision: 'shop-1',
+      meal_plan: [
+        { day: 'Monday', meal: 'dinner', recipe_title: 'Black Bean Tacos', servings: 2, resolved: true },
+        { day: 'Tuesday', meal: 'dinner', recipe_title: 'Lemon Herb Chicken', servings: 2, resolved: true },
+      ],
+      applied: [{ day: 'Monday', meal: 'dinner', action: 'set' }],
+      failed: [],
+      persistence: 'vault',
+    }));
+    captureShisoTaskEvidence(store, observation('prepare_shopping_list', {
+      plan_revision: 'plan-2',
+      shopping_revision: 'shop-2',
+      added: [{ text: '2 cups chicken broth' }],
+      combined: [{ text: '3 cloves garlic' }],
+      preserved_categories: 1,
+      skipped: [],
+      ambiguous: [{ ingredient: 'Leftover Lunch', reason: 'recipe_not_found' }],
+      persistence: 'vault',
+    }));
+    captureShisoTaskEvidence(store, observation('start_cooking_mode', {
+      recipe_title: 'Lemon Herb Chicken',
+      servings: 4,
+    }));
+    captureShisoTaskEvidence(store, observation('manage_timer', {
+      action: 'start',
+      timer: { id: 't1', label: 'Roast chicken', remaining_seconds: 1500, running: true },
+    }));
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('KITCHEN STATE');
+    expect(rendered).toContain('Monday dinner: Black Bean Tacos (2 servings)');
+    expect(rendered).toContain('plan_revision: plan-2');
+    expect(rendered).toContain('shopping_revision: shop-2');
+    expect(rendered).toContain('update_meal_plan: 1 applied, 0 failed, persistence=vault');
+    expect(rendered).toContain('prepare_shopping_list: 1 added, 1 combined');
+    expect(rendered).toContain('Cooking Mode: Lemon Herb Chicken at 4 servings');
+    expect(rendered).toContain('Roast chicken (1500s, running)');
+    expect(rendered.length).toBeLessThanOrEqual(5000);
+  });
+
   it('ignores non-recipe and failed observations', () => {
     const store = createShisoTaskEvidenceStore();
     captureShisoTaskEvidence(store, { ok: true, tool: 'search_vault_recipes', summary: 'search', data: { results: [] } } as ShisoObservation);

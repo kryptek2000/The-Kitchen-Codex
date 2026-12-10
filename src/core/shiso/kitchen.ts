@@ -1,0 +1,623 @@
+/**
+ * The Kitchen Codex — ACI-05 deterministic kitchen coordination core.
+ *
+ * PURE and application-owned. It reads the existing Meal Plan and Shopping List
+ * shapes, resolves exact recipes, applies planner slot edits, and derives an
+ * aggregated shopping list. It never calls a model, invents pantry inventory,
+ * writes the Vault or creates a second planning/shopping subsystem.
+ *
+ * The application shell owns live state, persistence, Cooking Mode and timers.
+ */
+
+import type {
+  ActiveTimer,
+  MealPlanDay,
+  MealPlanSlot,
+  ObsidianRecipe,
+  ShoppingCategoryGroup,
+} from '../../types';
+import { normalizeMealPlanDays } from '../mealPlan';
+import { parseIngredientLine } from '../../utils/markdownParser';
+import { normalizeIngredientMeasurement } from '../../utils/measurements';
+import type {
+  ShisoKitchenDay,
+  ShisoKitchenMeal,
+  ShisoKitchenSlotView,
+  ShisoMealPlanEditArgs,
+} from './protocol';
+
+const KITCHEN_DAYS: readonly ShisoKitchenDay[] = [
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+];
+const KITCHEN_MEALS: readonly ShisoKitchenMeal[] = ['breakfast', 'lunch', 'dinner'];
+const GENERATED_CATEGORY_PREFIX = 'Planned Meals · ';
+const GENERATED_SOURCE = 'SHISO meal plan';
+
+export { GENERATED_CATEGORY_PREFIX, GENERATED_SOURCE };
+
+function hashText(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function normalizedText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Conservative kitchen singularization used only for aggregation keys. */
+function singularIngredient(value: string): string {
+  const text = normalizedText(value);
+  if (text.length <= 3) return text;
+  if (text.endsWith('ies')) return `${text.slice(0, -3)}y`;
+  if (text.endsWith('oes')) return `${text.slice(0, -2)}`;
+  if (text.endsWith('ses') || text.endsWith('xes') || text.endsWith('ches') || text.endsWith('shes')) {
+    return text.slice(0, -2);
+  }
+  if (text.endsWith('s') && !text.endsWith('ss')) return text.slice(0, -1);
+  return text;
+}
+
+function normalizeRecipeTitle(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function formatAmount(value: number): string {
+  const rounded = round2(value);
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function formatMass(grams: number): string {
+  if (grams >= 1000) return `${formatAmount(grams / 1000)} kg`;
+  return `${formatAmount(grams)} g`;
+}
+
+function formatVolume(milliliters: number): string {
+  if (milliliters >= 1000) return `${formatAmount(milliliters / 1000)} l`;
+  if (milliliters >= 236.5882365) {
+    const cups = round2(milliliters / 236.5882365);
+    return `${formatAmount(cups)} ${cups <= 1 ? 'cup' : 'cups'}`;
+  }
+  if (milliliters >= 14.78676478125) {
+    const tablespoons = round2(milliliters / 14.78676478125);
+    return `${formatAmount(tablespoons)} tbsp`;
+  }
+  const teaspoons = round2(milliliters / 4.92892159375);
+  return `${formatAmount(teaspoons)} tsp`;
+}
+
+function pluralizeFoodName(name: string, amount: number): string {
+  const trimmed = name.trim();
+  if (!trimmed) return trimmed;
+  if (amount > 1) {
+    if (trimmed.endsWith('s')) return trimmed;
+    if (/[^aeiou]y$/i.test(trimmed)) return `${trimmed.slice(0, -1)}ies`;
+    if (trimmed.endsWith('o')) return `${trimmed}es`;
+    return `${trimmed}s`;
+  }
+  if (trimmed.endsWith('ies')) return `${trimmed.slice(0, -3)}y`;
+  if (trimmed.endsWith('oes')) return trimmed.slice(0, -2);
+  if (trimmed.endsWith('s') && !trimmed.endsWith('ss')) return trimmed.slice(0, -1);
+  return trimmed;
+}
+
+function formatCountUnit(unit: string, amount: number): string {
+  if (!unit) return '';
+  return amount <= 1 ? singularIngredient(unit) : `${singularIngredient(unit)}s`;
+}
+
+const INGREDIENT_CATEGORY_RULES: ReadonlyArray<{ category: string; pattern: RegExp }> = [
+  {
+    category: 'Meat & Seafood',
+    pattern: /\b(?:chicken|beef|pork|lamb|turkey|duck|bacon|sausage|ham|fish|salmon|tuna|cod|shrimp|prawn|scallop|clam|mussel|oyster|squid|anchov|sardine|tofu|tempeh)\b/i,
+  },
+  {
+    category: 'Dairy & Eggs',
+    pattern: /\b(?:milk|cream|butter|cheese|yogurt|yoghurt|egg|eggs|parmesan|mozzarella|feta|ricotta|mascarpone|cr[eè]me)\b/i,
+  },
+  {
+    category: 'Produce & Fresh Herbs',
+    pattern: /\b(?:onion|garlic|ginger|carrot|potato|tomato|pepper|cabbage|spinach|kale|lettuce|herb|basil|cilantro|coriander|parsley|mint|thyme|rosemary|sage|dill|scallion|shallot|leek|celery|cucumber|zucchini|courgette|eggplant|aubergine|mushroom|lemon|lime|orange|apple|pear|berry|bean|peas?|corn|broccoli|cauliflower|squash|pumpkin|avocado|chilli|chili)\b/i,
+  },
+  {
+    category: 'Spices & Baking',
+    pattern: /\b(?:salt|pepper|paprika|cumin|coriander seed|turmeric|curry|chilli powder|chili powder|cinnamon|nutmeg|clove|cardamom|star anise|bay leaf|oregano|saffron|vanilla|baking powder|baking soda|yeast|flour|cocoa|chocolate|sugar|honey|syrup)\b/i,
+  },
+  {
+    category: 'Pantry & Grains',
+    pattern: /\b(?:rice|pasta|noodle|lentil|chickpea|bean|stock|broth|sauce|oil|vinegar|soy|miso|tahini|nut|seed|oat|barley|quinoa|couscous|bread|tortilla|can|canned|tomato paste|paste|coconut milk)\b/i,
+  },
+];
+
+export function categorizeShoppingIngredient(name: string): string {
+  for (const rule of INGREDIENT_CATEGORY_RULES) {
+    if (rule.pattern.test(name)) return rule.category;
+  }
+  return 'Other';
+}
+
+/** Exact recipe resolution by ID first, then unique case-insensitive title. */
+export function resolveKitchenRecipe(
+  recipes: readonly ObsidianRecipe[],
+  recipeId?: string,
+  recipeTitle?: string,
+): { ok: true; recipe: ObsidianRecipe } | { ok: false; reason: 'recipe_not_found' | 'recipe_ambiguous' | 'recipe_target_mismatch' } {
+  const id = typeof recipeId === 'string' ? recipeId.trim() : '';
+  const title = typeof recipeTitle === 'string' ? recipeTitle.trim() : '';
+  if (id) {
+    const byId = recipes.find((recipe) => recipe.id === id);
+    if (!byId) return { ok: false, reason: 'recipe_not_found' };
+    if (title && normalizeRecipeTitle(byId.title) !== normalizeRecipeTitle(title)) {
+      return { ok: false, reason: 'recipe_target_mismatch' };
+    }
+    return { ok: true, recipe: byId };
+  }
+  if (!title) return { ok: false, reason: 'recipe_not_found' };
+  const wanted = normalizeRecipeTitle(title);
+  const matches = recipes.filter((recipe) => normalizeRecipeTitle(recipe.title) === wanted);
+  if (matches.length === 0) return { ok: false, reason: 'recipe_not_found' };
+  if (matches.length > 1) return { ok: false, reason: 'recipe_ambiguous' };
+  return { ok: true, recipe: matches[0]! };
+}
+
+function slotView(
+  day: ShisoKitchenDay,
+  meal: ShisoKitchenMeal,
+  slot: MealPlanSlot | undefined,
+  recipes: readonly ObsidianRecipe[],
+): ShisoKitchenSlotView | null {
+  const recipeTitle = slot?.recipeTitle?.trim() || slot?.customText?.trim() || '';
+  if (!recipeTitle) return null;
+  const resolved = resolveKitchenRecipe(recipes, slot?.recipeId, recipeTitle);
+  return {
+    day,
+    meal,
+    ...(slot?.recipeId ? { recipe_id: slot.recipeId } : {}),
+    recipe_title: recipeTitle,
+    ...(slot?.servings !== undefined ? { servings: slot.servings } : {}),
+    resolved: resolved.ok,
+  };
+}
+
+/** Flattens the canonical week into bounded resolved slot views. */
+export function readMealPlanView(
+  plan: readonly MealPlanDay[],
+  recipes: readonly ObsidianRecipe[],
+): ShisoKitchenSlotView[] {
+  const normalized = normalizeMealPlanDays(plan);
+  const out: ShisoKitchenSlotView[] = [];
+  for (const day of normalized) {
+    const dayName = day.dayName as ShisoKitchenDay;
+    for (const meal of KITCHEN_MEALS) {
+      const view = slotView(dayName, meal, day[meal], recipes);
+      if (view) out.push(view);
+    }
+  }
+  return out;
+}
+
+/** Deterministic revision of the exact planner content. */
+export function mealPlanRevision(plan: readonly MealPlanDay[]): string {
+  const normalized = normalizeMealPlanDays(plan);
+  const content = normalized.map((day) => ({
+    day: day.dayName,
+    breakfast: day.breakfast ? [day.breakfast.recipeId ?? '', day.breakfast.recipeTitle ?? '', day.breakfast.servings ?? null] : null,
+    lunch: day.lunch ? [day.lunch.recipeId ?? '', day.lunch.recipeTitle ?? '', day.lunch.servings ?? null] : null,
+    dinner: day.dinner ? [day.dinner.recipeId ?? '', day.dinner.recipeTitle ?? '', day.dinner.servings ?? null] : null,
+  }));
+  return hashText(JSON.stringify(content));
+}
+
+/** Deterministic revision of the exact shopping list content. */
+export function shoppingListRevision(groups: readonly ShoppingCategoryGroup[]): string {
+  const content = groups.map((group) => ({
+    category: group.category,
+    items: group.items.map((item) => [item.text, item.isChecked === true]),
+  }));
+  return hashText(JSON.stringify(content));
+}
+
+export interface KitchenMealPlanEditResult {
+  readonly plan: MealPlanDay[];
+  readonly applied: Array<{
+    day: ShisoKitchenDay;
+    meal: ShisoKitchenMeal;
+    action: 'set' | 'removed';
+    recipe_id?: string;
+    recipe_title?: string;
+    servings?: number;
+  }>;
+  readonly failed: Array<{
+    day: ShisoKitchenDay;
+    meal: ShisoKitchenMeal;
+    reason: string;
+  }>;
+}
+
+/**
+ * Applies exact slot edits. Unmentioned slots are preserved; invalid targets
+ * fail individually. The function never mutates the input.
+ */
+export function applyMealPlanEdits(
+  current: readonly MealPlanDay[],
+  edits: readonly ShisoMealPlanEditArgs[],
+  recipes: readonly ObsidianRecipe[],
+): KitchenMealPlanEditResult {
+  const plan = normalizeMealPlanDays(current);
+  const applied: KitchenMealPlanEditResult['applied'] = [];
+  const failed: KitchenMealPlanEditResult['failed'] = [];
+  const dayIndex = new Map<string, number>(KITCHEN_DAYS.map((day, index) => [day.toLowerCase(), index]));
+  for (const edit of edits) {
+    const index = dayIndex.get(String(edit.day).toLowerCase());
+    if (index === undefined || !KITCHEN_MEALS.includes(edit.meal)) {
+      failed.push({ day: edit.day, meal: edit.meal, reason: 'invalid_planner_target' });
+      continue;
+    }
+    const day = plan[index]!;
+    if (edit.remove === true) {
+      if (!day[edit.meal]) {
+        failed.push({ day: edit.day, meal: edit.meal, reason: 'slot_already_empty' });
+        continue;
+      }
+      const nextDay = { ...day };
+      delete nextDay[edit.meal];
+      plan[index] = nextDay;
+      applied.push({ day: edit.day, meal: edit.meal, action: 'removed' });
+      continue;
+    }
+    const resolved = resolveKitchenRecipe(recipes, edit.recipe_id, edit.recipe_title);
+    if (resolved.ok !== true) {
+      failed.push({
+        day: edit.day,
+        meal: edit.meal,
+        reason: resolved.reason === 'recipe_target_mismatch'
+          ? 'recipe_id_title_mismatch'
+          : resolved.reason === 'recipe_ambiguous'
+            ? 'recipe_title_ambiguous'
+            : 'recipe_not_found',
+      });
+      continue;
+    }
+    const recipe = resolved.recipe;
+    const servings = edit.servings;
+    if (servings !== undefined && (!Number.isInteger(servings) || servings < 1 || servings > 100)) {
+      failed.push({ day: edit.day, meal: edit.meal, reason: 'servings_must_be_integer_1_to_100' });
+      continue;
+    }
+    plan[index] = {
+      ...day,
+      [edit.meal]: {
+        recipeId: recipe.id,
+        recipeTitle: recipe.title,
+        ...(servings !== undefined ? { servings } : recipe.servings !== undefined ? { servings: recipe.servings } : {}),
+      },
+    };
+    applied.push({
+      day: edit.day,
+      meal: edit.meal,
+      action: 'set',
+      recipe_id: recipe.id,
+      recipe_title: recipe.title,
+      ...(servings !== undefined ? { servings } : recipe.servings !== undefined ? { servings: recipe.servings } : {}),
+    });
+  }
+  return { plan, applied, failed };
+}
+
+export interface KitchenShoppingAggregation {
+  readonly categories: ShoppingCategoryGroup[];
+  readonly added: Array<{ text: string; category: string }>;
+  readonly combined: Array<{ text: string; category: string; from: string[] }>;
+  readonly preservedCategories: number;
+  readonly skipped: Array<{ text: string; reason: string }>;
+  readonly ambiguous: Array<{ ingredient: string; reason: string }>;
+}
+
+interface AggregatedItem {
+  key: string;
+  kind: 'mass' | 'volume' | 'count' | 'unmeasured';
+  name: string;
+  original: string;
+  baseAmount: number;
+  countUnit?: string;
+  sources: string[];
+  checked: boolean;
+}
+
+/**
+ * Derives an aggregated shopping list from planned meals. It scales each recipe
+ * by the slot's planned servings, combines compatible mass/volume/count units,
+ * preserves unrelated existing categories, and never invents inventory.
+ */
+export function aggregateShoppingFromMealPlan(
+  plan: readonly MealPlanDay[],
+  recipes: readonly ObsidianRecipe[],
+  options: {
+    readonly previous?: readonly ShoppingCategoryGroup[];
+    readonly alreadyHave?: readonly string[];
+    readonly extraItems?: readonly { readonly text: string; readonly category?: string }[];
+  } = {},
+): KitchenShoppingAggregation {
+  const previous = options.previous ?? [];
+  const alreadyHave = (options.alreadyHave ?? []).map(singularIngredient).filter(Boolean);
+  const preserved = previous.filter((group) => !group.category.startsWith(GENERATED_CATEGORY_PREFIX));
+  const preservedTexts = new Set(
+    preserved.flatMap((group) => group.items.map((item) => normalizedText(item.text))),
+  );
+  const checkedByText = new Map<string, boolean>();
+  for (const group of previous) {
+    if (!group.category.startsWith(GENERATED_CATEGORY_PREFIX)) continue;
+    for (const item of group.items) {
+      checkedByText.set(normalizedText(item.text), item.isChecked === true);
+    }
+  }
+
+  const aggregated = new Map<string, AggregatedItem>();
+  const skipped: Array<{ text: string; reason: string }> = [];
+  const ambiguous: Array<{ ingredient: string; reason: string }> = [];
+  const kindsByName = new Map<string, Set<string>>();
+  const normalized = normalizeMealPlanDays(plan);
+
+  for (const day of normalized) {
+    for (const meal of KITCHEN_MEALS) {
+      const slot = day[meal];
+      if (!slot?.recipeTitle) continue;
+      const resolved = resolveKitchenRecipe(recipes, slot.recipeId, slot.recipeTitle);
+      if (resolved.ok !== true) {
+        ambiguous.push({ ingredient: slot.recipeTitle, reason: 'planned_recipe_not_found_in_current_vault' });
+        continue;
+      }
+      const recipe = resolved.recipe;
+      const plannedServings = slot.servings;
+      const baseServings = recipe.servings;
+      let ratio = 1;
+      if (plannedServings !== undefined && baseServings !== undefined && baseServings > 0) {
+        ratio = plannedServings / baseServings;
+      } else if (plannedServings !== undefined && baseServings === undefined) {
+        ambiguous.push({ ingredient: recipe.title, reason: 'recipe_servings_unknown; quantities used as written' });
+      }
+      if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 20) {
+        ambiguous.push({ ingredient: recipe.title, reason: 'servings_scale_outside_safe_range; quantities used as written' });
+        ratio = 1;
+      }
+      const sourceLabel = `${day.dayName} ${meal}`;
+      for (const ingredient of recipe.ingredients) {
+        const line = ingredient.original || ingredient.name;
+        const parsed = parseIngredientLine(line);
+        const name = (ingredient.name || parsed.name || line).trim();
+        const normalizedName = singularIngredient(name);
+        if (!normalizedName) {
+          skipped.push({ text: line, reason: 'empty_ingredient' });
+          continue;
+        }
+        if (alreadyHave.some((term) => normalizedName === term)) {
+          skipped.push({ text: line, reason: 'already_have' });
+          continue;
+        }
+        const measurement = normalizeIngredientMeasurement({
+          amount: ingredient.amount ?? parsed.amount ?? null,
+          unit: ingredient.unit ?? parsed.unit ?? null,
+          name,
+          original: line,
+        });
+        const amount = measurement.amount;
+        if (amount === null || amount <= 0) {
+          const key = `unmeasured|${normalizedText(line)}`;
+          const existing = aggregated.get(key);
+          if (existing) {
+            if (!existing.sources.includes(sourceLabel)) existing.sources.push(sourceLabel);
+          } else {
+            aggregated.set(key, {
+              key,
+              kind: 'unmeasured',
+              name,
+              original: line,
+              baseAmount: 0,
+              sources: [sourceLabel],
+              checked: checkedByText.get(normalizedText(line)) === true,
+            });
+          }
+          continue;
+        }
+        let kind = measurement.kind;
+        const rawCountUnit = singularIngredient(measurement.rawUnit ?? '');
+        if (kind === 'unknown' && !measurement.rawUnit && Number.isInteger(amount) && amount > 0) {
+          // A bare count such as `1 lemon` / `2 lemons` is a countable food even
+          // when the shared measurement layer does not list that noun.
+          kind = 'count';
+        }
+        const kindSet = kindsByName.get(normalizedName) ?? new Set<string>();
+        kindSet.add(kind);
+        kindsByName.set(normalizedName, kindSet);
+        if (kind === 'mass' && measurement.grams !== undefined) {
+          const key = `mass|${normalizedName}`;
+          const existing = aggregated.get(key);
+          const scaled = measurement.grams * ratio;
+          if (existing) {
+            existing.baseAmount += scaled;
+            if (!existing.sources.includes(sourceLabel)) existing.sources.push(sourceLabel);
+          } else {
+            aggregated.set(key, {
+              key,
+              kind: 'mass',
+              name,
+              original: line,
+              baseAmount: scaled,
+              sources: [sourceLabel],
+              checked: checkedByText.get(normalizedText(line)) === true,
+            });
+          }
+          continue;
+        }
+        if (kind === 'volume' && measurement.milliliters !== undefined) {
+          const key = `volume|${normalizedName}`;
+          const existing = aggregated.get(key);
+          const scaled = measurement.milliliters * ratio;
+          if (existing) {
+            existing.baseAmount += scaled;
+            if (!existing.sources.includes(sourceLabel)) existing.sources.push(sourceLabel);
+          } else {
+            aggregated.set(key, {
+              key,
+              kind: 'volume',
+              name,
+              original: line,
+              baseAmount: scaled,
+              sources: [sourceLabel],
+              checked: checkedByText.get(normalizedText(line)) === true,
+            });
+          }
+          continue;
+        }
+        if (kind === 'count') {
+          const countUnit = rawCountUnit;
+          const key = `count|${normalizedName}|${countUnit}`;
+          const existing = aggregated.get(key);
+          if (existing) {
+            existing.baseAmount += amount * ratio;
+            if (!existing.sources.includes(sourceLabel)) existing.sources.push(sourceLabel);
+          } else {
+            aggregated.set(key, {
+              key,
+              kind: 'count',
+              name,
+              original: line,
+              baseAmount: amount * ratio,
+              countUnit,
+              sources: [sourceLabel],
+              checked: checkedByText.get(normalizedText(line)) === true,
+            });
+          }
+          continue;
+        }
+        // A numeric amount with an unrecognized/culinary unit cannot be scaled
+        // or combined safely. Keep the authored line.
+        const key = `unmeasured|${normalizedText(line)}`;
+        const existing = aggregated.get(key);
+        if (existing) {
+          if (!existing.sources.includes(sourceLabel)) existing.sources.push(sourceLabel);
+        } else {
+          aggregated.set(key, {
+            key,
+            kind: 'unmeasured',
+            name,
+            original: line,
+            baseAmount: 0,
+            sources: [sourceLabel],
+            checked: checkedByText.get(normalizedText(line)) === true,
+          });
+        }
+        if (ratio !== 1) {
+          ambiguous.push({ ingredient: name, reason: 'unmeasured_unit_cannot_scale_safely; authored line preserved' });
+        }
+      }
+    }
+  }
+
+  for (const [name, kinds] of kindsByName) {
+    if (kinds.size > 1) {
+      ambiguous.push({ ingredient: name, reason: 'incompatible_measurement_dimensions; kept as separate lines' });
+    }
+  }
+
+  const categoryItems = new Map<string, ShoppingCategoryGroup['items']>();
+  const added: Array<{ text: string; category: string }> = [];
+  const combined: Array<{ text: string; category: string; from: string[] }> = [];
+  const addItem = (text: string, category: string, sources: string[], checked: boolean) => {
+    const group = categoryItems.get(category) ?? [];
+    const id = `planned-${hashText(`${category}|${normalizedText(text)}`)}`;
+    if (group.some((item) => item.id === id || normalizedText(item.text) === normalizedText(text))) return false;
+    group.push({
+      id,
+      text,
+      recipeSources: sources.length > 0 ? sources : [GENERATED_SOURCE],
+      isChecked: checked,
+    });
+    categoryItems.set(category, group);
+    return true;
+  };
+
+  for (const item of aggregated.values()) {
+    const category = `${GENERATED_CATEGORY_PREFIX}${categorizeShoppingIngredient(item.name)}`;
+    let text: string;
+    if (item.kind === 'mass') text = `${formatMass(item.baseAmount)} ${item.name}`;
+    else if (item.kind === 'volume') text = `${formatVolume(item.baseAmount)} ${item.name}`;
+    else if (item.kind === 'count') {
+      const countName = singularIngredient(item.name);
+      const nameIncludesUnit = Boolean(item.countUnit) && countName.includes(item.countUnit);
+      const unit = item.countUnit && !nameIncludesUnit ? `${formatCountUnit(item.countUnit, item.baseAmount)} ` : '';
+      const displayName = item.countUnit
+        ? nameIncludesUnit
+          ? pluralizeFoodName(item.name, item.baseAmount)
+          : item.name
+        : pluralizeFoodName(item.name, item.baseAmount);
+      text = `${formatAmount(item.baseAmount)} ${unit}${displayName}`;
+    } else text = item.original;
+    if (!addItem(text, category, item.sources, item.checked)) continue;
+    if (item.sources.length > 1) combined.push({ text, category, from: [...item.sources] });
+    else added.push({ text, category });
+  }
+
+  const extraItems = options.extraItems ?? [];
+  for (const extra of extraItems) {
+    const text = extra.text.trim();
+    if (!text) {
+      skipped.push({ text: '', reason: 'empty_extra_item' });
+      continue;
+    }
+    if (preservedTexts.has(normalizedText(text))) {
+      skipped.push({ text, reason: 'already_present_in_shopping_list' });
+      continue;
+    }
+    const category = `${GENERATED_CATEGORY_PREFIX}${extra.category?.trim() || 'Other'}`;
+    if (!addItem(text, category, ['User supplied'], false)) {
+      skipped.push({ text, reason: 'duplicate_extra_item' });
+    } else {
+      added.push({ text, category });
+    }
+  }
+
+  const generated: ShoppingCategoryGroup[] = [...categoryItems.entries()]
+    .filter(([, items]) => items.length > 0)
+    .map(([category, items]) => ({ category, items }));
+  generated.sort((a, b) => a.category.localeCompare(b.category));
+
+  return {
+    categories: [...preserved, ...generated],
+    added,
+    combined,
+    preservedCategories: preserved.length,
+    skipped,
+    ambiguous,
+  };
+}
+
+/** Bounded timer projection; the application owns reconciliation. */
+export function timerView(timer: ActiveTimer, now: number) {
+  const remaining = timer.isRunning && typeof timer.endsAt === 'number'
+    ? Math.max(0, Math.ceil((timer.endsAt - now) / 1000))
+    : Math.max(0, Math.floor(timer.remainingSeconds));
+  return {
+    id: timer.id,
+    label: timer.label,
+    recipe_title: timer.recipeTitle,
+    total_seconds: timer.totalSeconds,
+    remaining_seconds: remaining,
+    running: timer.isRunning && remaining > 0,
+    ...(timer.endsAt !== undefined ? { ends_at: timer.endsAt } : {}),
+    ...(timer.semanticKey ? { semantic_key: timer.semanticKey } : {}),
+  };
+}

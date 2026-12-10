@@ -39,6 +39,13 @@ import {
   type ShisoToolArgs,
   type ShisoIngredientEditArgs,
   type ShisoCulinaryResearchResult,
+  type ShisoMealPlanEditArgs,
+  type ShisoShoppingExtraItem,
+  type ShisoKitchenContextOutcome,
+  type ShisoMealPlanUpdateOutcome,
+  type ShisoShoppingOutcome,
+  type ShisoCookingOutcome,
+  type ShisoTimerOutcome,
 } from '../core/shiso/protocol';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
@@ -73,6 +80,7 @@ import {
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
 import type { ShisoVaultCapability } from './shisoVaultCapabilities';
+import type { ShisoKitchenCapability } from './shisoKitchen';
 
 export interface ShisoBrandedSearchOutcome {
   readonly ok: boolean;
@@ -122,6 +130,8 @@ export interface ShisoExternalResearchOutcome {
 export interface ShisoToolContext {
   /** Application-owned, read-only Vault capabilities. Absent fails closed. */
   readonly vault?: ShisoVaultCapability;
+  /** ACI-05 application-owned kitchen coordination capability. */
+  readonly kitchen?: ShisoKitchenCapability | undefined;
   /** App-shell handoff that binds a selected capability recipe to the normal
    * recipe/review owner. The capability itself remains read-only. */
   readonly onVaultRecipeSelected?: ((recipeId: string) => void) | undefined;
@@ -2526,6 +2536,134 @@ function nutritionCompletionAlreadyCurrent(
   );
 }
 
+function getKitchenContext(ctx: ShisoToolContext): ShisoObservation {
+  if (ctx.kitchen === undefined) {
+    return fail('get_kitchen_context', 'kitchen_unavailable', 'The kitchen coordination owners are not mounted on this surface. Open a connected Vault recipe or the Meal Planner and try again.');
+  }
+  let context: ShisoKitchenContextOutcome;
+  try {
+    context = ctx.kitchen.getContext();
+  } catch {
+    return fail('get_kitchen_context', 'kitchen_unavailable', 'The live kitchen state could not be read. Nothing was changed.');
+  }
+  return ok(
+    'get_kitchen_context',
+    `Read the live kitchen state: ${context.meal_plan.length} planned meal${context.meal_plan.length === 1 ? '' : 's'}, ${context.shopping.length} shopping item${context.shopping.length === 1 ? '' : 's'}, ${context.timers.length} active timer${context.timers.length === 1 ? '' : 's'}${context.cooking ? `, cooking "${context.cooking.recipe_title}"` : ''}.`,
+    context as unknown as Record<string, unknown>,
+  );
+}
+
+async function updateMealPlan(
+  ctx: ShisoToolContext,
+  expectedRevision: string,
+  edits: ReadonlyArray<ShisoMealPlanEditArgs>,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.kitchen === undefined) {
+    return fail('update_meal_plan', 'kitchen_unavailable', 'The Meal Planner owner is not mounted on this surface. Nothing was changed.');
+  }
+  if (signal?.aborted) {
+    return fail('update_meal_plan', 'invalid_request', 'The meal-plan update was cancelled. Nothing was changed.');
+  }
+  const result: ShisoMealPlanUpdateOutcome = await ctx.kitchen.updateMealPlan({ expectedRevision, edits });
+  if (result.ok !== true) return fail('update_meal_plan', result.code, result.message);
+  return ok('update_meal_plan', result.summary, {
+    applied: result.applied,
+    failed: result.failed,
+    meal_plan: result.meal_plan,
+    plan_revision: result.plan_revision,
+    shopping_revision: result.shopping_revision,
+    partial: result.partial,
+    persisted: result.persisted,
+    persistence: result.persistence,
+  });
+}
+
+async function prepareShoppingList(
+  ctx: ShisoToolContext,
+  expectedPlanRevision: string,
+  expectedShoppingRevision: string,
+  alreadyHave: ReadonlyArray<string> | undefined,
+  extraItems: ReadonlyArray<ShisoShoppingExtraItem> | undefined,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.kitchen === undefined) {
+    return fail('prepare_shopping_list', 'kitchen_unavailable', 'The Shopping List owner is not mounted on this surface. Nothing was changed.');
+  }
+  if (signal?.aborted) {
+    return fail('prepare_shopping_list', 'invalid_request', 'The shopping-list preparation was cancelled. Nothing was changed.');
+  }
+  const result: ShisoShoppingOutcome = await ctx.kitchen.prepareShoppingList({
+    expectedPlanRevision,
+    expectedShoppingRevision,
+    ...(alreadyHave !== undefined ? { alreadyHave } : {}),
+    ...(extraItems !== undefined ? { extraItems } : {}),
+  });
+  if (result.ok !== true) return fail('prepare_shopping_list', result.code, result.message);
+  return ok('prepare_shopping_list', result.summary, {
+    added: result.added,
+    combined: result.combined,
+    preserved_categories: result.preserved_categories,
+    skipped: result.skipped,
+    ambiguous: result.ambiguous,
+    shopping: result.shopping,
+    shopping_revision: result.shopping_revision,
+    plan_revision: result.plan_revision,
+    partial: result.partial,
+    persisted: result.persisted,
+    persistence: result.persistence,
+  });
+}
+
+async function startCookingMode(
+  ctx: ShisoToolContext,
+  args: { readonly recipeId?: string; readonly recipeTitle?: string; readonly servings?: number },
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.kitchen === undefined) {
+    return fail('start_cooking_mode', 'cooking_unavailable', 'Cooking Mode is not available on this surface. No recipe was opened.');
+  }
+  if (signal?.aborted) {
+    return fail('start_cooking_mode', 'invalid_request', 'Opening Cooking Mode was cancelled. No recipe was opened.');
+  }
+  const result: ShisoCookingOutcome = await ctx.kitchen.startCooking(args);
+  if (result.ok !== true) return fail('start_cooking_mode', result.code, result.message);
+  return ok('start_cooking_mode', result.summary, {
+    opened: result.opened,
+    recipe_id: result.recipe_id,
+    recipe_title: result.recipe_title,
+    servings: result.servings,
+  });
+}
+
+async function manageTimer(
+  ctx: ShisoToolContext,
+  args: {
+    readonly action: 'list' | 'start' | 'pause' | 'resume' | 'cancel';
+    readonly label?: string;
+    readonly minutes?: number;
+    readonly recipeTitle?: string;
+    readonly semanticKey?: string;
+    readonly timerId?: string;
+  },
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.kitchen === undefined) {
+    return fail('manage_timer', 'timer_unavailable', 'The existing timer authority is not mounted on this surface. No timer was changed.');
+  }
+  if (signal?.aborted) {
+    return fail('manage_timer', 'invalid_request', 'The timer operation was cancelled. No timer was changed.');
+  }
+  const result: ShisoTimerOutcome = await ctx.kitchen.manageTimer(args);
+  if (result.ok !== true) return fail('manage_timer', result.code, result.message);
+  return ok('manage_timer', result.summary, {
+    action: result.action,
+    ...(result.timer !== undefined ? { timer: result.timer } : {}),
+    ...(result.timers !== undefined ? { timers: result.timers } : {}),
+    ...(result.cancelled_timer_id !== undefined ? { cancelled_timer_id: result.cancelled_timer_id } : {}),
+  });
+}
+
 async function researchCulinary(
   ctx: ShisoToolContext,
   question: string,
@@ -3899,6 +4037,45 @@ export function executeShisoTool(
         });
       case 'get_capability_status':
         return getCapabilityStatus(ctx);
+      case 'get_kitchen_context':
+        return getKitchenContext(ctx);
+      case 'update_meal_plan':
+        return updateMealPlan(ctx, args.expected_revision, args.plan_edits, signal);
+      case 'prepare_shopping_list':
+        return prepareShoppingList(
+          ctx,
+          args.expected_plan_revision,
+          args.expected_shopping_revision,
+          args.already_have,
+          args.extra_items,
+          signal,
+        );
+      case 'start_cooking_mode':
+        return startCookingMode(
+          ctx,
+          {
+            ...(args.recipe_id !== undefined ? { recipeId: args.recipe_id } : {}),
+            ...(args.recipe_title !== undefined ? { recipeTitle: args.recipe_title } : {}),
+            ...(args.servings !== undefined ? { servings: args.servings } : {}),
+          },
+          signal,
+        );
+      case 'manage_timer':
+        return manageTimer(
+          ctx,
+          args.action === 'start'
+            ? {
+                action: 'start',
+                label: args.label,
+                minutes: args.minutes,
+                ...(args.recipe_title !== undefined ? { recipeTitle: args.recipe_title } : {}),
+                ...(args.semantic_key !== undefined ? { semanticKey: args.semantic_key } : {}),
+              }
+            : args.action === 'list'
+              ? { action: 'list' }
+              : { action: args.action, timerId: args.timer_id },
+          signal,
+        );
       case 'research_culinary':
         return researchCulinary(ctx, args.question, args.aspects, args.context, signal);
       case 'apply_ingredient_edits':

@@ -31,12 +31,70 @@ interface RecipeEvidence {
   instructionsTruncated: boolean;
 }
 
+interface KitchenSlotEvidence {
+  readonly day: string;
+  readonly meal: string;
+  readonly title: string;
+  readonly servings?: number;
+  readonly resolved: boolean;
+}
+
+interface KitchenEvidence {
+  planRevision: string;
+  shoppingRevision: string;
+  slots: KitchenSlotEvidence[];
+  actions: string[];
+  shopping?: {
+    added: number;
+    combined: number;
+    preserved: number;
+    skipped: number;
+    ambiguous: number;
+    sample: string[];
+  };
+  cooking?: { title: string; servings: number };
+  timers: Array<{ label: string; remainingSeconds: number; running: boolean }>;
+}
+
 export interface ShisoTaskEvidenceStore {
   readonly recipes: Map<string, RecipeEvidence>;
+  kitchen: KitchenEvidence | null;
 }
 
 export function createShisoTaskEvidenceStore(): ShisoTaskEvidenceStore {
-  return { recipes: new Map() };
+  return { recipes: new Map(), kitchen: null };
+}
+
+function kitchenSlots(data: Record<string, unknown>): KitchenSlotEvidence[] {
+  if (!Array.isArray(data['meal_plan'])) return [];
+  return data['meal_plan'].slice(0, 21).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const row = entry as Record<string, unknown>;
+    const day = text(row['day'], 20);
+    const meal = text(row['meal'], 20);
+    const title = text(row['recipe_title'], 200);
+    if (!day || !meal || !title) return [];
+    return [{
+      day,
+      meal,
+      title,
+      ...(typeof row['servings'] === 'number' && Number.isFinite(row['servings']) ? { servings: row['servings'] } : {}),
+      resolved: row['resolved'] === true,
+    }];
+  });
+}
+
+function ensureKitchen(store: ShisoTaskEvidenceStore): KitchenEvidence {
+  if (store.kitchen === null) {
+    store.kitchen = { planRevision: '', shoppingRevision: '', slots: [], actions: [], timers: [] };
+  }
+  return store.kitchen;
+}
+
+function kitchenAction(store: ShisoTaskEvidenceStore, action: string): void {
+  const kitchen = ensureKitchen(store);
+  kitchen.actions.push(text(action, 320));
+  if (kitchen.actions.length > 8) kitchen.actions.splice(0, kitchen.actions.length - 8);
 }
 
 function text(value: unknown, limit = 400): string {
@@ -100,7 +158,79 @@ export function captureShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
   observation: ShisoObservation,
 ): void {
-  if (!observation.ok || (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe')) return;
+  if (!observation.ok) return;
+  if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan' || observation.tool === 'prepare_shopping_list' || observation.tool === 'start_cooking_mode' || observation.tool === 'manage_timer') {
+    const data = observation.data;
+    const kitchen = ensureKitchen(store);
+    if (observation.tool === 'get_kitchen_context' || observation.tool === 'update_meal_plan') {
+      kitchen.planRevision = text(data['plan_revision'], 80);
+      kitchen.shoppingRevision = text(data['shopping_revision'], 80);
+      const slots = kitchenSlots(data);
+      if (slots.length > 0) kitchen.slots = slots;
+      if (observation.tool === 'update_meal_plan') {
+        const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
+        const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
+        const persistence = text(data['persistence'], 40);
+        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}`);
+      }
+    }
+    if (observation.tool === 'prepare_shopping_list') {
+      kitchen.shoppingRevision = text(data['shopping_revision'], 80);
+      const added = Array.isArray(data['added']) ? data['added'] : [];
+      const combined = Array.isArray(data['combined']) ? data['combined'] : [];
+      const skipped = Array.isArray(data['skipped']) ? data['skipped'] : [];
+      const ambiguous = Array.isArray(data['ambiguous']) ? data['ambiguous'] : [];
+      kitchen.shopping = {
+        added: added.length,
+        combined: combined.length,
+        preserved: typeof data['preserved_categories'] === 'number' ? data['preserved_categories'] : 0,
+        skipped: skipped.length,
+        ambiguous: ambiguous.length,
+        sample: added.slice(0, 8).map((entry) => {
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return '';
+          return text((entry as Record<string, unknown>)['text'], 120);
+        }).filter(Boolean),
+      };
+      kitchenAction(store, `prepare_shopping_list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}`);
+    }
+    if (observation.tool === 'start_cooking_mode') {
+      const title = text(data['recipe_title'], 200);
+      const servings = typeof data['servings'] === 'number' ? data['servings'] : 0;
+      if (title) kitchen.cooking = { title, servings };
+      kitchenAction(store, `start_cooking_mode: ${title} at ${servings} servings`);
+    }
+    if (observation.tool === 'manage_timer') {
+      const action = text(data['action'], 20);
+      if (Array.isArray(data['timers'])) {
+        kitchen.timers = data['timers'].slice(0, 8).flatMap((entry) => {
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+          const row = entry as Record<string, unknown>;
+          const label = text(row['label'], 120);
+          if (!label) return [];
+          return [{
+            label,
+            remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0,
+            running: row['running'] === true,
+          }];
+        });
+      }
+      const timer = data['timer'];
+      if (timer !== null && typeof timer === 'object' && !Array.isArray(timer)) {
+        const row = timer as Record<string, unknown>;
+        const label = text(row['label'], 120);
+        if (label) {
+          kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0}s, running=${row['running'] === true}`);
+          if (action === 'start' || action === 'resume') {
+            kitchen.timers = [{ label, remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0, running: row['running'] === true }];
+          }
+        }
+      } else if (action === 'cancel') {
+        kitchenAction(store, `manage_timer cancel: ${text(data['cancelled_timer_id'], 120)}`);
+      }
+    }
+    return;
+  }
+  if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
   const data = observation.data;
   const { title, provenance } = identityFor(data);
   const key = provenance === 'Vault recipe' ? title : provenance;
@@ -155,8 +285,38 @@ function renderRecipe(recipe: RecipeEvidence): string {
  * Renders the bounded evidence sent on every model step. The caller owns the
  * final total cap; this function only guarantees each recipe is bounded.
  */
+function renderKitchen(kitchen: KitchenEvidence): string {
+  const lines = [
+    'KITCHEN STATE (application receipts)',
+    `plan_revision: ${kitchen.planRevision || 'unknown'}`,
+    `shopping_revision: ${kitchen.shoppingRevision || 'unknown'}`,
+  ];
+  if (kitchen.slots.length > 0) {
+    lines.push('Meal plan:');
+    for (const slot of kitchen.slots.slice(0, 21)) {
+      lines.push(`- ${slot.day} ${slot.meal}: ${slot.title}${slot.servings !== undefined ? ` (${slot.servings} servings)` : ''}${slot.resolved ? '' : ' [unresolved recipe]'}`);
+    }
+  }
+  if (kitchen.actions.length > 0) {
+    lines.push('Recent kitchen receipts:');
+    for (const action of kitchen.actions.slice(-6)) lines.push(`- ${action}`);
+  }
+  if (kitchen.shopping) {
+    lines.push(`Shopping: ${kitchen.shopping.added} added, ${kitchen.shopping.combined} combined, ${kitchen.shopping.preserved} preserved categories, ${kitchen.shopping.skipped} skipped, ${kitchen.shopping.ambiguous} ambiguous`);
+    if (kitchen.shopping.sample.length > 0) lines.push(`Sample items: ${kitchen.shopping.sample.join('; ')}`);
+  }
+  if (kitchen.cooking) lines.push(`Cooking Mode: ${kitchen.cooking.title} at ${kitchen.cooking.servings} servings`);
+  if (kitchen.timers.length > 0) {
+    lines.push(`Timers: ${kitchen.timers.map((timer) => `${timer.label} (${timer.remainingSeconds}s, ${timer.running ? 'running' : 'paused'})`).join('; ')}`);
+  }
+  return lines.join('\n');
+}
+
 export function renderShisoTaskEvidence(store: ShisoTaskEvidenceStore): string {
-  const blocks = [...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe);
+  const blocks = [
+    ...(store.kitchen !== null ? [renderKitchen(store.kitchen)] : []),
+    ...[...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe),
+  ];
   if (blocks.length === 0) return '';
   return blocks.join('\n\n').slice(0, SHISO_LIMITS.maxTaskEvidenceChars);
 }

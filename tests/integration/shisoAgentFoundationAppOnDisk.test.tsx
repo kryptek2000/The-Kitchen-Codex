@@ -2723,4 +2723,302 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     expect(savedMarkdown).toContain('ai_estimate');
   }, 120000);
 
+  it('plans meals and prepares an aggregated shopping list through the real App and Vault', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-quiet-week-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Chicken Soup.md'), `---
+title: "Chicken Soup"
+tags:
+  - food/recipes
+category: Dinner
+servings: 4
+---
+# Chicken Soup
+## Ingredients
+- 2 cups chicken broth
+- 1 lb chicken thighs
+- 2 cloves garlic
+## Instructions
+1. Simmer until the chicken is cooked.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Tomato Pasta.md'), `---
+title: "Tomato Pasta"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Tomato Pasta
+## Ingredients
+- 1 cup chicken broth
+- 1 can tomatoes
+- 1 tbsp olive oil
+## Instructions
+1. Simmer the sauce and toss with pasta.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+## Monday
+- **Lunch**: [[Old Lunch]]
+
+## Tuesday
+
+## Wednesday
+
+## Thursday
+
+## Friday
+
+## Saturday
+
+## Sunday
+`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+
+## Custom
+- [ ] coffee
+`, 'utf8');
+
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Quiet Week Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    const turns: Array<Record<string, unknown>> = [];
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return {
+            status: 200,
+            ok: true,
+            data: path === '/api/providers'
+              ? { providers: [] }
+              : { ok: true, access: 'entitled', available: true },
+          };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        turns.push(request);
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'update_meal_plan',
+              args: {
+                tool: 'update_meal_plan',
+                expected_revision: data['plan_revision'],
+                plan_edits: [
+                  { day: 'Monday', meal: 'dinner', recipe_title: 'Chicken Soup', servings: 2 },
+                  { day: 'Tuesday', meal: 'dinner', recipe_title: 'Tomato Pasta', servings: 2 },
+                ],
+              },
+            },
+          };
+        }
+        if (step === 2) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'prepare_shopping_list',
+              args: {
+                tool: 'prepare_shopping_list',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+              },
+            },
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'reply',
+            text: 'Planned Chicken Soup and Tomato Pasta for two and prepared the aggregated shopping list.',
+            proposals: [],
+          },
+        };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App
+          shisoNetworkAdapterOverride={network}
+          shisoSettingsAdapterOverride={settings}
+        />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Quiet Week Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Plan two dinners for two people using my saved recipes and prepare my shopping list.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('Planned Chicken Soup and Tomato Pasta for two and prepared the aggregated shopping list.', {}, { timeout: 30000 });
+
+    const planned = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(planned).toContain('[[Old Lunch]]');
+    expect(planned).toContain('[[Chicken Soup]] (serves 2)');
+    expect(planned).toContain('[[Tomato Pasta]] (serves 2)');
+
+    const shopping = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+    expect(shopping).toContain('## Custom');
+    expect(shopping).toContain('coffee');
+    expect(shopping.toLowerCase()).toContain('chicken broth');
+    expect(shopping.toLowerCase()).toContain('tomatoes');
+    const brothLines = shopping.split('\n').filter((line) => line.toLowerCase().includes('chicken broth'));
+    expect(brothLines).toHaveLength(1);
+    expect(turns).toHaveLength(4);
+  }, 120000);
+
+
+  it('opens Cooking Mode and starts an existing timer with a real receipt', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-chefs-counter-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Skillet Chicken.md'), `---
+title: "Skillet Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Skillet Chicken
+## Ingredients
+- 2 chicken thighs
+- 1 tbsp olive oil
+## Instructions
+1. Sear the chicken for 10 minutes, then rest it.
+`, 'utf8');
+
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Chef Counter Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    const turns: Array<Record<string, unknown>> = [];
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return { status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        turns.push(request);
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'start_cooking_mode',
+              args: { tool: 'start_cooking_mode', recipe_title: 'Skillet Chicken', servings: 2 },
+            },
+          };
+        }
+        if (step === 2) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'manage_timer',
+              args: {
+                tool: 'manage_timer',
+                action: 'start',
+                label: 'Sear chicken',
+                minutes: 10,
+                recipe_title: 'Skillet Chicken',
+                semantic_key: 'skillet::step:1',
+              },
+            },
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'reply',
+            text: 'Cooking Mode is open and the sear timer is running.',
+            proposals: [],
+          },
+        };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Chef Counter Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Help me cook this dinner and start the sear timer.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('Cooking Mode is open and the sear timer is running.', {}, { timeout: 30000 });
+
+    const timerTurn = turns.find((turn) => {
+      const observation = turn['observation'] as Record<string, unknown> | undefined;
+      return observation?.['tool'] === 'manage_timer';
+    });
+    const timerObservation = (timerTurn?.['observation'] ?? {}) as Record<string, unknown>;
+    const timerData = (timerObservation['data'] ?? {}) as Record<string, unknown>;
+    const timer = (timerData['timer'] ?? {}) as Record<string, unknown>;
+    expect(timerObservation['ok']).toBe(true);
+    expect(timer['label']).toBe('Sear chicken');
+    expect(timer['running']).toBe(true);
+    expect(timer['remaining_seconds']).toBeGreaterThan(0);
+    expect(timer['id']).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Exit cooking mode' }, { timeout: 10000 }));
+    await screen.findByText(/Sear chicken/);
+    expect(screen.getByText(/Active Kitchen Timers \(1\)/)).toBeTruthy();
+  }, 120000);
+
+
 });

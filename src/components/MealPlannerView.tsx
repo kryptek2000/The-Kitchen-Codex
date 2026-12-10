@@ -227,7 +227,7 @@ export function MealPlannerView({
                           onClick={() => slot?.recipeId && onOpenRecipe(slot.recipeId)}
                           className="font-medium cursor-pointer hover:text-[var(--accent-text,#F59E0B)] leading-tight line-clamp-2 transition-colors"
                         >
-                          {slot!.recipeTitle}
+                          {slot!.recipeTitle}{slot!.servings ? ` · ${slot!.servings} servings` : ''}
                         </span>
                         <button
                           type="button"

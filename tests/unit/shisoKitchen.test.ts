@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import type { MealPlanDay, ObsidianRecipe, ShoppingCategoryGroup } from '../../src/types';
+import {
+  aggregateShoppingFromMealPlan,
+  applyMealPlanEdits,
+  mealPlanRevision,
+  readMealPlanView,
+  resolveKitchenRecipe,
+  shoppingListRevision,
+} from '../../src/core/shiso/kitchen';
+import {
+  parseMealPlanFromMarkdown,
+  serializeMealPlanToMarkdown,
+} from '../../src/utils/markdownParser';
+
+function recipe(overrides: Partial<ObsidianRecipe> & Pick<ObsidianRecipe, 'id' | 'title' | 'servings'>): ObsidianRecipe {
+  return {
+    fileName: `${overrides.title}.md`,
+    filePath: `Recipes/${overrides.title}.md`,
+    rawMarkdown: '',
+    tags: [],
+    category: 'Dinner',
+    cuisine: '',
+    difficulty: 'Easy',
+    rating: 0,
+    ingredients: [],
+    instructions: [],
+    callouts: [],
+    dataviewFields: {},
+    wikilinks: [],
+    ...overrides,
+  };
+}
+
+const chickenSoup = recipe({
+  id: 'chicken-soup',
+  title: 'Chicken Soup',
+  servings: 4,
+  ingredients: [
+    { original: '2 cups chicken broth', name: 'chicken broth', amount: 2, unit: 'cups' },
+    { original: '1 lb chicken thighs', name: 'chicken thighs', amount: 1, unit: 'lb' },
+    { original: '2 cloves garlic', name: 'garlic', amount: 2, unit: 'cloves' },
+    { original: 'Salt to taste', name: 'salt', amount: null, unit: '' },
+  ],
+});
+
+const tomatoPasta = recipe({
+  id: 'tomato-pasta',
+  title: 'Tomato Pasta',
+  servings: 2,
+  ingredients: [
+    { original: '1 cup chicken broth', name: 'chicken broth', amount: 1, unit: 'cup' },
+    { original: '1 can tomatoes', name: 'tomatoes', amount: 1, unit: 'can' },
+    { original: '1 tbsp olive oil', name: 'olive oil', amount: 1, unit: 'tbsp' },
+  ],
+});
+
+const plan: MealPlanDay[] = [
+  {
+    dayName: 'Monday',
+    dinner: { recipeId: 'chicken-soup', recipeTitle: 'Chicken Soup', servings: 2 },
+  },
+  {
+    dayName: 'Tuesday',
+    dinner: { recipeId: 'tomato-pasta', recipeTitle: 'Tomato Pasta', servings: 2 },
+  },
+];
+
+describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
+  it('resolves exact recipe IDs and unique titles, and rejects ambiguity', () => {
+    expect(resolveKitchenRecipe([chickenSoup], 'chicken-soup')).toMatchObject({ ok: true, recipe: { id: 'chicken-soup' } });
+    expect(resolveKitchenRecipe([chickenSoup], undefined, 'chicken soup')).toMatchObject({ ok: true, recipe: { id: 'chicken-soup' } });
+    expect(resolveKitchenRecipe([chickenSoup], 'chicken-soup', 'Different Title')).toMatchObject({ ok: false, reason: 'recipe_target_mismatch' });
+    expect(resolveKitchenRecipe([
+      chickenSoup,
+      recipe({ id: 'copy', title: 'Chicken Soup', servings: 4 }),
+    ], undefined, 'Chicken Soup')).toMatchObject({ ok: false, reason: 'recipe_ambiguous' });
+  });
+
+  it('applies exact slot edits, preserves unmentioned meals and reports failed targets', () => {
+    const current: MealPlanDay[] = [
+      { dayName: 'Monday', breakfast: { recipeTitle: 'Oats' }, dinner: { recipeTitle: 'Old Dinner' } },
+    ];
+    const result = applyMealPlanEdits(current, [
+      { day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup', servings: 2 },
+      { day: 'Tuesday', meal: 'dinner', recipe_id: 'tomato-pasta' },
+      { day: 'Wednesday', meal: 'dinner', recipe_title: 'Missing Recipe' },
+    ], [chickenSoup, tomatoPasta]);
+    expect(result.applied).toHaveLength(2);
+    expect(result.failed).toMatchObject([{ day: 'Wednesday', meal: 'dinner', reason: 'recipe_not_found' }]);
+    expect(result.plan[0]?.breakfast?.recipeTitle).toBe('Oats');
+    expect(result.plan[0]?.dinner).toMatchObject({ recipeId: 'chicken-soup', servings: 2 });
+    expect(result.plan[1]?.dinner).toMatchObject({ recipeId: 'tomato-pasta', servings: 2 });
+  });
+
+  it('preserves servings across the canonical Meal Plan markdown codec', () => {
+    const markdown = serializeMealPlanToMarkdown(plan);
+    expect(markdown).toContain('[[Chicken Soup]] (serves 2)');
+    const parsed = parseMealPlanFromMarkdown(markdown);
+    expect(parsed[0]?.dinner).toMatchObject({ recipeTitle: 'Chicken Soup', servings: 2 });
+  });
+
+  it('derives scaled, aggregated shopping requirements and preserves unrelated categories', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Recipe: Old Cake', items: [{ id: 'old', text: '2 eggs', recipeSources: ['Old Cake'], isChecked: false }] },
+      { category: 'Planned Meals · Produce', items: [{ id: 'stale', text: 'old planned item', recipeSources: ['SHISO meal plan'], isChecked: false }] },
+      { category: 'Custom', items: [{ id: 'custom', text: 'coffee', recipeSources: ['Custom'], isChecked: true }] },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    expect(result.preservedCategories).toBe(2);
+    expect(result.categories.some((group) => group.category === 'Recipe: Old Cake')).toBe(true);
+    expect(result.categories.some((group) => group.category === 'Custom')).toBe(true);
+    expect(result.categories.some((group) => group.category === 'Planned Meals · Produce')).toBe(false);
+    const all = result.categories.flatMap((group) => group.items.map((item) => item.text));
+    expect(all.some((text) => text.includes('2 cups') && text.includes('chicken broth'))).toBe(true);
+    expect(all.some((text) => text.includes('0.5 lb') || text.includes('226.8 g'))).toBe(true);
+    expect(all.some((text) => text.includes('1 cloves garlic') || text.includes('1 clove garlic'))).toBe(true);
+    expect(all.some((text) => text.includes('1 can tomatoes'))).toBe(true);
+  });
+
+  it('is idempotent and preserves checked state for regenerated items', () => {
+    const first = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta]);
+    const checked = first.categories.map((group) => ({
+      ...group,
+      items: group.items.map((item, index) => ({ ...item, isChecked: index === 0 })),
+    }));
+    const second = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous: checked });
+    expect(second.categories.flatMap((group) => group.items).length).toBe(
+      checked.flatMap((group) => group.items).length,
+    );
+    expect(second.categories.some((group) => group.items.some((item) => item.isChecked))).toBe(true);
+  });
+
+  it('skips explicitly available ingredients and keeps incompatible measurements separate', () => {
+    const odd = recipe({
+      id: 'odd',
+      title: 'Odd',
+      servings: 2,
+      ingredients: [
+        { original: '1 cup milk', name: 'milk', amount: 1, unit: 'cup' },
+        { original: '100 g milk', name: 'milk', amount: 100, unit: 'g' },
+        { original: '1 tbsp olive oil', name: 'olive oil', amount: 1, unit: 'tbsp' },
+      ],
+    });
+    const oddPlan: MealPlanDay[] = [{ dayName: 'Monday', dinner: { recipeTitle: 'Odd', recipeId: 'odd', servings: 2 } }];
+    const result = aggregateShoppingFromMealPlan(oddPlan, [odd], { alreadyHave: ['olive oil'] });
+    expect(result.ambiguous.some((entry) => entry.reason.includes('incompatible'))).toBe(true);
+    expect(result.skipped.some((entry) => entry.text.includes('olive oil') && entry.reason === 'already_have')).toBe(true);
+    expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.includes('milk'))).toHaveLength(2);
+  });
+
+  it('changes revisions only when the underlying plan or shopping content changes', () => {
+    const first = mealPlanRevision(plan);
+    const second = mealPlanRevision(plan.map((day) => ({ ...day })));
+    expect(first).toBe(second);
+    const changed = plan.map((day) => day.dayName === 'Monday'
+      ? { ...day, dinner: { ...day.dinner!, servings: 3 } }
+      : day);
+    expect(mealPlanRevision(changed)).not.toBe(first);
+    const shopping = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta]).categories;
+    expect(shoppingListRevision(shopping)).toBe(shoppingListRevision(shopping.map((group) => ({ ...group }))));
+    expect(shoppingListRevision(shopping)).not.toBe(shoppingListRevision([]));
+  });
+
+  it('exposes unresolved planned recipes instead of inventing them', () => {
+    const view = readMealPlanView([
+      { dayName: 'Monday', dinner: { recipeTitle: 'Missing Recipe' } },
+    ], [chickenSoup]);
+    expect(view).toMatchObject([{ day: 'Monday', meal: 'dinner', recipe_title: 'Missing Recipe', resolved: false }]);
+  });
+});

@@ -1,0 +1,252 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ActiveTimer, MealPlanDay, ObsidianRecipe, ShoppingCategoryGroup } from '../../src/types';
+import { createShisoKitchenCapability, type ShisoKitchenHost } from '../../src/application/shisoKitchen';
+import { mealPlanRevision, shoppingListRevision } from '../../src/core/shiso/kitchen';
+
+function recipe(overrides: Partial<ObsidianRecipe> & Pick<ObsidianRecipe, 'id' | 'title' | 'servings'>): ObsidianRecipe {
+  return {
+    fileName: `${overrides.title}.md`,
+    filePath: `Recipes/${overrides.title}.md`,
+    rawMarkdown: '',
+    tags: [],
+    category: 'Dinner',
+    cuisine: '',
+    difficulty: 'Easy',
+    rating: 0,
+    ingredients: [],
+    instructions: [],
+    callouts: [],
+    dataviewFields: {},
+    wikilinks: [],
+    ...overrides,
+  };
+}
+
+const chicken = recipe({
+  id: 'chicken',
+  title: 'Chicken Dinner',
+  servings: 4,
+  ingredients: [
+    { original: '2 cups chicken broth', name: 'chicken broth', amount: 2, unit: 'cups' },
+    { original: '1 lb chicken', name: 'chicken', amount: 1, unit: 'lb' },
+  ],
+});
+const pasta = recipe({
+  id: 'pasta',
+  title: 'Pasta Dinner',
+  servings: 2,
+  ingredients: [
+    { original: '1 cup chicken broth', name: 'chicken broth', amount: 1, unit: 'cup' },
+    { original: '1 can tomatoes', name: 'tomatoes', amount: 1, unit: 'can' },
+  ],
+});
+
+function makeHost(options: { vault?: { connected: boolean; writable: boolean }; persist?: boolean } = {}) {
+  let mealPlan: MealPlanDay[] = [];
+  let shopping: ShoppingCategoryGroup[] = [
+    { category: 'Custom', items: [{ id: 'custom', text: 'coffee', recipeSources: ['Custom'], isChecked: false }] },
+  ];
+  let cooking: { recipe: ObsidianRecipe; servings: number } | null = null;
+  let timers: ActiveTimer[] = [];
+  let now = 1_700_000_000_000;
+  const persistMealPlan = vi.fn(async () => ({ persisted: options.persist !== false }));
+  const persistShopping = vi.fn(async () => ({ persisted: options.persist !== false }));
+  const host: ShisoKitchenHost = {
+    getRecipes: () => [chicken, pasta],
+    getMealPlan: () => mealPlan,
+    getShopping: () => shopping,
+    getCookingRecipe: () => cooking,
+    getTimers: () => timers,
+    now: () => now,
+    getVaultState: () => options.vault ?? { connected: true, writable: true },
+    setMealPlan: (next) => { mealPlan = next; },
+    setShopping: (next) => { shopping = next; },
+    setCookingRecipe: (next) => { cooking = next; },
+    setTimers: (next) => { timers = next; },
+    persistMealPlan,
+    persistShopping,
+  };
+  return {
+    host,
+    persistMealPlan,
+    persistShopping,
+    get mealPlan() { return mealPlan; },
+    get shopping() { return shopping; },
+    get cooking() { return cooking; },
+    get timers() { return timers; },
+    advance: (ms: number) => { now += ms; },
+  };
+}
+
+describe('ACI-05 — kitchen capability over existing owners', () => {
+  it('reads a bounded, live context with plan and shopping revisions', () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    expect(context.plan_revision).toBe(mealPlanRevision([]));
+    expect(context.shopping_revision).toBe(shoppingListRevision(h.shopping));
+    expect(context.recipes.map((entry) => entry.id)).toEqual(['chicken', 'pasta']);
+    expect(context.vault).toEqual({ connected: true, writable: true });
+    expect(context.shopping).toContainEqual({ category: 'Custom', text: 'coffee', checked: false });
+  });
+
+  it('applies a scoped plan batch, persists it and returns exact revisions', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const expected = capability.getContext().plan_revision;
+    const result = await capability.updateMealPlan({
+      expectedRevision: expected,
+      edits: [
+        { day: 'Monday', meal: 'dinner', recipe_id: 'chicken', servings: 2 },
+        { day: 'Tuesday', meal: 'dinner', recipe_id: 'pasta' },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toHaveLength(2);
+    expect(result.meal_plan).toHaveLength(2);
+    expect(result.persisted).toBe(true);
+    expect(result.persistence).toBe('vault');
+    expect(result.plan_revision).toBe(mealPlanRevision(h.mealPlan));
+    expect(h.persistMealPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a stale plan revision without changing anything', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: 'stale',
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result).toMatchObject({ ok: false, code: 'stale_meal_plan' });
+    expect(h.mealPlan).toEqual([]);
+    expect(h.persistMealPlan).not.toHaveBeenCalled();
+  });
+
+  it('reports partial planner failure while preserving applied slots', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [
+        { day: 'Monday', meal: 'dinner', recipe_id: 'chicken' },
+        { day: 'Tuesday', meal: 'dinner', recipe_title: 'Missing' },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.partial).toBe(true);
+    expect(result.applied).toHaveLength(1);
+    expect(result.failed).toMatchObject([{ day: 'Tuesday', meal: 'dinner', reason: 'recipe_not_found' }]);
+  });
+
+  it('derives, persists and preserves unrelated shopping items', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const planResult = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [
+        { day: 'Monday', meal: 'dinner', recipe_id: 'chicken', servings: 2 },
+        { day: 'Tuesday', meal: 'dinner', recipe_id: 'pasta' },
+      ],
+    });
+    expect(planResult.ok).toBe(true);
+    if (!planResult.ok) return;
+    const result = await capability.prepareShoppingList({
+      expectedPlanRevision: planResult.plan_revision,
+      expectedShoppingRevision: planResult.shopping_revision,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.preserved_categories).toBe(1);
+    expect(result.added.length + result.combined.length).toBeGreaterThan(0);
+    expect(result.shopping.some((item) => item.category === 'Custom' && item.text === 'coffee')).toBe(true);
+    expect(result.persisted).toBe(true);
+    expect(result.persistence).toBe('vault');
+    expect(h.persistShopping).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects stale shopping derivation and empty plans', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const stale = await capability.prepareShoppingList({
+      expectedPlanRevision: 'stale',
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(stale).toMatchObject({ ok: false, code: 'stale_meal_plan' });
+    const empty = await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(empty).toMatchObject({ ok: false, code: 'no_planned_meals' });
+  });
+
+  it('reports local-only persistence honestly when no writable Vault exists', async () => {
+    const h = makeHost({ vault: { connected: false, writable: false }, persist: false });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persisted).toBe(false);
+    expect(result.persistence).toBe('local_only');
+  });
+
+  it('opens the existing Cooking Mode for an exact recipe and servings', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.startCooking({ recipeId: 'chicken', servings: 2 });
+    expect(result).toMatchObject({
+      ok: true,
+      opened: true,
+      recipe_id: 'chicken',
+      recipe_title: 'Chicken Dinner',
+      servings: 2,
+    });
+    expect(h.cooking).toMatchObject({ recipe: { id: 'chicken' }, servings: 2 });
+    const missing = await capability.startCooking({ recipeTitle: 'Missing' });
+    expect(missing).toMatchObject({ ok: false, code: 'recipe_not_found' });
+  });
+
+  it('returns real timer receipts for start, list, pause, resume and cancel', async () => {
+    const h = makeHost();
+    const capability = createShisoKitchenCapability(h.host);
+    const started = await capability.manageTimer({
+      action: 'start',
+      label: 'Roast chicken',
+      minutes: 25,
+      recipeTitle: 'Chicken Dinner',
+      semanticKey: 'chicken::step:2',
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok || !started.timer) return;
+    expect(started.timer.remaining_seconds).toBe(1500);
+    expect(started.timer.running).toBe(true);
+    const timerId = started.timer.id;
+
+    h.advance(60_000);
+    const listed = await capability.manageTimer({ action: 'list' });
+    expect(listed.ok).toBe(true);
+    if (listed.ok) expect(listed.timers?.[0]?.remaining_seconds).toBe(1440);
+
+    const paused = await capability.manageTimer({ action: 'pause', timerId });
+    expect(paused.ok).toBe(true);
+    if (paused.ok) expect(paused.timer?.running).toBe(false);
+    h.advance(120_000);
+    const stillPaused = capability.getContext().timers[0];
+    expect(stillPaused.remaining_seconds).toBe(1440);
+
+    const resumed = await capability.manageTimer({ action: 'resume', timerId });
+    expect(resumed.ok).toBe(true);
+    if (resumed.ok) expect(resumed.timer?.running).toBe(true);
+
+    const cancelled = await capability.manageTimer({ action: 'cancel', timerId });
+    expect(cancelled).toMatchObject({ ok: true, action: 'cancel', cancelled_timer_id: timerId });
+    expect(capability.getContext().timers).toHaveLength(0);
+    const missing = await capability.manageTimer({ action: 'pause', timerId: 'missing' });
+    expect(missing).toMatchObject({ ok: false, code: 'timer_not_found' });
+  });
+});

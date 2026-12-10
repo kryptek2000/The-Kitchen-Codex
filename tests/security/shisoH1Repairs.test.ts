@@ -465,7 +465,11 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     // the authorized 25-tool vocabulary.
     expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
     expect(SHISO_TOOL_NAMES).toContain('research_culinary');
-    expect(SHISO_TOOL_NAMES.length).toBe(25);
+    // ACI-05 adds five kitchen coordination capabilities over existing owners.
+    for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
+      expect(SHISO_TOOL_NAMES).toContain(tool);
+    }
+    expect(SHISO_TOOL_NAMES.length).toBe(30);
   });
 
   it('scale_recipe stays inside the trusted executor and working-copy boundary', () => {
@@ -541,6 +545,38 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     // General culinary research is not an Advanced Nutrition entitlement.
     expect(route).not.toContain('requireNutritionProductFeature');
     expect(route).not.toContain('save');
+  });
+
+  it('contracts', () => {
+    const tools = readFileSync(join(__dirname, '../../src/application/shisoTools.ts'), 'utf8');
+    for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
+      expect(tools).toContain(`case '${tool}':`);
+    }
+    expect(tools).toContain('ctx.kitchen');
+    const kitchenToolBlock = tools.slice(tools.indexOf('function getKitchenContext('), tools.indexOf('async function researchCulinary('));
+    expect(kitchenToolBlock).toContain('ctx.kitchen');
+    expect(kitchenToolBlock).not.toMatch(/node:fs|writeText|saveMealPlanWithVaultAdapter|saveShoppingListWithVaultAdapter/);
+
+    const core = readFileSync(join(__dirname, '../../src/core/shiso/kitchen.ts'), 'utf8');
+    expect(core).toContain('aggregateShoppingFromMealPlan');
+    expect(core).toContain('applyMealPlanEdits');
+    expect(core).not.toMatch(/from ['"]node:|\bfetch\(|writeText|saveRecipe/);
+
+    const capability = readFileSync(join(__dirname, '../../src/application/shisoKitchen.ts'), 'utf8');
+    expect(capability).toContain('createTimer');
+    expect(capability).toContain('upsertTimer');
+    expect(capability).toContain('pauseTimer');
+    expect(capability).toContain('resumeTimer');
+    expect(capability).toContain('persistMealPlan');
+    expect(capability).toContain('persistShopping');
+    expect(capability).not.toMatch(/from ['"]node:|\bfetch\(|writeText|localStorage/);
+
+    const app = readFileSync(join(__dirname, '../../src/App.tsx'), 'utf8');
+    expect(app).toContain('createShisoKitchenCapability');
+    expect(app).toContain('persistMealPlanSnapshot');
+    expect(app).toContain('persistShoppingSnapshot');
+    expect(app).toContain('saveMealPlanWithVaultAdapter');
+    expect(app).toContain('saveShoppingListWithVaultAdapter');
   });
 
   it('the tool dispatcher still cannot reach the filesystem or network', () => {
