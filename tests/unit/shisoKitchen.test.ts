@@ -155,7 +155,31 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(second.categories.flatMap((group) => group.items).length).toBe(
       checked.flatMap((group) => group.items).length,
     );
-    expect(second.categories.some((group) => group.items.some((item) => item.isChecked))).toBe(true);
+    const checkedTexts = checked.flatMap((group) => group.items.filter((item) => item.isChecked).map((item) => item.text));
+    for (const text of checkedTexts) {
+      expect(second.categories.some((group) => group.items.some((item) => item.text === text && item.isChecked))).toBe(true);
+    }
+  });
+
+  it('does not duplicate a planned ingredient already present in an unrelated category', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'broth', text: '2 cups chicken broth', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    expect(result.skipped.some((entry) => entry.reason === 'already_present_in_shopping_list')).toBe(true);
+    expect(result.categories.find((group) => group.category === 'Custom')?.items[0]?.text).toBe('2 cups chicken broth');
+    expect(result.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth') && item.text !== '2 cups chicken broth')).toBe(false);
+  });
+
+  it('bounds explicit shopping input and reports excess', () => {
+    const extras = Array.from({ length: 20 }, (_, index) => ({ text: `extra ${index}` }));
+    const result = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], {
+      extraItems: extras,
+      alreadyHave: Array.from({ length: 30 }, (_, index) => `term ${index}`),
+    });
+    expect(result.skipped.some((entry) => entry.reason === 'excess_extra_items')).toBe(true);
+    expect(result.skipped.some((entry) => entry.reason === 'excess_already_have_terms')).toBe(true);
+    expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.startsWith('extra ')).length).toBe(12);
   });
 
   it('skips explicitly available ingredients and keeps incompatible measurements separate', () => {

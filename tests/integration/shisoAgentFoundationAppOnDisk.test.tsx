@@ -69,6 +69,9 @@ class DiskFileHandle {
         pending = typeof data === 'string' ? data : new TextDecoder().decode(data);
       },
       close: async () => {
+        if ([...failWriteSuffixes].some((suffix) => this.path.endsWith(suffix))) {
+          throw new Error('forced write failure');
+        }
         await mkdir(dirname(this.path), { recursive: true });
         await writeFile(this.path, pending, 'utf8');
       },
@@ -316,6 +319,7 @@ function CaptureShiso({ onReady }: { readonly onReady: (value: ShisoEntryPoints)
 }
 
 const roots: string[] = [];
+const failWriteSuffixes = new Set<string>();
 
 describe('SHISO agent foundation real App save closure', () => {
   beforeEach(() => {
@@ -330,6 +334,7 @@ describe('SHISO agent foundation real App save closure', () => {
     cleanup();
     vi.restoreAllMocks();
     settingsValues.clear();
+    failWriteSuffixes.clear();
     delete (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker;
     while (roots.length > 0) await rm(roots.pop()!, { recursive: true, force: true });
   });
@@ -3018,6 +3023,104 @@ servings: 2
     fireEvent.click(await screen.findByRole('button', { name: 'Exit cooking mode' }, { timeout: 10000 }));
     await screen.findByText(/Sear chicken/);
     expect(screen.getByText(/Active Kitchen Timers \(1\)/)).toBeTruthy();
+  }, 120000);
+
+
+  it('reports a failed canonical Meal Plan write as failed and does not claim persistence', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-write-failure-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Write Failure Chicken.md'), `---
+title: "Write Failure Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Write Failure Chicken
+## Ingredients
+- 2 chicken thighs
+## Instructions
+1. Cook the chicken.
+`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Write Failure Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    const turns: Array<Record<string, unknown>> = [];
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return { status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        turns.push(request);
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'update_meal_plan',
+              args: {
+                tool: 'update_meal_plan',
+                expected_revision: data['plan_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Write Failure Chicken', servings: 2 }],
+              },
+            },
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          data: { ok: true, kind: 'reply', text: 'The plan was applied in the app, but the Vault save failed; nothing was persisted.', proposals: [] },
+        };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Write Failure Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    failWriteSuffixes.add('Meal Plan.md');
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Plan a dinner for Monday and save it.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('The plan was applied in the app, but the Vault save failed; nothing was persisted.', {}, { timeout: 30000 });
+
+    const updateTurn = turns.find((turn) => {
+      const observation = turn['observation'] as Record<string, unknown> | undefined;
+      return observation?.['tool'] === 'update_meal_plan';
+    });
+    const updateObservation = (updateTurn?.['observation'] ?? {}) as Record<string, unknown>;
+    const updateData = (updateObservation['data'] ?? {}) as Record<string, unknown>;
+    expect(updateObservation['ok']).toBe(true);
+    expect(updateData['persisted']).toBe(false);
+    expect(updateData['persistence']).toBe('failed');
+    expect(updateData['partial']).toBe(true);
+
+    const persisted = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(persisted).not.toContain('Write Failure Chicken');
   }, 120000);
 
 

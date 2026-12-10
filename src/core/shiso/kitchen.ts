@@ -19,6 +19,7 @@ import type {
 import { normalizeMealPlanDays } from '../mealPlan';
 import { parseIngredientLine } from '../../utils/markdownParser';
 import { normalizeIngredientMeasurement } from '../../utils/measurements';
+import { SHISO_LIMITS } from './protocol';
 import type {
   ShisoKitchenDay,
   ShisoKitchenMeal,
@@ -356,6 +357,45 @@ interface AggregatedItem {
   checked: boolean;
 }
 
+function storedShoppingIdentity(value: string): string {
+  const parsed = parseIngredientLine(value);
+  const name = singularIngredient(parsed.name || value);
+  if (!name) return `text|${normalizedText(value)}`;
+  const measurement = normalizeIngredientMeasurement({
+    amount: parsed.amount ?? null,
+    unit: parsed.unit ?? null,
+    name,
+    original: value,
+  });
+  let kind = measurement.kind;
+  if (kind === 'unknown' && !measurement.rawUnit && typeof measurement.amount === 'number' && measurement.amount > 0) {
+    kind = 'count';
+  }
+  if (kind === 'mass') return `mass|${name}`;
+  if (kind === 'volume') return `volume|${name}`;
+  if (kind === 'count') return `count|${name}|${singularIngredient(measurement.rawUnit ?? '')}`;
+  return `text|${normalizedText(value)}`;
+}
+
+function aggregatedItemIdentity(item: AggregatedItem): string {
+  if (item.kind === 'mass') return `mass|${singularIngredient(item.name)}`;
+  if (item.kind === 'volume') return `volume|${singularIngredient(item.name)}`;
+  if (item.kind === 'count') return `count|${singularIngredient(item.name)}|${item.countUnit ?? ''}`;
+  return `text|${normalizedText(item.original)}`;
+}
+
+function preservedIngredientNames(preserved: readonly ShoppingCategoryGroup[]): Set<string> {
+  const names = new Set<string>();
+  for (const group of preserved) {
+    for (const item of group.items) {
+      const parsed = parseIngredientLine(item.text);
+      const name = singularIngredient(parsed.name || item.text);
+      if (name) names.add(name);
+    }
+  }
+  return names;
+}
+
 /**
  * Derives an aggregated shopping list from planned meals. It scales each recipe
  * by the slot's planned servings, combines compatible mass/volume/count units,
@@ -371,21 +411,39 @@ export function aggregateShoppingFromMealPlan(
   } = {},
 ): KitchenShoppingAggregation {
   const previous = options.previous ?? [];
-  const alreadyHave = (options.alreadyHave ?? []).map(singularIngredient).filter(Boolean);
   const preserved = previous.filter((group) => !group.category.startsWith(GENERATED_CATEGORY_PREFIX));
   const preservedTexts = new Set(
     preserved.flatMap((group) => group.items.map((item) => normalizedText(item.text))),
   );
+  const preservedNames = preservedIngredientNames(preserved);
+  const rawAlreadyHave = options.alreadyHave ?? [];
+  const alreadyHave = rawAlreadyHave
+    .slice(0, SHISO_LIMITS.maxAlreadyHaveTerms)
+    .map(singularIngredient)
+    .filter(Boolean);
+  const rawExtraItems = options.extraItems ?? [];
+  const extraItems = rawExtraItems.slice(0, SHISO_LIMITS.maxShoppingExtraItems).map((item) => ({
+    text: item.text.trim().slice(0, 240),
+    ...(item.category ? { category: item.category.trim().slice(0, 80) } : {}),
+  }));
+  const checkedByIdentity = new Map<string, boolean>();
   const checkedByText = new Map<string, boolean>();
   for (const group of previous) {
     if (!group.category.startsWith(GENERATED_CATEGORY_PREFIX)) continue;
     for (const item of group.items) {
       checkedByText.set(normalizedText(item.text), item.isChecked === true);
+      checkedByIdentity.set(storedShoppingIdentity(item.text), item.isChecked === true);
     }
   }
 
   const aggregated = new Map<string, AggregatedItem>();
   const skipped: Array<{ text: string; reason: string }> = [];
+  if (rawAlreadyHave.length > SHISO_LIMITS.maxAlreadyHaveTerms) {
+    skipped.push({ text: '', reason: 'excess_already_have_terms' });
+  }
+  if (rawExtraItems.length > SHISO_LIMITS.maxShoppingExtraItems) {
+    skipped.push({ text: '', reason: 'excess_extra_items' });
+  }
   const ambiguous: Array<{ ingredient: string; reason: string }> = [];
   const kindsByName = new Map<string, Set<string>>();
   const normalized = normalizeMealPlanDays(plan);
@@ -446,7 +504,7 @@ export function aggregateShoppingFromMealPlan(
               original: line,
               baseAmount: 0,
               sources: [sourceLabel],
-              checked: checkedByText.get(normalizedText(line)) === true,
+              checked: false,
             });
           }
           continue;
@@ -476,7 +534,7 @@ export function aggregateShoppingFromMealPlan(
               original: line,
               baseAmount: scaled,
               sources: [sourceLabel],
-              checked: checkedByText.get(normalizedText(line)) === true,
+              checked: false,
             });
           }
           continue;
@@ -496,7 +554,7 @@ export function aggregateShoppingFromMealPlan(
               original: line,
               baseAmount: scaled,
               sources: [sourceLabel],
-              checked: checkedByText.get(normalizedText(line)) === true,
+              checked: false,
             });
           }
           continue;
@@ -517,7 +575,7 @@ export function aggregateShoppingFromMealPlan(
               baseAmount: amount * ratio,
               countUnit,
               sources: [sourceLabel],
-              checked: checkedByText.get(normalizedText(line)) === true,
+              checked: false,
             });
           }
           continue;
@@ -536,7 +594,7 @@ export function aggregateShoppingFromMealPlan(
             original: line,
             baseAmount: 0,
             sources: [sourceLabel],
-            checked: checkedByText.get(normalizedText(line)) === true,
+            checked: false,
           });
         }
         if (ratio !== 1) {
@@ -544,6 +602,12 @@ export function aggregateShoppingFromMealPlan(
         }
       }
     }
+  }
+
+  for (const item of aggregated.values()) {
+    item.checked = checkedByIdentity.get(aggregatedItemIdentity(item))
+      ?? checkedByText.get(normalizedText(item.original))
+      ?? false;
   }
 
   for (const [name, kinds] of kindsByName) {
@@ -585,19 +649,22 @@ export function aggregateShoppingFromMealPlan(
         : pluralizeFoodName(item.name, item.baseAmount);
       text = `${formatAmount(item.baseAmount)} ${unit}${displayName}`;
     } else text = item.original;
+    if (preservedNames.has(singularIngredient(item.name))) {
+      skipped.push({ text, reason: 'already_present_in_shopping_list' });
+      continue;
+    }
     if (!addItem(text, category, item.sources, item.checked)) continue;
     if (item.sources.length > 1) combined.push({ text, category, from: [...item.sources] });
     else added.push({ text, category });
   }
 
-  const extraItems = options.extraItems ?? [];
   for (const extra of extraItems) {
     const text = extra.text.trim();
     if (!text) {
       skipped.push({ text: '', reason: 'empty_extra_item' });
       continue;
     }
-    if (preservedTexts.has(normalizedText(text))) {
+    if (preservedTexts.has(normalizedText(text)) || preservedNames.has(singularIngredient(parseIngredientLine(text).name || text))) {
       skipped.push({ text, reason: 'already_present_in_shopping_list' });
       continue;
     }
