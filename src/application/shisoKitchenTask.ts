@@ -181,16 +181,38 @@ export function buildKitchenTask(
     return { ok: false, code: 'invalid_request', message: 'The proposed kitchen task is empty.' };
   }
 
-  const task: ShisoKitchenTask = Object.freeze({
+  const task = deepFreeze<ShisoKitchenTask>({
     plan_revision: context.plan_revision,
     shopping_revision: context.shopping_revision,
-    plan_edits: Object.freeze(plan.edits),
-    ...(shopping !== undefined ? { shopping: Object.freeze(shopping) } : {}),
-    ...(cooking !== undefined ? { cooking: Object.freeze(cooking) } : {}),
-    timers: Object.freeze(timers.timers),
+    plan_edits: plan.edits.map((edit) => ({ ...edit })),
+    ...(shopping !== undefined
+      ? {
+          shopping: {
+            ...(shopping.already_have !== undefined ? { already_have: [...shopping.already_have] } : {}),
+            ...(shopping.extra_items !== undefined ? { extra_items: shopping.extra_items.map((item) => ({ ...item })) } : {}),
+          },
+        }
+      : {}),
+    ...(cooking !== undefined ? { cooking: { ...cooking } } : {}),
+    timers: timers.timers.map((timer) => ({ ...timer })),
   });
 
   return { ok: true, task, summary: summarizeKitchenTask(task) };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const entry of Object.values(value as Record<string, unknown>)) deepFreeze(entry);
+  }
+  return value;
+}
+
+/** Concise but distinguishable canonical recipe label for the approval card. */
+function recipeApprovalLabel(title: string, recipeId: string): string {
+  const id = recipeId.trim().replace(/^Recipes\//i, '');
+  if (!id) return title;
+  return `${title} [${id}]`;
 }
 
 /** Application-produced description of the exact proposed task. Never model prose. */
@@ -200,7 +222,7 @@ export function summarizeKitchenTask(task: ShisoKitchenTask): string {
     lines.push(`Meal plan (${task.plan_edits.length} change${task.plan_edits.length === 1 ? '' : 's'}):`);
     for (const edit of task.plan_edits) {
       if (edit.remove) lines.push(`• Remove ${edit.day} ${edit.meal}`);
-      else lines.push(`• ${edit.day} ${edit.meal}: ${edit.recipe_title}${edit.servings !== undefined ? ` (${edit.servings} servings)` : ''}`);
+      else lines.push(`• ${edit.day} ${edit.meal}: ${recipeApprovalLabel(edit.recipe_title ?? '', edit.recipe_id ?? '')}${edit.servings !== undefined ? ` (${edit.servings} servings)` : ''}`);
     }
   }
   if (task.shopping !== undefined) {
@@ -209,13 +231,15 @@ export function summarizeKitchenTask(task: ShisoKitchenTask): string {
     lines.push(`• Refresh the shopping list${extras.length > 0 ? `; add ${extras.join(', ')}` : ''}${have.length > 0 ? `; already have ${have.join(', ')}` : ''}`);
   }
   if (task.cooking !== undefined) {
-    lines.push(`• Open Cooking Mode: ${task.cooking.recipe_title} (${task.cooking.servings} servings)`);
+    lines.push(`• Open Cooking Mode: ${recipeApprovalLabel(task.cooking.recipe_title, task.cooking.recipe_id)} (${task.cooking.servings} servings)`);
   }
   for (const timer of task.timers) {
     if (timer.action === 'start') {
       lines.push(`• Start a ${timer.minutes}-minute timer: ${timer.label}${timer.recipe_title ? ` for ${timer.recipe_title}` : ''}`);
     } else {
-      lines.push(`• ${timer.action === 'pause' ? 'Pause' : timer.action === 'resume' ? 'Resume' : 'Cancel'} timer: ${timer.timer_label ?? timer.timer_id}`);
+      const action = timer.action === 'pause' ? 'Pause' : timer.action === 'resume' ? 'Resume' : 'Cancel';
+      const context = timer.timer_recipe_title ? ` for ${timer.timer_recipe_title}` : '';
+      lines.push(`• ${action} timer: ${timer.timer_label ?? 'unnamed'}${context} [id: ${timer.timer_id ?? 'unknown'}]`);
     }
   }
   return lines.join('\n');
@@ -237,7 +261,7 @@ export async function executeKitchenTask(
   const failure = (message: string): KitchenTaskExecution => ({
     ok: false,
     summary: receipts.length > 0
-      ? `${message} Earlier receipts: ${receipts.map((entry) => entry.summary).join(' ')}`
+      ? `${message} Earlier receipts remain applied (no cross-owner rollback): ${receipts.map((entry) => entry.summary).join(' ')}`
       : message,
     receipts,
   });
@@ -246,19 +270,23 @@ export async function executeKitchenTask(
   };
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before it began.');
+  let planReceipt: { readonly plan_revision: string; readonly shopping_revision: string; readonly superseded: boolean } | undefined;
   if (task.plan_edits.length > 0) {
     const plan = await kitchen.updateMealPlan({ expectedRevision: task.plan_revision, edits: task.plan_edits }, signal);
     if (plan.ok !== true) {
       return failure(plan.message);
     }
+    planReceipt = plan;
     add(plan.summary, { plan_revision: plan.plan_revision, shopping_revision: plan.shopping_revision, persisted: plan.persisted, persistence: plan.persistence, partial: plan.partial });
   }
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before the shopping step.');
   if (task.shopping !== undefined) {
-    const context = kitchen.getContext();
-    const planRevision = task.plan_edits.length > 0 ? context.plan_revision : task.plan_revision;
-    const shoppingRevision = task.plan_edits.length > 0 ? context.shopping_revision : task.shopping_revision;
+    // Bind shopping to the authoritative plan receipt (or the proposal's own
+    // captured revisions when there was no plan step). Never re-read unrelated
+    // intervening context and silently adopt a different revision.
+    const planRevision = planReceipt !== undefined ? planReceipt.plan_revision : task.plan_revision;
+    const shoppingRevision = planReceipt !== undefined ? planReceipt.shopping_revision : task.shopping_revision;
     const shopping = await kitchen.prepareShoppingList({
       expectedPlanRevision: planRevision,
       expectedShoppingRevision: shoppingRevision,

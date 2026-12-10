@@ -45,10 +45,10 @@ function makeKitchen(options: { timers?: ActiveTimer[] } = {}) {
     getTimers: () => timers,
     now: () => 1_000,
     getVaultState: () => ({ connected: true, writable: true }),
-    setMealPlan: (next) => { plan = [...next]; },
-    setShopping: (next) => { shopping = [...next]; },
+    setMealPlan: (next) => { plan = next; },
+    setShopping: (next) => { shopping = next; },
     setCookingRecipe: (next) => { cooking = next; },
-    setTimers: (next) => { timers = [...next]; },
+    setTimers: (next) => { timers = next; },
     persistMealPlan: async () => ({ persisted: true }),
     persistShopping: async () => ({ persisted: true }),
   };
@@ -232,7 +232,10 @@ describe('ACI-05-F2-R2 — task approval boundary', () => {
       [proposal(kitchen, {
         plan_edits: [
           { day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
-          { day: 'Wednesday', meal: 'dinner', recipe_title: 'Roast', servings: 2 },
+          { day: 'Tuesday', meal: 'dinner', recipe_title: 'Roast', servings: 2 },
+          { day: 'Wednesday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
+          { day: 'Thursday', meal: 'dinner', recipe_title: 'Roast', servings: 2 },
+          { day: 'Friday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
         ],
         shopping: {},
       }), reply()],
@@ -242,6 +245,7 @@ describe('ACI-05-F2-R2 — task approval boundary', () => {
     expect(result.ok).toBe(true);
     expect(confirmations).toBe(1);
     expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
+    expect(kitchen.plan.filter((day) => day.dinner?.recipeTitle).length).toBe(5);
     expect(kitchen.shopping.some((group) => group.items.some((item) => item.text.includes('chicken')))).toBe(true);
     expect(kitchen.timers).toHaveLength(2);
   });
