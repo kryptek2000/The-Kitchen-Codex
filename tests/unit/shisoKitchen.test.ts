@@ -183,7 +183,31 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
       alreadyHave: ['x'.repeat(500)],
     });
     expect(longTerm.skipped.some((entry) => entry.reason === 'already_have_term_truncated')).toBe(true);
+    const longExtra = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], {
+      extraItems: [{ text: 'y'.repeat(300), category: 'z'.repeat(100) }],
+    });
+    expect(longExtra.skipped.some((entry) => entry.reason === 'extra_item_text_truncated')).toBe(true);
+    expect(longExtra.skipped.some((entry) => entry.reason === 'extra_item_category_truncated')).toBe(true);
     expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.startsWith('extra ')).length).toBe(12);
+  });
+
+  it('omits ingredients when the servings scale is outside the safe range', () => {
+    const big = applyMealPlanEdits([], [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken-soup', servings: 100 }], [chickenSoup]);
+    const result = aggregateShoppingFromMealPlan(big.plan, [chickenSoup, tomatoPasta]);
+    expect(result.ambiguous.some((entry) => entry.reason.includes('servings_scale_outside_safe_range'))).toBe(true);
+    expect(result.categories.flatMap((group) => group.items)).toHaveLength(0);
+  });
+
+  it('reports incompatible count units for the same ingredient', () => {
+    const garlicA = { ...chickenSoup, id: 'garlic-a', title: 'Garlic A', servings: 2, ingredients: [{ original: '2 cloves garlic', name: 'garlic', amount: 2, unit: 'cloves' }] };
+    const garlicB = { ...tomatoPasta, id: 'garlic-b', title: 'Garlic B', servings: 2, ingredients: [{ original: '1 head garlic', name: 'garlic', amount: 1, unit: 'head' }] };
+    const plan: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeTitle: 'Garlic A', servings: 2 } },
+      { dayName: 'Tuesday', dinner: { recipeTitle: 'Garlic B', servings: 2 } },
+    ];
+    const result = aggregateShoppingFromMealPlan(plan, [garlicA, garlicB]);
+    expect(result.ambiguous.some((entry) => entry.reason === 'incompatible_count_units; kept as separate lines')).toBe(true);
+    expect(result.categories.flatMap((group) => group.items).filter((item) => item.text.includes('garlic'))).toHaveLength(2);
   });
 
   it('skips explicitly available ingredients and keeps incompatible measurements separate', () => {

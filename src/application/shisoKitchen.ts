@@ -112,6 +112,22 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
     mutationInFlight = true;
     return true;
   };
+  // A host persistence callback should resolve with a receipt, but a thrown or
+  // malformed result must still become a truthful failed/partial receipt rather
+  // than an unhandled rejection after in-memory state changed.
+  const persistSafely = async (
+    call: () => Promise<{ readonly persisted: boolean; readonly reason?: string }>,
+  ): Promise<{ persisted: boolean; reason?: string }> => {
+    try {
+      const result = await call();
+      if (!result || typeof result.persisted !== 'boolean') {
+        return { persisted: false, reason: 'invalid_persistence_result' };
+      }
+      return result;
+    } catch {
+      return { persisted: false, reason: 'persistence_threw' };
+    }
+  };
 
   return {
     getContext(): ShisoKitchenContextOutcome {
@@ -184,7 +200,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       const shoppingNeedsRefresh = host.getShopping().some((group) => group.category.startsWith('Planned Meals · '));
       const nextPlanRevision = mealPlanRevision(result.plan);
       host.setMealPlan(result.plan);
-      const persisted = await host.persistMealPlan(result.plan);
+      const persisted = await persistSafely(() => host.persistMealPlan(result.plan));
       const vault = host.getVaultState();
       const superseded = mealPlanRevision(host.getMealPlan()) !== nextPlanRevision;
       const persistence = persistenceOf(persisted, vault);
@@ -265,9 +281,19 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         alreadyHave: args.alreadyHave ?? [],
         extraItems: args.extraItems ?? [],
       });
+      const unsafeScale = aggregation.ambiguous.find((entry) => entry.reason.startsWith('servings_scale_outside_safe_range'));
+      if (unsafeScale) {
+        return {
+          ok: false,
+          code: 'shopping_rejected',
+          message: `The planned servings for "${unsafeScale.ingredient}" are outside the safe scaling range, so the shopping list was not changed. Adjust the planned servings and try again.`,
+          plan_revision: planRevision,
+          shopping_revision: shoppingRevision,
+        };
+      }
       const nextShoppingRevision = shoppingListRevision(aggregation.categories);
       host.setShopping(aggregation.categories);
-      const persisted = await host.persistShopping(aggregation.categories);
+      const persisted = await persistSafely(() => host.persistShopping(aggregation.categories));
       const vault = host.getVaultState();
       const superseded = mealPlanRevision(host.getMealPlan()) !== planRevision
         || shoppingListRevision(host.getShopping()) !== nextShoppingRevision;

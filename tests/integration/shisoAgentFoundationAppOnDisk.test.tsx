@@ -3027,6 +3027,7 @@ servings: 2
 
 
   it('reports a failed canonical Meal Plan write as failed and does not claim persistence', async () => {
+    failWriteSuffixes.clear();
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-write-failure-'));
     roots.push(rootPath);
@@ -3121,6 +3122,158 @@ servings: 2
 
     const persisted = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
     expect(persisted).not.toContain('Write Failure Chicken');
+  }, 120000);
+
+  it('reports a failed canonical Shopping List write as failed and does not claim persistence', async () => {
+    failWriteSuffixes.clear();
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-shopping-write-failure-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Shopping Failure Chicken.md'), `---
+title: "Shopping Failure Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Shopping Failure Chicken
+## Ingredients
+- 2 chicken thighs
+- 1 lemon
+## Instructions
+1. Cook the chicken.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+## Monday
+
+## Tuesday
+
+## Wednesday
+
+## Thursday
+
+## Friday
+
+## Saturday
+
+## Sunday
+`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+
+## Custom
+- coffee
+`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-05 Shopping Failure Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    const turns: Array<Record<string, unknown>> = [];
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return { status: 200, ok: true, data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true } };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        turns.push(request);
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'update_meal_plan',
+              args: {
+                tool: 'update_meal_plan',
+                expected_revision: data['plan_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Shopping Failure Chicken', servings: 2 }],
+              },
+            },
+          };
+        }
+        if (step === 2) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'prepare_shopping_list',
+              args: {
+                tool: 'prepare_shopping_list',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+              },
+            },
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          data: { ok: true, kind: 'reply', text: 'The plan and shopping list changed in the app, but the shopping list Vault save failed; nothing was persisted to the note.', proposals: [] },
+        };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-05 Shopping Failure Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    failWriteSuffixes.add('Shopping List.md');
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Plan Monday dinner and prepare the shopping list.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('The plan and shopping list changed in the app, but the shopping list Vault save failed; nothing was persisted to the note.', {}, { timeout: 30000 });
+
+    const updateTurn = turns.find((turn) => {
+      const observation = turn['observation'] as Record<string, unknown> | undefined;
+      return observation?.['tool'] === 'update_meal_plan';
+    });
+    const updateData = (((updateTurn?.['observation'] ?? {}) as Record<string, unknown>)['data'] ?? {}) as Record<string, unknown>;
+    expect(updateData['persisted']).toBe(true);
+
+    const prepareTurn = turns.find((turn) => {
+      const observation = turn['observation'] as Record<string, unknown> | undefined;
+      return observation?.['tool'] === 'prepare_shopping_list';
+    });
+    const prepareObservation = (prepareTurn?.['observation'] ?? {}) as Record<string, unknown>;
+    const prepareData = (prepareObservation['data'] ?? {}) as Record<string, unknown>;
+    expect(prepareObservation['ok']).toBe(true);
+    expect(prepareData['persisted']).toBe(false);
+    expect(prepareData['persistence']).toBe('failed');
+    expect(prepareData['partial']).toBe(true);
+
+    const persistedShopping = await readFile(join(rootPath, 'Shopping List.md'), 'utf8');
+    expect(persistedShopping).not.toContain('chicken thighs');
+    const persistedPlan = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(persistedPlan).toContain('Shopping Failure Chicken');
   }, 120000);
 
 

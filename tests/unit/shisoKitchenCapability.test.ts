@@ -246,6 +246,78 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(h.shopping.some((group) => group.category === 'Planned Meals · Produce')).toBe(true);
   });
 
+  it('turns a thrown persistence callback into a failed partial receipt', async () => {
+    const h = makeHost();
+    h.persistMealPlan.mockRejectedValueOnce(new Error('disk exploded'));
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persisted).toBe(false);
+    expect(result.persistence).toBe('failed');
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/Vault save did not complete/i);
+  });
+
+  it('marks a shopping receipt superseded when a UI edit lands during persistence', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', servings: 2 } }]);
+    h.persistShopping.mockImplementationOnce(async () => {
+      h.host.setShopping([{ category: 'Custom', items: [{ id: 'late', text: 'late UI item', recipeSources: ['Custom'], isChecked: false }] }]);
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const result = await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.superseded).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/changed again before this save returned/i);
+  });
+
+  it('rejects timer mutations while a shopping write is pending', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', servings: 2 } }]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistShopping.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const pending = capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    const timer = await capability.manageTimer({ action: 'start', label: 'Sauce', minutes: 5 });
+    expect(timer).toMatchObject({ ok: false, code: 'timer_unavailable' });
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+
+  it('refuses to persist a shopping list with an unsafe servings scale', async () => {
+    const h = makeHost();
+    h.host.setMealPlan([{ dayName: 'Monday', dinner: { recipeTitle: 'Chicken Dinner', recipeId: 'chicken', servings: 100 } }]);
+    const capability = createShisoKitchenCapability(h.host);
+    const context = capability.getContext();
+    const before = h.shopping;
+    const result = await capability.prepareShoppingList({
+      expectedPlanRevision: context.plan_revision,
+      expectedShoppingRevision: context.shopping_revision,
+    });
+    expect(result).toMatchObject({ ok: false, code: 'shopping_rejected' });
+    expect(h.persistShopping).not.toHaveBeenCalled();
+    expect(h.shopping).toBe(before);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

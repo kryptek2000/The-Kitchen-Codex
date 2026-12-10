@@ -426,6 +426,8 @@ export function aggregateShoppingFromMealPlan(
     .map(singularIngredient)
     .filter(Boolean);
   const rawExtraItems = options.extraItems ?? [];
+  const extraTextTruncated = rawExtraItems.some((item) => item.text.trim().length > 240);
+  const extraCategoryTruncated = rawExtraItems.some((item) => (item.category ?? '').trim().length > 80);
   const extraItems = rawExtraItems.slice(0, SHISO_LIMITS.maxShoppingExtraItems).map((item) => ({
     text: item.text.trim().slice(0, 240),
     ...(item.category ? { category: item.category.trim().slice(0, 80) } : {}),
@@ -451,6 +453,12 @@ export function aggregateShoppingFromMealPlan(
   if (alreadyHaveTruncated) {
     skipped.push({ text: '', reason: 'already_have_term_truncated' });
   }
+  if (extraTextTruncated) {
+    skipped.push({ text: '', reason: 'extra_item_text_truncated' });
+  }
+  if (extraCategoryTruncated) {
+    skipped.push({ text: '', reason: 'extra_item_category_truncated' });
+  }
   const ambiguous: Array<{ ingredient: string; reason: string }> = [];
   const kindsByName = new Map<string, Set<string>>();
   const normalized = normalizeMealPlanDays(plan);
@@ -474,8 +482,8 @@ export function aggregateShoppingFromMealPlan(
         ambiguous.push({ ingredient: recipe.title, reason: 'recipe_servings_unknown; quantities used as written' });
       }
       if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 20) {
-        ambiguous.push({ ingredient: recipe.title, reason: 'servings_scale_outside_safe_range; quantities used as written' });
-        ratio = 1;
+        ambiguous.push({ ingredient: recipe.title, reason: 'servings_scale_outside_safe_range; ingredients omitted' });
+        continue;
       }
       const sourceLabel = `${day.dayName} ${meal}`;
       for (const ingredient of recipe.ingredients) {
@@ -524,7 +532,7 @@ export function aggregateShoppingFromMealPlan(
           kind = 'count';
         }
         const kindSet = kindsByName.get(normalizedName) ?? new Set<string>();
-        kindSet.add(kind);
+        kindSet.add(kind === 'count' ? `count:${rawCountUnit}` : kind);
         kindsByName.set(normalizedName, kindSet);
         if (kind === 'mass' && measurement.grams !== undefined) {
           const key = `mass|${normalizedName}`;
@@ -619,7 +627,11 @@ export function aggregateShoppingFromMealPlan(
 
   for (const [name, kinds] of kindsByName) {
     if (kinds.size > 1) {
-      ambiguous.push({ ingredient: name, reason: 'incompatible_measurement_dimensions; kept as separate lines' });
+      const dimensions = new Set([...kinds].map((entry) => entry.split(':')[0]));
+      const reason = dimensions.size === 1 && dimensions.has('count')
+        ? 'incompatible_count_units; kept as separate lines'
+        : 'incompatible_measurement_dimensions; kept as separate lines';
+      ambiguous.push({ ingredient: name, reason });
     }
   }
 
