@@ -3214,3 +3214,168 @@ summary:focus-visible,
   line-height: 1.45;
   color: var(--shiso-stop-text, #FB7185);
 }
+
+/* =========================================================================
+   ACI-06-F1 — structured task review, natural receipt language, compact
+   narrow-screen header. All values use the existing theme roles.
+   ========================================================================= */
+.kc-shiso-task-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 10px 0 2px;
+  max-height: 248px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.kc-shiso-approval-section {
+  padding: 9px 0;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+.kc-shiso-approval-section:first-child { border-top: 0; padding-top: 2px; }
+.kc-shiso-approval-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kc-shiso-approval-section-head h4 {
+  margin: 0;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-text, #F59E0B);
+}
+.kc-shiso-approval-section-head span {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  color: var(--text-muted, #6B7280);
+}
+.kc-shiso-approval-section ul {
+  list-style: none;
+  margin: 7px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.kc-shiso-approval-section li,
+.kc-shiso-approval-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.kc-shiso-approval-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kc-shiso-approval-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--text-primary, #F3F4F6);
+  overflow-wrap: anywhere;
+}
+.kc-shiso-approval-path {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--text-muted, #6B7280);
+  overflow-wrap: anywhere;
+}
+.kc-shiso-approval-meta {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-secondary, #9CA3AF);
+  text-align: right;
+}
+.kc-shiso-approval-muted {
+  display: block;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-muted, #6B7280);
+}
+.kc-shiso-approval-id {
+  flex: 0 0 auto;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  padding: 2px 5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 9px;
+  color: var(--text-muted, #6B7280);
+}
+.kc-shiso-approval-line {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary, #9CA3AF);
+}
+.kc-shiso-approval-extras {
+  margin-top: 6px !important;
+}
+.kc-shiso-approval-extras li {
+  justify-content: flex-start;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-primary, #F3F4F6);
+}
+.kc-shiso-approval-extras li .kc-shiso-approval-meta {
+  text-align: left;
+  color: var(--text-muted, #6B7280);
+}
+.kc-shiso-approval-section li.is-removal {
+  border-left: 2px solid var(--shiso-stop-border, rgba(244, 63, 94, 0.45));
+  padding-left: 8px;
+}
+.kc-shiso-approval-section li.is-removal .kc-shiso-approval-name {
+  color: var(--shiso-stop-text, #FB7185);
+}
+.kc-shiso-kitchen-receipt-head { flex-wrap: wrap; }
+.kc-shiso-kitchen-receipt-source { margin-left: auto; }
+.kc-shiso-kitchen-receipt-title { max-width: 46ch; }
+
+@media (max-width: 767px) {
+  /* Reduce the stacked mobile header while preserving the controls. */
+  .kc-shiso-global-head {
+    flex-basis: 46px;
+    height: 46px;
+    padding: 5px 12px;
+  }
+  .kc-shiso-brand-lockup svg { width: 24px; height: 24px; }
+  .kc-shiso-brand-name { font-size: 10px; letter-spacing: 0.1em; }
+  .kc-shiso-history-head { min-height: 46px; padding: 8px 12px 6px; }
+  .kc-shiso-history-title { font-size: 18px; }
+  .kc-shiso-conversation-head {
+    flex-basis: 92px;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .kc-shiso-conversation-avatar,
+  .kc-shiso-conversation-avatar .kc-shiso-avatar--full {
+    width: 48px;
+    height: 48px;
+    flex-basis: 48px;
+  }
+  .kc-shiso-eyebrow { display: none; }
+  .kc-shiso-workspace-title { font-size: 19px; }
+  .kc-shiso-workspace-context { margin-top: 3px; font-size: 9.5px; }
+  .kc-shiso-workspace-actions { top: 8px; right: 10px; }
+
+  .kc-shiso-task-approval-body { max-height: 30vh; }
+  .kc-shiso-task-approval-title { font-size: 16px; }
+  .kc-shiso-approval-section { padding: 8px 0; }
+  .kc-shiso-approval-name { font-size: 12.5px; }
+  .kc-shiso-approval-section li,
+  .kc-shiso-approval-row { gap: 8px; }
+  .kc-shiso-approval-meta { font-size: 10px; }
+  .kc-shiso-kitchen-receipt-source {
+    margin-left: 33px;
+    order: 3;
+  }
+  .kc-shiso-kitchen-receipt-title { font-size: 14px; }
+}

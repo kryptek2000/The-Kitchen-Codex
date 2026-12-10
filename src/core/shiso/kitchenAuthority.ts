@@ -209,3 +209,39 @@ export function describeKitchenAuthorityScopes(scopes: ShisoKitchenAuthorityScop
   if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
   return `${labels.slice(0, -1).join(', ')}, and ${labels.at(-1)}`;
 }
+
+/**
+ * Ordered, generation-guarded persistence for the kitchen grant.
+ *
+ * A permission-setting write may outlive the click that started it. This
+ * writer ensures writes land in call order and reports whether a completion is
+ * still the newest request. A late grant can therefore never apply its state
+ * after a newer revoke or scope change, while the ordered remove still clears
+ * anything the late grant persisted.
+ */
+export interface KitchenAuthorityWriteResult {
+  readonly applied: boolean;
+}
+
+export interface KitchenAuthorityWriter {
+  write(record: ShisoKitchenAuthorityRecord | null): Promise<KitchenAuthorityWriteResult>;
+  generation(): number;
+}
+
+export function createKitchenAuthorityWriter(
+  persist: (record: ShisoKitchenAuthorityRecord | null) => Promise<void>,
+): KitchenAuthorityWriter {
+  let chain: Promise<void> = Promise.resolve();
+  let generation = 0;
+  return {
+    write(record) {
+      const requestGeneration = ++generation;
+      const next = chain
+        .catch(() => undefined)
+        .then(() => persist(record));
+      chain = next;
+      return next.then(() => ({ applied: generation === requestGeneration }));
+    },
+    generation: () => generation,
+  };
+}

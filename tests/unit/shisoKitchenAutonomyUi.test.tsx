@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 
 import { ShisoModal, type ShisoKitchenAuthorityControl } from '../../src/components/ShisoModal';
@@ -159,13 +159,170 @@ function proposalNetwork(): { adapter: NetworkAdapter; turns: () => number } {
   return { adapter, turns: () => turns };
 }
 
+function deferredProposalNetwork(withShopping = false): {
+  readonly adapter: NetworkAdapter;
+  readonly release: () => void;
+  readonly proposalPending: () => boolean;
+} {
+  let step = 0;
+  let releaseProposal: (() => void) | null = null;
+  let pending = false;
+  const gate = new Promise<void>((resolve) => { releaseProposal = resolve; });
+  const adapter = {
+    post: vi.fn(async (path: string, body?: unknown) => {
+      if (path !== '/api/shiso/turn') {
+        return {
+          status: 200,
+          ok: true,
+          data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true },
+        };
+      }
+      const request = (body ?? {}) as Record<string, unknown>;
+      const observation = request['observation'] as Record<string, unknown> | undefined;
+      const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+      if (step === 0) {
+        step += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'get_kitchen_context',
+            args: { tool: 'get_kitchen_context' },
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
+      }
+      if (step === 1) {
+        step += 1;
+        pending = true;
+        await gate;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'propose_kitchen_task',
+            args: {
+              tool: 'propose_kitchen_task',
+              expected_plan_revision: data['plan_revision'],
+              expected_shopping_revision: data['shopping_revision'],
+              plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }],
+              ...(withShopping ? { shopping: {} } : {}),
+            },
+            model_invocations_used: 2,
+            tool_calls_used: 1,
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text: 'Monday dinner is Pasta.',
+          proposals: [],
+          model_invocations_used: 3,
+          tool_calls_used: 2,
+        },
+      };
+    }),
+    get: vi.fn(async () => ({ status: 404, ok: false, data: {} })),
+    request: vi.fn(async (request: { path: string; body?: unknown }) => (await adapter.post(request.path, request.body)) as never),
+  } as unknown as NetworkAdapter;
+  return {
+    adapter,
+    release: () => { releaseProposal?.(); },
+    proposalPending: () => pending,
+  };
+}
+
+function twoTaskNetwork(): NetworkAdapter {
+  let step = 0;
+  const adapter = {
+    post: vi.fn(async (path: string, body?: unknown) => {
+      if (path !== '/api/shiso/turn') {
+        return {
+          status: 200,
+          ok: true,
+          data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true },
+        };
+      }
+      const request = (body ?? {}) as Record<string, unknown>;
+      const observation = request['observation'] as Record<string, unknown> | undefined;
+      const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+      if (step === 0 || step === 2) {
+        step += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'get_kitchen_context',
+            args: { tool: 'get_kitchen_context' },
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
+      }
+      if (step === 1 || step === 3) {
+        const day = step === 1 ? 'Monday' : 'Tuesday';
+        step += 1;
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'propose_kitchen_task',
+            args: {
+              tool: 'propose_kitchen_task',
+              expected_plan_revision: data['plan_revision'],
+              expected_shopping_revision: data['shopping_revision'],
+              plan_edits: [{ day, meal: 'dinner', recipe_title: 'Pasta', servings: 2 }],
+            },
+            model_invocations_used: 2,
+            tool_calls_used: 1,
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text: 'The plan is ready.',
+          proposals: [],
+          model_invocations_used: 3,
+          tool_calls_used: 2,
+        },
+      };
+    }),
+    get: vi.fn(async () => ({ status: 404, ok: false, data: {} })),
+    request: vi.fn(async (request: { path: string; body?: unknown }) => (await adapter.post(request.path, request.body)) as never),
+  } as unknown as NetworkAdapter;
+  return adapter;
+}
+
 function authorityHost(initial: {
   active?: boolean;
   scopes?: ShisoKitchenAuthorityScopes;
-} = {}) {
+} = {}, options: { readonly defer?: boolean } = {}) {
   const state = {
     active: initial.active ?? false,
     scopes: initial.scopes ?? EMPTY_KITCHEN_AUTHORITY_SCOPES,
+    deferred: options.defer === true,
+    pendingChanges: [] as Array<() => void>,
+    flush: () => {
+      const next = state.pendingChanges.shift();
+      next?.();
+    },
   };
   return state;
 }
@@ -210,7 +367,19 @@ function HostInner({
     active: authority.active,
     scopes: authority.scopes,
     available: true,
+    read: () => ({ active: authority.active, scopes: authority.scopes }),
     onChange: async (scopes) => {
+      if (authority.deferred) {
+        await new Promise<void>((resolve) => {
+          authority.pendingChanges.push(() => {
+            authority.scopes = scopes;
+            authority.active = scopes.plan || scopes.shopping || scopes.cooking || scopes.timers;
+            rerender((value) => value + 1);
+            resolve();
+          });
+        });
+        return;
+      }
       authority.scopes = scopes;
       authority.active = scopes.plan || scopes.shopping || scopes.cooking || scopes.timers;
       rerender((value) => value + 1);
@@ -224,6 +393,16 @@ function HostInner({
   return (
     <>
       <button onClick={() => shiso.open('global')}>open shiso</button>
+      <button onClick={() => {
+        authority.active = false;
+        authority.scopes = EMPTY_KITCHEN_AUTHORITY_SCOPES;
+        rerender((value) => value + 1);
+      }}>revoke authority</button>
+      <button onClick={() => {
+        authority.scopes = { plan: authority.scopes.plan, shopping: false, cooking: false, timers: false };
+        authority.active = true;
+        rerender((value) => value + 1);
+      }}>remove shopping authority</button>
       <ShisoModal
         isOpen={shiso.isOpen}
         onClose={shiso.close}
@@ -259,7 +438,10 @@ describe('ACI-06 — contextual kitchen approval', () => {
 
     await openAndSend();
     const card = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
-    expect(card.textContent).toContain('Monday dinner: Pasta [Pasta.md] (2 servings)');
+    expect(card.textContent).toContain('Review the meal plan.');
+    expect(card.textContent).toContain('Pasta');
+    expect(card.textContent).toContain('Monday · Dinner');
+    expect(card.textContent).toContain('2 servings');
     expect(kitchen.plan()).toEqual([]);
 
     fireEvent.click(screen.getByTestId('shiso-kitchen-approval-approve'));
@@ -267,7 +449,8 @@ describe('ACI-06 — contextual kitchen approval', () => {
     await waitFor(() => expect(kitchen.plan().find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta'));
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
     const receipt = screen.getByTestId('shiso-kitchen-receipt');
-    expect(receipt.textContent).toContain('Approved by you');
+    expect(receipt.textContent).toContain('You approved this');
+    expect(receipt.textContent).toContain('Your meal plan is ready.');
     expect(receipt.textContent).toContain('Applied 1 planner edit');
   });
 
@@ -283,7 +466,7 @@ describe('ACI-06 — contextual kitchen approval', () => {
     fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
     await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
     expect(kitchen.plan()).toEqual([]);
-    expect(screen.getByText(/did not approve|Nothing was changed|prepared/i)).toBeTruthy();
+    expect(screen.getAllByText(/did not approve|Nothing was changed|prepared/i).length).toBeGreaterThan(0);
   });
 
   it('runs a covered task without another approval when the grant is active', async () => {
@@ -299,7 +482,7 @@ describe('ACI-06 — contextual kitchen approval', () => {
     await openAndSend();
     await screen.findByText('Monday dinner is set to Pasta for two.', {}, { timeout: 15000 });
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
-    expect(screen.getByTestId('shiso-kitchen-receipt').textContent).toContain('Your Vault grant');
+    expect(screen.getByTestId('shiso-kitchen-receipt').textContent).toContain('Under your Vault grant');
     expect(kitchen.plan().find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
   });
 
@@ -353,6 +536,84 @@ describe('ACI-06 — contextual kitchen approval', () => {
     await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
     expect(kitchen.plan()).toEqual([]);
     expect(screen.getByText(/cancelled|stopped/i)).toBeTruthy();
+  });
+
+  it('does not let Task A\'s late approval settle Task B', async () => {
+    const settings = memorySettings();
+    const kitchen = makeKitchen();
+    const network = twoTaskNetwork();
+    const authority = authorityHost({}, { defer: true });
+    render(<Host settings={settings} network={network} kitchen={kitchen.capability} authority={authority} />);
+
+    await openAndSend();
+    const cardA = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(cardA.textContent).toContain('Review the meal plan.');
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-approve'));
+    await waitFor(() => expect(authority.pendingChanges).toHaveLength(1));
+    fireEvent.click(screen.getByTestId('shiso-stop'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
+
+    const composer = screen.getByPlaceholderText('Ask Shiso…');
+    fireEvent.change(composer, { target: { value: 'Plan Tuesday dinner with Pasta for two.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const cardB = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(cardB.textContent).toContain('Tuesday · Dinner');
+
+    act(() => { authority.flush(); });
+    await waitFor(() => expect(authority.active).toBe(true));
+    expect(screen.getByTestId('shiso-kitchen-approval')).toBe(cardB);
+    expect(kitchen.plan()).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
+    expect(kitchen.plan()).toEqual([]);
+  });
+
+  it('uses live authority after revocation while a provider response is outstanding', async () => {
+    const settings = memorySettings();
+    const kitchen = makeKitchen();
+    const network = deferredProposalNetwork();
+    const authority = authorityHost({
+      active: true,
+      scopes: { plan: true, shopping: false, cooking: false, timers: false },
+    });
+    render(<Host settings={settings} network={network.adapter} kitchen={kitchen.capability} authority={authority} />);
+
+    await openAndSend();
+    await waitFor(() => expect(network.proposalPending()).toBe(true));
+    fireEvent.click(screen.getByText('revoke authority'));
+    network.release();
+
+    const card = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(card.textContent).toContain('Review the meal plan.');
+    expect(kitchen.plan()).toEqual([]);
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
+    expect(kitchen.plan()).toEqual([]);
+  });
+
+  it('uses live authority after a required scope is reduced during an outstanding response', async () => {
+    const settings = memorySettings();
+    const kitchen = makeKitchen();
+    const network = deferredProposalNetwork(true);
+    const authority = authorityHost({
+      active: true,
+      scopes: { plan: true, shopping: true, cooking: false, timers: false },
+    });
+    render(<Host settings={settings} network={network.adapter} kitchen={kitchen.capability} authority={authority} />);
+
+    await openAndSend();
+    await waitFor(() => expect(network.proposalPending()).toBe(true));
+    fireEvent.click(screen.getByText('remove shopping authority'));
+    network.release();
+
+    const card = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(card.textContent).toContain('Shopping list');
+    expect(kitchen.plan()).toEqual([]);
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
+    expect(kitchen.plan()).toEqual([]);
   });
 
   it('resolves a pending approval as declined when the surface closes', async () => {

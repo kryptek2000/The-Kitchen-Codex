@@ -2104,7 +2104,14 @@ export async function runShisoConversationTurn(
               message: 'The kitchen owners are not mounted on this surface. Nothing was changed.',
             };
           } else {
-            const result = await executeKitchenTask(deps.toolContext.kitchen, proposed, deps.signal);
+            const result = await executeKitchenTask(
+              deps.toolContext.kitchen,
+              proposed,
+              deps.signal,
+              standingAuthorized
+                ? () => deps.authorizeKitchenTask?.(proposed) === true
+                : undefined,
+            );
             if (deps.signal?.aborted) return cancelled(working, toolsUsed);
             if (result.receipts.length > 0) {
               try {
@@ -2120,6 +2127,8 @@ export async function runShisoConversationTurn(
                       || entry.data['operation'] === 'timer'
                       ? entry.data['operation']
                       : 'other',
+                    ...(typeof entry.data['persisted'] === 'boolean' ? { persisted: entry.data['persisted'] } : {}),
+                    ...(entry.data['partial'] === true ? { partial: true } : {}),
                     summary: entry.summary,
                   })),
                 });

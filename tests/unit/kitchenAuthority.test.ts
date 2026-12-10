@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_KITCHEN_AUTHORITY_SCOPES,
   autonomousScopesForTask,
+  createKitchenAuthorityWriter,
   describeKitchenAuthorityScopes,
   grantKitchenAuthority,
   kitchenAuthorityCoversTask,
@@ -169,5 +170,46 @@ describe('ACI-06 task scope coverage', () => {
     );
     expect(merged).toEqual({ plan: true, shopping: true, cooking: false, timers: true });
     expect(describeKitchenAuthorityScopes(merged)).toBe('meal planning, shopping preparation, and kitchen timers');
+  });
+
+  it('serializes grant and revoke writes and never applies a stale grant completion', async () => {
+    const pending: Array<{ record: unknown; resolve: () => void; reject: (error: Error) => void }> = [];
+    const persisted: unknown[] = [];
+    const writer = createKitchenAuthorityWriter(async (record) => {
+      await new Promise<void>((resolve, reject) => { pending.push({ record, resolve, reject }); });
+      persisted.push(record);
+    });
+    const grant = grantKitchenAuthority(VAULT_SCOPE, { ...EMPTY_KITCHEN_AUTHORITY_SCOPES, plan: true });
+    const grantWrite = writer.write(grant);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const revokeWrite = writer.write(null);
+    pending[0]!.resolve();
+    const grantResult = await grantWrite;
+    expect(grantResult.applied).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending[1]!.resolve();
+    const revokeResult = await revokeWrite;
+    expect(revokeResult.applied).toBe(true);
+    expect(persisted).toEqual([grant, null]);
+  });
+
+  it('applies only the newest scope change and continues after a write failure', async () => {
+    const pending: Array<{ record: unknown; resolve: () => void; reject: (error: Error) => void }> = [];
+    const persisted: unknown[] = [];
+    const writer = createKitchenAuthorityWriter(async (record) => {
+      await new Promise<void>((resolve, reject) => { pending.push({ record, resolve, reject }); });
+      persisted.push(record);
+    });
+    const first = writer.write(grantKitchenAuthority(VAULT_SCOPE, { ...EMPTY_KITCHEN_AUTHORITY_SCOPES, plan: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = writer.write(grantKitchenAuthority(VAULT_SCOPE, { ...EMPTY_KITCHEN_AUTHORITY_SCOPES, shopping: true }));
+    pending[0]!.reject(new Error('write failed'));
+    await expect(first).rejects.toThrow('write failed');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending[1]!.resolve();
+    const secondResult = await second;
+    expect(secondResult.applied).toBe(true);
+    expect(persisted).toHaveLength(1);
+    expect((persisted[0] as { scopes: { shopping: boolean } }).scopes.shopping).toBe(true);
   });
 });

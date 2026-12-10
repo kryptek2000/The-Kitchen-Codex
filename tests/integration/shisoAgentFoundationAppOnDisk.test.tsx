@@ -28,6 +28,7 @@ import { loadShisoConversation, resetShisoConversationPersistenceForTests } from
 import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import { createShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
 import { assessRecipeImageHealth } from '../../src/core/recipeImage';
+import { SHISO_KITCHEN_AUTHORITY_SETTING } from '../../src/core/shiso/kitchenAuthority';
 
 const nutritionRecipeMarkdown = `---
 title: "Nutrition Fixture"
@@ -3075,7 +3076,7 @@ type: shopping-list
     await screen.findByText('Monday is Rice, under your kitchen grant.', {}, { timeout: 30000 });
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
     const receipt = await screen.findByTestId('shiso-kitchen-receipt');
-    expect(receipt.textContent).toContain('Your Vault grant');
+    expect(receipt.textContent).toContain('Under your Vault grant');
     const plan = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
     expect(plan).toContain('Rice');
 
@@ -3094,6 +3095,92 @@ type: shopping-list
     const afterRevoke = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
     expect(afterRevoke).toContain('Rice');
     expect(afterRevoke).not.toContain('Chicken]]');
+  }, 120000);
+
+  it('does not let a pending grant resurrect authority across a Vault replacement', async () => {
+    await hydrateAiSelections(settings);
+    const rootA = await mkdtemp(join('/tmp', 'tkc-aci06f1-vault-a-'));
+    const rootB = await mkdtemp(join('/tmp', 'tkc-aci06f1-vault-b-'));
+    roots.push(rootA, rootB);
+    for (const [root, name] of [[rootA, 'Vault A'], [rootB, 'Vault B']] as const) {
+      await mkdir(join(root, 'Recipes', 'Dinner'), { recursive: true });
+      await writeFile(join(root, 'Recipes', 'Dinner', `${name}.md`), `---
+title: "${name}"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# ${name}
+## Ingredients
+- 2 chicken thighs
+## Instructions
+1. Sear the chicken.
+`, 'utf8');
+      await writeFile(join(root, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+# 🍽️ Meal Plan
+`, 'utf8');
+      await writeFile(join(root, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+`, 'utf8');
+    }
+    const handleA = new DiskDirectoryHandle('Disposable ACI-06-F1 Vault A', rootA);
+    const handleB = new DiskDirectoryHandle('Disposable ACI-06-F1 Vault B', rootB);
+    let picks = 0;
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => (picks++ === 0 ? handleA : handleB);
+
+    const originalSet = settings.set;
+    let releaseKitchenSet: (() => void) | null = null;
+    let kitchenSetStarted = false;
+    const gate = new Promise<void>((resolve) => { releaseKitchenSet = resolve; });
+    const setSpy = vi.spyOn(settings, 'set').mockImplementation((async (key: string, value: unknown) => {
+      if (key === SHISO_KITCHEN_AUTHORITY_SETTING) {
+        kitchenSetStarted = true;
+        await gate;
+      }
+      return originalSet(key as never, value as never);
+    }) as never);
+
+    try {
+      render(
+        <ShisoEntryProvider>
+          <App shisoNetworkAdapterOverride={{ post: async () => ({ status: 200, ok: true, data: { ok: true } }), get: async () => ({ status: 200, ok: true, data: { ok: true } }), request: async () => ({ status: 200, ok: true, data: { ok: true } }) } as unknown as NetworkAdapter} shisoSettingsAdapterOverride={settings} />
+        </ShisoEntryProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+      fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+      await screen.findByText(/Connected live to vault "Disposable ACI-06-F1 Vault A"/, {}, { timeout: 15000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+      fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-toggle'));
+      fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-plan'));
+      await waitFor(() => expect(kitchenSetStarted).toBe(true));
+
+      const closeShiso = screen.queryByRole('button', { name: 'Close Shiso' })
+        ?? screen.getByRole('button', { name: 'Close SHISO workspace' });
+      fireEvent.click(closeShiso);
+
+      const vaultSettings = await screen.findByText('Vault Settings', {}, { timeout: 15000 });
+      fireEvent.click(vaultSettings.closest('button') ?? vaultSettings);
+      fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+      // The second selection has started its authority revocation; release the
+      // old grant write now. Its completion must not activate the grant for B.
+      releaseKitchenSet?.();
+      await screen.findByText(/Connected live to vault "Disposable ACI-06-F1 Vault B"/, {}, { timeout: 20000 });
+      expect(settingsValues.get(SHISO_KITCHEN_AUTHORITY_SETTING)).toBeUndefined();
+    } finally {
+      setSpy.mockRestore();
+    }
   }, 120000);
 
   it('opens Cooking Mode and starts an existing timer with a real receipt', async () => {

@@ -1,37 +1,72 @@
 import { shisoNutritionFailureMessage } from '../application/shisoNutritionResponse';
 
-/** User-facing names for application capabilities. Raw schemas stay internal. */
+/** User-facing past-tense names for completed capabilities. */
 const SHISO_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  get_kitchen_context: 'Kitchen state',
-  propose_kitchen_task: 'Kitchen task',
-  update_meal_plan: 'Meal plan',
-  prepare_shopping_list: 'Shopping list',
-  start_cooking_mode: 'Cooking Mode',
-  manage_timer: 'Kitchen timer',
-  get_current_recipe: 'Recipe',
-  get_vault_status: 'Recipe Vault',
-  search_vault_recipes: 'Vault search',
+  get_kitchen_context: 'Kitchen checked',
+  propose_kitchen_task: 'Kitchen task prepared',
+  update_meal_plan: 'Meal plan updated',
+  prepare_shopping_list: 'Shopping list prepared',
+  start_cooking_mode: 'Cooking Mode opened',
+  manage_timer: 'Timer updated',
+  get_current_recipe: 'Recipe read',
+  get_vault_status: 'Vault checked',
+  search_vault_recipes: 'Vault searched',
   get_vault_recipe: 'Recipe read',
-  select_vault_recipe: 'Recipe selection',
-  inventory_vault_images: 'Image inventory',
-  generate_recipe_image: 'Recipe image',
-  research_culinary: 'Culinary research',
-  get_nutrition_review: 'Nutrition review',
-  load_usda_catalog: 'Nutrition catalog',
-  get_branded_evidence: 'Nutrition evidence',
-  search_usda_foods: 'Food search',
-  inspect_usda_food: 'Food record',
-  investigate_ingredient_amount: 'Ingredient investigation',
-  investigate_unresolved_ingredients: 'Nutrition investigation',
-  run_nutrition_analysis: 'Nutrition analysis',
-  complete_nutrition: 'Nutrition completion',
-  apply_ingredient_edits: 'Recipe edit',
-  scale_recipe: 'Recipe scaling',
-  correct_nutrition_ingredient: 'Ingredient correction',
-  apply_nutrition_corrections: 'Nutrition corrections',
-  select_usda_nutrition_source: 'Nutrition source',
-  apply_nutrition_review: 'Nutrition apply',
-  save_working_recipe: 'Recipe save',
+  select_vault_recipe: 'Recipe selected',
+  inventory_vault_images: 'Images checked',
+  generate_recipe_image: 'Image prepared',
+  research_culinary: 'Sources checked',
+  get_nutrition_review: 'Nutrition review read',
+  load_usda_catalog: 'Nutrition catalog loaded',
+  get_branded_evidence: 'Nutrition evidence read',
+  search_usda_foods: 'Foods searched',
+  inspect_usda_food: 'Food record read',
+  investigate_ingredient_amount: 'Ingredient checked',
+  investigate_unresolved_ingredients: 'Ingredients checked',
+  run_nutrition_analysis: 'Nutrition analyzed',
+  complete_nutrition: 'Nutrition completed',
+  apply_ingredient_edits: 'Recipe edited',
+  scale_recipe: 'Recipe scaled',
+  correct_nutrition_ingredient: 'Ingredient corrected',
+  apply_nutrition_corrections: 'Nutrition corrected',
+  select_usda_nutrition_source: 'Nutrition source selected',
+  apply_nutrition_review: 'Nutrition applied',
+  save_working_recipe: 'Recipe saved',
+});
+
+/** User-facing present-tense activity for real progress events. */
+const SHISO_PROGRESS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  provider: 'Working on your request',
+  get_kitchen_context: 'Checking the kitchen',
+  propose_kitchen_task: 'Preparing your kitchen changes',
+  update_meal_plan: 'Updating the meal plan',
+  prepare_shopping_list: 'Preparing the shopping list',
+  start_cooking_mode: 'Opening Cooking Mode',
+  manage_timer: 'Updating the timer',
+  get_current_recipe: 'Reading your recipe',
+  get_vault_status: 'Checking your recipe Vault',
+  search_vault_recipes: 'Searching your recipe Vault',
+  get_vault_recipe: 'Reading a saved recipe',
+  select_vault_recipe: 'Selecting the recipe',
+  inventory_vault_images: 'Checking recipe images',
+  generate_recipe_image: 'Preparing a recipe image',
+  research_culinary: 'Checking culinary sources',
+  get_nutrition_review: 'Reading the nutrition review',
+  load_usda_catalog: 'Loading the nutrition catalog',
+  get_branded_evidence: 'Reading nutrition evidence',
+  search_usda_foods: 'Searching foods',
+  inspect_usda_food: 'Reading a food record',
+  investigate_ingredient_amount: 'Checking an ingredient',
+  investigate_unresolved_ingredients: 'Checking the unresolved ingredients',
+  run_nutrition_analysis: 'Analyzing the recipe nutrition',
+  complete_nutrition: 'Completing the nutrition review',
+  apply_ingredient_edits: 'Updating the recipe',
+  scale_recipe: 'Scaling the recipe',
+  correct_nutrition_ingredient: 'Correcting the ingredient',
+  apply_nutrition_corrections: 'Correcting the nutrition',
+  select_usda_nutrition_source: 'Selecting a nutrition source',
+  apply_nutrition_review: 'Applying the nutrition review',
+  save_working_recipe: 'Saving the recipe',
 });
 
 function shisoToolLabel(name: string): string {
@@ -40,6 +75,10 @@ function shisoToolLabel(name: string): string {
   return name
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function shisoProgressLabel(name: string): string {
+  return SHISO_PROGRESS_LABELS[name] ?? `Working with ${shisoToolLabel(name).toLowerCase()}`;
 }
 
 const KITCHEN_OPERATION_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -126,7 +165,7 @@ import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabi
 import { useShisoDictation, useShisoHeartVoice } from '../application-ui/useShisoVoice';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
 import type { ShisoBoundProposal, ShisoKitchenTask } from '../core/shiso/protocol';
-import { summarizeKitchenTask, type ShisoKitchenTaskReceipt } from '../application/shisoKitchenTask';
+import type { ShisoKitchenTaskReceipt } from '../application/shisoKitchenTask';
 import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
   KITCHEN_AUTHORITY_SCOPE_KEYS,
@@ -176,6 +215,8 @@ export interface ShisoKitchenAuthorityControl {
   readonly active: boolean;
   readonly scopes: ShisoKitchenAuthorityScopes;
   readonly available: boolean;
+  /** Synchronous current authority for an in-flight turn, when supplied. */
+  readonly read?: () => { readonly active: boolean; readonly scopes: ShisoKitchenAuthorityScopes };
   readonly onChange: (scopes: ShisoKitchenAuthorityScopes) => Promise<void>;
   readonly onRevoke: () => Promise<void>;
 }
@@ -486,7 +527,7 @@ function ShisoKitchenAutonomyPanel({
     try {
       await authority.onRevoke();
     } catch {
-      setError('The kitchen autonomy grant could not be revoked. It is still in effect.');
+      setError('Revocation could not be removed from local storage. It is disabled for this session, but a restart may restore the old grant.');
     } finally {
       setSaving(false);
     }
@@ -584,27 +625,59 @@ function ShisoKitchenAutonomyPanel({
   );
 }
 
+/** Human-readable secondary path only when it distinguishes the recipe. */
+export function recipeDisplayPath(recipeId: string, title: string): string | null {
+  const normalized = recipeId.trim().replace(/^Recipes\//i, '');
+  if (normalized.length === 0) return null;
+  const leaf = (normalized.split('/').pop() ?? normalized).replace(/\.md$/i, '');
+  if (!normalized.includes('/') && leaf.toLowerCase() === title.trim().toLowerCase()) return null;
+  return normalized;
+}
+
+function approvalSlot(day: string, meal: string): string {
+  const mealLabel = meal.length > 0 ? `${meal.charAt(0).toUpperCase()}${meal.slice(1)}` : meal;
+  return `${day} · ${mealLabel}`;
+}
+
+export function approvalTitle(task: ShisoKitchenTask): string {
+  const hasRemoval = task.plan_edits.some((edit) => edit.remove === true);
+  if (hasRemoval) return 'This removes a planned meal.';
+  const hasPlan = task.plan_edits.length > 0;
+  const hasShopping = task.shopping !== undefined;
+  const hasCooking = task.cooking !== undefined;
+  const hasTimers = task.timers.length > 0;
+  if (hasCooking && !hasPlan && !hasShopping && !hasTimers) return 'Ready to cook?';
+  if (hasTimers && !hasPlan && !hasShopping && !hasCooking) return 'Review the timer changes.';
+  if (hasShopping && !hasPlan && !hasCooking && !hasTimers) return 'Review the shopping changes.';
+  if (hasPlan && !hasShopping && !hasCooking && !hasTimers) return 'Review the meal plan.';
+  return 'Ready to make these changes?';
+}
+
 /**
  * One meaningful approval for a cohesive, exact kitchen task. It replaces the
- * generic browser confirm and never renders model prose: the summary is
- * application-produced from the normalized task.
+ * generic browser confirm and never renders model prose: every line comes from
+ * the application-normalized task.
  */
 function ShisoKitchenApprovalCard({
-  summary,
+  approvalId,
+  task,
   requiredScopes,
   authority,
   onDecision,
 }: {
-  readonly summary: string;
+  readonly approvalId: string;
+  readonly task: ShisoKitchenTask;
   readonly requiredScopes: ShisoKitchenAuthorityScopes | null;
   readonly authority: ShisoKitchenAuthorityControl;
-  readonly onDecision: (approved: boolean) => void;
+  readonly onDecision: (approvalId: string, approved: boolean) => void;
 }) {
   const [remember, setRemember] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canRemember = requiredScopes !== null && authority.available;
   const scopeLabel = requiredScopes === null ? '' : describeKitchenAuthorityScopes(requiredScopes);
+  const shoppingExtras = task.shopping?.extra_items ?? [];
+  const alreadyHave = task.shopping?.already_have ?? [];
 
   const approve = async () => {
     if (saving) return;
@@ -620,7 +693,7 @@ function ShisoKitchenApprovalCard({
       }
       setSaving(false);
     }
-    onDecision(true);
+    onDecision(approvalId, true);
   };
 
   return (
@@ -632,18 +705,124 @@ function ShisoKitchenApprovalCard({
       <header className="kc-shiso-task-approval-head">
         <span className="kc-shiso-task-approval-mark" aria-hidden="true"><ShieldCheck className="w-4 h-4" /></span>
         <div className="min-w-0">
-          <p className="kc-shiso-task-approval-kicker">Exact kitchen task</p>
-          <h3 className="kc-shiso-task-approval-title">One approval. Then the kitchen moves.</h3>
+          <p className="kc-shiso-task-approval-kicker">SHISO · Kitchen task</p>
+          <h3 className="kc-shiso-task-approval-title">{approvalTitle(task)}</h3>
         </div>
       </header>
-      <pre data-testid="shiso-kitchen-approval-summary" className="kc-shiso-task-approval-summary">{summary}</pre>
+
+      <div data-testid="shiso-kitchen-approval-summary" className="kc-shiso-task-approval-body">
+        {task.plan_edits.length > 0 && (
+          <section className="kc-shiso-approval-section" aria-label="Meal plan changes">
+            <div className="kc-shiso-approval-section-head">
+              <h4>Meal plan</h4>
+              <span>{task.plan_edits.length} {task.plan_edits.length === 1 ? 'change' : 'changes'}</span>
+            </div>
+            <ul>
+              {task.plan_edits.map((edit, index) => {
+                const path = edit.remove ? null : recipeDisplayPath(edit.recipe_id ?? '', edit.recipe_title ?? '');
+                return (
+                  <li key={`plan-${index}`} className={edit.remove ? 'is-removal' : ''}>
+                    <div className="kc-shiso-approval-main">
+                      <span className="kc-shiso-approval-name">
+                        {edit.remove ? 'Remove planned meal' : edit.recipe_title}
+                      </span>
+                      {path !== null && <span className="kc-shiso-approval-path">{path}</span>}
+                    </div>
+                    <span className="kc-shiso-approval-meta">
+                      {approvalSlot(edit.day, edit.meal)}
+                      {!edit.remove && edit.servings !== undefined ? ` · ${edit.servings} servings` : ''}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
+        {task.shopping !== undefined && (
+          <section className="kc-shiso-approval-section" aria-label="Shopping list changes">
+            <div className="kc-shiso-approval-section-head">
+              <h4>Shopping list</h4>
+              <span>{shoppingExtras.length > 0 ? 'refresh + extras' : 'refresh'}</span>
+            </div>
+            <p className="kc-shiso-approval-line">Rebuild from this meal plan and keep unrelated items.</p>
+            {shoppingExtras.length > 0 && (
+              <ul className="kc-shiso-approval-extras">
+                {shoppingExtras.map((item, index) => (
+                  <li key={`extra-${index}`}>
+                    <span>{item.text}</span>
+                    {item.category !== undefined && <span className="kc-shiso-approval-meta">{item.category}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {alreadyHave.length > 0 && (
+              <p className="kc-shiso-approval-muted">Already have: {alreadyHave.join(', ')}</p>
+            )}
+          </section>
+        )}
+
+        {task.cooking !== undefined && (
+          <section className="kc-shiso-approval-section" aria-label="Cooking Mode">
+            <div className="kc-shiso-approval-section-head">
+              <h4>Cooking Mode</h4>
+              <span>open</span>
+            </div>
+            <div className="kc-shiso-approval-row">
+              <div className="kc-shiso-approval-main">
+                <span className="kc-shiso-approval-name">{task.cooking.recipe_title}</span>
+                {(() => {
+                  const path = recipeDisplayPath(task.cooking.recipe_id, task.cooking.recipe_title);
+                  return path === null ? null : <span className="kc-shiso-approval-path">{path}</span>;
+                })()}
+              </div>
+              <span className="kc-shiso-approval-meta">{task.cooking.servings} servings</span>
+            </div>
+          </section>
+        )}
+
+        {task.timers.length > 0 && (
+          <section className="kc-shiso-approval-section" aria-label="Timer changes">
+            <div className="kc-shiso-approval-section-head">
+              <h4>Timers</h4>
+              <span>{task.timers.length} {task.timers.length === 1 ? 'change' : 'changes'}</span>
+            </div>
+            <ul>
+              {task.timers.map((timer, index) => {
+                const label = timer.action === 'start' ? timer.label : timer.timer_label;
+                const recipe = timer.action === 'start' ? timer.recipe_title : timer.timer_recipe_title;
+                const action = timer.action === 'start'
+                  ? `Start ${timer.minutes}-minute timer`
+                  : timer.action === 'pause'
+                    ? 'Pause timer'
+                    : timer.action === 'resume'
+                      ? 'Resume timer'
+                      : 'Cancel timer';
+                return (
+                  <li key={`timer-${index}`}>
+                    <div className="kc-shiso-approval-main">
+                      <span className="kc-shiso-approval-name">{action}</span>
+                      {label !== undefined && <span className="kc-shiso-approval-meta">{label}</span>}
+                      {recipe !== undefined && <span className="kc-shiso-approval-muted">for {recipe}</span>}
+                    </div>
+                    {timer.action === 'start'
+                      ? <span className="kc-shiso-approval-meta">{timer.minutes} minutes</span>
+                      : timer.timer_id !== undefined && <span className="kc-shiso-approval-id">Timer ID {timer.timer_id}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+      </div>
+
       <p className="kc-shiso-task-approval-note">
-        The application will execute exactly these normalized operations through the existing planner,
-        shopping, Cooking Mode and timer owners, then report their receipts.
+        SHISO will use your existing Meal Planner, Shopping List, Cooking Mode and timers.
+        Only the changes listed here will run.
       </p>
       {requiredScopes === null ? (
         <p className="kc-shiso-task-approval-limit">
-          This task removes something, so it always needs your explicit approval.
+          Removing a planned meal always needs your explicit approval.
         </p>
       ) : canRemember ? (
         <label className="kc-shiso-task-approval-remember">
@@ -671,13 +850,13 @@ function ShisoKitchenApprovalCard({
           onClick={() => void approve()}
           className="kc-shiso-task-approval-approve"
         >
-          {saving ? 'Saving permission…' : remember ? 'Approve and remember' : 'Approve task'}
+          {saving ? 'Saving permission…' : remember ? 'Make changes and remember' : 'Make these changes'}
         </button>
         <button
           type="button"
           data-testid="shiso-kitchen-approval-cancel"
           disabled={saving}
-          onClick={() => onDecision(false)}
+          onClick={() => onDecision(approvalId, false)}
           className="kc-shiso-task-approval-cancel"
         >
           Not now
@@ -685,6 +864,31 @@ function ShisoKitchenApprovalCard({
       </div>
     </section>
   );
+}
+
+export function kitchenReceiptTitle(receipt: ShisoKitchenTaskReceipt): string {
+  if (!receipt.ok || receipt.receipts.some((entry) => entry.partial === true)) {
+    return 'Your kitchen task is partially complete.';
+  }
+  const persistenceUncertain = receipt.receipts.some((entry) =>
+    (entry.operation === 'meal_plan' || entry.operation === 'shopping') && entry.persisted !== true
+  );
+  if (persistenceUncertain) return 'Your kitchen task ran. Check the save status below.';
+  const operations = new Set(receipt.receipts.map((entry) => entry.operation));
+  if (operations.size === 1) {
+    if (operations.has('meal_plan')) return 'Your meal plan is ready.';
+    if (operations.has('shopping')) return 'Shopping list updated.';
+    if (operations.has('cooking')) return 'Cooking Mode is ready.';
+    if (operations.has('timer')) {
+      return receipt.receipts.filter((entry) => entry.operation === 'timer').length > 1
+        ? 'Your timers are set.'
+        : 'Your timer is set.';
+    }
+  }
+  if (operations.size === 2 && operations.has('meal_plan') && operations.has('shopping')) {
+    return 'Your plan and shopping list are ready.';
+  }
+  return 'Your kitchen task is complete.';
 }
 
 /** A real receipt card. It never substitutes for the assistant's account. */
@@ -698,11 +902,11 @@ function ShisoKitchenReceiptCard({ receipt }: { readonly receipt: ShisoKitchenTa
       <header className="kc-shiso-kitchen-receipt-head">
         <span className="kc-shiso-kitchen-receipt-mark" aria-hidden="true"><Check className="w-3.5 h-3.5" /></span>
         <div className="min-w-0">
-          <p className="kc-shiso-kitchen-receipt-kicker">Application receipt</p>
-          <h3 className="kc-shiso-kitchen-receipt-title">{receipt.ok ? 'The kitchen changed.' : 'The kitchen changed partially.'}</h3>
+          <p className="kc-shiso-kitchen-receipt-kicker">SHISO · Kitchen receipt</p>
+          <h3 className="kc-shiso-kitchen-receipt-title">{kitchenReceiptTitle(receipt)}</h3>
         </div>
         <span className="kc-shiso-kitchen-receipt-source">
-          {receipt.authorization === 'standing_kitchen_authority' ? 'Your Vault grant' : 'Approved by you'}
+          {receipt.authorization === 'standing_kitchen_authority' ? 'Under your Vault grant' : 'You approved this'}
         </span>
       </header>
       <ul className="kc-shiso-kitchen-receipt-list">
@@ -717,7 +921,7 @@ function ShisoKitchenReceiptCard({ receipt }: { readonly receipt: ShisoKitchenTa
         <p role="alert" className="kc-shiso-kitchen-receipt-partial">{receipt.summary}</p>
       )}
       <p className="kc-shiso-kitchen-receipt-note">
-        Verified by the application owner that performed each operation. Not a model claim.
+        These results come from the kitchen features that performed them.
       </p>
     </section>
   );
@@ -734,7 +938,7 @@ function ShisoRestoredKitchenReceipt({ summary }: { readonly summary: string }) 
       <header className="kc-shiso-kitchen-receipt-head">
         <span className="kc-shiso-kitchen-receipt-mark" aria-hidden="true"><Check className="w-3.5 h-3.5" /></span>
         <div className="min-w-0">
-          <p className="kc-shiso-kitchen-receipt-kicker">Saved application evidence</p>
+          <p className="kc-shiso-kitchen-receipt-kicker">Saved kitchen evidence</p>
           <h3 className="kc-shiso-kitchen-receipt-title">Last kitchen receipt</h3>
         </div>
       </header>
@@ -747,8 +951,8 @@ function ShisoRestoredKitchenReceipt({ summary }: { readonly summary: string }) 
 }
 
 interface PendingKitchenApproval {
+  readonly id: string;
   readonly task: ShisoKitchenTask;
-  readonly summary: string;
   readonly requiredScopes: ShisoKitchenAuthorityScopes | null;
   readonly resolve: (approved: boolean) => void;
 }
@@ -775,6 +979,7 @@ export function ShisoModal({
     active: false,
     scopes: { plan: false, shopping: false, cooking: false, timers: false },
     available: false,
+    read: () => ({ active: false, scopes: { plan: false, shopping: false, cooking: false, timers: false } }),
     onChange: async () => {},
     onRevoke: async () => {},
   },
@@ -814,29 +1019,44 @@ export function ShisoModal({
   const [busy, setBusy] = useState(false);
   const [pendingKitchenApproval, setPendingKitchenApproval] = useState<PendingKitchenApproval | null>(null);
   const pendingKitchenApprovalRef = useRef<PendingKitchenApproval | null>(null);
+  const kitchenApprovalSequenceRef = useRef(0);
+  // ACI-06-F1: the turn reads live authority at each decision, never the props
+  // captured when the provider request began.
+  const kitchenAuthorityRef = useRef<ShisoKitchenAuthorityControl>(kitchenAuthority);
+  kitchenAuthorityRef.current = kitchenAuthority;
   const [kitchenReceipts, setKitchenReceipts] = useState<readonly ShisoKitchenTaskReceipt[]>([]);
   /**
-   * Resolve the one in-flight approval exactly once. Closing, stopping,
-   * switching conversations or superseding the turn resolves it as "not
-   * approved", so an abandoned card can never execute later.
+   * Resolve the exact approval the user acted on. A late callback from an old
+   * task is inert once a newer task (or a cancellation) owns the card.
    */
-  const settleKitchenApproval = useCallback((approved: boolean) => {
+  const settleKitchenApproval = useCallback((approvalId: string, approved: boolean) => {
     const current = pendingKitchenApprovalRef.current;
-    if (current === null) return;
+    if (current === null || current.id !== approvalId) return;
     pendingKitchenApprovalRef.current = null;
     setPendingKitchenApproval(null);
     current.resolve(approved);
   }, []);
-  const requestKitchenApproval = useCallback((task: ShisoKitchenTask) => (
+
+  /** Refuse whatever approval currently owns the card, regardless of task id. */
+  const cancelPendingKitchenApproval = useCallback(() => {
+    const current = pendingKitchenApprovalRef.current;
+    if (current === null) return;
+    pendingKitchenApprovalRef.current = null;
+    setPendingKitchenApproval(null);
+    current.resolve(false);
+  }, []);
+
+  const requestKitchenApproval = useCallback((task: ShisoKitchenTask, turnId: string) => (
     new Promise<boolean>((resolve) => {
       const previous = pendingKitchenApprovalRef.current;
       if (previous !== null) {
         pendingKitchenApprovalRef.current = null;
         previous.resolve(false);
       }
+      const id = `${turnId}:${++kitchenApprovalSequenceRef.current}`;
       const entry: PendingKitchenApproval = {
+        id,
         task,
-        summary: summarizeKitchenTask(task),
         requiredScopes: autonomousScopesForTask(task),
         resolve,
       };
@@ -982,7 +1202,7 @@ export function ShisoModal({
       // Closing the surface is a cancellation, not an approval. A card that is
       // no longer visible can never execute a task later, and the in-flight
       // provider/tool turn must not continue hidden.
-      settleKitchenApproval(false);
+      cancelPendingKitchenApproval();
       if (activeTurnControllerRef.current !== null) {
         activeTurnControllerRef.current.abort();
         activeTurnControllerRef.current = null;
@@ -992,7 +1212,7 @@ export function ShisoModal({
         setProgressSteps([]);
       }
     }
-  }, [isOpen, settleKitchenApproval]);
+  }, [isOpen, cancelPendingKitchenApproval]);
 
   useEffect(() => () => {
     const current = pendingKitchenApprovalRef.current;
@@ -1023,9 +1243,9 @@ export function ShisoModal({
   // A transcript switch invalidates the previous pending approval. The exact
   // task is never persisted as an actionable proposal.
   useEffect(() => {
-    settleKitchenApproval(false);
+    cancelPendingKitchenApproval();
     setKitchenReceipts([]);
-  }, [conversationKey, conversationReloadToken, settleKitchenApproval]);
+  }, [conversationKey, conversationReloadToken, cancelPendingKitchenApproval]);
   const liveVaultLifecycle = useCallback((): string => {
     if (vaultCapabilities === undefined) return '';
     try {
@@ -1476,7 +1696,7 @@ export function ShisoModal({
     // first Vault operation observed. A transition (initiation or completion)
     // supersedes it; its late reply, progress, error or proposal is never
     // published into the new context.
-    settleKitchenApproval(false);
+    cancelPendingKitchenApproval();
     activeTurnControllerRef.current?.abort();
     activeTurnControllerRef.current = null;
     activeTurnVaultRef.current = null;
@@ -1487,7 +1707,7 @@ export function ShisoModal({
     setRetryMessage(null);
     setStatus('The live Vault changed before this reply completed. The previous result was not used. You can retry in the current Vault.');
     shisoRef.current.clearSaveAuthorization();
-  }, [liveVaultLifecycleId, settleKitchenApproval]);
+  }, [liveVaultLifecycleId, cancelPendingKitchenApproval]);
 
   // Persist the visible transcript and model memory locally after each change.
   // This is a best-effort device-local save; it confers no authority and stores
@@ -2586,7 +2806,7 @@ export function ShisoModal({
     );
     // A new turn supersedes the old one. Abort is idempotent; the sequence guard
     // remains as defense against transports that resolve after abort.
-    settleKitchenApproval(false);
+    cancelPendingKitchenApproval();
     setKitchenReceipts([]);
     activeTurnControllerRef.current?.abort();
     const controller = new AbortController();
@@ -3135,14 +3355,14 @@ export function ShisoModal({
         toolContext: turnToolContext,
         signal: controller.signal,
         retry,
-        authorizeKitchenTask: (task) => kitchenScopesCoverTask(
-          kitchenAuthority.active,
-          kitchenAuthority.scopes,
-          task,
-        ),
+        authorizeKitchenTask: (task) => {
+          const control = kitchenAuthorityRef.current;
+          const current = control.read?.() ?? { active: control.active, scopes: control.scopes };
+          return kitchenScopesCoverTask(current.active, current.scopes, task);
+        },
         confirmKitchenTask: async (task) => {
           if (!isCurrentTurn() || controller.signal.aborted) return false;
-          return requestKitchenApproval(task);
+          return requestKitchenApproval(task, `turn-${seq}`);
         },
         ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
@@ -3166,7 +3386,7 @@ export function ShisoModal({
     // A superseded turn can never paint over a newer one, and a turn can never
     // cross into another conversation generation or Vault lifecycle.
     if (!isCurrentTurn()) {
-      settleKitchenApproval(false);
+      cancelPendingKitchenApproval();
       if (isCurrentConversationTurn() && activeTurnVaultRef.current === turnVaultState) {
         activeTurnVaultRef.current = null;
         setBusy(false);
@@ -3179,7 +3399,7 @@ export function ShisoModal({
       return;
     }
     if (outcome.cancelled) {
-      settleKitchenApproval(false);
+      cancelPendingKitchenApproval();
       if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
       setBusy(false);
       setCompletionPulse(false);
@@ -3190,7 +3410,7 @@ export function ShisoModal({
       setStatus('This turn was cancelled. Your conversation is preserved. Review the working recipe before sending another instruction.');
       return;
     }
-    settleKitchenApproval(false);
+    cancelPendingKitchenApproval();
     setConversation(outcome.state);
     setBusy(false);
     if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
@@ -3238,7 +3458,7 @@ export function ShisoModal({
     getSaveAuthorizationRecipe, getImageRecipe, getImageRecipeById, conversationKey,
     ensureImageSessionForTarget, currentImageRefFor, readCurrentImageRevision, saveActiveImagePreview, imageState.phase,
     nutritionAuthority.enabled, nutritionAuthority.vaultScope, liveVaultLifecycle,
-    requestKitchenApproval, settleKitchenApproval, kitchenAuthority.active, kitchenAuthority.scopes,
+    requestKitchenApproval, cancelPendingKitchenApproval,
   ]);
 
   /**
@@ -3249,7 +3469,7 @@ export function ShisoModal({
    * retry is offered; the user can resume or re-send deliberately.
    */
   const stop = useCallback(() => {
-    settleKitchenApproval(false);
+    cancelPendingKitchenApproval();
     if (!activeTurnControllerRef.current) return;
     activeTurnControllerRef.current.abort();
     activeTurnControllerRef.current = null;
@@ -3261,7 +3481,7 @@ export function ShisoModal({
     setStatus('This turn was stopped. Your conversation is preserved. Review the working recipe before sending another instruction.');
     setRetryMessage(null);
     shisoRef.current.clearSaveAuthorization();
-  }, [settleKitchenApproval]);
+  }, [cancelPendingKitchenApproval]);
 
   // The Advanced Nutrition "Analyze with Shiso" action is a trusted, explicit
   // user request. Submit one whole-recipe task as soon as the shared SHISO
@@ -3644,14 +3864,14 @@ export function ShisoModal({
                           <span className="kc-shiso-progress-index" aria-hidden="true">{index + 1}</span>
                           <span>
                             {step.kind === 'provider'
-                              ? 'Provider request'
-                              : `${shisoToolLabel(step.tool ?? 'tool')}${step.ok === true ? ' · succeeded' : step.ok === false ? ' · failed' : ''}`}
+                              ? 'Working on your request'
+                              : `${shisoProgressLabel(step.tool ?? 'tool')}${step.ok === true ? ' · done' : step.ok === false ? ' · needs attention' : ''}`}
                           </span>
                         </li>
                       ))}
                     </ol>
                   )}
-                  {!creationMode && <span className="block text-[11px] text-gray-400 mt-0.5">Using only the context and tools this request needs. Results are not saved.</span>}
+                  {!creationMode && <span className="block text-[11px] text-gray-400 mt-0.5">SHISO is using the context this request needs.</span>}
                 </div>
               </div>
             </div>
@@ -4073,8 +4293,9 @@ export function ShisoModal({
         {pendingKitchenApproval !== null && (
           <div className={isFullPage ? 'kc-shiso-approval-dock' : 'px-5 pt-3'}>
             <ShisoKitchenApprovalCard
-              key={`${pendingKitchenApproval.summary}:${pendingKitchenApproval.requiredScopes === null ? 'review' : 'delegable'}`}
-              summary={pendingKitchenApproval.summary}
+              key={pendingKitchenApproval.id}
+              approvalId={pendingKitchenApproval.id}
+              task={pendingKitchenApproval.task}
               requiredScopes={pendingKitchenApproval.requiredScopes}
               authority={kitchenAuthority}
               onDecision={settleKitchenApproval}
@@ -4154,7 +4375,7 @@ export function ShisoModal({
             </button>
           </form>
           <p className="text-[10px] text-gray-600 mt-2">
-            Shiso can create or refine an editable draft, answer cooking questions, and change this recipe's working copy or nutrition review. Nothing reaches your Vault until an explicit Save.
+            Recipe drafts stay unsaved until you choose Save. Authorized kitchen and nutrition actions may be saved automatically under their existing permissions.
           </p>
           {(dictation.listening || dictation.error !== null || heartVoiceBusy || heartVoice.state === 'error') && (
             <p

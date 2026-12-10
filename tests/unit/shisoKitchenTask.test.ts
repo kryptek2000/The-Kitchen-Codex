@@ -250,4 +250,72 @@ describe('ACI-05-F2-R2 — normalized kitchen task', () => {
     expect(timers[0]?.label).toBe('Sear');
     expect(result.receipts.length).toBe(3);
   });
+
+  it('stops before shopping when a standing grant is revoked between compound operations', async () => {
+    const built = buildKitchenTask(context, args({
+      plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: pasta.id, servings: 2 }],
+      shopping: {},
+    }));
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const updateMealPlan = vi.fn(async () => ({
+      ok: true as const,
+      summary: 'Applied the plan.',
+      applied: [], failed: [], meal_plan: [], plan_revision: 'p2', shopping_revision: 's2',
+      partial: false, shopping_needs_refresh: false, superseded: false, persisted: true, persistence: 'vault' as const,
+    }));
+    const prepareShoppingList = vi.fn(async () => ({
+      ok: true as const,
+      summary: 'Prepared the shopping list.',
+      added: [], combined: [], preserved_categories: 0, skipped: [], ambiguous: [], shopping: [],
+      shopping_revision: 's3', plan_revision: 'p2', partial: false,
+      shopping_needs_refresh: false, superseded: false, persisted: true, persistence: 'vault' as const,
+    }));
+    const capability = {
+      getContext: vi.fn(),
+      updateMealPlan,
+      prepareShoppingList,
+      startCooking: vi.fn(),
+      manageTimer: vi.fn(),
+    } as unknown as import('../../src/application/shisoKitchen').ShisoKitchenCapability;
+    let checks = 0;
+    const result = await executeKitchenTask(capability, built.task, undefined, () => ++checks === 1);
+    expect(result.ok).toBe(false);
+    expect(updateMealPlan).toHaveBeenCalledTimes(1);
+    expect(prepareShoppingList).not.toHaveBeenCalled();
+    expect(result.receipts).toHaveLength(1);
+    expect(result.summary).toContain('Earlier receipts remain applied');
+    expect(result.summary).toContain('shopping step');
+  });
+
+  it('stops before the next timer when the grant is reduced during a timer batch', async () => {
+    const built = buildKitchenTask(context, args({
+      timers: [
+        { action: 'start', label: 'First', minutes: 5 },
+        { action: 'start', label: 'Second', minutes: 6 },
+      ],
+    }));
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const manageTimer = vi.fn(async (request: { action: string; label?: string }) => ({
+      ok: true as const,
+      summary: `Started ${request.label ?? 'timer'}.`,
+      action: 'start' as const,
+      timer: { id: 't1', label: request.label ?? 'timer', recipe_title: 'Pasta', total_seconds: 300, remaining_seconds: 300, running: true },
+    }));
+    const capability = {
+      getContext: vi.fn(),
+      updateMealPlan: vi.fn(),
+      prepareShoppingList: vi.fn(),
+      startCooking: vi.fn(),
+      manageTimer,
+    } as unknown as import('../../src/application/shisoKitchen').ShisoKitchenCapability;
+    let checks = 0;
+    const result = await executeKitchenTask(capability, built.task, undefined, () => ++checks === 1);
+    expect(result.ok).toBe(false);
+    expect(manageTimer).toHaveBeenCalledTimes(1);
+    expect(result.receipts).toHaveLength(1);
+    expect(result.summary).toContain('timer step');
+  });
+
 });
