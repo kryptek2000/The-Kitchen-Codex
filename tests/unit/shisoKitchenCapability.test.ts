@@ -49,8 +49,8 @@ function makeHost(options: { vault?: { connected: boolean; writable: boolean }; 
   let cooking: { recipe: ObsidianRecipe; servings: number } | null = null;
   let timers: ActiveTimer[] = [];
   let now = 1_700_000_000_000;
-  const persistMealPlan = vi.fn(async () => ({ persisted: options.persist !== false }));
-  const persistShopping = vi.fn(async () => ({ persisted: options.persist !== false }));
+  const persistMealPlan = vi.fn(async (): Promise<{ persisted: boolean; reason?: string }> => ({ persisted: options.persist !== false }));
+  const persistShopping = vi.fn(async (): Promise<{ persisted: boolean; reason?: string }> => ({ persisted: options.persist !== false }));
   const host: ShisoKitchenHost = {
     getRecipes: () => [chicken, pasta],
     getMealPlan: () => mealPlan,
@@ -127,6 +127,21 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(result.shopping_needs_refresh).toBe(true);
     expect(result.partial).toBe(true);
     expect(result.summary).toMatch(/shopping list still reflects the previous plan/i);
+  });
+
+  it('reports a read-only Vault save as local-only, not a failed write', async () => {
+    const h = makeHost({ vault: { connected: true, writable: false } });
+    h.persistMealPlan.mockResolvedValueOnce({ persisted: false, reason: 'no_writable_vault' });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persisted).toBe(false);
+    expect(result.persistence).toBe('local_only');
+    expect(result.summary).toMatch(/no writable Vault is connected/i);
   });
 
   it('marks a failed Vault save as partial and never as saved', async () => {
