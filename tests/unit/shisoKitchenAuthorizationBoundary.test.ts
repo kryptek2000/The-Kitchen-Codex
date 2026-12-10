@@ -62,7 +62,7 @@ const timer = (id: string, label: string, recipeTitle: string): ActiveTimer => (
   endsAt: 2,
 });
 
-function makeKitchen() {
+function makeKitchen(options: { timers?: ActiveTimer[] } = {}) {
   let mealPlan: MealPlanDay[] = [
     { dayName: 'Monday', dinner: { recipeTitle: 'Old Dinner' } },
     { dayName: 'Tuesday', dinner: { recipeId: chicken.id, recipeTitle: 'Chicken', servings: 2 } },
@@ -70,7 +70,7 @@ function makeKitchen() {
   let shopping: ShoppingCategoryGroup[] = [
     { category: 'Custom', items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: true }] },
   ];
-  let timers: ActiveTimer[] = [timer('t-pasta', 'Pasta sauce', 'Pasta'), timer('t-roast', 'Roast', 'Chicken')];
+  let timers: ActiveTimer[] = options.timers ?? [timer('t-pasta', 'Pasta sauce', 'Pasta'), timer('t-roast', 'Roast', 'Chicken')];
   let cooking: { recipe: ObsidianRecipe; servings: number } | null = null;
   const host: ShisoKitchenHost = {
     getRecipes: () => [chicken, pasta],
@@ -208,6 +208,204 @@ describe('ACI-05-F2 — conversation-to-executor kitchen authority', () => {
     );
     expect(outcome.ok).toBe(true);
     expect(kitchen.mealPlan.find((day) => day.dayName === 'Tuesday')?.dinner?.recipeTitle).toBe('Chicken');
+  });
+
+  it('applies exactly the authorized Monday dinner and Tuesday lunch slots', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Plan Monday dinner and Tuesday lunch.',
+      [
+        tool('update_meal_plan', {
+          expected_revision: revision(kitchen),
+          plan_edits: [
+            { day: 'Monday', meal: 'dinner', recipe_id: pasta.id },
+            { day: 'Tuesday', meal: 'lunch', recipe_id: chicken.id },
+          ],
+        }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Tuesday')?.lunch?.recipeTitle).toBe('Chicken');
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Tuesday')?.dinner?.recipeTitle).toBe('Chicken');
+  });
+
+  it('applies an authorized named replacement and an explicit removal', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Swap Monday dinner to Pasta and remove Tuesday dinner.',
+      [
+        tool('update_meal_plan', {
+          expected_revision: revision(kitchen),
+          plan_edits: [
+            { day: 'Monday', meal: 'dinner', recipe_id: pasta.id },
+            { day: 'Tuesday', meal: 'dinner', remove: true },
+          ],
+        }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Tuesday')?.dinner).toBeUndefined();
+  });
+
+  it('applies an authorized shopping extra and keeps a named exclusion out', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Prepare my shopping list and add milk.',
+      [
+        tool('get_kitchen_context', {}),
+        (observation) => {
+          const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+          return tool('prepare_shopping_list', {
+            expected_plan_revision: data['plan_revision'],
+            expected_shopping_revision: data['shopping_revision'],
+            extra_items: [{ text: 'milk' }],
+          });
+        },
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.shopping.some((group) => group.items.some((item) => item.text === 'milk'))).toBe(true);
+  });
+
+  it('refuses cancel when the user asked only to pause the intended timer', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Pause the pasta timer.',
+      [tool('manage_timer', { action: 'cancel', timer_id: 't-pasta' }), reply()],
+      kitchen,
+    );
+    expect(kitchen.timers.map((entry) => entry.id)).toEqual(['t-pasta', 't-roast']);
+  });
+
+  it('refuses a cancel explicitly negated by the user', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Plan Monday dinner but do not cancel the pasta timer.',
+      [
+        tool('update_meal_plan', { expected_revision: revision(kitchen), plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: pasta.id }] }),
+        tool('manage_timer', { action: 'cancel', timer_id: 't-pasta' }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
+    expect(kitchen.timers.map((entry) => entry.id)).toEqual(['t-pasta', 't-roast']);
+  });
+
+  it('refuses a Tuesday dinner when only Monday dinner and Tuesday lunch were authorized', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Plan Monday dinner and Tuesday lunch.',
+      [
+        tool('update_meal_plan', { expected_revision: revision(kitchen), plan_edits: [{ day: 'Tuesday', meal: 'dinner', recipe_id: pasta.id }] }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Tuesday')?.dinner?.recipeTitle).toBe('Chicken');
+  });
+
+  it('refuses replacing a swapped recipe with a different recipe', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Swap Monday dinner to Pasta.',
+      [
+        tool('update_meal_plan', { expected_revision: revision(kitchen), plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: chicken.id }] }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Old Dinner');
+  });
+
+  it('refuses replacing a meal the user asked only to remove', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Remove Monday dinner.',
+      [
+        tool('update_meal_plan', { expected_revision: revision(kitchen), plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: chicken.id }] }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.mealPlan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Old Dinner');
+  });
+
+  it('refuses an unrequested shopping extra', async () => {
+    const kitchen = makeKitchen();
+    const before = JSON.stringify(kitchen.shopping);
+    await run(
+      'Prepare my shopping list and add milk.',
+      [
+        tool('get_kitchen_context', {}),
+        (observation) => {
+          const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+          return tool('prepare_shopping_list', {
+            expected_plan_revision: data['plan_revision'],
+            expected_shopping_revision: data['shopping_revision'],
+            extra_items: [{ text: 'dish soap' }],
+          });
+        },
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(JSON.stringify(kitchen.shopping)).toBe(before);
+  });
+
+  it('refuses a timer start that was not explicitly requested with a cook-only objective', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Help me cook Pasta.',
+      [
+        tool('start_cooking_mode', { recipe_id: pasta.id, servings: 2 }),
+        tool('manage_timer', { action: 'start', label: 'Sear', minutes: 5, recipe_title: 'Pasta' }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.cooking?.recipe.id).toBe(pasta.id);
+    expect(kitchen.timers.map((entry) => entry.id)).toEqual(['t-pasta', 't-roast']);
+  });
+
+  it('refuses opening a different recipe by pairing its ID with the authorized title', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Cook Pasta.',
+      [tool('start_cooking_mode', { recipe_id: chicken.id, recipe_title: 'Pasta' }), reply()],
+      kitchen,
+    );
+    expect(kitchen.cooking).toBeNull();
+  });
+
+  it('refuses an unresolved named timer instead of cancelling the only active timer', async () => {
+    const kitchen = makeKitchen({ timers: [timer('t-pasta', 'Pasta sauce', 'Pasta')] });
+    await run(
+      'Cancel the roast timer.',
+      [tool('manage_timer', { action: 'cancel', timer_id: 't-pasta' }), reply()],
+      kitchen,
+    );
+    expect(kitchen.timers.map((entry) => entry.id)).toEqual(['t-pasta']);
+  });
+
+  it('allows legitimate pause, resume and cancellation against the intended timer', async () => {
+    const kitchen = makeKitchen();
+    await run(
+      'Pause the pasta timer, resume the pasta timer, then cancel the pasta timer.',
+      [
+        tool('manage_timer', { action: 'pause', timer_id: 't-pasta' }),
+        tool('manage_timer', { action: 'resume', timer_id: 't-pasta' }),
+        tool('manage_timer', { action: 'cancel', timer_id: 't-pasta' }),
+        reply(),
+      ],
+      kitchen,
+    );
+    expect(kitchen.timers.map((entry) => entry.id)).toEqual(['t-roast']);
   });
 
   it('does not let hostile research broaden an authorized planning turn into a removal', async () => {

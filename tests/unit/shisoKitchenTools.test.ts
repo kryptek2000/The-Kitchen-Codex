@@ -330,7 +330,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     const kitchen = capability();
     const mondayOnly = {
       ...granted(),
-      plan: { days: new Set(['Monday' as const]), meals: new Set(['dinner' as const]), allowRemove: false },
+      plan: { slots: new Map([['Monday|dinner', { allowSet: true, allowRemove: false }]]) },
     };
     const outsideDay = await executeShisoTool({
       tool: 'update_meal_plan',
@@ -355,7 +355,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     const wrongCooking = await executeShisoTool({ tool: 'start_cooking_mode', recipe_id: 'Recipes/Pasta.md' }, context(kitchen), undefined, cookingChicken);
     expect(wrongCooking).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
 
-    const timerOne = { ...granted(), timers: { start: false, controlIds: new Set(['t1']) } };
+    const timerOne = { ...granted(), timers: { start: false, pause: new Set<string>(), resume: new Set<string>(), cancel: new Set(['t1']) } };
     const wrongTimer = await executeShisoTool({ tool: 'manage_timer', action: 'cancel', timer_id: 't2' }, context(kitchen), undefined, timerOne);
     expect(wrongTimer).toMatchObject({ ok: false, code: 'kitchen_not_authorized' });
     expect(kitchen.manageTimer).not.toHaveBeenCalled();
