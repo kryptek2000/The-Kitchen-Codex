@@ -7,6 +7,7 @@ import { buildEvaluationTurn } from '../../scripts/aci02/evaluate-shiso-intellig
 import {
   SHISO_CORE_PROMPT,
   SHISO_CRAFT_CORE_PROMPT,
+  SHISO_KITCHEN_MODULE,
   SHISO_NUTRITION_MODULE,
   SHISO_SYSTEM_PROMPT,
   buildShisoSystemPrompt,
@@ -72,6 +73,10 @@ describe('ACI-02A intelligence baseline', () => {
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('RECIPE DEVELOPMENT');
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('AUTHORITY SEPARATION');
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('Never infer allergies');
+    expect(SHISO_CRAFT_CORE_PROMPT).toContain('Avoid help-desk phrasing');
+    expect(SHISO_CRAFT_CORE_PROMPT).toContain('tool/schema narration');
+    expect(SHISO_KITCHEN_MODULE).toContain('explicit Vault-scoped kitchen autonomy grant');
+    expect(SHISO_KITCHEN_MODULE).toContain('You never grant or widen authority');
     expect(buildShisoSystemPrompt(turnBody())).toBe(SHISO_CRAFT_CORE_PROMPT);
     expect(buildShisoSystemPrompt(turnBody(), 'compact')).toBe(SHISO_CORE_PROMPT);
     expect(buildShisoSystemPrompt(turnBody(), 'legacy')).toBe(SHISO_SYSTEM_PROMPT);

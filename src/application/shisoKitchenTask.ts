@@ -251,6 +251,21 @@ export interface KitchenTaskExecution {
   readonly receipts: readonly ShisoObservationOk[];
 }
 
+/**
+ * UI-facing receipt for one exact task. The authorization source is produced by
+ * the application boundary, never by the model.
+ */
+export interface ShisoKitchenTaskReceipt {
+  readonly ok: boolean;
+  readonly authorization: 'standing_kitchen_authority' | 'owner_approval';
+  readonly summary: string;
+  readonly receipts: readonly {
+    readonly tool: string;
+    readonly operation: 'meal_plan' | 'shopping' | 'cooking' | 'timer' | 'other';
+    readonly summary: string;
+  }[];
+}
+
 /** Executes the EXACT normalized task through the existing application owners. */
 export async function executeKitchenTask(
   kitchen: ShisoKitchenCapability,
@@ -277,7 +292,7 @@ export async function executeKitchenTask(
       return failure(plan.message);
     }
     planReceipt = plan;
-    add(plan.summary, { plan_revision: plan.plan_revision, shopping_revision: plan.shopping_revision, persisted: plan.persisted, persistence: plan.persistence, partial: plan.partial });
+    add(plan.summary, { operation: 'meal_plan', plan_revision: plan.plan_revision, shopping_revision: plan.shopping_revision, persisted: plan.persisted, persistence: plan.persistence, partial: plan.partial });
   }
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before the shopping step.');
@@ -296,7 +311,7 @@ export async function executeKitchenTask(
     if (shopping.ok !== true) {
       return failure(shopping.message);
     }
-    add(shopping.summary, { shopping_revision: shopping.shopping_revision, plan_revision: shopping.plan_revision, persisted: shopping.persisted, persistence: shopping.persistence, partial: shopping.partial });
+    add(shopping.summary, { operation: 'shopping', shopping_revision: shopping.shopping_revision, plan_revision: shopping.plan_revision, persisted: shopping.persisted, persistence: shopping.persistence, partial: shopping.partial });
   }
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before Cooking Mode.');
@@ -308,7 +323,7 @@ export async function executeKitchenTask(
     if (cooking.ok !== true) {
       return failure(cooking.message);
     }
-    add(cooking.summary, { opened: true, recipe_id: cooking.recipe_id, recipe_title: cooking.recipe_title, servings: cooking.servings });
+    add(cooking.summary, { operation: 'cooking', opened: true, recipe_id: cooking.recipe_id, recipe_title: cooking.recipe_title, servings: cooking.servings });
   }
 
   for (const timer of task.timers) {
@@ -329,6 +344,7 @@ export async function executeKitchenTask(
       return failure(result.message);
     }
     add(result.summary, {
+      operation: 'timer',
       action: result.action,
       ...(result.timer !== undefined ? { timer: result.timer } : {}),
       ...(result.timers !== undefined ? { timers: result.timers } : {}),

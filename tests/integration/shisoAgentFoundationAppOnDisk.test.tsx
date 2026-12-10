@@ -325,6 +325,16 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
 });
 
+/**
+ * ACI-06: a proposed kitchen task now uses the in-app contextual approval card
+ * instead of a generic browser confirm. The task card renders after the
+ * proposal observation and before the final reply.
+ */
+async function approvePendingKitchenTask(): Promise<void> {
+  const approve = await screen.findByTestId('shiso-kitchen-approval-approve', {}, { timeout: 20000 });
+  fireEvent.click(approve);
+}
+
 describe('SHISO agent foundation real App save closure', () => {
   beforeEach(() => {
     // The coordinated authority intentionally lives for the backing store's
@@ -2876,6 +2886,7 @@ type: shopping-list
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Plan two dinners for two people using my saved recipes and prepare my shopping list.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await approvePendingKitchenTask();
     await screen.findByText('Planned Chicken Soup and Tomato Pasta for two and prepared the aggregated shopping list.', {}, { timeout: 30000 });
 
     const planned = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
@@ -2893,6 +2904,197 @@ type: shopping-list
     expect(turns).toHaveLength(3);
   }, 120000);
 
+
+  it('delegates a later kitchen task after an explicit Vault-scoped plan grant', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci06-autonomy-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Chicken.md'), `---
+title: "Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Chicken
+## Ingredients
+- 2 chicken thighs
+## Instructions
+1. Sear the chicken.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Rice.md'), `---
+title: "Rice"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Rice
+## Ingredients
+- 1 cup rice
+## Instructions
+1. Cook the rice.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+# 🍽️ Meal Plan
+`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+`, 'utf8');
+
+    const root = new DiskDirectoryHandle('Disposable ACI-06 Autonomy Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return {
+            status: 200,
+            ok: true,
+            data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true },
+          };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'propose_kitchen_task',
+              args: {
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Chicken', servings: 2 }],
+              },
+            },
+          };
+        }
+        if (step === 2) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'Monday is Chicken.', proposals: [] } };
+        }
+        if (step === 3) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 4) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'propose_kitchen_task',
+              args: {
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Rice', servings: 2 }],
+              },
+            },
+          };
+        }
+        if (step === 5) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'Monday is Rice, under your kitchen grant.', proposals: [] } };
+        }
+        if (step === 6) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 7) {
+          step += 1;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'propose_kitchen_task',
+              args: {
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Chicken', servings: 2 }],
+              },
+            },
+          };
+        }
+        return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'Monday was left unchanged.', proposals: [] } };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-06 Autonomy Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Plan Monday dinner with Chicken for two.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await approvePendingKitchenTask();
+    await screen.findByText('Monday is Chicken.', {}, { timeout: 30000 });
+
+    fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-toggle'));
+    const planSwitch = await screen.findByTestId('shiso-kitchen-autonomy-plan');
+    fireEvent.click(planSwitch);
+    await waitFor(() => expect(planSwitch.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
+
+    fireEvent.change(composer, { target: { value: 'Swap Monday dinner to Rice.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('Monday is Rice, under your kitchen grant.', {}, { timeout: 30000 });
+    expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
+    const receipt = await screen.findByTestId('shiso-kitchen-receipt');
+    expect(receipt.textContent).toContain('Your Vault grant');
+    const plan = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(plan).toContain('Rice');
+
+    // Revocation is immediate and returns the next task to explicit review.
+    fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
+    fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-revoke'));
+    await waitFor(() => expect(screen.getByTestId('shiso-kitchen-autonomy-plan').getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
+
+    fireEvent.change(composer, { target: { value: 'Swap Monday dinner back to Chicken.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 30000 });
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull(), { timeout: 30000 });
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), { timeout: 30000 });
+    const afterRevoke = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
+    expect(afterRevoke).toContain('Rice');
+    expect(afterRevoke).not.toContain('Chicken]]');
+  }, 120000);
 
   it('opens Cooking Mode and starts an existing timer with a real receipt', async () => {
     await hydrateAiSelections(settings);
@@ -2987,6 +3189,7 @@ servings: 2
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Help me cook this dinner and start the sear timer.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await approvePendingKitchenTask();
     await screen.findByText('Cooking Mode is open and the sear timer is running.', {}, { timeout: 30000 });
 
     const timerTurn = turns.find((turn) => {
@@ -3005,8 +3208,8 @@ servings: 2
     expect(timer['id']).toBeTruthy();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Exit cooking mode' }, { timeout: 10000 }));
-    await screen.findByText(/Sear chicken/);
-    expect(screen.getByText(/Active Kitchen Timers \(1\)/)).toBeTruthy();
+    await screen.findByText(/Active Kitchen Timers \(1\)/);
+    expect(screen.getAllByText(/Sear chicken/).length).toBeGreaterThan(0);
   }, 120000);
 
 
@@ -3092,6 +3295,7 @@ servings: 2
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Plan a dinner for Monday and save it.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await approvePendingKitchenTask();
     await screen.findByText('The plan was applied in the app, but the Vault save failed; nothing was persisted.', {}, { timeout: 30000 });
 
     const updateTurn = turns.find((turn) => {
@@ -3223,6 +3427,7 @@ type: shopping-list
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'Plan Monday dinner and prepare the shopping list.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await approvePendingKitchenTask();
     await screen.findByText('The plan and shopping list changed in the app, but the shopping list Vault save failed; nothing was persisted to the note.', {}, { timeout: 30000 });
 
     const updateTurn = turns.find((turn) => {
@@ -3413,6 +3618,7 @@ type: shopping-list
       const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
       fireEvent.change(composer, { target: { value: phase === 1 ? 'Plan Chicken and Pasta for two dinners and prepare my shopping list.' : 'Replace Tuesday with Rice Bowl and refresh the shopping list.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await approvePendingKitchenTask();
       await screen.findByText(phase === 1 ? 'Saved the exact Chicken recipe and the shopping list.' : 'Revised Tuesday and refreshed the shopping list.', {}, { timeout: 30000 });
       return turns;
     };

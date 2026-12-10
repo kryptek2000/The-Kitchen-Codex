@@ -226,6 +226,15 @@ import {
   type ShisoNutritionAuthorityRecord,
 } from './core/shiso/nutritionAuthority';
 import {
+  EMPTY_KITCHEN_AUTHORITY_SCOPES,
+  SHISO_KITCHEN_AUTHORITY_SETTING,
+  grantKitchenAuthority,
+  kitchenAuthorityEnabled,
+  parseKitchenAuthorityRecord,
+  type ShisoKitchenAuthorityRecord,
+  type ShisoKitchenAuthorityScopes,
+} from './core/shiso/kitchenAuthority';
+import {
   SHISO_NUTRITION_HISTORY_SETTING,
   appendNutritionChange,
   parseNutritionChangeHistory,
@@ -1227,6 +1236,7 @@ export default function App({
   // Theme State (persisted via SettingsAdapter; hydrated on mount)
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME_ID);
   const [nutritionAuthorityRecord, setNutritionAuthorityRecord] = useState<ShisoNutritionAuthorityRecord | null>(null);
+  const [kitchenAuthorityRecord, setKitchenAuthorityRecord] = useState<ShisoKitchenAuthorityRecord | null>(null);
   const [nutritionChangeHistory, setNutritionChangeHistory] = useState<readonly ShisoNutritionChangeRecord[]>([]);
 
   const nutritionAuthorityScope = useMemo(() => {
@@ -1240,6 +1250,7 @@ export default function App({
     return nutritionAuthorityVaultScope({ kind: 'filesystem', locator });
   }, [vaultStatus.accessType, vaultStatus.folderHandle, vaultStatus.isConnected, vaultStatus.vaultPath]);
   const nutritionAuthorityActive = nutritionAuthorityEnabled(nutritionAuthorityRecord, nutritionAuthorityScope);
+  const kitchenAuthorityActive = kitchenAuthorityEnabled(kitchenAuthorityRecord, nutritionAuthorityScope);
 
   // ACI-02C: stable, opaque Vault identity for device-local draft continuity.
   // The live lifecycle remains a separate write guard; this scope survives
@@ -1264,6 +1275,24 @@ export default function App({
     await settingsAdapter.set(SHISO_NUTRITION_AUTHORITY_SETTING, record);
     setNutritionAuthorityRecord(record);
   }, [nutritionAuthorityScope, settingsAdapter]);
+
+  const updateKitchenAuthority = useCallback(async (scopes: ShisoKitchenAuthorityScopes) => {
+    shisoLifecycleEpochRef.current += 1;
+    if (!scopes.plan && !scopes.shopping && !scopes.cooking && !scopes.timers) {
+      setKitchenAuthorityRecord(null);
+      await settingsAdapter.remove(SHISO_KITCHEN_AUTHORITY_SETTING);
+      return;
+    }
+    const record = grantKitchenAuthority(nutritionAuthorityScope, scopes);
+    await settingsAdapter.set(SHISO_KITCHEN_AUTHORITY_SETTING, record);
+    setKitchenAuthorityRecord(record);
+  }, [nutritionAuthorityScope, settingsAdapter]);
+
+  const revokeKitchenAuthority = useCallback(async () => {
+    shisoLifecycleEpochRef.current += 1;
+    setKitchenAuthorityRecord(null);
+    await settingsAdapter.remove(SHISO_KITCHEN_AUTHORITY_SETTING);
+  }, [settingsAdapter]);
 
   // Navigation & View State (persisted via SettingsAdapter; hydrated on mount)
   const [activeTab, setActiveTab] = useState<'grid' | 'dataview' | 'mealplan' | 'shopping' | 'themes' | 'providers'>('grid');
@@ -2471,12 +2500,13 @@ export default function App({
     let cancelled = false;
     (async () => {
       try {
-        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory] = await Promise.all([
+        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory, savedKitchenAuthority] = await Promise.all([
           settingsAdapter.get<ThemeId>('obsidian_vault_theme'),
           settingsAdapter.get<'grid' | 'dataview' | 'mealplan' | 'shopping' | 'themes' | 'providers'>('obsidian_active_tab'),
           settingsAdapter.get<ActiveTimer[]>('obsidian_active_cooking_timers'),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_AUTHORITY_SETTING),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_HISTORY_SETTING),
+          settingsAdapter.get<unknown>(SHISO_KITCHEN_AUTHORITY_SETTING),
         ]);
         if (cancelled) return;
         setTheme((cur) =>
@@ -2508,6 +2538,7 @@ export default function App({
         });
         setNutritionAuthorityRecord(parseNutritionAuthorityRecord(savedNutritionAuthority));
         setNutritionChangeHistory(parseNutritionChangeHistory(savedNutritionHistory));
+        setKitchenAuthorityRecord(parseKitchenAuthorityRecord(savedKitchenAuthority));
       } catch (err) {
         console.warn('Failed to hydrate persisted settings:', err);
       } finally {
@@ -2666,7 +2697,9 @@ export default function App({
     // await so a staged standing write cannot slip through while it runs.
     invalidateStandingNutritionOperation();
     setNutritionAuthorityRecord(null);
+    setKitchenAuthorityRecord(null);
     await settingsAdapter.remove(SHISO_NUTRITION_AUTHORITY_SETTING).catch(() => undefined);
+    await settingsAdapter.remove(SHISO_KITCHEN_AUTHORITY_SETTING).catch(() => undefined);
     const transition = vaultAuthority.beginTransition('filesystem');
     const assetScope = createVaultAssetScope(null, { active: false });
     setVaultHydratedState(false);
@@ -7129,6 +7162,13 @@ export default function App({
         network={networkAdapter}
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
         kitchen={shisoKitchenCapability}
+        kitchenAuthority={{
+          active: kitchenAuthorityActive,
+          scopes: kitchenAuthorityRecord?.scopes ?? EMPTY_KITCHEN_AUTHORITY_SCOPES,
+          available: nutritionAuthorityScope.length > 0,
+          onChange: updateKitchenAuthority,
+          onRevoke: revokeKitchenAuthority,
+        }}
         vaultScope={shisoDraftVaultScope}
         onVaultRecipeSelected={handleShisoVaultRecipeSelected}
         getSaveAuthorizationRecipe={getShisoSaveAuthorizationRecipe}
