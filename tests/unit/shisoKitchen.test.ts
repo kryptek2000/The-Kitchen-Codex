@@ -172,10 +172,30 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
       { dayName: 'Monday', dinner: { recipeId: 'tomato-pasta', recipeTitle: 'Tomato Pasta', servings: 2 } },
       { dayName: 'Tuesday', dinner: { recipeId: 'can-two', recipeTitle: 'Can Two', servings: 2 } },
     ];
+    const fullPlan: MealPlanDay[] = [
+      { dayName: 'Monday', dinner: { recipeId: 'chicken-soup', recipeTitle: 'Chicken Soup', servings: 4 } },
+      { dayName: 'Tuesday', dinner: { recipeId: 'tomato-pasta', recipeTitle: 'Tomato Pasta', servings: 2 } },
+    ];
+    const volumeResult = aggregateShoppingFromMealPlan(fullPlan, [chickenSoup, tomatoPasta]);
+    const brothLines = volumeResult.categories.flatMap((group) => group.items).filter((item) => item.text.includes('chicken broth'));
+    expect(brothLines).toHaveLength(1);
+    expect(brothLines[0]?.text).toBe('3 cups chicken broth');
+
     const countResult = aggregateShoppingFromMealPlan(countPlan, [tomatoPasta, secondCan]);
     const tomatoLines = countResult.categories.flatMap((group) => group.items).filter((item) => item.text.includes('tomatoes'));
     expect(tomatoLines).toHaveLength(1);
     expect(tomatoLines[0]?.text).toBe('2 cans tomatoes');
+  });
+
+  it('removes stale generated items on refresh while preserving a user item', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const first = aggregateShoppingFromMealPlan(plan, [chickenSoup, tomatoPasta], { previous });
+    expect(first.categories.flatMap((group) => group.items).some((item) => item.text.includes('chicken broth'))).toBe(true);
+    const refreshed = aggregateShoppingFromMealPlan([], [], { previous: first.categories });
+    const texts = refreshed.categories.flatMap((group) => group.items).map((item) => item.text);
+    expect(texts).toEqual(['coffee']);
   });
 
   it('preserves servings across the canonical Meal Plan markdown codec', () => {

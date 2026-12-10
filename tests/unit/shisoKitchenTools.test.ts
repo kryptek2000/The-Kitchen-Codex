@@ -312,5 +312,7 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     expect(prompt).toContain('explicitly tell the user the shopping list is stale');
     expect(prompt).toContain('returns superseded=true');
     expect(prompt).toContain('natural user-facing prose');
+    expect(prompt).toContain('call prepare_shopping_list as well only when the user asked for shopping preparation');
+    expect(prompt).toContain('when the request includes shopping, prepare_shopping_list once');
   });
 });

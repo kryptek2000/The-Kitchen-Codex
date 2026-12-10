@@ -692,7 +692,7 @@ export function aggregateShoppingFromMealPlan(
     group.push({
       id,
       text,
-      recipeSources: sources.length > 0 ? sources : [GENERATED_SOURCE],
+      recipeSources: [...new Set([GENERATED_SOURCE, ...sources])],
       isChecked: checked,
     });
     categoryItems.set(category, group);
