@@ -215,9 +215,9 @@ export function mealPlanRevision(plan: readonly MealPlanDay[]): string {
   const normalized = normalizeMealPlanDays(plan);
   const content = normalized.map((day) => ({
     day: day.dayName,
-    breakfast: day.breakfast ? [day.breakfast.recipeId ?? '', day.breakfast.recipeTitle ?? '', day.breakfast.servings ?? null] : null,
-    lunch: day.lunch ? [day.lunch.recipeId ?? '', day.lunch.recipeTitle ?? '', day.lunch.servings ?? null] : null,
-    dinner: day.dinner ? [day.dinner.recipeId ?? '', day.dinner.recipeTitle ?? '', day.dinner.servings ?? null] : null,
+    breakfast: day.breakfast ? [day.breakfast.recipeId ?? '', day.breakfast.recipeTitle ?? '', day.breakfast.customText ?? '', day.breakfast.servings ?? null] : null,
+    lunch: day.lunch ? [day.lunch.recipeId ?? '', day.lunch.recipeTitle ?? '', day.lunch.customText ?? '', day.lunch.servings ?? null] : null,
+    dinner: day.dinner ? [day.dinner.recipeId ?? '', day.dinner.recipeTitle ?? '', day.dinner.customText ?? '', day.dinner.servings ?? null] : null,
   }));
   return hashText(JSON.stringify(content));
 }

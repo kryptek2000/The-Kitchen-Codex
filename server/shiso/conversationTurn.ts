@@ -98,7 +98,7 @@ export const SHISO_CORE_PROMPT = [
   "- Update the Meal Planner through update_meal_plan using the current plan revision, then prepare shopping through prepare_shopping_list using the returned revisions. Report only actual receipts, including per-item failures and whether the Vault save completed.",
   "- For cooking, open the existing Cooking Mode and use manage_timer. Never claim a timer started, paused or cancelled without its returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
   "- The kitchen-context recipe index is enough to choose meals. Read a specific recipe only when its ingredient detail is needed; never re-read the same recipe. After a small number of targeted reads, apply the plan in ONE update_meal_plan batch.",
-  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan and prepare_shopping_list; a cooking turn must reach start_cooking_mode and the relevant timer starts. Do not re-read state after a successful receipt.",
+  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan and prepare_shopping_list; a cooking turn must reach start_cooking_mode, and start a timer only for a step that is actually beginning. Do not re-read state after a successful receipt.",
   "",
   "INVESTIGATION AND EVIDENCE",
   "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
@@ -202,7 +202,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- Update the Meal Planner through update_meal_plan using the current plan revision, then prepare shopping through prepare_shopping_list using the returned revisions. Report only actual receipts, including per-item failures and whether the Vault save completed.",
   "- For cooking, open the existing Cooking Mode and use manage_timer. Never claim a timer started, paused or cancelled without its returned receipt. Use the actual recipe steps and current timers; do not invent a second sequence.",
   "- The kitchen-context recipe index is enough to choose meals. Read a specific recipe only when its ingredient detail is needed; never re-read the same recipe. After a small number of targeted reads, apply the plan in ONE update_meal_plan batch.",
-  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan and prepare_shopping_list; a cooking turn must reach start_cooking_mode and the relevant timer starts. Do not re-read state after a successful receipt.",
+  "- Do not search the Vault or re-read a recipe when the kitchen context already lists the collection. Spend at most one targeted read on a recipe, then act. A planning turn must reach update_meal_plan and prepare_shopping_list; a cooking turn must reach start_cooking_mode, and start a timer only for a step that is actually beginning. Do not re-read state after a successful receipt.",
   "",
   "INVESTIGATION AND EVIDENCE",
   "- Investigate only when the culinary decision genuinely depends on current, unfamiliar, product-specific, regional, or safety-critical evidence beyond your own knowledge. Ordinary culinary advice stays direct.",
@@ -369,7 +369,7 @@ export const SHISO_KITCHEN_MODULE = [
   "- Explain skipped items and incompatible units plainly. Never invent a purchasing quantity for an unmeasured line.",
   "",
   "COOKING METHOD",
-  "- Bounded Chef's Counter sequence: get_kitchen_context once; use the selected/current recipe (one bounded recipe read is enough); start_cooking_mode once; start the actual recipe timers with manage_timer; answer with the sequence and receipts. Do not re-read the recipe or list timers after starting them.",
+  "- Bounded Chef's Counter sequence: get_kitchen_context once; use the selected/current recipe (one bounded recipe read is enough); start_cooking_mode once; give the step cue and start a timer only when that timed step actually begins (wait for the user's confirmation when they are not yet there); answer with the sequence and receipts. Do not re-read the recipe or list timers after starting them.",
   "- For 'help me cook this now', inspect the current recipe instructions and the active timers, then open the existing Cooking Mode for the exact recipe and servings.",
   "- Build a practical sequence from the recipe: preparation dependencies, concurrent tasks, resting/holding, sensory cues and realistic adjustments. Use the existing timer authority for appropriate steps; use a stable semantic_key for a step timer so restarting replaces rather than duplicates it.",
   "- Start, pause, resume or cancel timers only through manage_timer. A timer receipt is the only proof it started or changed. Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.",
@@ -1312,7 +1312,9 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
     case 'start_cooking_mode':
       return { tool };
     case 'manage_timer':
-      return { tool, action: 'list' };
+      // A malformed timer request becomes an explicit invalid start that the
+      // application refuses; it never silently degrades to a different action.
+      return { tool, action: 'start', label: '', minutes: 0 };
     case 'apply_ingredient_edits':
       return { tool, edits: [] };
     case 'scale_recipe':
@@ -1500,8 +1502,9 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       // `expected_revision` remains the canonical wire field.
       const expected = rec['expected_revision'] ?? rec['expected_plan_revision'];
       if (typeof expected !== 'string') return null;
-      const expectedRevision = expected.trim().slice(0, 80);
-      if (!expectedRevision) return null;
+      const expectedRaw = expected.trim();
+      if (!expectedRaw || expectedRaw.length > 80) return null;
+      const expectedRevision = expectedRaw;
       const rawEdits = rec['plan_edits'];
       if (!Array.isArray(rawEdits) || rawEdits.length === 0 || rawEdits.length > SHISO_LIMITS.maxMealPlanEditsPerCall) return null;
       const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
@@ -1516,8 +1519,12 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         const meal = mealRaw === 'breakfast' || mealRaw === 'lunch' || mealRaw === 'dinner' ? mealRaw : null;
         if (!day || !meal) return null;
         const remove = edit['remove'] === true;
-        const recipeId = typeof edit['recipe_id'] === 'string' ? edit['recipe_id'].trim().slice(0, 300) : '';
-        const recipeTitle = typeof edit['recipe_title'] === 'string' ? edit['recipe_title'].trim().slice(0, SHISO_LIMITS.maxKitchenRecipeTitleChars) : '';
+        const recipeIdRaw = typeof edit['recipe_id'] === 'string' ? edit['recipe_id'].trim() : '';
+        if (recipeIdRaw.length > 300) return null;
+        const recipeTitleRaw = typeof edit['recipe_title'] === 'string' ? edit['recipe_title'].trim() : '';
+        if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
+        const recipeId = recipeIdRaw;
+        const recipeTitle = recipeTitleRaw;
         const servingsRaw = edit['servings'];
         const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
           ? servingsRaw
@@ -1540,16 +1547,17 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const planRaw = rec['expected_plan_revision'];
       const shoppingRaw = rec['expected_shopping_revision'];
       if (typeof planRaw !== 'string' || typeof shoppingRaw !== 'string') return null;
-      const expectedPlanRevision = planRaw.trim().slice(0, 80);
-      const expectedShoppingRevision = shoppingRaw.trim().slice(0, 80);
-      if (!expectedPlanRevision || !expectedShoppingRevision) return null;
+      const expectedPlanRevision = planRaw.trim();
+      const expectedShoppingRevision = shoppingRaw.trim();
+      if (!expectedPlanRevision || !expectedShoppingRevision || expectedPlanRevision.length > 80 || expectedShoppingRevision.length > 80) return null;
       const alreadyRaw = rec['already_have'];
       const already_have: string[] = [];
       if (alreadyRaw !== undefined && alreadyRaw !== null) {
         if (!Array.isArray(alreadyRaw) || alreadyRaw.length > SHISO_LIMITS.maxAlreadyHaveTerms) return null;
         for (const term of alreadyRaw) {
           if (typeof term !== 'string') return null;
-          const trimmed = term.trim().slice(0, 120);
+          const trimmed = term.trim();
+          if (trimmed.length > 120) return null;
           if (trimmed) already_have.push(trimmed);
         }
       }
@@ -1561,9 +1569,11 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
           if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null;
           const item = entry as Record<string, unknown>;
           if (Object.keys(item).some((key) => !['text', 'category'].includes(key))) return null;
-          const text = typeof item['text'] === 'string' ? item['text'].trim().slice(0, 240) : '';
-          if (!text) return null;
-          const category = typeof item['category'] === 'string' ? item['category'].trim().slice(0, 80) : '';
+          const text = typeof item['text'] === 'string' ? item['text'].trim() : '';
+          if (!text || text.length > 240) return null;
+          const categoryRaw = typeof item['category'] === 'string' ? item['category'].trim() : '';
+          if (categoryRaw.length > 80) return null;
+          const category = categoryRaw;
           extra_items.push({ text, ...(category ? { category } : {}) });
         }
       }
@@ -1577,8 +1587,10 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
     }
     case 'start_cooking_mode': {
       if (Object.keys(rec).some((key) => !['recipe_id', 'recipe_title', 'servings'].includes(key))) return null;
-      const recipeId = typeof rec['recipe_id'] === 'string' ? rec['recipe_id'].trim().slice(0, 300) : '';
-      const recipeTitle = typeof rec['recipe_title'] === 'string' ? rec['recipe_title'].trim().slice(0, SHISO_LIMITS.maxKitchenRecipeTitleChars) : '';
+      const recipeId = typeof rec['recipe_id'] === 'string' ? rec['recipe_id'].trim() : '';
+      if (recipeId.length > 300) return null;
+      const recipeTitle = typeof rec['recipe_title'] === 'string' ? rec['recipe_title'].trim() : '';
+      if (recipeTitle.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
       if (!recipeId && !recipeTitle) return null;
       const servingsRaw = rec['servings'];
       const servings = typeof servingsRaw === 'number' && Number.isInteger(servingsRaw) && servingsRaw >= 1 && servingsRaw <= 100
@@ -1601,11 +1613,17 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       }
       if (action === 'start') {
         if ('timer_id' in rec) return null;
-        const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, SHISO_LIMITS.maxTimerLabelChars) : '';
+        const labelRaw = typeof rec['label'] === 'string' ? rec['label'].trim() : '';
+        if (labelRaw.length > SHISO_LIMITS.maxTimerLabelChars) return null;
+        const label = labelRaw;
         const minutes = rec['minutes'];
         if (!label || typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0.05 || minutes > SHISO_LIMITS.maxTimerMinutes) return null;
-        const recipeTitle = typeof rec['recipe_title'] === 'string' ? rec['recipe_title'].trim().slice(0, SHISO_LIMITS.maxKitchenRecipeTitleChars) : '';
-        const semanticKey = typeof rec['semantic_key'] === 'string' ? rec['semantic_key'].trim().slice(0, 200) : '';
+        const recipeTitleRaw = typeof rec['recipe_title'] === 'string' ? rec['recipe_title'].trim() : '';
+        if (recipeTitleRaw.length > SHISO_LIMITS.maxKitchenRecipeTitleChars) return null;
+        const recipeTitle = recipeTitleRaw;
+        const semanticKeyRaw = typeof rec['semantic_key'] === 'string' ? rec['semantic_key'].trim() : '';
+        if (semanticKeyRaw.length > 200) return null;
+        const semanticKey = semanticKeyRaw;
         return {
           tool,
           action: 'start',
@@ -1617,8 +1635,8 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       }
       if (action === 'pause' || action === 'resume' || action === 'cancel') {
         if (['label', 'minutes', 'recipe_title', 'semantic_key'].some((key) => key in rec)) return null;
-        const timerId = typeof rec['timer_id'] === 'string' ? rec['timer_id'].trim().slice(0, 200) : '';
-        if (!timerId) return null;
+        const timerId = typeof rec['timer_id'] === 'string' ? rec['timer_id'].trim() : '';
+        if (!timerId || timerId.length > 200) return null;
         return { tool, action, timer_id: timerId };
       }
       return null;

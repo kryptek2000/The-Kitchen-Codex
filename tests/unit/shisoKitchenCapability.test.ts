@@ -390,6 +390,61 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(h.timers).toHaveLength(0);
   });
 
+  it('marks a receipt superseded when a timer changes during the save', async () => {
+    const h = makeHost();
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      h.host.setTimers([{ id: 'late', recipeTitle: 'Kitchen', label: 'Late timer', totalSeconds: 60, remainingSeconds: 60, isRunning: true, createdAt: 1, endsAt: 2 }]);
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.superseded).toBe(true);
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/changed again before this save returned/i);
+  });
+
+  it('discloses a cancellation that arrives during the save', async () => {
+    const h = makeHost();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.persistMealPlan.mockImplementationOnce(async () => {
+      await gate;
+      return { persisted: true };
+    });
+    const capability = createShisoKitchenCapability(h.host);
+    const controller = new AbortController();
+    const pending = capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    }, controller.signal);
+    controller.abort();
+    release();
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/cancelled while the save was in flight/i);
+  });
+
+  it('classifies an attempted write with a non-writable Vault as failed, not local-only', async () => {
+    const h = makeHost({ vault: { connected: false, writable: false } });
+    h.persistMealPlan.mockResolvedValueOnce({ persisted: false, reason: 'vault_not_writable' });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persistence).toBe('failed');
+    expect(result.partial).toBe(true);
+  });
+
   it('rejects a stale plan revision without changing anything', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

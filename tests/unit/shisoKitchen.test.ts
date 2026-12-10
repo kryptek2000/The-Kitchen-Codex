@@ -120,6 +120,12 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(allFailed.plan[1]?.dinner).toBeUndefined();
   });
 
+  it('changes the plan revision when only a custom-text slot changes', () => {
+    const first: MealPlanDay[] = [{ dayName: 'Monday', breakfast: { customText: 'Yogurt bowl' } }];
+    const second: MealPlanDay[] = [{ dayName: 'Monday', breakfast: { customText: 'Eggs on toast' } }];
+    expect(mealPlanRevision(first)).not.toBe(mealPlanRevision(second));
+  });
+
   it('preserves servings across the canonical Meal Plan markdown codec', () => {
     const markdown = serializeMealPlanToMarkdown(plan);
     expect(markdown).toContain('[[Chicken Soup]] (serves 2)');

@@ -210,7 +210,7 @@ export function captureShisoTaskEvidence(
           return [{
             ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
             label,
-            remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0,
+            remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
             running: row['running'] === true,
           }];
         });
@@ -223,7 +223,7 @@ export function captureShisoTaskEvidence(
           const view = {
             ...(typeof row['id'] === 'string' && row['id'] ? { id: text(row['id'], 120) } : {}),
             label,
-            remainingSeconds: typeof row['remaining_seconds'] === 'number' ? row['remaining_seconds'] : 0,
+            remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
             running: row['running'] === true,
           };
           kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${view.remainingSeconds}s, running=${view.running}`);
@@ -231,7 +231,7 @@ export function captureShisoTaskEvidence(
           if (index >= 0) {
             kitchen.timers[index] = view;
           } else if (action === 'start' || action === 'resume' || action === 'pause') {
-            kitchen.timers = [...kitchen.timers, view].slice(0, 8);
+            kitchen.timers = [...kitchen.timers, view].slice(-8);
           }
         }
       } else if (action === 'cancel') {

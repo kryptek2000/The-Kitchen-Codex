@@ -146,17 +146,23 @@ describe('ACI-05 — SHISO kitchen tools', () => {
       expected_revision: 'r',
       plan_edits: Array.from({ length: 15 }, (_, index) => ({ day: 'Monday', meal: 'dinner', recipe_title: `Dish ${index}` })),
     }).plan_edits).toEqual([]);
+    expect(plan({ expected_revision: 'r'.repeat(81), plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'X' }] })).toEqual({ tool: 'update_meal_plan', expected_revision: '', plan_edits: [] });
+    const cooking = parseShisoDecision({ kind: 'tool_request', tool: 'start_cooking_mode', args: { recipe_title: 'x'.repeat(201) } });
+    expect(cooking?.kind).toBe('tool_request');
+    if (cooking?.kind === 'tool_request') expect(cooking.args).toEqual({ tool: 'start_cooking_mode' });
 
     const timer = (args: Record<string, unknown>) => {
       const decision = parseShisoDecision({ kind: 'tool_request', tool: 'manage_timer', args });
       if (decision?.kind !== 'tool_request') throw new Error('expected tool_request');
       return decision.args as Extract<typeof decision.args, { tool: 'manage_timer' }>;
     };
-    expect(timer({ action: 'list', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'list' });
-    expect(timer({ action: 'start', label: 'Roast', minutes: 25, timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'list' });
-    expect(timer({ action: 'start', label: 'Roast', minutes: 0 })).toEqual({ tool: 'manage_timer', action: 'list' });
-    expect(timer({ action: 'start', label: 'Roast', minutes: 2000 })).toEqual({ tool: 'manage_timer', action: 'list' });
-    expect(timer({ action: 'pause', timer_id: 't1', minutes: 5 })).toEqual({ tool: 'manage_timer', action: 'list' });
+    const refused = { tool: 'manage_timer', action: 'start', label: '', minutes: 0 } as const;
+    expect(timer({ action: 'list', timer_id: 't1' })).toEqual(refused);
+    expect(timer({ action: 'start', label: 'Roast', minutes: 25, timer_id: 't1' })).toEqual(refused);
+    expect(timer({ action: 'start', label: 'Roast', minutes: 0 })).toEqual(refused);
+    expect(timer({ action: 'start', label: 'Roast', minutes: 2000 })).toEqual(refused);
+    expect(timer({ action: 'start', label: 'x'.repeat(121), minutes: 5 })).toEqual(refused);
+    expect(timer({ action: 'pause', timer_id: 't1', minutes: 5 })).toEqual(refused);
     expect(timer({ action: 'cancel', timer_id: 't1' })).toEqual({ tool: 'manage_timer', action: 'cancel', timer_id: 't1' });
   });
 

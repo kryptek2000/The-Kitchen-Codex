@@ -101,6 +101,9 @@ function persistenceOf(
   // No writable Vault existed for this operation, so the change is local-only,
   // even if a read-only Vault session is connected.
   if (result.reason === 'no_writable_vault') return 'local_only';
+  // Any other reason means a write was attempted (or an expected writer was
+  // unavailable after the operation began); that is a failure, not local-only.
+  if (result.reason) return 'failed';
   return vault.connected || vault.writable ? 'failed' : 'local_only';
 }
 
@@ -205,22 +208,26 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           plan_revision: currentRevision,
         };
       }
+      const timersBeforeSave = host.getTimers();
       const shoppingNeedsRefresh = host.getShopping().some((group) => group.category.startsWith('Planned Meals · '));
       const nextPlanRevision = mealPlanRevision(result.plan);
       host.setMealPlan(result.plan);
       const persisted = await persistSafely(() => host.persistMealPlan(result.plan));
       const vault = host.getVaultState();
-      const superseded = mealPlanRevision(host.getMealPlan()) !== nextPlanRevision;
+      const superseded = host.getMealPlan() !== result.plan
+        || mealPlanRevision(host.getMealPlan()) !== nextPlanRevision
+        || host.getTimers() !== timersBeforeSave;
+      const cancelledDuringSave = signal?.aborted === true;
       const persistence = persistenceOf(persisted, vault);
       return {
         ok: true,
-        summary: `Applied ${result.applied.length} planner edit${result.applied.length === 1 ? '' : 's'}${result.failed.length > 0 ? `; ${result.failed.length} failed` : ''}. ${persisted.persisted ? 'Saved to the Meal Plan note.' : persisted.reason === 'vault_session_changed' ? 'The in-app plan changed, but the Vault changed during the save, so this receipt cannot confirm the note is current.' : persistence === 'failed' ? 'The in-app plan changed, but the Vault save did not complete.' : 'The in-app plan changed; no writable Vault is connected.'}${shoppingNeedsRefresh ? ' The saved shopping list still reflects the previous plan; call prepare_shopping_list with the new revisions or tell the user it needs refreshing.' : ''}${superseded ? ' The live plan changed again before this save returned; this receipt describes the snapshot written, not the current plan. Re-read the kitchen context before acting.' : ''}`,
+        summary: `Applied ${result.applied.length} planner edit${result.applied.length === 1 ? '' : 's'}${result.failed.length > 0 ? `; ${result.failed.length} failed` : ''}. ${persisted.persisted ? 'Saved to the Meal Plan note.' : persisted.reason === 'vault_session_changed' ? 'The in-app plan changed, but the Vault changed during the save, so this receipt cannot confirm the note is current.' : persistence === 'failed' ? 'The in-app plan changed, but the Vault save did not complete.' : 'The in-app plan changed; no writable Vault is connected.'}${shoppingNeedsRefresh ? ' The saved shopping list still reflects the previous plan; call prepare_shopping_list with the new revisions or tell the user it needs refreshing.' : ''}${superseded ? ' The live plan changed again before this save returned; this receipt describes the snapshot written, not the current plan. Re-read the kitchen context before acting.' : ''}${cancelledDuringSave ? ' The request was cancelled while the save was in flight; the in-memory plan change was applied.' : ''}`,
         applied: result.applied,
         failed: result.failed,
         meal_plan: readMealPlanView(result.plan, recipes),
         plan_revision: nextPlanRevision,
         shopping_revision: shoppingListRevision(host.getShopping()),
-        partial: result.failed.length > 0 || shoppingNeedsRefresh || !persisted.persisted || superseded,
+        partial: result.failed.length > 0 || shoppingNeedsRefresh || !persisted.persisted || superseded || cancelledDuringSave,
         shopping_needs_refresh: shoppingNeedsRefresh,
         superseded,
         persisted: persisted.persisted,
@@ -284,6 +291,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
           shopping_revision: shoppingRevision,
         };
       }
+      const timersBeforeSave = host.getTimers();
       const aggregation = aggregateShoppingFromMealPlan(plan, recipes, {
         previous: shopping,
         alreadyHave: args.alreadyHave ?? [],
@@ -312,14 +320,18 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       host.setShopping(aggregation.categories);
       const persisted = await persistSafely(() => host.persistShopping(aggregation.categories));
       const vault = host.getVaultState();
-      const superseded = mealPlanRevision(host.getMealPlan()) !== planRevision
-        || shoppingListRevision(host.getShopping()) !== nextShoppingRevision;
+      const superseded = host.getMealPlan() !== plan
+        || host.getShopping() !== aggregation.categories
+        || mealPlanRevision(host.getMealPlan()) !== planRevision
+        || shoppingListRevision(host.getShopping()) !== nextShoppingRevision
+        || host.getTimers() !== timersBeforeSave;
+      const cancelledDuringSave = signal?.aborted === true;
       const persistence = persistenceOf(persisted, vault);
       const addedCount = aggregation.added.length;
       const combinedCount = aggregation.combined.length;
       return {
         ok: true,
-        summary: `Prepared the shopping list: ${addedCount} new item${addedCount === 1 ? '' : 's'}, ${combinedCount} combined item${combinedCount === 1 ? '' : 's'}, ${aggregation.preservedCategories} unrelated categor${aggregation.preservedCategories === 1 ? 'y' : 'ies'} preserved${aggregation.skipped.length > 0 ? `, ${aggregation.skipped.length} skipped` : ''}${aggregation.ambiguous.length > 0 ? `, ${aggregation.ambiguous.length} needing review` : ''}. ${persisted.persisted ? 'Saved to the Shopping List note.' : persisted.reason === 'vault_session_changed' ? 'The in-app list changed, but the Vault changed during the save, so this receipt cannot confirm the note is current.' : persistence === 'failed' ? 'The in-app list changed, but the Vault save did not complete.' : 'The in-app list changed; no writable Vault is connected.'}${superseded ? ' The live plan or shopping list changed again before this save returned; this receipt describes the snapshot written, not the current state. Re-read the kitchen context before acting.' : ''}`,
+        summary: `Prepared the shopping list: ${addedCount} new item${addedCount === 1 ? '' : 's'}, ${combinedCount} combined item${combinedCount === 1 ? '' : 's'}, ${aggregation.preservedCategories} unrelated categor${aggregation.preservedCategories === 1 ? 'y' : 'ies'} preserved${aggregation.skipped.length > 0 ? `, ${aggregation.skipped.length} skipped` : ''}${aggregation.ambiguous.length > 0 ? `, ${aggregation.ambiguous.length} needing review` : ''}. ${persisted.persisted ? 'Saved to the Shopping List note.' : persisted.reason === 'vault_session_changed' ? 'The in-app list changed, but the Vault changed during the save, so this receipt cannot confirm the note is current.' : persistence === 'failed' ? 'The in-app list changed, but the Vault save did not complete.' : 'The in-app list changed; no writable Vault is connected.'}${superseded ? ' The live plan or shopping list changed again before this save returned; this receipt describes the snapshot written, not the current state. Re-read the kitchen context before acting.' : ''}${cancelledDuringSave ? ' The request was cancelled while the save was in flight; the in-memory shopping list change was applied.' : ''}`,
         added: aggregation.added,
         combined: aggregation.combined,
         preserved_categories: aggregation.preservedCategories,
@@ -328,7 +340,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         shopping: shoppingViews(aggregation.categories),
         shopping_revision: nextShoppingRevision,
         plan_revision: planRevision,
-        partial: aggregation.skipped.length > 0 || aggregation.ambiguous.length > 0 || !persisted.persisted || superseded,
+        partial: aggregation.skipped.length > 0 || aggregation.ambiguous.length > 0 || !persisted.persisted || superseded || cancelledDuringSave,
         superseded,
         persisted: persisted.persisted,
         persistence,
