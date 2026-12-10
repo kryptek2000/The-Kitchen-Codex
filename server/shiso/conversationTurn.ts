@@ -372,6 +372,7 @@ export const SHISO_KITCHEN_MODULE = [
   "- For 'help me cook this now', inspect the current recipe instructions and the active timers, then open the existing Cooking Mode for the exact recipe and servings.",
   "- Build a practical sequence from the recipe: preparation dependencies, concurrent tasks, resting/holding, sensory cues and realistic adjustments. Use the existing timer authority for appropriate steps; use a stable semantic_key for a step timer so restarting replaces rather than duplicates it.",
   "- Start, pause, resume or cancel timers only through manage_timer. A timer receipt is the only proof it started or changed. Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.",
+  "- Cancel a timer only when the user asked to stop or replace it, or the scoped request clearly includes clearing that timer. Never cancel an unrelated active timer without explicit confirmation.",
   "- Start a timed step only when that step is actually beginning. Do not start a roast, bake, simmer or rest timer while the user is still preheating, prepping or assembling; give the cue and wait for the user's confirmation. A timer receipt proves the timer started, not that the food is in the oven.",
   "- Adapt to user feedback during cooking; update timers or explain a revised sequence. If a capability is unavailable, say so and continue with useful culinary guidance.",
   "",

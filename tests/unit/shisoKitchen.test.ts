@@ -185,6 +185,16 @@ describe('ACI-05 — deterministic kitchen plan and shopping core', () => {
     expect(result.ambiguous.some((entry) => entry.reason.startsWith('partially_on_shopping_list'))).toBe(true);
   });
 
+  it('keeps an explicit extra when a preserved item has the same name but an incompatible measure', () => {
+    const previous: ShoppingCategoryGroup[] = [
+      { category: 'Custom', items: [{ id: 'milk-volume', text: '1 cup milk', recipeSources: ['Custom'], isChecked: false }] },
+    ];
+    const result = aggregateShoppingFromMealPlan([], [], { previous, extraItems: [{ text: '100 g milk' }] });
+    const milkLines = result.categories.flatMap((group) => group.items).filter((item) => item.text.toLowerCase().includes('milk'));
+    expect(milkLines).toHaveLength(2);
+    expect(result.ambiguous.some((entry) => entry.reason.startsWith('already_present_with_incompatible_measurement'))).toBe(true);
+  });
+
   it('keeps a planned ingredient when a preserved item has the same name but an incompatible measure', () => {
     const previous: ShoppingCategoryGroup[] = [
       { category: 'Custom', items: [{ id: 'milk-volume', text: '1 cup milk', recipeSources: ['Custom'], isChecked: false }] },

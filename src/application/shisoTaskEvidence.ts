@@ -171,7 +171,7 @@ export function captureShisoTaskEvidence(
         const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
         const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
         const persistence = text(data['persistence'], 40);
-        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}`);
+        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}${data['superseded'] === true ? ', superseded=true' : ''}`);
       }
     }
     if (observation.tool === 'prepare_shopping_list') {
@@ -191,7 +191,7 @@ export function captureShisoTaskEvidence(
           return text((entry as Record<string, unknown>)['text'], 120);
         }).filter(Boolean),
       };
-      kitchenAction(store, `prepare_shopping_list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}`);
+      kitchenAction(store, `prepare_shopping_list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}${data['superseded'] === true ? ', superseded=true' : ''}`);
     }
     if (observation.tool === 'start_cooking_mode') {
       const title = text(data['recipe_title'], 200);

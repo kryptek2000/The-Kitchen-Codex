@@ -1177,10 +1177,11 @@ export default function App({
     if (!lease) return { persisted: false, reason: 'vault_busy' };
     try {
       await saveMealPlanWithVaultAdapter(active.adapter, next);
-      if (vaultAuthority.isCurrent(active.session)) {
-        hydratedMealPlanRef.current = next;
-        vaultAuthority.markCollectionChanged(active.session);
+      if (!vaultAuthority.isCurrent(active.session)) {
+        return { persisted: false, reason: 'vault_session_changed' };
       }
+      hydratedMealPlanRef.current = next;
+      vaultAuthority.markCollectionChanged(active.session);
       return { persisted: true };
     } catch (error) {
       if (vaultAuthority.isCurrent(active.session) && !vaultAuthority.writesBlocked()) {
@@ -1206,10 +1207,11 @@ export default function App({
     if (!lease) return { persisted: false, reason: 'vault_busy' };
     try {
       await saveShoppingListWithVaultAdapter(active.adapter, next);
-      if (vaultAuthority.isCurrent(active.session)) {
-        hydratedShoppingRef.current = next;
-        vaultAuthority.markCollectionChanged(active.session);
+      if (!vaultAuthority.isCurrent(active.session)) {
+        return { persisted: false, reason: 'vault_session_changed' };
       }
+      hydratedShoppingRef.current = next;
+      vaultAuthority.markCollectionChanged(active.session);
       return { persisted: true };
     } catch (error) {
       if (vaultAuthority.isCurrent(active.session) && !vaultAuthority.writesBlocked()) {

@@ -722,9 +722,18 @@ export function aggregateShoppingFromMealPlan(
       skipped.push({ text: '', reason: 'empty_extra_item' });
       continue;
     }
-    if (preservedTexts.has(normalizedText(text)) || preservedNames.has(singularIngredient(parseIngredientLine(text).name || text))) {
+    if (preservedTexts.has(normalizedText(text))) {
       skipped.push({ text, reason: 'already_present_in_shopping_list' });
       continue;
+    }
+    const extraMeasure = storedShoppingMeasure(text);
+    const coveredAmount = preservedTotals.get(extraMeasure.identity);
+    if (coveredAmount !== undefined && extraMeasure.amount !== null && coveredAmount >= extraMeasure.amount) {
+      skipped.push({ text, reason: 'already_present_in_shopping_list' });
+      continue;
+    }
+    if (coveredAmount === undefined && extraMeasure.name && preservedNames.has(extraMeasure.name)) {
+      ambiguous.push({ ingredient: extraMeasure.name, reason: 'already_present_with_incompatible_measurement; kept as separate line' });
     }
     const category = `${GENERATED_CATEGORY_PREFIX}${extra.category?.trim() || 'Other'}`;
     if (!addItem(text, category, ['User supplied'], false)) {

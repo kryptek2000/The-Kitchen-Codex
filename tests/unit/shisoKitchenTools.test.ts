@@ -272,5 +272,6 @@ describe('ACI-05 — SHISO kitchen tools', () => {
     } as never;
     expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('AGENTIC KITCHEN MODULE');
     expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('Never claim a timer, Cooking Mode, planner change or shopping save without the matching application receipt.');
+    expect(buildShisoSystemPrompt(withKitchen, 'craft')).toContain('Cancel a timer only when the user asked to stop or replace it');
   });
 });

@@ -246,6 +246,21 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(h.shopping.some((group) => group.category === 'Planned Meals · Produce')).toBe(true);
   });
 
+  it('discloses a Vault change during the save instead of claiming a current persistence', async () => {
+    const h = makeHost();
+    h.persistMealPlan.mockResolvedValueOnce({ persisted: false, reason: 'vault_session_changed' });
+    const capability = createShisoKitchenCapability(h.host);
+    const result = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken' }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.persisted).toBe(false);
+    expect(result.partial).toBe(true);
+    expect(result.summary).toMatch(/Vault changed during the save/i);
+  });
+
   it('turns a thrown persistence callback into a failed partial receipt', async () => {
     const h = makeHost();
     h.persistMealPlan.mockRejectedValueOnce(new Error('disk exploded'));
