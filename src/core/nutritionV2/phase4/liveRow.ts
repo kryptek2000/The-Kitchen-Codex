@@ -68,6 +68,7 @@ export type LiveRowFoodAuthority =
   | 'unique_exact'
   | 'ai_assisted'
   | 'assistant_user_directed'
+  | 'assistant_delegated'
   | 'user_confirmed'
   | 'none';
 
@@ -256,6 +257,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
         ? 'ai_assisted'
         : matchChoice?.selectionOrigin === 'shiso_user_directed'
           ? 'assistant_user_directed'
+        : matchChoice?.selectionOrigin === 'shiso_delegated'
+          ? 'assistant_delegated'
         : matchChoice?.automatic === true
           ? 'automatic'
           : 'user_confirmed';

@@ -42,6 +42,21 @@ const WINGS = {
   dataviewFields: {},
 } as unknown as ObsidianRecipe;
 
+const CONTINUATION_MESSAGES = new Set([
+  'Try again.',
+  'Give it another go.',
+  'Could you run the image again?',
+  "Let's give those wings another shot.",
+]);
+
+const WINGS_ALT = {
+  ...WINGS,
+  id: 'wings-alt.md',
+  fileName: 'Crispy Mango Habanero Wings (alt).md',
+  filePath: 'Crispy Mango Habanero Wings (alt).md',
+  ingredients: [{ original: '2 lb chicken wings, split', name: 'chicken wings, split' }],
+} as unknown as ObsidianRecipe;
+
 const WINGS_DRAFT: GeneratedRecipeDraft = {
   title: 'Crispy Mango Habanero Wings',
   description: 'Crisp wings with a mango habanero glaze.',
@@ -68,7 +83,7 @@ function imageSupport(): RecipeImageRecoverySupport {
       write: async () => {},
       delete: async () => {},
     },
-    computeContentHash: async () => 'a'.repeat(64),
+    computeContentHash: async (recipe) => recipe.id === WINGS.id ? 'b'.repeat(64) : 'c'.repeat(64),
     saveImage: async () => ({
       imagePath: 'Assets/Crispy Mango Habanero Wings.png',
       provider: 'openrouter-image',
@@ -137,7 +152,10 @@ function network() {
       }
       if (path === '/api/shiso/turn') {
         shisoTurns += 1;
-        if (shisoTurns === 1) {
+        const record = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {};
+        const userMessage = typeof record['user_message'] === 'string' ? record['user_message'] : '';
+        const hasObservation = record['observation'] !== undefined;
+        if (!hasObservation && CONTINUATION_MESSAGES.has(userMessage)) {
           return {
             status: 200,
             ok: true,
@@ -157,7 +175,9 @@ function network() {
           data: {
             ok: true,
             kind: 'reply',
-            text: 'The image preview is ready for Crispy Mango Habanero Wings.',
+            text: CONTINUATION_MESSAGES.has(userMessage)
+              ? 'The image preview is ready for Crispy Mango Habanero Wings.'
+              : `Reply: ${userMessage}`,
             proposals: [],
             model_invocations_used: 2,
             tool_calls_used: 1,
@@ -177,10 +197,12 @@ function Host({
   net,
   support,
   onSave,
+  onImageSaved,
 }: {
   readonly net: NetworkAdapter;
   readonly support: RecipeImageRecoverySupport;
   readonly onSave: (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) => Promise<ObsidianRecipe>;
+  readonly onImageSaved: (recipeId: string) => void;
 }) {
   const shiso = useShiso();
   return (
@@ -193,9 +215,9 @@ function Host({
           network={net}
           recipe={SALAD}
           getImageRecipe={() => SALAD}
-          getImageRecipeById={(id) => (id === WINGS.id ? WINGS : id === SALAD.id ? SALAD : undefined)}
+          getImageRecipeById={(id) => (id === WINGS.id ? WINGS : id === WINGS_ALT.id ? WINGS_ALT : id === SALAD.id ? SALAD : undefined)}
           imageRecovery={support}
-          onRecipeImageSaved={() => {}}
+          onRecipeImageSaved={(recipeId) => onImageSaved(recipeId)}
           onSaveCreatedDraft={onSave}
           nutritionSession={null}
           nutritionRows={[]}
@@ -216,7 +238,8 @@ describe('ACI-LA1 — exact recipe/image target continuity', () => {
     const net = network();
     const support = imageSupport();
     const onSave = vi.fn(async () => WINGS);
-    render(<ShisoEntryProvider><Host net={net} support={support} onSave={onSave} /></ShisoEntryProvider>);
+    const onImageSaved = vi.fn();
+    render(<ShisoEntryProvider><Host net={net} support={support} onSave={onSave} onImageSaved={onImageSaved} /></ShisoEntryProvider>);
     fireEvent.click(screen.getByText('open salad'));
     expect(await screen.findByText(/Context: 15-Minute Strawberry Spinach Salad/)).toBeTruthy();
 
@@ -239,26 +262,35 @@ describe('ACI-LA1 — exact recipe/image target continuity', () => {
     expect(net.generateBodies.length).toBeGreaterThanOrEqual(1);
     expect(net.generateBodies[0]?.['title']).toBe('Crispy Mango Habanero Wings');
 
-    const retryComposer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
-    fireEvent.change(retryComposer, { target: { value: 'try again' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await screen.findByText('The image preview is ready for Crispy Mango Habanero Wings.');
-    await screen.findByTestId('shiso-image-preview');
-    expect(net.generateBodies.length).toBeGreaterThanOrEqual(2);
+    for (const continuation of CONTINUATION_MESSAGES) {
+      const before = net.generateBodies.length;
+      const retryComposer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+      fireEvent.change(retryComposer, { target: { value: continuation } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(net.generateBodies.length).toBe(before + 1));
+      const body = net.generateBodies.at(-1)!;
+      expect(body['title']).toBe('Crispy Mango Habanero Wings');
+      // The same-title alternate is never selected: the canonical saved wings
+      // identity owns this content hash.
+      expect(body['recipeContentHash']).toBe('b'.repeat(64));
+      await screen.findByTestId('shiso-image-preview');
+    }
     expect(net.generateBodies.every((body) => body['title'] === 'Crispy Mango Habanero Wings')).toBe(true);
+
+    // An unrelated conversational turn produces no image tool request in the
+    // deterministic model fixture, so the application must not generate.
+    const beforeUnrelated = net.generateBodies.length;
+    const unrelatedComposer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(unrelatedComposer, { target: { value: 'What should I serve with these wings?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('Reply: What should I serve with these wings?');
+    expect(net.generateBodies.length).toBe(beforeUnrelated);
   });
 });
 
-describe('ACI-LA1 — natural image continuation vocabulary', () => {
-  it('classifies retries separately from explicit generation and never treats questions as authorization', async () => {
-    const { classifyImageGenerationIntent, classifyImageRetryRequest } = await import('../../src/core/shiso/imageGenerationAuthorization');
-    const { classifySaveIntent } = await import('../../src/core/shiso/saveAuthorization');
-    expect(classifyImageGenerationIntent('generate image').authorized).toBe(true);
-    expect(classifyImageRetryRequest('try again')).toBe(true);
-    expect(classifyImageRetryRequest('finish the image')).toBe(true);
-    expect(classifyImageRetryRequest('continue the image')).toBe(true);
-    expect(classifyImageRetryRequest('how do I try again?')).toBe(false);
-    expect(classifyImageGenerationIntent('try again').authorized).toBe(false);
-    expect(classifySaveIntent('save it').authorized).toBe(true);
+describe('ACI-LA1-F1 — model-led image continuation boundary', () => {
+  it('does not expose a production retry phrase classifier', async () => {
+    const module = await import('../../src/core/shiso/imageGenerationAuthorization');
+    expect('classifyImageRetryRequest' in module).toBe(false);
   });
 });

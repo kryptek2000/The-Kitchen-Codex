@@ -290,10 +290,16 @@ export interface ShisoEntryPoints {
     readonly lineRef: string;
     readonly fdcId: number;
     readonly portionIndex?: number;
+    readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }) => Promise<ShisoNutritionSourceSelectionOutcome>;
   readonly canApplyNutritionSourceSelection: boolean;
   readonly registerNutritionSourceSelectionApplier: (
-    applier: (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>,
+    applier: (input: {
+      readonly lineRef: string;
+      readonly fdcId: number;
+      readonly portionIndex?: number;
+      readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+    }) => Promise<ShisoNutritionSourceSelectionOutcome>,
   ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;
   readonly canAcceptAiNutrition: boolean;
@@ -723,7 +729,12 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     [nutritionIngredientCorrectionApplier],
   );
   const applyNutritionSourceSelection = useCallback(
-    async (input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex: number }) => {
+    async (input: {
+      readonly lineRef: string;
+      readonly fdcId: number;
+      readonly portionIndex: number;
+      readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+    }) => {
       if (nutritionSourceSelectionApplier === null) {
         return {
           ok: false,

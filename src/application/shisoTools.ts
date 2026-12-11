@@ -309,7 +309,12 @@ export interface ShisoToolContext {
     | undefined;
   /** Promotes one authenticated USDA food + portion through the Phase 4 owner. */
   readonly applyNutritionSourceSelection?:
-    | ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>)
+    | ((input: {
+        readonly lineRef: string;
+        readonly fdcId: number;
+        readonly portionIndex?: number;
+        readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+      }) => Promise<ShisoNutritionSourceSelectionOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
   readonly applyNutritionReview?: (() => Promise<{
@@ -330,6 +335,12 @@ export interface ShisoToolContext {
    * message and the authenticated selected record label.
    */
   readonly isTrustedNutritionSourceSelection?: ((lineRef: string, description: string) => boolean) | undefined;
+  /**
+   * ACI-LA1-F1: the application's live, Vault-scoped standing nutrition grant.
+   * The model cannot set this; the mounted surface supplies it. It permits one
+   * justified single-branch selection, never a blend, edit or save.
+   */
+  readonly standingNutritionAuthority?: boolean;
   /**
    * R2. Starts the application's EXISTING image-recovery controller for the
    * current canonical recipe. The controller owns the quote/confirmation,
@@ -876,15 +887,25 @@ function authenticatedAlternativeScenarios(ctx: ShisoToolContext): readonly Reco
         reason: resolved ? null : 'This branch remains unresolved; it is not included in a definitive recipe total.',
       };
     });
+    const currentEvidence = ctx.nutrition?.preview?.ingredients.find(
+      (entry) => entry.line_ref === line.line_ref,
+    );
+    const resolvedSingleBranch = currentEvidence !== undefined &&
+      currentEvidence.fdc_id !== undefined &&
+      (currentEvidence.match_status === 'user_confirmed' ||
+        currentEvidence.match_status === 'assistant_user_directed' ||
+        currentEvidence.match_status === 'assistant_delegated');
     scenarios.push({
       line_ref: line.line_ref,
       ingredient: line.text.slice(0, 200),
       mutually_exclusive: true,
       primary_index: projected.primary_index,
-      definitive_choice_required: projected.primary_index === null,
+      definitive_choice_required: projected.primary_index === null && !resolvedSingleBranch,
       branches,
       note: projected.primary_index === null
-        ? 'These alternatives are equal authored choices. Select one before saving definitive nutrition.'
+        ? resolvedSingleBranch
+          ? 'A single authored branch is selected; the alternatives remain separate.'
+          : 'These alternatives are equal authored choices. Select one before saving definitive nutrition.'
         : 'The first branch is the as-written primary scenario; alternate totals remain separate.',
     });
   }
@@ -3681,6 +3702,21 @@ async function applyNutritionCorrections(
  * correction pass: a source selection is a bounded identity decision, while
  * correction discovery remains deterministic and conservative.
  */
+/** Uses the authenticated session search to prove a delegated record belongs to one authored branch. */
+function delegatedSourceMatchesAuthoredAlternative(
+  ctx: ShisoToolContext,
+  lineText: string,
+  fdcId: number,
+): boolean {
+  if (ctx.session === null) return false;
+  const projection = projectIngredientAlternatives(lineText);
+  if (projection === null) return false;
+  return projection.alternatives.some((branch) => {
+    const search = ctx.session!.searchFoods(branch, 20);
+    return search.ok && search.results.some((result) => result.fdc_id === fdcId);
+  });
+}
+
 async function selectUsdaNutritionSource(
   ctx: ShisoToolContext,
   lineRef: string,
@@ -3721,20 +3757,31 @@ async function selectUsdaNutritionSource(
     }
   }
 
-  // Equal authored alternatives remain a hard boundary unless the trusted
-  // current user message explicitly names the selected branch. A model cannot
-  // manufacture that authorization through tool arguments.
+  // Equal authored alternatives require either an explicit owner direction or
+  // the application's live standing nutrition grant. The model cannot
+  // manufacture either one through tool arguments. A delegated selection is
+  // accepted only when the authenticated record belongs to one authored branch.
   const alternatives = projectIngredientAlternatives(ingredient.text);
   const hit = exact.results.find((result) => result.fdc_id === fdcId && result.exact_fdc_id);
-  if (alternatives?.primary_index === null &&
-      (hit === undefined || ctx.isTrustedNutritionSourceSelection?.(lineRef, hit.description) !== true)) {
+  const explicitlyDirected = hit !== undefined && ctx.isTrustedNutritionSourceSelection?.(lineRef, hit.description) === true;
+  const delegated = ctx.standingNutritionAuthority === true;
+  if (alternatives?.primary_index === null && !explicitlyDirected && !delegated) {
     return failSelection('explicit_choice_required', 'This ingredient has equal alternatives. Tell me which food was actually used before I select a definitive source.');
   }
+  if (alternatives?.primary_index === null && !explicitlyDirected && delegated && !delegatedSourceMatchesAuthoredAlternative(ctx, ingredient.text, fdcId)) {
+    return failSelection('explicit_choice_required', 'That selection is not one of the authored alternatives. Choose one authored branch or tell me which food was actually used.');
+  }
+  const selectionOrigin: 'shiso_user_directed' | 'shiso_delegated' = explicitlyDirected
+    ? 'shiso_user_directed'
+    : delegated
+      ? 'shiso_delegated'
+      : 'shiso_user_directed';
 
   const outcome = await ctx.applyNutritionSourceSelection({
     lineRef,
     fdcId,
     ...(portionIndex !== undefined ? { portionIndex } : {}),
+    selectionOrigin,
   });
   if (!outcome.ok) {
     const code = outcome.code === 'invalid_request' || outcome.code === 'invalid_selection' ||

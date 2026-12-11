@@ -2889,6 +2889,8 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                               ? 'user-confirmed food'
                               : live?.food_authority === 'assistant_user_directed'
                                 ? 'SHISO-directed food'
+                              : live?.food_authority === 'assistant_delegated'
+                                ? 'SHISO-delegated food'
                               : undefined;
                       // Mass provenance is INDEPENDENT of food authority.
                       const portionAuthority =

@@ -149,7 +149,7 @@ export interface IngredientEvidence {
   resolved: boolean;
   user_confirmed: boolean;
   /** Distinguishes an authenticated SHISO-directed choice from a human click. */
-  selection_origin?: 'shiso_user_directed';
+  selection_origin?: 'shiso_user_directed' | 'shiso_delegated';
   amount?: { value: number; unit: CanonicalUnit };
   /**
    * Schema-v1 conversion bases are CLOSED to direct recipe mass and an

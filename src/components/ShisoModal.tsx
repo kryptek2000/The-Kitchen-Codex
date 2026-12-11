@@ -178,7 +178,7 @@ import {
   type ShisoKitchenAuthorityScopeKey,
   type ShisoKitchenAuthorityScopes,
 } from '../core/shiso/kitchenAuthority';
-import { classifyImageFollowUpRequest, classifyImageGenerationIntent, classifyImageRetryRequest, referencesImageFollowUpTarget } from '../core/shiso/imageGenerationAuthorization';
+import { classifyImageFollowUpRequest, classifyImageGenerationIntent, referencesImageFollowUpTarget } from '../core/shiso/imageGenerationAuthorization';
 import { ImageInventoryEvidenceStore, type ImageInventoryTurn } from '../core/shiso/imageInventoryEvidence';
 import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage } from '../core/shiso/creationIntent';
 import {
@@ -352,6 +352,7 @@ export interface ShisoModalProps {
     readonly lineRef: string;
     readonly fdcId: number;
     readonly portionIndex?: number;
+    readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }) => import('../core/shiso/protocol').ShisoNutritionSourceSelectionOutcome;
   readonly nutritionRows: readonly LiveRowState[];
   readonly nutritionAiContributions?: readonly AiNutrientContribution[];
@@ -2381,6 +2382,7 @@ export function ShisoModal({
           .filter((term) => term.length >= 3 && !['food', 'raw', 'fresh', 'with', 'and', 'from'].includes(term));
         return terms.some((term) => message.includes(term)) && lineRef.length > 0;
       },
+      standingNutritionAuthority: nutritionAuthority.enabled && nutritionAuthority.vaultScope.length > 0,
       get applyNutritionReview() {
         if (draftForTools !== null) return () => draftCapabilities.applyReview();
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionReview;
@@ -2902,29 +2904,27 @@ export function ShisoModal({
     //    authoritative inventory result stored from a previous observation;
     //  - ambiguous/absent targets grant nothing and the turn asks the owner.
     const imageIntent = classifyImageGenerationIntent(message);
+    // Read-only/information questions remain a safety boundary. This is a
+    // NEGATIVE gate on the existing explicit-intent classifier, not a retry
+    // phrase list: ordinary continuation wording stays model-led.
+    const readOnlyImageRequest = imageIntent.reason === 'inventory_or_information' || imageIntent.reason === 'how_to_question';
     const followUpRequest = classifyImageFollowUpRequest(message);
-    const activeImageTarget = activeImageSessionRef.current?.recipe ?? null;
-    // "Try again" is an image retry ONLY when an image task/target exists. A
-    // generic provider retry with no image context must proceed as an ordinary
-    // turn (the existing Retry control/test depends on that).
-    const imageRetryRequest = classifyImageRetryRequest(message) && (
-      activeImageTarget !== null
-      || (createdTargetActive && createdSavedRecipe !== null)
-      || imageState.phase !== 'idle'
-      || imageState.message !== undefined
-    );
-    // Exact target precedence: an explicit retry follows the already-active
-    // image task; the just-saved creation recipe outranks the ambient salad the
-    // surface was opened from; otherwise the owner's selected recipe wins.
-    const retryImageTarget = createdTargetActive && createdSavedRecipe !== null
+    const activeImageSession = activeImageSessionRef.current;
+    // A continuation target is the exact active task for THIS conversation, or
+    // the just-saved creation recipe while it remains the authoritative target.
+    // The model interprets the owner's intent; this value only supplies trusted
+    // task/recipe context. It is never spending authorization by itself.
+    const activeTaskTarget = activeImageSession !== null && activeImageSession.key === conversationKey
+      ? activeImageSession.recipe
+      : null;
+    const createdContinuationTarget = createdTargetActive && createdSavedRecipe !== null
       ? createdSavedRecipe
-      : activeImageTarget;
+      : null;
+    // The just-saved creation recipe outranks an ambient recipe session; a
+    // deliberate recipe/conversation change clears createdTargetActive.
+    const continuationTarget = createdContinuationTarget ?? activeTaskTarget;
     const selectedImageTarget = runCreationFlow ? null
-      : imageRetryRequest && retryImageTarget !== null
-        ? retryImageTarget
-        : createdTargetActive && createdSavedRecipe !== null
-          ? createdSavedRecipe
-          : (getImageRecipe?.() ?? null);
+      : createdContinuationTarget ?? (getImageRecipe?.() ?? null);
     const imageRevisionAtTurn = readCurrentImageRevision();
     imageInventoryEvidenceRef.current.noteImageRevision(imageRevisionAtTurn);
     // Resolve evidence BEFORE opening this turn's epoch. Opening the turn makes
@@ -2964,10 +2964,19 @@ export function ShisoModal({
         }
       } else if (referenceTarget && inventoryInvalidation !== null) {
         imageClarification = `${inventoryInvalidation} Nothing was generated.`;
-      } else if ((imageIntent.authorized || imageRetryRequest) && selectedImageTarget !== null) {
+      } else if (imageIntent.authorized && selectedImageTarget !== null) {
         imageGrantTarget = selectedImageTarget;
         imageGrantAuthorized = true;
-        if (imageRetryRequest) imageGrantReason = 'retry_request';
+        imageGrantReason = imageIntent.reason;
+      } else if (!readOnlyImageRequest && continuationTarget !== null) {
+        // Model-led continuation. The exact active task/recipe identity is
+        // supplied to the model; it decides whether the message continues the
+        // task. The application still validates this target, turn ownership and
+        // the active controller, and the controller still owns quote,
+        // confirmation, preview and canonical save.
+        imageGrantTarget = continuationTarget;
+        imageGrantAuthorized = true;
+        imageGrantReason = 'active_task_continuation';
       } else if (followUpRequest && uniqueInventoryTarget !== null) {
         imageGrantTarget = uniqueInventoryTarget;
         imageGrantAuthorized = true;
@@ -2977,13 +2986,10 @@ export function ShisoModal({
         imageGrantAuthorized = true;
       }
       // Keep the selected target visible to the refusal path so the model gets
-      // a precise "explicit user request required" result, but never authorize
-      // or open a workflow from a read-only/informational message.
+      // a precise "no authorized target" result, but never authorize or open a
+      // workflow from a read-only/informational message.
       if (!imageGrantAuthorized && selectedImageTarget !== null && imageClarification === null) {
         imageGrantTarget = selectedImageTarget;
-      }
-      if (imageRetryRequest && !imageGrantAuthorized && imageClarification === null) {
-        imageClarification = 'There is no active image request I can retry in this conversation. Tell me which recipe you mean; nothing was generated.';
       }
     }
     if (imageGrantTarget !== null && imageGrantAuthorized) {
@@ -3297,7 +3303,14 @@ export function ShisoModal({
 
     const turnWorkingStateNote = [
       workingStateNote,
-      imageGrantTarget !== null ? `Authorized image target for this user turn: ${imageGrantTarget.title}.` : '',
+      imageGrantTarget !== null
+        ? imageGrantAuthorized
+          ? `Authorized image target for this user turn: ${imageGrantTarget.title}.`
+          : `Current image target for context only: ${imageGrantTarget.title}. No image request is authorized for this message.`
+        : '',
+      nutritionAuthority.enabled && nutritionAuthority.vaultScope.length > 0
+        ? 'Standing nutrition authority is active for this Vault. For an equal authored alternative, select one reasonable branch, state the assumption, and complete the existing nutrition workflow; never combine alternatives.'
+        : '',
     ].filter(Boolean).join(' ');
     const turnVaultCapability = vaultCapabilities === undefined
       ? undefined

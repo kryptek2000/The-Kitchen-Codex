@@ -4492,7 +4492,7 @@ export default function App({
           history: sameWorking?.history ?? Object.freeze([]),
         }), { bumpEpoch: false, invalidateOperation: false });
       },
-    });
+    }, { delegatedNutritionSelection: nutritionAuthorityActive });
 
     if (result.ok) {
       if (shisoLifecycleEpochRef.current !== applyEpoch) {
@@ -4655,6 +4655,7 @@ export default function App({
     readonly lineRef: string;
     readonly fdcId: number;
     readonly portionIndex: number;
+    readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }): ShisoNutritionSourceSelectionOutcome => {
     const controller = shisoNutritionReviewRef.current;
     const currentRecipe = shisoSelectedRecipeForReviewRef.current;

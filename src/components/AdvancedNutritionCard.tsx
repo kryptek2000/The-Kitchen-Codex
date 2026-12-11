@@ -1434,8 +1434,11 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     if (stored.kind === 'opaque') return false as const;
     // Genuine reauthorization checks accepted estimates and their provenance
     // together with source-backed contributions before allowing Apply.
-    return previewNutritionApplyEligibilityResult({ session, recipe, state });
-  }, [session, recipe, adaptation, state, stored.kind]);
+    return previewNutritionApplyEligibilityResult(
+      { session, recipe, state },
+      { delegatedNutritionSelection: standingNutritionEnabled },
+    );
+  }, [session, recipe, adaptation, state, stored.kind, standingNutritionEnabled]);
   const applyEligibility = applyEligibilityResult === null
     ? null
     : applyEligibilityResult !== false && applyEligibilityResult.ok === true;
@@ -1543,7 +1546,10 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       state: currentState,
     } = current;
     const currentEligible = currentSession && adaptationOk && currentState.status === 'preview_current' && currentState.preview !== null
-      ? previewNutritionApplyEligibility({ session: currentSession, recipe: currentRecipe, state: currentState })
+      ? previewNutritionApplyEligibility(
+          { session: currentSession, recipe: currentRecipe, state: currentState },
+          { delegatedNutritionSelection: standingNutritionEnabled },
+        )
       : false;
     if (!apply || !currentSession || !adaptationOk || currentEligible !== true || mode === null) {
       return {
@@ -1566,7 +1572,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     });
     return { ok: result.ok, applied: result.ok, message: result.message };
     });
-  }, [canRegisterNutritionReviewApplier, shisoRegisterNutritionReviewApplier]);
+  }, [canRegisterNutritionReviewApplier, shisoRegisterNutritionReviewApplier, standingNutritionEnabled]);
 
   // The card is the always-mounted working-review owner. Expose its CURRENT
   // Phase 4 state as the seed for a targeted ingredient correction, so SHISO
@@ -1986,7 +1992,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // grams or digests and verifies the resulting preview before dispatching.
   const shisoRegisterSourceSelection = shiso.registerNutritionSourceSelectionApplier;
   useEffect(() => {
-    return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex }): Promise<ShisoNutritionSourceSelectionOutcome> => {
+    return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex, selectionOrigin }): Promise<ShisoNutritionSourceSelectionOutcome> => {
       const currentState = phase4StateRef.current;
       const fail = (code: string, summary: string): ShisoNutritionSourceSelectionOutcome => ({
         ok: false,
@@ -2024,7 +2030,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         review_digest: row.review_digest ?? '',
         record_digest: hit.record_digest,
         catalog_digest: session.metadata().catalog_digest,
-        selectionOrigin: 'shiso_user_directed',
+        selectionOrigin: selectionOrigin ?? 'shiso_user_directed',
         description: hit.description,
       });
       const portion = buildPortionChoice(session, {

@@ -348,7 +348,10 @@ describe('AI-3 isolation — accepted estimates cross only validated persistence
     // The real Apply path re-authenticates branded evidence and re-authorizes in
     // authoritative apply mode after the preview-only structural check.
     expect(authorize).toContain('export async function authorizeNutritionPersistenceForApply');
-    expect(authorize).toContain("const structural = authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });");
+    // ACI-LA1-F1 adds a trusted delegated-preview option. The structural
+    // preview still delegates to the SAME pure internal preview boundary; it
+    // never authenticates branded evidence or returns write authority here.
+    expect(authorize).toContain("authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' })");
     expect(authorize).toContain('if (branded.length === 0) return structural;');
     expect(authorize).toContain('const authentication = await authenticateBrandedContributionsForApply(branded, {');
     expect(authorize).toContain("if (!authentication.ok) return fail('stale_preview');");
