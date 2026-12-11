@@ -215,6 +215,53 @@ describe('SHISO-C1 — local persistence and retry', () => {
     expect(await loadShisoConversation(settings, 'recipe:Recipes/Test.md')).toBeNull();
   });
 
+  it('keeps a stated local preference in conversation context without inventing a durable restriction or permission', async () => {
+    const settings = memorySettings();
+    const network = replyNetwork([
+      'Understood for this conversation: no cilantro.',
+      'I will keep the salsa bright without cilantro.',
+    ]);
+    let state: ShisoConversationState = initialShisoConversation();
+    const first = await runShisoConversationTurn(
+      { network: network.adapter, context: context(), toolContext: emptyToolContext as never },
+      state,
+      'For this conversation, we do not want cilantro. Build a black bean taco dinner for two.',
+    );
+    expect(first.ok).toBe(true);
+    state = first.state;
+    const second = await runShisoConversationTurn(
+      { network: network.adapter, context: context(), toolContext: emptyToolContext as never },
+      state,
+      'Keep that preference and make the salsa fresca brighter without turning it into an allergy record.',
+    );
+    expect(second.ok).toBe(true);
+    state = second.state;
+
+    const lastBody = network.bodies.at(-1)!;
+    const history = lastBody['history'] as Array<{ role: string; text: string }>;
+    expect(history.some((entry) => entry.role === 'user' && /cilantro/i.test(entry.text))).toBe(true);
+    expect(JSON.stringify(lastBody['context'])).not.toMatch(/allerg/i);
+
+    await saveShisoConversation(settings, 'global', {
+      messages: state.messages,
+      entries: state.messages.map((message, index) => ({
+        key: `${message.role}-${index}`,
+        role: message.role,
+        text: message.text,
+        tools: [],
+      })),
+      findings: state.findings,
+      nextSeq: state.messages.length,
+    });
+    const loaded = await loadShisoConversation(settings, 'global');
+    expect(loaded?.messages.some((message) => /cilantro/i.test(message.text))).toBe(true);
+    const serialized = JSON.stringify([...settings.values.entries()]);
+    expect(serialized).toContain('cilantro');
+    expect(serialized).not.toContain('"allergies"');
+    expect(serialized).not.toContain('shiso_kitchen_authority');
+    expect(serialized).not.toContain('shiso_nutrition_authority');
+  });
+
   it('does not offer another mutation attempt when a verified edit succeeded before a provider failure', async () => {
     let call = 0;
     const adapter = {

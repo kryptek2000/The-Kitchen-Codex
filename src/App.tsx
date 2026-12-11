@@ -92,6 +92,7 @@ import {
   createBrowserVaultAdapter,
   createBrowserAssetAdapter,
   createBrowserSecretAdapter,
+  createBrowserShisoDictationAdapter,
   browserRemoteImageDownloader,
 } from './platform/browser';
 import {
@@ -113,6 +114,10 @@ import {
 } from './platform/desktop';
 import { saveGeneratedRecipeImageToVault, hashCanonicalMarkdown, type GeneratedImageSaveResult } from './application/recipeImageSave';
 import { shisoDraftVaultScopeFor } from './application/shisoDraftVaultScope';
+import {
+  readKitchenAuthoritySessionDenials,
+  writeKitchenAuthoritySessionDenials,
+} from './application/kitchenAuthoritySessionDenials';
 import { hydrateAiSelections } from './application/aiSelection';
 import type { SettingsAdapter } from './application/adapters/SettingsAdapter';
 import {
@@ -225,6 +230,16 @@ import {
   parseNutritionAuthorityRecord,
   type ShisoNutritionAuthorityRecord,
 } from './core/shiso/nutritionAuthority';
+import {
+  EMPTY_KITCHEN_AUTHORITY_SCOPES,
+  SHISO_KITCHEN_AUTHORITY_SETTING,
+  createKitchenAuthorityWriter,
+  grantKitchenAuthority,
+  kitchenAuthorityEnabled,
+  parseKitchenAuthorityRecord,
+  type ShisoKitchenAuthorityRecord,
+  type ShisoKitchenAuthorityScopes,
+} from './core/shiso/kitchenAuthority';
 import {
   SHISO_NUTRITION_HISTORY_SETTING,
   appendNutritionChange,
@@ -695,6 +710,7 @@ export default function App({
   );
   const networkAdapter = shisoNetworkAdapterOverride ?? productionNetworkAdapter;
   const voiceService = useMemo(() => createVoiceCache(networkAdapter), [networkAdapter]);
+  const shisoDictationAdapter = useMemo(() => createBrowserShisoDictationAdapter(), []);
   // App-owned voice service lifecycle. The service is created once per App
   // instance and shared by Recipe Detail (prewarming) and Cooking Mode
   // (foreground narration). It must survive ordinary rerenders, be
@@ -1227,7 +1243,43 @@ export default function App({
   // Theme State (persisted via SettingsAdapter; hydrated on mount)
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME_ID);
   const [nutritionAuthorityRecord, setNutritionAuthorityRecord] = useState<ShisoNutritionAuthorityRecord | null>(null);
+  const [kitchenAuthorityRecord, setKitchenAuthorityRecord] = useState<ShisoKitchenAuthorityRecord | null>(null);
+  const [kitchenAuthorityEffective, setKitchenAuthorityEffective] = useState<{
+    active: boolean;
+    scopes: ShisoKitchenAuthorityScopes;
+  }>({ active: false, scopes: EMPTY_KITCHEN_AUTHORITY_SCOPES });
   const [nutritionChangeHistory, setNutritionChangeHistory] = useState<readonly ShisoNutritionChangeRecord[]>([]);
+  // ACI-06-F1: kitchen authority writes are serialized and generation-guarded.
+  // A late grant completion can never overwrite a newer revoke or scope change.
+  const kitchenAuthorityWriter = useMemo(
+    () => createKitchenAuthorityWriter(async (record) => {
+      if (record === null) {
+        await settingsAdapter.remove(SHISO_KITCHEN_AUTHORITY_SETTING);
+      } else {
+        await settingsAdapter.set(SHISO_KITCHEN_AUTHORITY_SETTING, record);
+      }
+    }),
+    [settingsAdapter],
+  );
+  // Synchronous authority reader for an in-flight turn. React state is still
+  // the presentation source; this ref makes revocation immediate even before
+  // the next render commits.
+  const kitchenAuthorityLiveRef = useRef<{
+    active: boolean;
+    scopes: ShisoKitchenAuthorityScopes;
+  }>({ active: false, scopes: EMPTY_KITCHEN_AUTHORITY_SCOPES });
+  // A per-Vault session revocation barrier. If a user removes a scope, the
+  // persisted record or a late hydration cannot restore it. Disconnecting or
+  // switching Vaults must not erase another Vault's denials; a new explicit
+  // grant clears only the granted scopes after its persistence succeeds.
+  const [kitchenAuthorityDeniedByVault] = useState<Map<string, ShisoKitchenAuthorityScopes>>(
+    () => readKitchenAuthoritySessionDenials(),
+  );
+  const kitchenAuthorityDeniedFor = useCallback((vaultScope: string): ShisoKitchenAuthorityScopes =>
+    vaultScope.length === 0
+      ? EMPTY_KITCHEN_AUTHORITY_SCOPES
+      : kitchenAuthorityDeniedByVault.get(vaultScope) ?? EMPTY_KITCHEN_AUTHORITY_SCOPES,
+  [kitchenAuthorityDeniedByVault]);
 
   const nutritionAuthorityScope = useMemo(() => {
     if (!vaultStatus.isConnected || vaultStatus.accessType !== 'filesystem_api') return '';
@@ -1240,6 +1292,40 @@ export default function App({
     return nutritionAuthorityVaultScope({ kind: 'filesystem', locator });
   }, [vaultStatus.accessType, vaultStatus.folderHandle, vaultStatus.isConnected, vaultStatus.vaultPath]);
   const nutritionAuthorityActive = nutritionAuthorityEnabled(nutritionAuthorityRecord, nutritionAuthorityScope);
+  const kitchenAuthorityActive = kitchenAuthorityEnabled(kitchenAuthorityRecord, nutritionAuthorityScope);
+  // The recorded grant is the persisted source; the effective grant is the
+  // record minus any scopes the user removed in this session. This effect is
+  // the only place a hydration/record change can become live authority.
+  useEffect(() => {
+    if (nutritionAuthorityScope.length === 0) {
+      // Disconnection preserves every Vault's session denials.
+      const inactive = { active: false, scopes: EMPTY_KITCHEN_AUTHORITY_SCOPES };
+      kitchenAuthorityLiveRef.current = inactive;
+      setKitchenAuthorityEffective(inactive);
+      return;
+    }
+    const denied = kitchenAuthorityDeniedFor(nutritionAuthorityScope);
+    const recorded = kitchenAuthorityRecord?.scopes ?? EMPTY_KITCHEN_AUTHORITY_SCOPES;
+    const scopes: ShisoKitchenAuthorityScopes = {
+      plan: recorded.plan && !denied.plan,
+      shopping: recorded.shopping && !denied.shopping,
+      cooking: recorded.cooking && !denied.cooking,
+      timers: recorded.timers && !denied.timers,
+    };
+    const active = kitchenAuthorityActive
+      && (scopes.plan || scopes.shopping || scopes.cooking || scopes.timers);
+    const effective = { active, scopes: active ? scopes : EMPTY_KITCHEN_AUTHORITY_SCOPES };
+    kitchenAuthorityLiveRef.current = effective;
+    setKitchenAuthorityEffective((current) =>
+      current.active === effective.active
+      && current.scopes.plan === effective.scopes.plan
+      && current.scopes.shopping === effective.scopes.shopping
+      && current.scopes.cooking === effective.scopes.cooking
+      && current.scopes.timers === effective.scopes.timers
+        ? current
+        : effective
+    );
+  }, [kitchenAuthorityActive, kitchenAuthorityDeniedByVault, kitchenAuthorityDeniedFor, kitchenAuthorityRecord, nutritionAuthorityScope]);
 
   // ACI-02C: stable, opaque Vault identity for device-local draft continuity.
   // The live lifecycle remains a separate write guard; this scope survives
@@ -1264,6 +1350,82 @@ export default function App({
     await settingsAdapter.set(SHISO_NUTRITION_AUTHORITY_SETTING, record);
     setNutritionAuthorityRecord(record);
   }, [nutritionAuthorityScope, settingsAdapter]);
+
+  const updateKitchenAuthority = useCallback(async (scopes: ShisoKitchenAuthorityScopes) => {
+    shisoLifecycleEpochRef.current += 1;
+    const current = kitchenAuthorityLiveRef.current;
+    const vaultScope = nutritionAuthorityScope;
+    const denied = kitchenAuthorityDeniedFor(vaultScope);
+    // Removals apply immediately; a newly granted scope stays inactive until
+    // its persistence succeeds. This is the live authority, not a render hint.
+    const nextDenied: ShisoKitchenAuthorityScopes = {
+      plan: denied.plan || (current.scopes.plan && !scopes.plan),
+      shopping: denied.shopping || (current.scopes.shopping && !scopes.shopping),
+      cooking: denied.cooking || (current.scopes.cooking && !scopes.cooking),
+      timers: denied.timers || (current.scopes.timers && !scopes.timers),
+    };
+    if (vaultScope.length > 0) {
+      kitchenAuthorityDeniedByVault.set(vaultScope, nextDenied);
+      writeKitchenAuthoritySessionDenials(kitchenAuthorityDeniedByVault);
+    }
+    const retained: ShisoKitchenAuthorityScopes = {
+      plan: current.scopes.plan && scopes.plan,
+      shopping: current.scopes.shopping && scopes.shopping,
+      cooking: current.scopes.cooking && scopes.cooking,
+      timers: current.scopes.timers && scopes.timers,
+    };
+    const retainedActive = retained.plan || retained.shopping || retained.cooking || retained.timers;
+    const retainedEffective = {
+      active: retainedActive,
+      scopes: retainedActive ? retained : EMPTY_KITCHEN_AUTHORITY_SCOPES,
+    };
+    kitchenAuthorityLiveRef.current = retainedEffective;
+    setKitchenAuthorityEffective(retainedEffective);
+
+    if (!scopes.plan && !scopes.shopping && !scopes.cooking && !scopes.timers) {
+      setKitchenAuthorityRecord(null);
+      await kitchenAuthorityWriter.write(null);
+      return;
+    }
+    const record = grantKitchenAuthority(nutritionAuthorityScope, scopes);
+    const result = await kitchenAuthorityWriter.write(record);
+    if (result.applied) {
+      const grantedDenied: ShisoKitchenAuthorityScopes = {
+        plan: scopes.plan ? false : nextDenied.plan,
+        shopping: scopes.shopping ? false : nextDenied.shopping,
+        cooking: scopes.cooking ? false : nextDenied.cooking,
+        timers: scopes.timers ? false : nextDenied.timers,
+      };
+      if (vaultScope.length > 0) {
+        kitchenAuthorityDeniedByVault.set(vaultScope, grantedDenied);
+        writeKitchenAuthoritySessionDenials(kitchenAuthorityDeniedByVault);
+      }
+      const granted = { active: true, scopes: record.scopes };
+      kitchenAuthorityLiveRef.current = granted;
+      setKitchenAuthorityEffective(granted);
+      setKitchenAuthorityRecord(record);
+    }
+  }, [kitchenAuthorityDeniedByVault, kitchenAuthorityDeniedFor, kitchenAuthorityWriter, nutritionAuthorityScope]);
+
+  const revokeKitchenAuthority = useCallback(async () => {
+    shisoLifecycleEpochRef.current += 1;
+    // Fail closed in this session immediately; the ordered remove settles the
+    // persisted setting after any older grant write that is already in flight.
+    if (nutritionAuthorityScope.length > 0) {
+      kitchenAuthorityDeniedByVault.set(nutritionAuthorityScope, {
+        plan: true,
+        shopping: true,
+        cooking: true,
+        timers: true,
+      });
+      writeKitchenAuthoritySessionDenials(kitchenAuthorityDeniedByVault);
+    }
+    const inactive = { active: false, scopes: EMPTY_KITCHEN_AUTHORITY_SCOPES };
+    kitchenAuthorityLiveRef.current = inactive;
+    setKitchenAuthorityEffective(inactive);
+    setKitchenAuthorityRecord(null);
+    await kitchenAuthorityWriter.write(null);
+  }, [kitchenAuthorityDeniedByVault, kitchenAuthorityWriter, nutritionAuthorityScope]);
 
   // Navigation & View State (persisted via SettingsAdapter; hydrated on mount)
   const [activeTab, setActiveTab] = useState<'grid' | 'dataview' | 'mealplan' | 'shopping' | 'themes' | 'providers'>('grid');
@@ -2471,12 +2633,13 @@ export default function App({
     let cancelled = false;
     (async () => {
       try {
-        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory] = await Promise.all([
+        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory, savedKitchenAuthority] = await Promise.all([
           settingsAdapter.get<ThemeId>('obsidian_vault_theme'),
           settingsAdapter.get<'grid' | 'dataview' | 'mealplan' | 'shopping' | 'themes' | 'providers'>('obsidian_active_tab'),
           settingsAdapter.get<ActiveTimer[]>('obsidian_active_cooking_timers'),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_AUTHORITY_SETTING),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_HISTORY_SETTING),
+          settingsAdapter.get<unknown>(SHISO_KITCHEN_AUTHORITY_SETTING),
         ]);
         if (cancelled) return;
         setTheme((cur) =>
@@ -2508,6 +2671,7 @@ export default function App({
         });
         setNutritionAuthorityRecord(parseNutritionAuthorityRecord(savedNutritionAuthority));
         setNutritionChangeHistory(parseNutritionChangeHistory(savedNutritionHistory));
+        setKitchenAuthorityRecord(parseKitchenAuthorityRecord(savedKitchenAuthority));
       } catch (err) {
         console.warn('Failed to hydrate persisted settings:', err);
       } finally {
@@ -2666,6 +2830,9 @@ export default function App({
     // await so a staged standing write cannot slip through while it runs.
     invalidateStandingNutritionOperation();
     setNutritionAuthorityRecord(null);
+    // The kitchen grant uses its ordered, generation-guarded writer so a grant
+    // that was already in flight cannot land after this revoke.
+    await revokeKitchenAuthority().catch(() => undefined);
     await settingsAdapter.remove(SHISO_NUTRITION_AUTHORITY_SETTING).catch(() => undefined);
     const transition = vaultAuthority.beginTransition('filesystem');
     const assetScope = createVaultAssetScope(null, { active: false });
@@ -7127,8 +7294,17 @@ export default function App({
         onConversationsChanged={handleConversationsChanged}
         conversationHistory={conversationHistoryProps}
         network={networkAdapter}
+        dictationAdapter={shisoDictationAdapter}
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
         kitchen={shisoKitchenCapability}
+        kitchenAuthority={{
+          active: kitchenAuthorityEffective.active,
+          scopes: kitchenAuthorityEffective.scopes,
+          available: nutritionAuthorityScope.length > 0,
+          read: () => kitchenAuthorityLiveRef.current,
+          onChange: updateKitchenAuthority,
+          onRevoke: revokeKitchenAuthority,
+        }}
         vaultScope={shisoDraftVaultScope}
         onVaultRecipeSelected={handleShisoVaultRecipeSelected}
         getSaveAuthorizationRecipe={getShisoSaveAuthorizationRecipe}

@@ -5,6 +5,7 @@ import { initialShisoConversation, runShisoConversationTurn } from '../../src/ap
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
 import type { ShisoToolContext } from '../../src/application/shisoTools';
 import type { ShisoKitchenTask, ShisoTurnResponse } from '../../src/core/shiso/protocol';
+import { kitchenScopesCoverTask, type ShisoKitchenAuthorityScopes } from '../../src/core/shiso/kitchenAuthority';
 import { hydrateAiSelections } from '../../src/application/aiSelection';
 import type { SettingsAdapter } from '../../src/application/adapters/SettingsAdapter';
 
@@ -81,7 +82,11 @@ function run(
   message: string,
   responses: readonly ShisoTurnResponse[],
   kitchen: ReturnType<typeof makeKitchen>,
-  options: { confirm?: (task: ShisoKitchenTask) => boolean; signal?: AbortSignal } = {},
+  options: {
+    confirm?: (task: ShisoKitchenTask) => boolean;
+    authorize?: (task: ShisoKitchenTask) => boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
   let index = 0;
   const network = {
@@ -110,6 +115,7 @@ function run(
     },
     toolContext,
     ...(options.confirm ? { confirmKitchenTask: options.confirm } : {}),
+    ...(options.authorize ? { authorizeKitchenTask: options.authorize } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   }, initialShisoConversation(), message);
 }
@@ -313,5 +319,147 @@ describe('ACI-05-F2-R2 — task approval boundary', () => {
     await pending;
     expect(confirmCalls).toBe(0);
     expect(JSON.stringify(kitchen.plan)).toBe(before);
+  });
+});
+
+describe('ACI-06 — explicit standing kitchen autonomy', () => {
+  const allScopes: ShisoKitchenAuthorityScopes = {
+    plan: true,
+    shopping: true,
+    cooking: true,
+    timers: true,
+  };
+
+  const authorizerFor = (scopes: ShisoKitchenAuthorityScopes) => (task: ShisoKitchenTask) =>
+    kitchenScopesCoverTask(true, scopes, task);
+
+  it('executes a covered compound task once without another confirmation', async () => {
+    const kitchen = makeKitchen();
+    let confirmations = 0;
+    const result = await run(
+      'Plan five dinners for two and prepare my shopping list.',
+      [proposal(kitchen, {
+        plan_edits: [
+          { day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
+          { day: 'Tuesday', meal: 'dinner', recipe_title: 'Roast', servings: 2 },
+          { day: 'Wednesday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
+          { day: 'Thursday', meal: 'dinner', recipe_title: 'Roast', servings: 2 },
+          { day: 'Friday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 },
+        ],
+        shopping: {},
+      }), reply()],
+      kitchen,
+      {
+        authorize: authorizerFor(allScopes),
+        confirm: () => { confirmations += 1; return true; },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(confirmations).toBe(0);
+    expect(result.toolsUsed).toContain('propose_kitchen_task');
+    expect(kitchen.plan.filter((day) => day.dinner?.recipeTitle).length).toBe(5);
+    expect(kitchen.shopping.some((group) => group.items.some((item) => item.text.includes('chicken')))).toBe(true);
+  });
+
+  it('does not use a partial grant for a compound task', async () => {
+    const kitchen = makeKitchen();
+    const before = JSON.stringify(kitchen.plan);
+    let confirmations = 0;
+    await run(
+      'Plan Monday dinner and prepare my shopping list.',
+      [proposal(kitchen, {
+        plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }],
+        shopping: {},
+      }), reply()],
+      kitchen,
+      {
+        authorize: authorizerFor({ ...allScopes, shopping: false }),
+        confirm: () => { confirmations += 1; return false; },
+      },
+    );
+    expect(confirmations).toBe(1);
+    expect(JSON.stringify(kitchen.plan)).toBe(before);
+  });
+
+  it('never delegates a meal removal, even with every scope granted', async () => {
+    const kitchen = makeKitchen();
+    let confirmations = 0;
+    await run(
+      'Remove Monday dinner.',
+      [proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', remove: true }] }), reply()],
+      kitchen,
+      {
+        authorize: () => true,
+        confirm: () => { confirmations += 1; return false; },
+      },
+    );
+    expect(confirmations).toBe(1);
+    expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Old Dinner');
+  });
+
+  it('requires a fresh confirmation after the grant is revoked', async () => {
+    const kitchen = makeKitchen();
+    let active = true;
+    let confirmations = 0;
+    const authorize = (task: ShisoKitchenTask) => active && kitchenScopesCoverTask(true, allScopes, task);
+    const confirm = () => { confirmations += 1; return false; };
+
+    await run('Plan Monday dinner.', [
+      proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }] }),
+      reply(),
+    ], kitchen, { authorize, confirm });
+    expect(confirmations).toBe(0);
+    expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
+
+    active = false;
+    const snapshot = JSON.stringify(kitchen.plan);
+    await run('Swap Monday dinner to Roast.', [
+      proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Roast', servings: 2 }] }),
+      reply(),
+    ], kitchen, { authorize, confirm });
+    expect(confirmations).toBe(1);
+    expect(JSON.stringify(kitchen.plan)).toBe(snapshot);
+  });
+
+  it('keeps canonical revision checks authoritative under a standing grant', async () => {
+    const kitchen = makeKitchen();
+    const before = JSON.stringify(kitchen.plan);
+    const stale = tool('propose_kitchen_task', {
+      expected_plan_revision: 'stale-plan',
+      expected_shopping_revision: kitchen.capability.getContext().shopping_revision,
+      plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }],
+    });
+    await run('Plan Monday dinner.', [stale, reply()], kitchen, {
+      authorize: authorizerFor(allScopes),
+      confirm: () => true,
+    });
+    expect(JSON.stringify(kitchen.plan)).toBe(before);
+  });
+
+  it('keeps direct mutation fail-closed under a standing grant', async () => {
+    const kitchen = makeKitchen();
+    const before = JSON.stringify(kitchen.plan);
+    await run('Plan Monday dinner.', [tool('update_meal_plan', {
+      expected_revision: kitchen.capability.getContext().plan_revision,
+      plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta' }],
+    }), reply()], kitchen, {
+      authorize: authorizerFor(allScopes),
+      confirm: () => true,
+    });
+    expect(JSON.stringify(kitchen.plan)).toBe(before);
+  });
+
+  it('does not authorize a task from a different scope class', async () => {
+    const kitchen = makeKitchen();
+    let confirmations = 0;
+    await run('Cook Pasta.', [
+      proposal(kitchen, { cooking: { recipe_title: 'Pasta', servings: 2 } }),
+      reply(),
+    ], kitchen, {
+      authorize: authorizerFor({ plan: true, shopping: true, cooking: false, timers: true }),
+      confirm: () => { confirmations += 1; return false; },
+    });
+    expect(confirmations).toBe(1);
+    expect(kitchen.cooking).toBeNull();
   });
 });

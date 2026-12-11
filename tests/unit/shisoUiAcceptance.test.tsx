@@ -221,7 +221,8 @@ describe('SHISO-C1 — the user can actually reach acceptance', () => {
     const progress = await screen.findByTestId('shiso-progress');
     expect(progress.textContent).toMatch(/Shiso is thinking/i);
     expect(progress.textContent).not.toMatch(/analyzing the recipe/i);
-    expect(progress.textContent).toMatch(/Results are not saved/i);
+    expect(progress.textContent).toMatch(/using the context this request needs/i);
+    expect(progress.textContent).not.toMatch(/saved|applied|persisted/i);
     await act(async () => {
       pending.calls[0]!.resolve(successfulReply('Hello. I am Shiso, your kitchen companion.'));
       await Promise.resolve();
@@ -319,7 +320,8 @@ describe('SHISO-C1 — the user can actually reach acceptance', () => {
     fireEvent.click(screen.getByText('analyze with shiso'));
     const progress = await screen.findByTestId('shiso-progress');
     expect(progress.textContent).toMatch(/analyzing the recipe/i);
-    expect(progress.textContent).toMatch(/not saved/i);
+    expect(progress.textContent).toMatch(/using the context this request needs/i);
+    expect(progress.textContent).not.toMatch(/saved|applied|persisted/i);
     await waitFor(() => expect(finishRequest).toBeTypeOf('function'));
     finishRequest?.();
     await waitForText(/could not complete the nutrition analysis/i);
@@ -370,7 +372,7 @@ describe('SHISO-C1 — the user can actually reach acceptance', () => {
     expect(calls()).toBe(2);
 
     // The tool badge proves a capability actually ran.
-    expect(hasText(/investigate ingredient amount/i)).toBe(true);
+    expect(hasText(/ingredient investigation/i)).toBe(true);
 
     // The proposal card is present and actionable.
     const applyButton = screen.getAllByTestId('shiso-proposal-apply')[0];

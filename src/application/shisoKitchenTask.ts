@@ -251,11 +251,34 @@ export interface KitchenTaskExecution {
   readonly receipts: readonly ShisoObservationOk[];
 }
 
+/**
+ * UI-facing receipt for one exact task. The authorization source is produced by
+ * the application boundary, never by the model.
+ */
+export interface ShisoKitchenTaskReceipt {
+  readonly ok: boolean;
+  readonly authorization: 'standing_kitchen_authority' | 'owner_approval';
+  readonly summary: string;
+  readonly receipts: readonly {
+    readonly tool: string;
+    readonly operation: 'meal_plan' | 'shopping' | 'cooking' | 'timer' | 'other';
+    readonly persisted?: boolean;
+    readonly partial?: boolean;
+    readonly summary: string;
+  }[];
+}
+
 /** Executes the EXACT normalized task through the existing application owners. */
 export async function executeKitchenTask(
   kitchen: ShisoKitchenCapability,
   task: ShisoKitchenTask,
   signal?: AbortSignal,
+  /**
+   * ACI-06-F1: optional live recheck for a task executed under a standing
+   * grant. It is called before each not-yet-started operation group. A revoked
+   * or reduced grant stops the remainder; completed receipts stay truthful.
+   */
+  authorizationStillCurrent?: () => boolean,
 ): Promise<KitchenTaskExecution> {
   const receipts: ShisoObservationOk[] = [];
   const failure = (message: string): KitchenTaskExecution => ({
@@ -268,20 +291,28 @@ export async function executeKitchenTask(
   const add = (summary: string, data: Record<string, unknown> = {}): void => {
     receipts.push({ ok: true, tool: 'propose_kitchen_task', summary, data: Object.freeze(data) });
   };
+  const authorizationFailure = (step: string): KitchenTaskExecution | null => {
+    if (authorizationStillCurrent === undefined || authorizationStillCurrent()) return null;
+    return failure(`The kitchen grant changed before the ${step} step. Nothing further was executed.`);
+  };
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before it began.');
   let planReceipt: { readonly plan_revision: string; readonly shopping_revision: string; readonly superseded: boolean } | undefined;
   if (task.plan_edits.length > 0) {
+    const blocked = authorizationFailure('meal-plan');
+    if (blocked !== null) return blocked;
     const plan = await kitchen.updateMealPlan({ expectedRevision: task.plan_revision, edits: task.plan_edits }, signal);
     if (plan.ok !== true) {
       return failure(plan.message);
     }
     planReceipt = plan;
-    add(plan.summary, { plan_revision: plan.plan_revision, shopping_revision: plan.shopping_revision, persisted: plan.persisted, persistence: plan.persistence, partial: plan.partial });
+    add(plan.summary, { operation: 'meal_plan', plan_revision: plan.plan_revision, shopping_revision: plan.shopping_revision, persisted: plan.persisted, persistence: plan.persistence, partial: plan.partial });
   }
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before the shopping step.');
   if (task.shopping !== undefined) {
+    const blocked = authorizationFailure('shopping');
+    if (blocked !== null) return blocked;
     // Bind shopping to the authoritative plan receipt (or the proposal's own
     // captured revisions when there was no plan step). Never re-read unrelated
     // intervening context and silently adopt a different revision.
@@ -296,11 +327,13 @@ export async function executeKitchenTask(
     if (shopping.ok !== true) {
       return failure(shopping.message);
     }
-    add(shopping.summary, { shopping_revision: shopping.shopping_revision, plan_revision: shopping.plan_revision, persisted: shopping.persisted, persistence: shopping.persistence, partial: shopping.partial });
+    add(shopping.summary, { operation: 'shopping', shopping_revision: shopping.shopping_revision, plan_revision: shopping.plan_revision, persisted: shopping.persisted, persistence: shopping.persistence, partial: shopping.partial });
   }
 
   if (signal?.aborted) return failure('The approved kitchen task was cancelled before Cooking Mode.');
   if (task.cooking !== undefined) {
+    const blocked = authorizationFailure('Cooking Mode');
+    if (blocked !== null) return blocked;
     const cooking = await kitchen.startCooking({
       recipeId: task.cooking.recipe_id,
       servings: task.cooking.servings,
@@ -308,11 +341,13 @@ export async function executeKitchenTask(
     if (cooking.ok !== true) {
       return failure(cooking.message);
     }
-    add(cooking.summary, { opened: true, recipe_id: cooking.recipe_id, recipe_title: cooking.recipe_title, servings: cooking.servings });
+    add(cooking.summary, { operation: 'cooking', opened: true, recipe_id: cooking.recipe_id, recipe_title: cooking.recipe_title, servings: cooking.servings });
   }
 
   for (const timer of task.timers) {
     if (signal?.aborted) return failure('The approved kitchen task was cancelled before a timer change.');
+    const blocked = authorizationFailure('timer');
+    if (blocked !== null) return blocked;
     const result = timer.action === 'start'
       ? await kitchen.manageTimer({
           action: 'start',
@@ -329,6 +364,7 @@ export async function executeKitchenTask(
       return failure(result.message);
     }
     add(result.summary, {
+      operation: 'timer',
       action: result.action,
       ...(result.timer !== undefined ? { timer: result.timer } : {}),
       ...(result.timers !== undefined ? { timers: result.timers } : {}),
