@@ -310,6 +310,99 @@ function twoTaskNetwork(): NetworkAdapter {
   return adapter;
 }
 
+function interleavedTurnNetwork(): {
+  readonly adapter: NetworkAdapter;
+  readonly releaseOlder: () => void;
+  readonly olderPending: () => boolean;
+  readonly olderResolved: () => boolean;
+} {
+  let releaseOlder: (() => void) | null = null;
+  let olderPending = false;
+  let olderResolved = false;
+  const gate = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  const counts = new Map<string, number>();
+  const adapter = {
+    post: vi.fn(async (path: string, body?: unknown) => {
+      if (path !== '/api/shiso/turn') {
+        return {
+          status: 200,
+          ok: true,
+          data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true },
+        };
+      }
+      const request = (body ?? {}) as Record<string, unknown>;
+      const message = String(request['user_message'] ?? '');
+      const count = counts.get(message) ?? 0;
+      counts.set(message, count + 1);
+      const observation = request['observation'] as Record<string, unknown> | undefined;
+      const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+      if (count === 0) {
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'get_kitchen_context',
+            args: { tool: 'get_kitchen_context' },
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        };
+      }
+      if (count === 1) {
+        if (message.includes('Monday')) {
+          olderPending = true;
+          await gate;
+          olderResolved = true;
+        }
+        return {
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool: 'propose_kitchen_task',
+            args: {
+              tool: 'propose_kitchen_task',
+              expected_plan_revision: data['plan_revision'],
+              expected_shopping_revision: data['shopping_revision'],
+              plan_edits: [{
+                day: message.includes('Monday') ? 'Monday' : 'Tuesday',
+                meal: 'dinner',
+                recipe_title: 'Pasta',
+                servings: 2,
+              }],
+            },
+            model_invocations_used: 2,
+            tool_calls_used: 1,
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text: 'Done.',
+          proposals: [],
+          model_invocations_used: 3,
+          tool_calls_used: 2,
+        },
+      };
+    }),
+    get: vi.fn(async () => ({ status: 404, ok: false, data: {} })),
+    request: vi.fn(async (request: { path: string; body?: unknown }) => (await adapter.post(request.path, request.body)) as never),
+  } as unknown as NetworkAdapter;
+  return {
+    adapter,
+    releaseOlder: () => { releaseOlder?.(); },
+    olderPending: () => olderPending,
+    olderResolved: () => olderResolved,
+  };
+}
+
 function authorityHost(initial: {
   active?: boolean;
   scopes?: ShisoKitchenAuthorityScopes;
@@ -614,6 +707,32 @@ describe('ACI-06 — contextual kitchen approval', () => {
     fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
     await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
     expect(kitchen.plan()).toEqual([]);
+  });
+
+  it('does not let an older turn dismiss a newer turn approval card', async () => {
+    const settings = memorySettings();
+    const kitchen = makeKitchen();
+    const network = interleavedTurnNetwork();
+    const authority = authorityHost();
+    render(<Host settings={settings} network={network.adapter} kitchen={kitchen.capability} authority={authority} />);
+
+    await openAndSend();
+    await waitFor(() => expect(network.olderPending()).toBe(true));
+
+    const composer = screen.getByPlaceholderText('Ask Shiso…');
+    fireEvent.change(composer, { target: { value: 'Plan Tuesday dinner with Pasta for two.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Replace turn' }));
+
+    const cardB = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(cardB.textContent).toContain('Tuesday');
+    network.releaseOlder();
+    await waitFor(() => expect(network.olderResolved()).toBe(true));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+    expect(screen.getByTestId('shiso-kitchen-approval')).toBe(cardB);
+    expect(kitchen.plan()).toEqual([]);
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
   });
 
   it('resolves a pending approval as declined when the surface closes', async () => {

@@ -952,6 +952,7 @@ function ShisoRestoredKitchenReceipt({ summary }: { readonly summary: string }) 
 
 interface PendingKitchenApproval {
   readonly id: string;
+  readonly turnId: string;
   readonly task: ShisoKitchenTask;
   readonly requiredScopes: ShisoKitchenAuthorityScopes | null;
   readonly resolve: (approved: boolean) => void;
@@ -1037,10 +1038,16 @@ export function ShisoModal({
     current.resolve(approved);
   }, []);
 
-  /** Refuse whatever approval currently owns the card, regardless of task id. */
-  const cancelPendingKitchenApproval = useCallback(() => {
+  /**
+   * Refuse the current approval. User actions (Stop, close, conversation
+   * replacement) pass no turn id and cancel whatever is on screen. Turn
+   * completion passes its originating turn id so an older turn can never
+   * dismiss a newer turn's card.
+   */
+  const cancelPendingKitchenApproval = useCallback((expectedTurnId?: string) => {
     const current = pendingKitchenApprovalRef.current;
     if (current === null) return;
+    if (expectedTurnId !== undefined && current.turnId !== expectedTurnId) return;
     pendingKitchenApprovalRef.current = null;
     setPendingKitchenApproval(null);
     current.resolve(false);
@@ -1056,6 +1063,7 @@ export function ShisoModal({
       const id = `${turnId}:${++kitchenApprovalSequenceRef.current}`;
       const entry: PendingKitchenApproval = {
         id,
+        turnId,
         task,
         requiredScopes: autonomousScopesForTask(task),
         resolve,
@@ -2813,6 +2821,7 @@ export function ShisoModal({
     activeTurnControllerRef.current = controller;
     const seq = seqRef.current + 1;
     seqRef.current = seq;
+    const turnId = `turn-${seq}`;
     // Bind this turn to the exact conversation generation that started it. A
     // key switch, a reload, or a history resume advances the generation, so a
     // late provider completion can never be appended to the next transcript.
@@ -3362,7 +3371,7 @@ export function ShisoModal({
         },
         confirmKitchenTask: async (task) => {
           if (!isCurrentTurn() || controller.signal.aborted) return false;
-          return requestKitchenApproval(task, `turn-${seq}`);
+          return requestKitchenApproval(task, turnId);
         },
         ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
@@ -3386,7 +3395,7 @@ export function ShisoModal({
     // A superseded turn can never paint over a newer one, and a turn can never
     // cross into another conversation generation or Vault lifecycle.
     if (!isCurrentTurn()) {
-      cancelPendingKitchenApproval();
+      cancelPendingKitchenApproval(turnId);
       if (isCurrentConversationTurn() && activeTurnVaultRef.current === turnVaultState) {
         activeTurnVaultRef.current = null;
         setBusy(false);
@@ -3399,7 +3408,7 @@ export function ShisoModal({
       return;
     }
     if (outcome.cancelled) {
-      cancelPendingKitchenApproval();
+      cancelPendingKitchenApproval(turnId);
       if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
       setBusy(false);
       setCompletionPulse(false);
@@ -3410,7 +3419,7 @@ export function ShisoModal({
       setStatus('This turn was cancelled. Your conversation is preserved. Review the working recipe before sending another instruction.');
       return;
     }
-    cancelPendingKitchenApproval();
+    cancelPendingKitchenApproval(turnId);
     setConversation(outcome.state);
     setBusy(false);
     if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;

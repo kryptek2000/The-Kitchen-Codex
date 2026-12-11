@@ -3183,6 +3183,150 @@ type: shopping-list
     }
   }, 120000);
 
+  it('removes a permission scope immediately while a provider proposal and settings write are outstanding', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-aci06f1r1-scope-'));
+    roots.push(rootPath);
+    await mkdir(join(rootPath, 'Recipes', 'Dinner'), { recursive: true });
+    await writeFile(join(rootPath, 'Recipes', 'Dinner', 'Chicken.md'), `---
+title: "Chicken"
+tags:
+  - food/recipes
+category: Dinner
+servings: 2
+---
+# Chicken
+## Ingredients
+- 2 chicken thighs
+## Instructions
+1. Sear the chicken.
+`, 'utf8');
+    await writeFile(join(rootPath, 'Meal Plan.md'), `---
+type: meal-plan
+---
+
+# 🍽️ Meal Plan
+`, 'utf8');
+    await writeFile(join(rootPath, 'Shopping List.md'), `---
+type: shopping-list
+---
+
+# 🛒 Grocery Shopping List
+`, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable ACI-06-F1-R1 Scope Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+
+    let step = 0;
+    let releaseProposal: (() => void) | null = null;
+    let proposalPending = false;
+    const proposalGate = new Promise<void>((resolve) => { releaseProposal = resolve; });
+    const network = {
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') {
+          return {
+            status: 200,
+            ok: true,
+            data: path === '/api/providers' ? { providers: [] } : { ok: true, access: 'entitled', available: true },
+          };
+        }
+        const request = (body ?? {}) as Record<string, unknown>;
+        const observation = request['observation'] as Record<string, unknown> | undefined;
+        const data = (observation?.['data'] ?? {}) as Record<string, unknown>;
+        if (step === 0) {
+          step += 1;
+          return { status: 200, ok: true, data: { ok: true, kind: 'tool_request', tool: 'get_kitchen_context', args: { tool: 'get_kitchen_context' } } };
+        }
+        if (step === 1) {
+          step += 1;
+          proposalPending = true;
+          await proposalGate;
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'propose_kitchen_task',
+              args: {
+                tool: 'propose_kitchen_task',
+                expected_plan_revision: data['plan_revision'],
+                expected_shopping_revision: data['shopping_revision'],
+                plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Chicken', servings: 2 }],
+                shopping: {},
+              },
+            },
+          };
+        }
+        return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'Nothing changed.', proposals: [] } };
+      },
+      get: async () => ({ status: 200, ok: true, data: { ok: true } }),
+      request: async (request: { path: string; body?: unknown }) => (await network.post(request.path, request.body)) as never,
+    } as unknown as NetworkAdapter;
+
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable ACI-06-F1-R1 Scope Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+
+    // Explicitly grant both scopes first.
+    fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-toggle'));
+    const planSwitch = await screen.findByTestId('shiso-kitchen-autonomy-plan');
+    fireEvent.click(planSwitch);
+    await waitFor(() => expect(screen.getByTestId('shiso-kitchen-autonomy-plan').getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-shopping'));
+    await waitFor(() => expect(screen.getByTestId('shiso-kitchen-autonomy-shopping').getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
+
+    const originalSet = settings.set;
+    let releaseKitchenSet: (() => void) | null = null;
+    let kitchenSetStarted = false;
+    const settingsGate = new Promise<void>((resolve) => { releaseKitchenSet = resolve; });
+    const setSpy = vi.spyOn(settings, 'set').mockImplementation((async (key: string, value: unknown) => {
+      if (key === SHISO_KITCHEN_AUTHORITY_SETTING) {
+        kitchenSetStarted = true;
+        await settingsGate;
+      }
+      return originalSet(key as never, value as never);
+    }) as never);
+
+    try {
+      const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+      fireEvent.change(composer, { target: { value: 'Plan Monday dinner and prepare the shopping list.' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(proposalPending).toBe(true));
+
+      // Remove shopping while the provider proposal is outstanding.
+      fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
+      fireEvent.click(await screen.findByTestId('shiso-kitchen-autonomy-shopping'));
+      await waitFor(() => expect(kitchenSetStarted).toBe(true));
+      releaseProposal?.();
+
+      const card = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+      expect(card.textContent).toContain('Shopping list');
+      expect(screen.queryByTestId('shiso-kitchen-receipt')).toBeNull();
+
+      releaseKitchenSet?.();
+      await waitFor(() => {
+        const record = settingsValues.get(SHISO_KITCHEN_AUTHORITY_SETTING) as { scopes?: { plan?: boolean; shopping?: boolean } } | undefined;
+        expect(record?.scopes?.plan).toBe(true);
+        expect(record?.scopes?.shopping).toBe(false);
+      });
+      expect(screen.getByTestId('shiso-kitchen-approval')).toBe(card);
+      fireEvent.click(screen.getByTestId('shiso-kitchen-approval-cancel'));
+      await waitFor(() => expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull());
+    } finally {
+      setSpy.mockRestore();
+    }
+  }, 120000);
+
   it('opens Cooking Mode and starts an existing timer with a real receipt', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci05-chefs-counter-'));
