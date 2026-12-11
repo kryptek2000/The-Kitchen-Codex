@@ -4,7 +4,8 @@
  *
  * PURE, platform-neutral, offline. Reuses the project's existing deterministic
  * SHA-256 and strict canonical-serialization machinery
- * (`src/core/nutritionV2/usda/digest.ts`); no new digest namespace is created.
+ * (`src/core/digest.ts`, re-exported by the audited USDA Phase 1 digest
+ * module); no household-specific digest implementation is created.
  *
  * RECORD DIGEST
  * -------------

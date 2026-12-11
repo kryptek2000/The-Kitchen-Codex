@@ -1,4 +1,4 @@
-import { canonicalStringify, sha256Hex } from '../nutritionV2/usda/digest';
+import { canonicalStringify, sha256Hex } from '../digest';
 import type { ShisoKitchenTask } from './protocol';
 
 export const SHISO_KITCHEN_AUTHORITY_SETTING = 'shiso_kitchen_authority_v1';

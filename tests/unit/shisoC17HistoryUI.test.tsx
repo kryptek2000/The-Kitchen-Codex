@@ -239,7 +239,7 @@ describe('S4/S5 — visible Stop, Retry, and honest progress', () => {
     fireEvent.click(screen.getByRole('button', { name: /send/i }));
 
     const steps = await screen.findByTestId('shiso-progress-steps');
-    expect(steps.textContent).toContain('Provider request');
+    expect(steps.textContent).toContain('Working on your request');
     expect(steps.textContent).not.toMatch(/token|stream/i);
     pending.resolve(reply('done'));
   });

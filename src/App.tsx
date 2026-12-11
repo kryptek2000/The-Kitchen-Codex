@@ -92,6 +92,7 @@ import {
   createBrowserVaultAdapter,
   createBrowserAssetAdapter,
   createBrowserSecretAdapter,
+  createBrowserShisoDictationAdapter,
   browserRemoteImageDownloader,
 } from './platform/browser';
 import {
@@ -709,6 +710,7 @@ export default function App({
   );
   const networkAdapter = shisoNetworkAdapterOverride ?? productionNetworkAdapter;
   const voiceService = useMemo(() => createVoiceCache(networkAdapter), [networkAdapter]);
+  const shisoDictationAdapter = useMemo(() => createBrowserShisoDictationAdapter(), []);
   // App-owned voice service lifecycle. The service is created once per App
   // instance and shared by Recipe Detail (prewarming) and Cooking Mode
   // (foreground narration). It must survive ordinary rerenders, be
@@ -7292,6 +7294,7 @@ export default function App({
         onConversationsChanged={handleConversationsChanged}
         conversationHistory={conversationHistoryProps}
         network={networkAdapter}
+        dictationAdapter={shisoDictationAdapter}
         vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
         kitchen={shisoKitchenCapability}
         kitchenAuthority={{

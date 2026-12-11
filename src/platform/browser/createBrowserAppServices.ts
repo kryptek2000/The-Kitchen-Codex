@@ -26,6 +26,7 @@ import { BrowserSettingsAdapter } from './BrowserSettingsAdapter';
 import { BrowserNetworkAdapter, type BrowserNetworkAdapterOptions } from './BrowserNetworkAdapter';
 import { BrowserAssetAdapter } from './BrowserAssetAdapter';
 import { BrowserSecretAdapter } from './BrowserSecretAdapter';
+import { BrowserShisoDictationAdapter } from './BrowserShisoDictationAdapter';
 
 /** Builds a browser localStorage-backed settings adapter. */
 export function createBrowserSettingsAdapter(): BrowserSettingsAdapter {
@@ -56,4 +57,9 @@ export function createBrowserVaultAdapter(folderHandle: unknown): BrowserFsaVaul
 /** Builds a browser File System Access asset adapter from a connected directory handle. */
 export function createBrowserAssetAdapter(folderHandle: unknown): BrowserAssetAdapter {
   return new BrowserAssetAdapter(folderHandle as FsaDirectoryHandleLike);
+}
+
+/** Builds the browser Web Speech dictation adapter for SHISO (optional capability). */
+export function createBrowserShisoDictationAdapter(): BrowserShisoDictationAdapter {
+  return new BrowserShisoDictationAdapter();
 }

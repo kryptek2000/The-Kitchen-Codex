@@ -260,9 +260,12 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
     // The user asked for an EDIT, not a save. The working copy exists.
     await send('change the chicken to turkey');
     await waitFor(() => expect(screen.getByText(/I could not confirm the full requested operation/)).toBeTruthy(), { timeout: 15000 });
-    // The tool genuinely executed its cycle (badge rendered), so the refusal is
-    // the provider's, not a missing port.
-    expect(screen.getAllByText('save working recipe').length).toBeGreaterThan(0);
+    // The tool genuinely executed its cycle (neutral badge rendered), so the
+    // refusal is the provider's, not a missing port.
+    expect(screen.getAllByText('Recipe save').length).toBeGreaterThan(0);
+    // A failed/unauthorized save must never be presented as a completed save.
+    expect(screen.queryByText('Recipe saved')).toBeNull();
+    expect(screen.queryByText(/saved to the Vault/i)).toBeNull();
     // THE SECURITY ASSERTION: no vault write was authorized or performed.
     expect(grants).toHaveLength(0);
   }, 60000);

@@ -620,6 +620,8 @@ describe('household registry — module purity', () => {
       'src/core/nutritionV2/household/initialLock.ts',
       'src/core/nutritionV2/household/initialProvenance.ts',
       'src/core/nutritionV2/usda/digest.ts',
+      // Shared, domain-neutral digest primitive extracted from Phase 1.
+      'src/core/digest.ts',
       'src/core/nutritionV2/units.ts',
       'src/core/nutritionV2/schema.ts',
       'src/core/nutritionV2/nutrients.ts',

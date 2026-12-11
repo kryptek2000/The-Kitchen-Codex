@@ -1,37 +1,37 @@
 import { shisoNutritionFailureMessage } from '../application/shisoNutritionResponse';
 
-/** User-facing past-tense names for completed capabilities. */
+/** Neutral capability names. Outcome claims belong only to verified receipts. */
 const SHISO_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  get_kitchen_context: 'Kitchen checked',
-  propose_kitchen_task: 'Kitchen task prepared',
-  update_meal_plan: 'Meal plan updated',
-  prepare_shopping_list: 'Shopping list prepared',
-  start_cooking_mode: 'Cooking Mode opened',
-  manage_timer: 'Timer updated',
-  get_current_recipe: 'Recipe read',
-  get_vault_status: 'Vault checked',
-  search_vault_recipes: 'Vault searched',
-  get_vault_recipe: 'Recipe read',
-  select_vault_recipe: 'Recipe selected',
-  inventory_vault_images: 'Images checked',
-  generate_recipe_image: 'Image prepared',
-  research_culinary: 'Sources checked',
-  get_nutrition_review: 'Nutrition review read',
-  load_usda_catalog: 'Nutrition catalog loaded',
-  get_branded_evidence: 'Nutrition evidence read',
-  search_usda_foods: 'Foods searched',
-  inspect_usda_food: 'Food record read',
-  investigate_ingredient_amount: 'Ingredient checked',
-  investigate_unresolved_ingredients: 'Ingredients checked',
-  run_nutrition_analysis: 'Nutrition analyzed',
-  complete_nutrition: 'Nutrition completed',
-  apply_ingredient_edits: 'Recipe edited',
-  scale_recipe: 'Recipe scaled',
-  correct_nutrition_ingredient: 'Ingredient corrected',
-  apply_nutrition_corrections: 'Nutrition corrected',
-  select_usda_nutrition_source: 'Nutrition source selected',
-  apply_nutrition_review: 'Nutrition applied',
-  save_working_recipe: 'Recipe saved',
+  get_kitchen_context: 'Kitchen context',
+  propose_kitchen_task: 'Kitchen task',
+  update_meal_plan: 'Meal plan',
+  prepare_shopping_list: 'Shopping list',
+  start_cooking_mode: 'Cooking Mode',
+  manage_timer: 'Timer',
+  get_current_recipe: 'Recipe',
+  get_vault_status: 'Vault status',
+  search_vault_recipes: 'Vault search',
+  get_vault_recipe: 'Recipe',
+  select_vault_recipe: 'Recipe selection',
+  inventory_vault_images: 'Image inventory',
+  generate_recipe_image: 'Recipe image',
+  research_culinary: 'Culinary research',
+  get_nutrition_review: 'Nutrition review',
+  load_usda_catalog: 'Nutrition catalog',
+  get_branded_evidence: 'Nutrition evidence',
+  search_usda_foods: 'Food search',
+  inspect_usda_food: 'Food record',
+  investigate_ingredient_amount: 'Ingredient investigation',
+  investigate_unresolved_ingredients: 'Ingredient investigation',
+  run_nutrition_analysis: 'Nutrition analysis',
+  complete_nutrition: 'Nutrition completion',
+  apply_ingredient_edits: 'Recipe edit',
+  scale_recipe: 'Recipe scaling',
+  correct_nutrition_ingredient: 'Ingredient correction',
+  apply_nutrition_corrections: 'Nutrition correction',
+  select_usda_nutrition_source: 'Nutrition source',
+  apply_nutrition_review: 'Nutrition apply',
+  save_working_recipe: 'Recipe save',
 });
 
 /** User-facing present-tense activity for real progress events. */
@@ -134,6 +134,7 @@ import {
 } from '../application/shisoConversation';
 import type { ShisoToolContext } from '../application/shisoTools';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
+import type { ShisoDictationAdapter } from '../application/adapters/ShisoDictationAdapter';
 import type { SettingsAdapter } from '../application/adapters/SettingsAdapter';
 import {
   createShisoConversationOwner,
@@ -226,6 +227,8 @@ export interface ShisoModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly network: NetworkAdapter;
+  /** Browser dictation adapter supplied by the composition root. */
+  readonly dictationAdapter?: ShisoDictationAdapter;
   /** Shared application-owned Vault capability boundary. */
   readonly vaultCapabilities?: ShisoVaultCapability;
   /** ACI-05 application-owned Meal Planner, Shopping List, Cooking Mode and timer owners. */
@@ -963,6 +966,7 @@ export function ShisoModal({
   isOpen,
   onClose,
   network,
+  dictationAdapter,
   vaultCapabilities,
   kitchen,
   vaultScope,
@@ -1143,7 +1147,7 @@ export function ShisoModal({
   const createdSaveOperationRef = useRef(0);
   const shiso = useShiso();
   const heartVoice = useShisoHeartVoice(network, isOpen);
-  const dictation = useShisoDictation((text) => {
+  const dictation = useShisoDictation(dictationAdapter, (text) => {
     setDraft((previous) => previous.trim().length > 0 ? `${previous.trim()} ${text}` : text);
   });
   const creationMode = shiso.source === 'create';

@@ -89,6 +89,7 @@ describe('ACI-06 kitchen authority record', () => {
 
   it('forms an opaque scope from Vault identity without storing the locator', () => {
     const scope = kitchenAuthorityVaultScope({ kind: 'filesystem', locator: '/home/person/Recipes' });
+    expect(scope).toBe('vault:16e7a1504b8141a98974755b93a3dcba351c10a25328aa87bb96950a1acdc6f4');
     expect(scope).toMatch(/^vault:[0-9a-f]{64}$/);
     expect(scope).not.toContain('/home/person');
     expect(scope).toBe(kitchenAuthorityVaultScope({ kind: 'filesystem', locator: ' /home/person/Recipes ' }));

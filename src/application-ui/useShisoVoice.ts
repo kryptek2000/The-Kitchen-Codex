@@ -10,6 +10,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
+import type {
+  ShisoDictationAdapter,
+  ShisoDictationSession,
+} from '../application/adapters/ShisoDictationAdapter';
 import { normalizeSpeechText } from '../application/speechText';
 
 export const SHISO_SPEECH_MAX_CHARS = 480;
@@ -253,19 +257,6 @@ export function useShisoHeartVoice(
   return { state, available, reason, speak, stop };
 }
 
-type RecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((event: any) => void) | null;
-  onerror: ((event: any) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-
 export interface ShisoDictation {
   readonly available: boolean;
   readonly listening: boolean;
@@ -274,97 +265,62 @@ export interface ShisoDictation {
   readonly stop: () => void;
 }
 
-/** Browser dictation is an explicit input aid, not a provider promise. */
-export function useShisoDictation(onText: (text: string) => void): ShisoDictation {
+/**
+ * Dictation is an explicit input aid. The browser speech API lives behind the
+ * platform adapter; this hook remains platform-neutral.
+ */
+export function useShisoDictation(
+  adapter: ShisoDictationAdapter | undefined,
+  onText: (text: string) => void,
+): ShisoDictation {
   const [available, setAvailable] = useState(false);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const recognitionRef = useRef<RecognitionLike | null>(null);
+  const sessionRef = useRef<ShisoDictationSession | null>(null);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
 
   useEffect(() => {
-    const globalWindow = typeof window === 'undefined' ? null : window as unknown as {
-      SpeechRecognition?: new () => RecognitionLike;
-      webkitSpeechRecognition?: new () => RecognitionLike;
-    };
-    setAvailable(globalWindow !== null
-      && (typeof globalWindow.SpeechRecognition === 'function'
-        || typeof globalWindow.webkitSpeechRecognition === 'function'));
+    setAvailable(adapter?.available === true);
     return () => {
-      try { recognitionRef.current?.abort(); } catch { /* best effort */ }
-      recognitionRef.current = null;
+      try { sessionRef.current?.abort(); } catch { /* best effort */ }
+      sessionRef.current = null;
     };
-  }, []);
+  }, [adapter]);
 
   const stop = useCallback(() => {
-    try { recognitionRef.current?.stop(); } catch { /* best effort */ }
+    try { sessionRef.current?.stop(); } catch { /* best effort */ }
+    sessionRef.current = null;
+    setListening(false);
   }, []);
 
   const start = useCallback(() => {
-    if (recognitionRef.current !== null) {
-      try { recognitionRef.current.stop(); } catch { /* best effort */ }
+    if (sessionRef.current !== null) {
+      stop();
       return;
     }
-    const globalWindow = typeof window === 'undefined' ? null : window as unknown as {
-      SpeechRecognition?: new () => RecognitionLike;
-      webkitSpeechRecognition?: new () => RecognitionLike;
-    };
-    const Recognition = globalWindow?.SpeechRecognition ?? globalWindow?.webkitSpeechRecognition;
-    if (typeof Recognition !== 'function') {
+    if (adapter === undefined || !adapter.available) {
       setError('Voice input is not available in this app shell.');
       return;
     }
     setError(null);
-    let recognition: RecognitionLike;
-    try {
-      recognition = new Recognition();
-    } catch {
+    let session: ShisoDictationSession | null = null;
+    session = adapter.start({
+      onTranscript: (text) => onTextRef.current(text),
+      onError: (message) => setError(message),
+      onEnd: () => {
+        if (sessionRef.current === session) sessionRef.current = null;
+        setListening(false);
+      },
+    });
+    if (session === null) {
+      setListening(false);
       setError('Voice input could not start in this app shell.');
       return;
     }
-    recognition.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    recognition.onresult = (event: any) => {
-      const results = event?.results;
-      if (!results) return;
-      const pieces: string[] = [];
-      for (let index = event.resultIndex ?? 0; index < results.length; index += 1) {
-        const result = results[index];
-        if (result?.isFinal !== true) continue;
-        const text = String(result[0]?.transcript ?? '').trim();
-        if (text.length > 0) pieces.push(text);
-      }
-      if (pieces.length > 0) onTextRef.current(pieces.join(' '));
-    };
-    recognition.onerror = (event: any) => {
-      const code = String(event?.error ?? '');
-      setError(
-        code === 'not-allowed' || code === 'service-not-allowed'
-          ? 'Microphone permission was denied.'
-          : code === 'no-speech'
-            ? 'No speech was detected. Try again when you are ready.'
-            : code === 'network'
-              ? 'The browser voice-input service is unavailable.'
-              : 'Voice input stopped before a transcript was available.',
-      );
-    };
-    recognition.onend = () => {
-      if (recognitionRef.current === recognition) recognitionRef.current = null;
-      setListening(false);
-    };
-    recognitionRef.current = recognition;
+    sessionRef.current = session;
     setListening(true);
-    try {
-      recognition.start();
-    } catch {
-      recognitionRef.current = null;
-      setListening(false);
-      setError('Voice input could not start in this app shell.');
-    }
-  }, []);
+  }, [adapter, stop]);
 
   return { available, listening, error, start, stop };
 }
