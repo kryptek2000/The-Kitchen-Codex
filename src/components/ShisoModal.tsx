@@ -352,6 +352,7 @@ export interface ShisoModalProps {
     readonly lineRef: string;
     readonly fdcId: number;
     readonly portionIndex?: number;
+    readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }) => import('../core/shiso/protocol').ShisoNutritionSourceSelectionOutcome;
   readonly nutritionRows: readonly LiveRowState[];
   readonly nutritionAiContributions?: readonly AiNutrientContribution[];
@@ -1129,6 +1130,17 @@ export function ShisoModal({
     consumed: boolean;
   }>({ authorized: false, reason: 'no_explicit_request', recipeIdentity: '', targetRecipe: null, turn: 0, consumed: true });
   const [createdDraft, setCreatedDraft] = useState<GeneratedRecipeDraft | null>(null);
+  /**
+   * The canonical recipe saved from the current creation task. It remains the
+   * authoritative SHISO/image target until the owner deliberately changes the
+   * ambient recipe or conversation. Without this, a new wings recipe was saved
+   * while the surface kept targeting the salad it was opened from.
+   */
+  const [createdSavedRecipe, setCreatedSavedRecipe] = useState<ObsidianRecipe | null>(null);
+  const createdSavedRecipeRef = useRef<ObsidianRecipe | null>(null);
+  createdSavedRecipeRef.current = createdSavedRecipe;
+  /** Ambient recipe that owned the surface when the creation task began. */
+  const creationOriginRecipeIdRef = useRef<string | null>(null);
   const [createdProvenance, setCreatedProvenance] = useState<GeneratedRecipeProvenance | null>(null);
   const [priorCreatedDraft, setPriorCreatedDraft] = useState<{ draft: GeneratedRecipeDraft; provenance: GeneratedRecipeProvenance; task: CreationTaskIdentity | null } | null>(null);
   const [createdTitle, setCreatedTitle] = useState('');
@@ -1253,6 +1265,19 @@ export function ShisoModal({
     recipeIdentityOf(recipe),
   );
   const conversationKey = activeConversationKeyOverride ?? conversationContextKey;
+  // A new conversation starts with no inherited creation/image target.
+  useEffect(() => {
+    setCreatedSavedRecipe(null);
+    createdSavedRecipeRef.current = null;
+    creationOriginRecipeIdRef.current = null;
+  }, [conversationKey]);
+  const ambientRecipeId = recipe?.id ?? null;
+  const createdTargetActive = createdSavedRecipe !== null && (
+    ambientRecipeId === null
+    || ambientRecipeId === createdSavedRecipe.id
+    || ambientRecipeId === creationOriginRecipeIdRef.current
+  );
+  const activeRecipeForContext = createdTargetActive ? createdSavedRecipe : recipe;
   // A transcript switch invalidates the previous pending approval. The exact
   // task is never persisted as an actionable proposal.
   useEffect(() => {
@@ -1895,7 +1920,7 @@ export function ShisoModal({
     panel.scrollIntoView({ block: 'end', inline: 'nearest' });
   }, [isOpen, imageState.phase, securePreviewUrl]);
 
-  const recipeContext = useShisoRecipeContext(recipe);
+  const recipeContext = useShisoRecipeContext(activeRecipeForContext);
   const nutritionRowsMatchRecipe = recipeContext !== null &&
     recipeContext.ingredients.length === nutritionRows.length &&
     recipeContext.ingredients.every((ingredient, index) => ingredient.line_ref === nutritionRows[index]?.line_ref);
@@ -2357,6 +2382,7 @@ export function ShisoModal({
           .filter((term) => term.length >= 3 && !['food', 'raw', 'fresh', 'with', 'and', 'from'].includes(term));
         return terms.some((term) => message.includes(term)) && lineRef.length > 0;
       },
+      standingNutritionAuthority: nutritionAuthority.enabled && nutritionAuthority.vaultScope.length > 0,
       get applyNutritionReview() {
         if (draftForTools !== null) return () => draftCapabilities.applyReview();
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionReview;
@@ -2742,6 +2768,13 @@ export function ShisoModal({
         return { saved: true, recipe: savedRecipe, report: null, superseded: true };
       }
       const imageRequested = creationImageRequestedRef.current;
+      if (savedRecipe !== null) {
+        // The newly saved recipe is now the exact SHISO creation/image target.
+        // Keep it until the owner deliberately changes the ambient recipe or
+        // starts a new conversation/task.
+        setCreatedSavedRecipe(savedRecipe);
+        createdSavedRecipeRef.current = savedRecipe;
+      }
       setCreatedDraft(null);
       setCreatedProvenance(null);
       setPriorCreatedDraft(null);
@@ -2871,8 +2904,27 @@ export function ShisoModal({
     //    authoritative inventory result stored from a previous observation;
     //  - ambiguous/absent targets grant nothing and the turn asks the owner.
     const imageIntent = classifyImageGenerationIntent(message);
+    // Read-only/information questions remain a safety boundary. This is a
+    // NEGATIVE gate on the existing explicit-intent classifier, not a retry
+    // phrase list: ordinary continuation wording stays model-led.
+    const readOnlyImageRequest = imageIntent.reason === 'inventory_or_information' || imageIntent.reason === 'how_to_question';
     const followUpRequest = classifyImageFollowUpRequest(message);
-    const selectedImageTarget = runCreationFlow ? null : (getImageRecipe?.() ?? null);
+    const activeImageSession = activeImageSessionRef.current;
+    // A continuation target is the exact active task for THIS conversation, or
+    // the just-saved creation recipe while it remains the authoritative target.
+    // The model interprets the owner's intent; this value only supplies trusted
+    // task/recipe context. It is never spending authorization by itself.
+    const activeTaskTarget = activeImageSession !== null && activeImageSession.key === conversationKey
+      ? activeImageSession.recipe
+      : null;
+    const createdContinuationTarget = createdTargetActive && createdSavedRecipe !== null
+      ? createdSavedRecipe
+      : null;
+    // The just-saved creation recipe outranks an ambient recipe session; a
+    // deliberate recipe/conversation change clears createdTargetActive.
+    const continuationTarget = createdContinuationTarget ?? activeTaskTarget;
+    const selectedImageTarget = runCreationFlow ? null
+      : createdContinuationTarget ?? (getImageRecipe?.() ?? null);
     const imageRevisionAtTurn = readCurrentImageRevision();
     imageInventoryEvidenceRef.current.noteImageRevision(imageRevisionAtTurn);
     // Resolve evidence BEFORE opening this turn's epoch. Opening the turn makes
@@ -2915,6 +2967,16 @@ export function ShisoModal({
       } else if (imageIntent.authorized && selectedImageTarget !== null) {
         imageGrantTarget = selectedImageTarget;
         imageGrantAuthorized = true;
+        imageGrantReason = imageIntent.reason;
+      } else if (!readOnlyImageRequest && continuationTarget !== null) {
+        // Model-led continuation. The exact active task/recipe identity is
+        // supplied to the model; it decides whether the message continues the
+        // task. The application still validates this target, turn ownership and
+        // the active controller, and the controller still owns quote,
+        // confirmation, preview and canonical save.
+        imageGrantTarget = continuationTarget;
+        imageGrantAuthorized = true;
+        imageGrantReason = 'active_task_continuation';
       } else if (followUpRequest && uniqueInventoryTarget !== null) {
         imageGrantTarget = uniqueInventoryTarget;
         imageGrantAuthorized = true;
@@ -2924,8 +2986,8 @@ export function ShisoModal({
         imageGrantAuthorized = true;
       }
       // Keep the selected target visible to the refusal path so the model gets
-      // a precise "explicit user request required" result, but never authorize
-      // or open a workflow from a read-only/informational message.
+      // a precise "no authorized target" result, but never authorize or open a
+      // workflow from a read-only/informational message.
       if (!imageGrantAuthorized && selectedImageTarget !== null && imageClarification === null) {
         imageGrantTarget = selectedImageTarget;
       }
@@ -2969,6 +3031,11 @@ export function ShisoModal({
     }
 
     if (runCreationFlow) {
+      if (createdDraft === null && creationTaskRef.current === null && clearNewCreation) {
+        creationOriginRecipeIdRef.current = recipe?.id ?? null;
+        setCreatedSavedRecipe(null);
+        createdSavedRecipeRef.current = null;
+      }
       if (creationClassification.imageRequested) {
         creationImageRequestedRef.current = true;
         setCreatedImageRequested(true);
@@ -3236,7 +3303,14 @@ export function ShisoModal({
 
     const turnWorkingStateNote = [
       workingStateNote,
-      imageGrantTarget !== null ? `Authorized image target for this user turn: ${imageGrantTarget.title}.` : '',
+      imageGrantTarget !== null
+        ? imageGrantAuthorized
+          ? `Authorized image target for this user turn: ${imageGrantTarget.title}.`
+          : `Current image target for context only: ${imageGrantTarget.title}. No image request is authorized for this message.`
+        : '',
+      nutritionAuthority.enabled && nutritionAuthority.vaultScope.length > 0
+        ? 'Standing nutrition authority is active for this Vault. For an equal authored alternative, select one reasonable branch, state the assumption, and complete the existing nutrition workflow; never combine alternatives.'
+        : '',
     ].filter(Boolean).join(' ');
     const turnVaultCapability = vaultCapabilities === undefined
       ? undefined
@@ -3466,7 +3540,7 @@ export function ShisoModal({
     nutritionUnsaved, recipeContext, recipeKey, sessionIdentity, toolContext, creationMode,
     createdDraft, createdProvenance, onSaveCreatedDraft, createdTitle, createdDescription,
     createdServings, createdIngredients, createdSteps, creationTaskName, createdImageRequested,
-    createdSaveMessage,
+    createdSaveMessage, createdSavedRecipe, createdTargetActive, recipe,
     editableCreatedDraft, saveCreatedDraftNow,
     nutritionCoverage, effectiveNutritionSummary, workingStateNote, conversationLoading,
     getSaveAuthorizationRecipe, getImageRecipe, getImageRecipeById, conversationKey,

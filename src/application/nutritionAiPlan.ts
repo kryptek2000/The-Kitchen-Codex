@@ -51,6 +51,7 @@ import {
   type AiAdvancedPlanTarget,
   type AiAdvancedPlanTargetBinding,
 } from '../core/nutritionV2/aiAdvancedPlanTarget';
+import { classifyAuthoredAlternatives } from '../core/nutritionV2/authoredAlternatives';
 
 /** The dedicated AI-2B planning endpoint (never the interpretation endpoint). */
 export const NUTRITION_PLAN_ENDPOINT = '/api/nutrition/plan-ingredients';
@@ -303,8 +304,15 @@ export async function requestAiAdvancedCandidatePlan(
     const target = targetByLine.get(entry.line_ref);
     if (target === undefined) return entry;
     const ambiguous = target.ambiguity?.ambiguous === true;
+    // Only EQUAL authored alternatives are a hard planning boundary. A
+    // parenthetical permitted substitute has an authored primary branch and is
+    // planned against that branch; it is not an unresolved choice.
     const hasAlternatives = (target.alternatives?.length ?? 0) > 0;
-    if (!ambiguous && !hasAlternatives) return entry;
+    const policy = classifyAuthoredAlternatives(target.source_text);
+    // Unknown authored shapes remain conservative (withhold); only a proven
+    // primary branch proceeds.
+    const hasEqualAlternatives = hasAlternatives && (policy === null || policy.equal);
+    if (!ambiguous && !hasEqualAlternatives) return entry;
     const { candidate_ref: _stripped, ...rest } = entry;
     return { ...rest, review_required: true } as typeof entry;
   });

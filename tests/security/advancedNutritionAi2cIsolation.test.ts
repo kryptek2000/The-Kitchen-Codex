@@ -76,8 +76,12 @@ const STABLE_AI2B: Record<string, string> = {
   // CULINARY-IDENTITY-1: prompt-only shared culinary guidance was added to the
   // AI-2B instruction block. The closed plan contract, authority boundaries and
   // response handling are unchanged.
-  'server/nutritionPlan.ts': '583e394cbb6d3d8d8d92c27470bbb0ca46ab2e0a5d2cd896c6c8b0110210e7da',
-  'src/application/nutritionAiPlan.ts': '7e8a6a372e2f00cba68686b32a73967141897c113dc308277d67bd80afa465b8',
+  // ACI-LA1: authored-primary alternative policy at the same independent
+  // server boundary; the plan contract and authority rules are unchanged.
+  'server/nutritionPlan.ts': '3181fffd584a652db4be1c10fe2ad45c906779ea9e7841677e734b62d36dca9f',
+  // ACI-LA1: the matching application-boundary policy uses the neutral
+  // authored-alternative helper; no authority or transport contract changed.
+  'src/application/nutritionAiPlan.ts': '74b6c80a25f36d6a12f25bf0235b06b1961401265e5f45c3d3a37e102939fb47',
 };
 
 /**
@@ -117,7 +121,9 @@ const THAWED_BY_9B4: Record<string, string> = {
   // AN-SEM-1 (architect-authorized semantic-contract repair) changes the same
   // already-thawed contract: meaningful-content schema/helpers and explicit
   // non-resolution classification. No other frozen module is widened.
-  'src/core/nutritionV2/aiAdvanced.ts': 'c9c9778a82518c3b65381aa041f94e466091f8beb36392c77028c9f567afbd5f',
+  // ACI-LA1: the already-thawed guard now distinguishes an authored primary
+  // parenthetical from an equal choice. No rejected input is accepted.
+  'src/core/nutritionV2/aiAdvanced.ts': '9dfcde5638f306325b97550409815b6d2ffd1633bde34adc661786395a1c8503',
 };
 
 /**

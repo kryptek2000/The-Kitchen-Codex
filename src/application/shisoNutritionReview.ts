@@ -57,6 +57,13 @@ export interface ShisoNutritionReviewController {
     readonly fdcId: number;
     /** Omit for a line whose authored mass is already authoritative. */
     readonly portionIndex?: number;
+    /**
+     * ACI-LA1-F1: who made the selection. `shiso_user_directed` is an explicit
+     * owner direction; `shiso_delegated` is SHISO's own judgment under the
+     * owner's standing nutrition authority. Omitted keeps the historical
+     * SHISO-directed behavior.
+     */
+    readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }) => ShisoNutritionSourceSelectionOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
@@ -355,7 +362,12 @@ export function createShisoNutritionReviewController(
     // same boundary before Apply/Save.
     return rows.map((row) => {
       const evidence = state.preview?.ingredients.find((entry) => entry.line_ref === row.line_ref);
-      if (evidence?.outcome !== 'ambiguous' || evidence.match_status === 'user_confirmed') return row;
+      if (
+        evidence?.outcome !== 'ambiguous' ||
+        evidence.match_status === 'user_confirmed' ||
+        evidence.match_status === 'assistant_user_directed' ||
+        evidence.match_status === 'assistant_delegated'
+      ) return row;
       return {
         ...row,
         status: 'needs_match' as const,
@@ -490,7 +502,7 @@ export function createShisoNutritionReviewController(
       state = next;
       return recalculate();
     },
-    selectUsdaNutritionSource: ({ lineRef, fdcId, portionIndex }) => {
+    selectUsdaNutritionSource: ({ lineRef, fdcId, portionIndex, selectionOrigin }) => {
       const row = state.rows.find((candidate) => candidate.line_ref === lineRef);
       const entry = adapted.find((candidate) => candidate.line_ref === lineRef);
       const fail = (code: string, summary: string): ShisoNutritionSourceSelectionOutcome => ({
@@ -527,7 +539,7 @@ export function createShisoNutritionReviewController(
         review_digest: row.review_digest ?? '',
         record_digest: hit.record_digest,
         catalog_digest: session.metadata().catalog_digest,
-        selectionOrigin: 'shiso_user_directed' as const,
+        selectionOrigin: selectionOrigin ?? 'shiso_user_directed',
         description: hit.description,
       });
       const selection = selectionFromMatchChoice(match, lineRef);

@@ -17,13 +17,14 @@ import {
 } from "../../server/ai/imageProvider.js";
 import { ProviderOperationError, classifyProviderError } from "../../server/ai/providerErrors.js";
 import { GeminiImageProvider } from "../../server/ai/geminiImageProvider.js";
+import { OpenRouterImageProvider } from "../../server/ai/openRouterImageProvider.js";
 
 describe("mapImageProviderErrorToHttp — distinct end-to-end taxonomy", () => {
   it("QUOTA maps distinctly to IMAGE_PROVIDER_QUOTA (503)", () => {
     const err = new ProviderOperationError("QUOTA", "quota exceeded", { providerId: "gemini-image" });
     expect(mapImageProviderErrorToHttp(err)).toEqual({
       status: 503,
-      error: "Image generation quota has been reached. Please try again later.",
+      error: "The image provider account has insufficient credits or quota. Add credits in the provider account or choose another image model.",
       code: "IMAGE_PROVIDER_QUOTA",
     });
   });
@@ -132,5 +133,46 @@ describe("mapImageProviderErrorToHttp — distinct end-to-end taxonomy", () => {
     expect(classifyProviderError(Object.assign(new Error("bad"), { status: 401 }))).toBe("AUTH");
     expect(classifyProviderError(Object.assign(new Error("down"), { status: 503 }))).toBe("UNAVAILABLE");
     expect(classifyProviderError(Object.assign(new Error("op aborted"), { name: "AbortError" }))).toBe("TIMEOUT");
+  });
+});
+
+describe("OpenRouter image failure fixtures", () => {
+  function providerWith(status: number, body: unknown) {
+    const fetchFn = async () => ({
+      ok: false,
+      status,
+      headers: { get: () => null },
+      json: async () => body,
+    });
+    return new OpenRouterImageProvider({ fetchFn: fetchFn as never, credential: "test-key" });
+  }
+
+  async function codeFor(status: number, body: unknown): Promise<string> {
+    try {
+      await providerWith(status, body).generateImage("A simple test prompt", { model: "google/gemini-2.5-flash-image" } as never);
+      return "unexpected-success";
+    } catch (error) {
+      return String((error as { code?: unknown }).code ?? "");
+    }
+  }
+
+  it("classifies 402 insufficient credits as QUOTA, not a local limiter", async () => {
+    expect(await codeFor(402, { error: { code: 402, message: "Insufficient credits" } })).toBe("QUOTA");
+  });
+
+  it("classifies 429 as RATE_LIMIT", async () => {
+    expect(await codeFor(429, { error: { code: 429, message: "Too many requests" } })).toBe("RATE_LIMIT");
+  });
+
+  it("classifies wrapped 529 / provider capacity as UNAVAILABLE, not QUOTA", async () => {
+    expect(await codeFor(400, { error: { code: 529, message: "Provider overloaded" } })).toBe("UNAVAILABLE");
+    expect(await codeFor(400, { error: { code: 400, message: "Provider capacity temporarily exhausted" } })).toBe("UNAVAILABLE");
+  });
+
+  it("keeps the observed external-quota message distinct and actionable", () => {
+    const mapped = mapImageProviderErrorToHttp(new ProviderOperationError("QUOTA", "quota exceeded"));
+    expect(mapped?.code).toBe("IMAGE_PROVIDER_QUOTA");
+    expect(mapped?.error).toContain("insufficient credits or quota");
+    expect(mapped?.error).toContain("choose another image model");
   });
 });

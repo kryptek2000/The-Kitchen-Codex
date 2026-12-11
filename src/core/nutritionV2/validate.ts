@@ -628,12 +628,12 @@ function validateInertCodexNutrition(
       ) {
         diag.add('invalid_match_status');
       }
-      if (entry.selection_origin !== undefined && entry.selection_origin !== 'shiso_user_directed') {
+      if (entry.selection_origin !== undefined && entry.selection_origin !== 'shiso_user_directed' && entry.selection_origin !== 'shiso_delegated') {
         diag.add('invalid_selection_origin');
       }
       if (typeof entry.resolved !== 'boolean' || typeof entry.user_confirmed !== 'boolean') {
         diag.add('invalid_ingredient_flags');
-      } else if (entry.resolved !== (matchStatus === 'confirmed' && (entry.user_confirmed === true || entry.selection_origin === 'shiso_user_directed'))) {
+      } else if (entry.resolved !== (matchStatus === 'confirmed' && (entry.user_confirmed === true || entry.selection_origin === 'shiso_user_directed' || entry.selection_origin === 'shiso_delegated'))) {
         diag.add('ingredient_resolution_inconsistent');
       }
       let amount: IngredientEvidence['amount'];
@@ -888,7 +888,11 @@ function validateInertCodexNutrition(
         match_status: matchStatus as IngredientEvidence['match_status'],
         resolved: entry.resolved === true,
         user_confirmed: entry.user_confirmed === true,
-        ...(entry.selection_origin === 'shiso_user_directed' ? { selection_origin: 'shiso_user_directed' as const } : {}),
+        ...(entry.selection_origin === 'shiso_user_directed'
+          ? { selection_origin: 'shiso_user_directed' as const }
+          : entry.selection_origin === 'shiso_delegated'
+            ? { selection_origin: 'shiso_delegated' as const }
+            : {}),
         ...(amount ? { amount } : {}),
         ...(conversionBasis ? { conversion_basis: conversionBasis } : {}),
         ...(householdPortion ? { household_portion: householdPortion } : {}),

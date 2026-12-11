@@ -454,8 +454,12 @@ function buildPersistenceBlock(
       // reviewed evidence. SHISO-directed selections are the one explicit
       // exception: retain their distinct origin without relabeling them as a
       // human click.
-      user_confirmed: entry.match_status !== 'assistant_user_directed',
-      ...(entry.selection_origin === 'shiso_user_directed' ? { selection_origin: 'shiso_user_directed' as const } : {}),
+      user_confirmed: entry.match_status !== 'assistant_user_directed' && entry.match_status !== 'assistant_delegated',
+      ...(entry.selection_origin === 'shiso_user_directed'
+        ? { selection_origin: 'shiso_user_directed' as const }
+        : entry.selection_origin === 'shiso_delegated'
+          ? { selection_origin: 'shiso_delegated' as const }
+          : {}),
       amount: { value: canonicalGrams, unit: 'g' },
       ...(conversion ? { conversion_basis: conversion } : {}),
       ...(entry.mass_source === 'count_portion' ? { count_portion: { unit: entry.count_unit ?? null, size: entry.count_size ?? null, quantity: entry.count_ingredient_amount, portion_amount: entry.count_portion_amount, gram_weight: entry.count_gram_weight } } : {}),
@@ -482,8 +486,8 @@ function buildPersistenceBlock(
     const evidence = evidenceByRef.get(entry.line_ref);
     const reviewedFood =
       evidence !== undefined &&
-      (evidence.user_confirmed === true || evidence.selection_origin === 'shiso_user_directed') &&
-      (evidence.match_status === 'user_confirmed' || evidence.match_status === 'assistant_user_directed') &&
+      (evidence.user_confirmed === true || evidence.selection_origin === 'shiso_user_directed' || evidence.selection_origin === 'shiso_delegated') &&
+      (evidence.match_status === 'user_confirmed' || evidence.match_status === 'assistant_user_directed' || evidence.match_status === 'assistant_delegated') &&
       typeof evidence.fdc_id === 'number' &&
       Number.isSafeInteger(evidence.fdc_id) &&
       evidence.fdc_id > 0;
@@ -564,6 +568,32 @@ interface Phase5AuthorizationOptions {
   readonly mode: Phase5AuthorizationMode;
   /** Present only on the real Apply path, after exact assertion verification. */
   readonly authenticatedBranded?: BrandedApplyAuthentication;
+  /**
+   * ACI-LA1-F1: application-owned standing nutrition authority. When true, a
+   * single-branch SHISO-delegated selection may satisfy an authored equal
+   * alternative. The flag is never part of the request object and is supplied
+   * only by the trusted Apply/preview caller.
+   */
+  readonly delegatedNutritionSelection?: boolean;
+}
+
+/**
+ * Reuses the authenticated session's own search authority to prove that a
+ * delegated FDC selection belongs to one authored alternative branch. This is
+ * not a new phrase classifier: the authored projection and the USDA search are
+ * the same authorities used by the visible review.
+ */
+function selectedSourceMatchesAuthoredAlternative(
+  session: import('../phase4/types').AdvancedNutritionSession,
+  lineText: string,
+  fdcId: number,
+): boolean {
+  const projection = projectIngredientAlternatives(lineText);
+  if (projection === null) return false;
+  return projection.alternatives.some((branch) => {
+    const search = session.searchFoods(branch, 20);
+    return search.ok && search.results.some((result) => result.fdc_id === fdcId);
+  });
 }
 
 function authorizeNutritionPersistenceInternal(
@@ -650,9 +680,29 @@ function authorizeNutritionPersistenceInternal(
     const equalAlternativeRefs = adaptedForAlternativeCheck.recipe.adapted
       .filter((entry) => projectIngredientAlternatives(entry.ingredient.original)?.primary_index === null)
       .map((entry) => entry.line_ref);
+    const adaptedByRef = new Map(
+      adaptedForAlternativeCheck.recipe.adapted.map((entry) => [entry.line_ref, entry] as const),
+    );
     for (const lineRef of equalAlternativeRefs) {
       const evidence = trusted.preview.ingredients.find((entry) => entry.line_ref === lineRef);
-      if (evidence?.match_status !== 'user_confirmed' && evidence?.match_status !== 'assistant_user_directed') return fail('explicit_choice_required');
+      if (evidence?.match_status === 'assistant_delegated') {
+        // Delegated judgment is accepted ONLY at a trusted standing-authority
+        // boundary AND only when the selected record belongs to one authored
+        // alternative. A provenance marker alone is never sufficient.
+        if (options.delegatedNutritionSelection !== true) return fail('explicit_choice_required');
+        const adaptedLine = adaptedByRef.get(lineRef);
+        if (
+          adaptedLine === undefined ||
+          typeof evidence.fdc_id !== 'number' ||
+          !selectedSourceMatchesAuthoredAlternative(
+            sessionField.value as import('../phase4/types').AdvancedNutritionSession,
+            adaptedLine.ingredient.original,
+            evidence.fdc_id,
+          )
+        ) return fail('explicit_choice_required');
+      } else if (evidence?.match_status !== 'user_confirmed' && evidence?.match_status !== 'assistant_user_directed') {
+        return fail('explicit_choice_required');
+      }
     }
 
     if (rawServings.value !== trusted.servings) return fail('stale_preview');
@@ -912,8 +962,17 @@ export function authorizeNutritionPersistence(
  * candidate and never authorizes a write. The real Apply path re-authenticates
  * every branded assertion before constructing its candidate.
  */
-export function previewNutritionApplyEligibility(requestRaw: unknown): boolean {
-  return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' }).ok;
+export function previewNutritionApplyEligibility(
+  requestRaw: unknown,
+  options?: { readonly delegatedNutritionSelection?: boolean },
+): boolean {
+  if (options?.delegatedNutritionSelection !== true) {
+    return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' }).ok;
+  }
+  return authorizeNutritionPersistenceInternal(requestRaw, {
+    mode: 'preview',
+    delegatedNutritionSelection: true,
+  }).ok;
 }
 
 /**
@@ -923,8 +982,12 @@ export function previewNutritionApplyEligibility(requestRaw: unknown): boolean {
  */
 export function previewNutritionApplyEligibilityResult(
   requestRaw: unknown,
+  options?: { readonly delegatedNutritionSelection?: boolean },
 ): Phase5AuthorizationResult {
-  return authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });
+  return authorizeNutritionPersistenceInternal(requestRaw, {
+    mode: 'preview',
+    ...(options?.delegatedNutritionSelection === true ? { delegatedNutritionSelection: true } : {}),
+  });
 }
 
 /**
@@ -935,8 +998,14 @@ export function previewNutritionApplyEligibilityResult(
  */
 export async function authorizeNutritionPersistenceForApply(
   requestRaw: unknown,
+  options?: { readonly delegatedNutritionSelection?: boolean },
 ): Promise<Phase5AuthorizationResult> {
-  const structural = authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });
+  const delegated = options?.delegatedNutritionSelection === true
+    ? { delegatedNutritionSelection: true as const }
+    : {};
+  const structural = options?.delegatedNutritionSelection === true
+    ? authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview', delegatedNutritionSelection: true })
+    : authorizeNutritionPersistenceInternal(requestRaw, { mode: 'preview' });
   if (!structural.ok) return structural;
 
   const block = structural.candidate.block as { readonly ai_contributions?: ReadonlyArray<import('../aiContribution').AiNutrientContribution> };
@@ -957,5 +1026,6 @@ export async function authorizeNutritionPersistenceForApply(
   return authorizeNutritionPersistenceInternal(requestRaw, {
     mode: 'apply',
     authenticatedBranded: authentication.authentication,
+    ...delegated,
   });
 }

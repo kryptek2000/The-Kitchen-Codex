@@ -334,7 +334,7 @@ export interface MatchChoice {
    * `user_confirmed` selection and is only issued after the current user turn
    * authorizes SHISO to choose an authenticated source.
    */
-  readonly selectionOrigin?: 'shiso_user_directed';
+  readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   /**
    * Present ONLY for a `kind: 'manual'` selection (explicit user-directed manual
    * USDA search). The record digest and catalog digest bind the chosen record to

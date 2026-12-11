@@ -49,6 +49,11 @@ async function send(message: string) {
   await screen.findByText(`Reply: ${message}`);
 }
 
+function bubbleTexts(): string[] {
+  return [...document.querySelectorAll('[data-shiso-bubble]')]
+    .map((node) => node.textContent?.trim() ?? '');
+}
+
 async function sendCreate(message: string) {
   const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
   fireEvent.change(composer, { target: { value: message } });
@@ -170,7 +175,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
 
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeTruthy();
-    expect(screen.getByText('message A')).toBeTruthy();
+    expect(bubbleTexts()).toContain('message A');
     expect(screen.getByText('Reply: message A')).toBeTruthy();
     await send('message B');
 
@@ -202,7 +207,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp();
     await send('message to delete');
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
-    const deleteButton = await screen.findByRole('button', { name: 'Delete General conversation' });
+    const deleteButton = await screen.findByRole('button', { name: 'Delete message to delete' });
     fireEvent.click(deleteButton);
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
 
@@ -226,7 +231,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp(false);
     await openRecipe(recipe!);
     await openFullWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: /Delete .*Carbonara/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete old recipe question' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('old recipe question')).toBeNull());
     await send('new recipe question');
@@ -235,9 +240,9 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     renderApp(false);
     await openRecipe(recipe!);
     await openFullWorkspace();
-    expect(await screen.findByText('new recipe question')).toBeTruthy();
+    expect((await screen.findAllByText('new recipe question')).length).toBeGreaterThan(0);
     expect(screen.getByText('Reply: new recipe question')).toBeTruthy();
-    expect(screen.queryByText('old recipe question')).toBeNull();
+    expect(bubbleTexts()).not.toContain('old recipe question');
   }, 30000);
 
   it('B2: deleting an active create-context transcript creates a persistable create instance', async () => {
@@ -245,7 +250,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     await openFullWorkspace();
     expect(await screen.findByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeTruthy();
     await sendCreate('Create a recipe for Disposable fixture recipe.');
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete Recipe creation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Create a recipe for Disposable fixture recipe.' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('old create question')).toBeNull());
     await sendCreate('Create a recipe for Disposable fixture recipe.');
@@ -253,7 +258,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     first.unmount();
     renderApp(true, 'create');
     await openFullWorkspace();
-    expect(await screen.findByText('Create a recipe for Disposable fixture recipe.')).toBeTruthy();
+    expect((await screen.findAllByText('Create a recipe for Disposable fixture recipe.')).length).toBeGreaterThan(0);
     await waitFor(() => expect(document.body.textContent ?? '').toContain('Disposable fixture recipe draft'));
     expect(screen.queryByText('old create question')).toBeNull();
   }, 30000);
@@ -265,7 +270,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp();
     await send('global before delete');
     await openFullWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete global before delete' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('global before delete')).toBeNull());
     await send('global fresh instance');
@@ -283,7 +288,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     first.unmount();
     renderApp();
     await openFullWorkspace();
-    expect(await screen.findByText('global fresh instance')).toBeTruthy();
+    expect((await screen.findAllByText('global fresh instance')).length).toBeGreaterThan(0);
     expect(screen.getByText('Reply: global after roundtrip')).toBeTruthy();
   }, 30000);
 
@@ -294,7 +299,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp();
     await send('global conversation retained off context');
     await openFullWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete global conversation retained off context' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('global conversation retained off context')).toBeNull());
     await send('global conversation to delete off context');
@@ -304,7 +309,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     await openRecipe(recipe!);
     await openFullWorkspace();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete New conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete global conversation to delete off context' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(screen.queryByText('global conversation to delete off context')).toBeNull());
 
@@ -317,9 +322,9 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     first.unmount();
     renderApp();
     await openFullWorkspace();
-    expect(await screen.findByText('message after off-context deletion')).toBeTruthy();
+    expect((await screen.findAllByText('message after off-context deletion')).length).toBeGreaterThan(0);
     expect(screen.getByText('Reply: message after off-context deletion')).toBeTruthy();
-    expect(screen.queryByText('global conversation to delete off context')).toBeNull();
+    expect(bubbleTexts()).not.toContain('global conversation to delete off context');
   }, 30000);
 
   it('B2: New conversation clears the displayed recipe transcript and persists in that recipe context', async () => {
@@ -330,18 +335,18 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     const first = renderApp(false);
     await openRecipe(recipe!);
     await openFullWorkspace();
-    expect(await screen.findByText('existing recipe question')).toBeTruthy();
+    expect((await screen.findAllByText('existing recipe question')).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
-    await waitFor(() => expect(screen.queryByText('existing recipe question')).toBeNull());
+    await waitFor(() => expect(bubbleTexts()).not.toContain('existing recipe question'));
     await send('fresh recipe session');
 
     first.unmount();
     renderApp(false);
     await openRecipe(recipe!);
     await openFullWorkspace();
-    expect(await screen.findByText('fresh recipe session')).toBeTruthy();
+    expect((await screen.findAllByText('fresh recipe session')).length).toBeGreaterThan(0);
     expect(screen.getByText('Reply: fresh recipe session')).toBeTruthy();
-    expect(screen.queryByText('existing recipe question')).toBeNull();
+    expect(bubbleTexts()).not.toContain('existing recipe question');
   }, 30000);
 
   it('B3: a recipe-scoped resume is released when the App context changes recipes', async () => {
@@ -380,16 +385,16 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
     expect(await screen.findByText(/Context: Classic Roman Carbonara/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
-    expect(await screen.findByText('Question from recipe A')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume Question from recipe A' }));
+    expect((await screen.findAllByText('Question from recipe A')).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to My Recipe Vault' }));
     await waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Artisan Sourdough Boule' }));
     fireEvent.click(await screen.findByTestId('recipe-shiso-entry'));
     expect(await screen.findByText(/Context: Artisan Sourdough Boule/)).toBeTruthy();
-    expect(screen.getByText('Question from recipe B')).toBeTruthy();
-    expect(screen.queryByText('Question from recipe A')).toBeNull();
+    expect(bubbleTexts()).toContain('Question from recipe B');
+    expect(bubbleTexts()).not.toContain('Question from recipe A');
   }, 30000);
 
   it('H-3A: rehydrates a recipe transcript when the same history item is selected across presentations', async () => {
@@ -399,17 +404,17 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
 
     const first = renderApp(false);
     await openRecipe(recipe!);
-    expect(await screen.findByText('stored recipe question')).toBeTruthy();
+    expect((await screen.findAllByText('stored recipe question')).length).toBeGreaterThan(0);
 
     await openFullWorkspace();
     expect(screen.getByText('stored recipe answer')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume stored recipe question' }));
     expect(await screen.findByText('stored recipe answer')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Return to compact chat' }));
     expect(await screen.findByText('stored recipe answer')).toBeTruthy();
     await openFullWorkspace();
-    expect(screen.getByText('stored recipe question')).toBeTruthy();
+    expect(bubbleTexts()).toContain('stored recipe question');
 
     first.unmount();
     renderApp(false);
@@ -428,33 +433,33 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Back to My Recipe Vault' }));
     await waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeNull());
     await openRecipe(recipe!);
-    expect(await screen.findByText('owner sequence question')).toBeTruthy();
+    expect((await screen.findAllByText('owner sequence question')).length).toBeGreaterThan(0);
     await openFullWorkspace();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to My Recipe Vault' }));
     await waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeNull());
 
     await openGlobalWorkspaceFromVault();
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
-    expect(await screen.findByText('owner sequence question')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume owner sequence question' }));
+    expect((await screen.findAllByText('owner sequence question')).length).toBeGreaterThan(0);
     expect(screen.getByText('owner sequence answer')).toBeTruthy();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Resume General conversation' }));
-    await waitFor(() => expect(screen.queryByText('owner sequence question')).toBeNull());
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume owner global conversation' }));
+    await waitFor(() => expect(bubbleTexts()).not.toContain('owner sequence question'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume owner sequence question' }));
     expect(await screen.findByText('owner sequence answer')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to My Recipe Vault' }));
     await waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Chat with SHISO' })).toBeNull());
     await openGlobalWorkspaceFromVault();
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume owner sequence question' }));
     expect(await screen.findByText('owner sequence answer')).toBeTruthy();
 
     first.unmount();
     renderApp(false);
     await openGlobalWorkspaceFromVault();
-    fireEvent.click(await screen.findByRole('button', { name: /Resume .*Carbonara/ }));
-    expect(await screen.findByText('owner sequence question')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume owner sequence question' }));
+    expect((await screen.findAllByText('owner sequence question')).length).toBeGreaterThan(0);
     expect(screen.getByText('owner sequence answer')).toBeTruthy();
   }, 30000);
 
@@ -463,7 +468,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
 
     const first = renderApp();
     await openFullWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: 'Resume Recipe creation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume create-only question' }));
     expect(await screen.findByText('create-only reply')).toBeTruthy();
 
     first.unmount();
@@ -474,7 +479,7 @@ describe('PR #66 conversation integrity at the App composition boundary', () => 
     expect(screen.queryByText('create-only reply')).toBeNull();
 
     // The Create transcript remains recoverable in its proper context.
-    fireEvent.click(await screen.findByRole('button', { name: 'Resume Recipe creation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume create-only question' }));
     expect(await screen.findByText('create-only reply')).toBeTruthy();
   }, 30000);
 });

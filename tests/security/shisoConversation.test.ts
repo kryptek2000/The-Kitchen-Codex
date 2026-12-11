@@ -615,8 +615,8 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     // H-1F: delivery no longer depends on the provider. When the model cannot
     // answer, the application renders the verified findings ITSELF.
     expect(outcome.toolsUsed.length).toBeGreaterThan(0);
-    expect(outcome.message).toContain('get_current_recipe');
-    expect(outcome.message).toContain('search_usda_foods');
+    expect(outcome.message).toContain('recipe read');
+    expect(outcome.message).toContain('food search');
     expect(outcome.message).toContain('matching USDA record');
   }, 60000);
 
@@ -689,7 +689,7 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     // unrelated successful edit into a persistence success.
     expect(outcome.message).not.toContain('Saved your recipe to the Vault.');
     expect(outcome.message).toContain('could not confirm the full requested operation');
-    expect(outcome.message).toContain('save_working_recipe');
+    expect(outcome.message).toContain('recipe save');
   }, 60000);
 
   it('does not let an unrelated successful edit recover a failed ingredient edit', async () => {
@@ -746,7 +746,7 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     expect(outcome.message).toContain('could not confirm the full requested operation');
     expect(outcome.message).toContain('That egg edit would change authored preparation.');
     expect(outcome.message).toContain('Successful editing observations');
-    expect(outcome.message).toContain('apply_ingredient_edits');
+    expect(outcome.message).toContain('recipe edit');
   }, 60000);
 
   it('reports a completed fallback Save together with an outstanding edit failure', async () => {

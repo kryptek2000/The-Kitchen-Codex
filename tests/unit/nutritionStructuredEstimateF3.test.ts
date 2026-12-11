@@ -97,7 +97,7 @@ describe('NUT-INTEL-01-F3 — structured numerical estimate basis', () => {
     expect(contradictory).toEqual({ ok: false, code: 'container_yield_contradiction' });
   });
 
-  it('binds an authored alternative to exactly one selected branch', () => {
+  it('uses the authored primary branch unless the basis names a substitute or a blend', () => {
     const primary = strict(row(honey, {
       quantity_basis: 'Honey branch only',
       weight_grams: 85,
@@ -106,19 +106,31 @@ describe('NUT-INTEL-01-F3 — structured numerical estimate basis', () => {
       nutrients: { calories: { amount: 258, unit: 'kcal' } },
     }));
     expect(primary.ok).toBe(true);
+    // A parenthetical substitute has an authored primary branch. Omitting the
+    // token must default to that primary, not block the estimate.
+    const defaulted = strict(row(honey, {
+      quantity_basis: 'Whole authored line, honey is the primary ingredient',
+      weight_grams: 85,
+      nutrient_basis: 'whole_line',
+      nutrients: { calories: { amount: 258, unit: 'kcal' } },
+    }));
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) {
+      expect(defaulted.contributions[0].nutrients.calories).toMatchObject({ amount: 258, unit: 'kcal' });
+    }
     expect(strict(row(honey, {
       quantity_basis: 'Blend of both alternatives',
       weight_grams: 137,
       nutrient_basis: 'whole_line',
       selected_alternative: 'honey and brown sugar',
       nutrients: { calories: { amount: 456, unit: 'kcal' } },
-    }))).toEqual({ ok: false, code: 'alternative_binding_invalid' });
+    }))).toEqual({ ok: false, code: 'ambiguous_alternative' });
     expect(strict(row(honey, {
       quantity_basis: 'Honey and brown sugar added together',
       weight_grams: 137,
       nutrient_basis: 'whole_line',
       nutrients: { calories: { amount: 456, unit: 'kcal' } },
-    }))).toEqual({ ok: false, code: 'alternative_binding_required' });
+    }))).toEqual({ ok: false, code: 'ambiguous_alternative' });
   });
 
   it('requires structured evidence instead of explanatory text and abstains on unidentified food', () => {

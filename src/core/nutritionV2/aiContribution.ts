@@ -14,7 +14,7 @@ import {
 } from './brandedEvidenceTrust';
 import type { AdvisoryNutritionPreview, NutrientTotalResult } from './calculation/types';
 import { parseIngredient } from './matching/parse';
-import { projectIngredientAlternatives } from './matching/query';
+import { projectIngredientAlternatives, projectQueryText } from './matching/query';
 
 export const AI_NUTRITION_CONTRIBUTION_VERSION = 'ai_nutrition_contribution_v1' as const;
 export const MAX_AI_NUTRITION_LINES = 200;
@@ -144,11 +144,29 @@ function normalizedBasisText(row: Record<string, unknown>): string {
   return `${String(row.quantity_basis ?? '')} ${assumptions.join(' ')}`.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-function branchMentioned(text: string, branch: string): boolean {
-  const normalized = branch.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+
+const NEGATED_PREFIX = /\b(?:not|no|without|neither|instead\s+of|rather\s+than|exclude[ds]?|omit(?:ted)?)\s*(?:the\s+)?$/;
+const NEGATED_SUFFIX = /^\s*(?:is\s+)?(?:(?:a\s+)?substitut(?:e|ion)\s+and\s+)?(?:is\s+)?(?:not\s+(?:included|used|added|selected|counted)|excluded|omitted|unused|discarded)/;
+
+/**
+ * True when the basis actually USES this authored branch, rather than merely
+ * mentioning it as the excluded/substituted alternative. This lets an honest
+ * disclosure like "guanciale is primary; pancetta is not included" bind the
+ * primary branch without treating the disclosure as a blend.
+ */
+function branchUsed(text: string, branch: string): boolean {
+  const normalizedText = normalizedBranch(text);
+  const normalized = normalizedBranch(branch);
   if (normalized.length === 0) return false;
-  const tokens = normalized.split(' ').filter(Boolean);
-  return tokens.every((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`, 'i').test(text));
+  let index = normalizedText.indexOf(normalized);
+  while (index >= 0) {
+    const before = normalizedText.slice(Math.max(0, index - 64), index);
+    const after = normalizedText.slice(index + normalized.length, index + normalized.length + 96);
+    if (!NEGATED_PREFIX.test(before) && !NEGATED_SUFFIX.test(after)) return true;
+    index = normalizedText.indexOf(normalized, index + 1);
+  }
+  return false;
 }
 
 function mentionedMasses(text: string): number[] {
@@ -242,13 +260,17 @@ function aiEstimateBasisFailure(
 
   const alternatives = projectIngredientAlternatives(lineText);
   if (alternatives !== null) {
-    const mentioned = alternatives.alternatives.filter((branch) => branchMentioned(basis, branch));
-    if (mentioned.length === 0) return 'ambiguous_alternative';
+    const labels = alternatives.alternatives.map(cleanBranchLabel);
+    const used = labels.filter((branch) => branchUsed(basis, branch));
     if (/(?:both|combined|added\s+together|all\s+(?:the\s+)?alternatives?)/i.test(basis)) {
       return 'ambiguous_alternative';
     }
-    if (mentioned.length > 1
-      && !/(?:not\s+(?:added|included|used)|substitut|instead|omit|excluded|primary\s+branch)/i.test(basis)) {
+    if (alternatives.primary_index === null) {
+      // Genuine equal choice: exactly one branch must be the used branch.
+      if (used.length !== 1) return 'ambiguous_alternative';
+    } else if (used.length > 1) {
+      // The authored primary may be used without naming it; two used branches
+      // still describe a blend.
       return 'ambiguous_alternative';
     }
   }
@@ -668,6 +690,21 @@ function normalizedBranch(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** The food identity of a branch, not its leading quantity/preparation prose. */
+function cleanBranchLabel(value: string): string {
+  const projected = projectQueryText(value).food_identity.trim();
+  return projected.length > 0 ? projected : value.trim();
+}
+
+/** Token-containment match for a natural substitute label. */
+function branchMatchesSelected(selected: string, branch: string): boolean {
+  const selectedTokens = normalizedBranch(selected).split(' ').filter(Boolean);
+  const branchTokens = normalizedBranch(branch).split(' ').filter(Boolean);
+  if (selectedTokens.length === 0 || branchTokens.length === 0) return false;
+  return selectedTokens.every((token) => branchTokens.includes(token))
+    || branchTokens.every((token) => selectedTokens.includes(token));
+}
+
 function claimedMassGrams(amount: string, unit: string): number | null {
   const value = Number(amount);
   if (!Number.isFinite(value) || value <= 0) return null;
@@ -769,6 +806,12 @@ function assessStructuredBasis(
 
   // An authored alternative is a single-branch contract. A valid token is not
   // permission to describe another branch or a blend in the same contribution.
+  //
+  // NORMAL CULINARY WORDING: `guanciale (or thick-cut pancetta)` has an authored
+  // PRIMARY branch. The primary is used by default; a substitute named in the
+  // basis is allowed only when the basis does not also describe the primary or a
+  // blend. A bare `X or Y` remains an equal choice and still requires an explicit
+  // selected branch.
   const alternatives = projectIngredientAlternatives(lineText);
   const selected = row['selected_alternative'];
   if (alternatives === null) {
@@ -777,18 +820,39 @@ function assessStructuredBasis(
       return { ok: false, code: 'alternative_binding_invalid' };
     }
   } else {
-    if (typeof selected !== 'string' || selected.trim().length === 0) {
-      return { ok: false, code: 'alternative_binding_required' };
+    const primaryIndex = alternatives.primary_index;
+    const labels = alternatives.alternatives.map(cleanBranchLabel);
+    const selectedText = typeof selected === 'string' ? selected.trim() : '';
+    const selectedBranch = selectedText.length > 0
+      ? labels.find((branch) => branchMatchesSelected(selectedText, branch))
+      : undefined;
+    if (selectedText.length > 0 && selectedBranch === undefined) {
+      return { ok: false, code: 'alternative_binding_invalid' };
     }
-    const selectedNormalized = normalizedBranch(selected);
-    const selectedBranch = alternatives.alternatives.find((branch) => normalizedBranch(branch) === selectedNormalized);
-    if (selectedBranch === undefined) return { ok: false, code: 'alternative_binding_invalid' };
-    if (!branchMentioned(basis, selectedBranch)) return { ok: false, code: 'ambiguous_alternative' };
-    const anotherBranchMentioned = alternatives.alternatives.some((branch) =>
-      normalizedBranch(branch) !== selectedNormalized && branchMentioned(basis, branch)
-    );
-    if (anotherBranchMentioned || STRUCTURED_BLEND_PATTERN.test(basis)) {
+    if (STRUCTURED_BLEND_PATTERN.test(basis)) {
       return { ok: false, code: 'ambiguous_alternative' };
+    }
+    const mentioned = labels.filter((branch) => branchUsed(basis, branch));
+    if (primaryIndex === null) {
+      // Genuine equal choice: no default branch. The provider must name exactly
+      // one branch and the basis must support only that branch.
+      if (selectedBranch === undefined) return { ok: false, code: 'alternative_binding_required' };
+      if (!branchUsed(basis, selectedBranch)) return { ok: false, code: 'ambiguous_alternative' };
+      const anotherBranchUsed = labels.some((branch) =>
+        normalizedBranch(branch) !== normalizedBranch(selectedBranch) && branchUsed(basis, branch)
+      );
+      if (anotherBranchUsed) return { ok: false, code: 'ambiguous_alternative' };
+    } else if (selectedBranch !== undefined) {
+      // A selected branch must be the ONLY branch used by the basis.
+      if (!branchUsed(basis, selectedBranch)) return { ok: false, code: 'ambiguous_alternative' };
+      if (mentioned.some((branch) => normalizedBranch(branch) !== normalizedBranch(selectedBranch))) {
+        return { ok: false, code: 'ambiguous_alternative' };
+      }
+    } else {
+      // No explicit token. The authored primary is the default. If the basis
+      // uses exactly one branch, that branch is the contextual choice; using
+      // multiple branches is still ambiguous.
+      if (mentioned.length > 1) return { ok: false, code: 'ambiguous_alternative' };
     }
   }
 

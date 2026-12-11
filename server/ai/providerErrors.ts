@@ -159,14 +159,19 @@ export function classifyProviderError(error: unknown): ProviderErrorCode {
   // Insufficient balance / credit exhaustion (DeepSeek 402, OpenAI-style 402).
   if (status === 402) return "QUOTA";
 
-  // Quota / rate limiting.
+  // Transient provider capacity/overload is availability, even when the
+  // upstream text also says "exhausted". Keep it out of QUOTA.
+  if (/capacity|overloaded|provider overloaded/i.test(message)) return "UNAVAILABLE";
+
+  // Quota / rate limiting. "Capacity"/"overloaded" is transient provider
+  // availability, not the user's credit balance; keep it out of QUOTA.
   if (status === 429) return "RATE_LIMIT";
-  if (/quota|rate.?limit|too many requests|429|exhausted|billing|capacity/i.test(message)) {
+  if (/quota|rate.?limit|too many requests|429|exhausted|billing|credit|insufficient_quota|spend.?limit|usage.?limit/i.test(message)) {
     return /cart|could|frequently|try again soon/i.test(message) ? "RATE_LIMIT" : "QUOTA";
   }
 
   // Unavailable / gateway-style ("not available" is the known Gemini message).
-  if (status === 503 || status === 502 || /\bunavailable\b|\bnot available\b|service unavailable|down|maintenance/i.test(message)) {
+  if (status === 503 || status === 502 || /\bunavailable\b|\bnot available\b|service unavailable|down|maintenance|capacity|overloaded|provider overloaded/i.test(message)) {
     return "UNAVAILABLE";
   }
 

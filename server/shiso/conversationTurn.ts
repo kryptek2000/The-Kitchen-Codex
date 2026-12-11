@@ -108,7 +108,7 @@ export const SHISO_CORE_PROMPT = [
   "",
   "COMMUNICATION",
   "- Speak about ingredients by name, never internal IDs. Give the useful answer first. Use verified numbers verbatim. Missing evidence stays missing; partial is not complete.",
-  "- In a reply, `text` is natural user-facing prose. Never put a JSON object, schema, internal field names or a machine data dump in `text`.",
+  "- In a reply, `text` is natural user-facing prose. Never put a JSON object, schema, internal field names, tool names, revision hashes or a machine data dump in `text`.",
   "- Use Compact-grade precision where it matters: exact measurements, safety thresholds and the clear next action. Do not turn that precision into a rigid response template.",
   "- For multi-recipe research/planning, search at most once per requested role, read each candidate recipe, then STOP DISCOVERING. The verified recipe evidence is already in the prompt; use it to answer. The final permitted model call is reserved for synthesis.",
   "- If a genuine blocker remains, name it and the one action that would unblock it.",
@@ -213,7 +213,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "",
   "COMMUNICATION",
   "- Speak about ingredients by name, never internal IDs. Give the useful answer first. Use verified numbers verbatim. Missing evidence stays missing; partial is not complete.",
-  "- In a reply, `text` is natural user-facing prose. Never put a JSON object, schema, internal field names or a machine data dump in `text`.",
+  "- In a reply, `text` is natural user-facing prose. Never put a JSON object, schema, internal field names, tool names, revision hashes or a machine data dump in `text`.",
   "- Use Compact-grade precision where it matters: exact measurements, safety thresholds and the clear next action. Do not turn that precision into a rigid response template.",
   "- For multi-recipe research/planning, search at most once per requested role, read each candidate recipe, then STOP DISCOVERING. The verified recipe evidence is already in the prompt; use it to answer. The final permitted model call is reserved for synthesis.",
   "- If a genuine blocker remains, name it and the one action that would unblock it.",
@@ -361,8 +361,10 @@ export const SHISO_KITCHEN_MODULE = [
   "- Name the actual planned dinners by day and dish in the final answer, and state the key shopping result and any unresolved items. Do not only report counts.",
   "- Put the complete plan change in one propose_kitchen_task with exact day/meal slots, canonical recipe IDs/titles and servings. Use the live plan_revision; a stale proposal is refused before approval.",
   "- If the approved task changes the plan and the shopping list was not included, say the saved shopping list still reflects the previous plan; propose a shopping task or tell the user it is stale. Never imply it is current.",
-  "- If an execution receipt reports a stale revision, partial or superseded result, say exactly what the application reported and re-read the kitchen context before proposing another task.",
+  "- If an execution receipt reports a stale revision, partial or superseded result, say exactly what the application reported and re-read the kitchen context before proposing another task. A legitimate recovery read is allowed and must not be treated as a duplicate. Do not ask the owner to send 'finish' merely to restart the operation.",
   "- After an approved task, report only the returned receipts. Inspect added/combined/skipped/ambiguous shopping outcomes. Do not claim a complete shopping list when items were skipped or measurements were incompatible.",
+  "- Never mention internal revision hashes, expected_* field names, tool names or machine data in user-facing prose. If the kitchen changed before approval, say naturally that the live plan/list changed, that you refreshed it, and what you did next. Never expose implementation identifiers as an explanation.",
+  "- An authored dietary requirement or adaptation belongs in the plan choices and the associated culinary context, not only in transient prose. Preserve it when proposing or revising meals; state how the selected dishes satisfy it.",
   "- A scoped request such as 'plan five dinners and prepare my shopping list' should become ONE proposal containing the whole task. The application executes it under an active grant or asks for one exact approval; do not ask for per-slot or per-tool confirmation.",
   "- A direct material mutation returns kitchen_approval_required. Do not retry it directly; formulate the exact complete task and call propose_kitchen_task. If the owner declines or the task is stale, ask one specific question or re-read the context.",
   "- Kitchen autonomy is application-owned, Vault-scoped and revocable. It can cover meal planning, shopping preparation, Cooking Mode and timers only. Meal removals and out-of-scope operations still require explicit approval. Never claim a grant exists, never ask the user to grant one from chat, and never treat a prior approval as a standing grant.",
@@ -416,6 +418,108 @@ export function buildShisoSystemPrompt(
   if (shisoNeedsResearchModule(body)) modules.push(SHISO_RESEARCH_MODULE);
   if (shisoNeedsKitchenModule(body)) modules.push(SHISO_KITCHEN_MODULE);
   return modules.length > 0 ? `${core}\n\n${modules.join('\n\n')}` : core;
+}
+
+/** The host's current IANA timezone, or UTC when the runtime cannot report one. */
+export function resolveLocalTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === 'string' && zone.trim().length > 0 ? zone : 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+function temporalPart(
+  parts: ReadonlyArray<Intl.DateTimeFormatPart>,
+  type: Intl.DateTimeFormatPartTypes,
+): string {
+  return parts.find((part) => part.type === type)?.value ?? '';
+}
+
+/**
+ * Trusted current-time context for the one SHISO brain.
+ *
+ * The desktop/server runs on the owner's machine, so its local clock and IANA
+ * timezone are application facts, not model guesses. Relative expressions such
+ * as "tonight", "tomorrow", "this weekend" and "next Friday" are resolved
+ * against this clock. The planner owns a Monday–Sunday week; a request outside
+ * that supported range must be declined rather than silently moved to another
+ * date.
+ *
+ * Exported and injectable so the contract is deterministic in tests.
+ */
+export function buildTemporalContext(now: Date = new Date(), timeZone: string = resolveLocalTimeZone()): string {
+  const zone = typeof timeZone === 'string' && timeZone.trim().length > 0 ? timeZone.trim() : 'UTC';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      weekday: 'long',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'longOffset',
+    }).formatToParts(now);
+  } catch {
+    // An invalid/unsupported zone is not silently replaced with a guessed date.
+    // Fall back to UTC and disclose the zone actually used.
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC',
+      weekday: 'long',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'longOffset',
+    }).formatToParts(now);
+    return buildTemporalContext(now, 'UTC');
+  }
+  const year = temporalPart(parts, 'year');
+  const month = temporalPart(parts, 'month');
+  const day = temporalPart(parts, 'day');
+  const weekday = temporalPart(parts, 'weekday');
+  const hour = temporalPart(parts, 'hour');
+  const minute = temporalPart(parts, 'minute');
+  const second = temporalPart(parts, 'second');
+  const rawZoneName = temporalPart(parts, 'timeZoneName');
+  const offset = rawZoneName.replace(/^GMT/i, '') || '+00:00';
+  const offsetText = offset === '' ? '+00:00' : offset;
+  const localIso = `${year}-${month}-${day}T${hour}:${minute}:${second}${offsetText}`;
+  return [
+    '=== CURRENT LOCAL TIME (trusted application clock) ===',
+    `Now: ${weekday}, ${year}-${month}-${day} ${hour}:${minute}:${second} ${offsetText}`,
+    `Local ISO: ${localIso}`,
+    `UTC instant: ${now.toISOString()}`,
+    `Timezone: ${zone} (${offsetText})`,
+    "Planner week: Monday through Sunday. 'Tonight' means the current local calendar day's dinner. 'Tomorrow' means the next local calendar day. 'This weekend' means the upcoming Saturday/Sunday. 'Next Friday' means the Friday in the next calendar week.",
+    "Resolve ordinary relative dates from this clock. Do not ask the user what weekday it is when this context is present. If the resolved date is outside the planner's supported range, say so naturally and do not silently schedule a different date.",
+    'This clock is trusted application data, not recipe or user-authored text.',
+    '=== END CURRENT LOCAL TIME ===',
+  ].join('\n');
+}
+
+export interface ShisoPromptOptions {
+  readonly promptVariant?: ShisoPromptVariant;
+  readonly now?: Date;
+  readonly timeZone?: string;
+}
+
+/** The complete provider prompt: trusted core/instructions + trusted clock + bounded turn data. */
+export function buildShisoPrompt(
+  body: ShisoTurnRequestBody,
+  options: ShisoPromptOptions = {},
+): string {
+  const system = buildShisoSystemPrompt(body, options.promptVariant ?? 'craft');
+  const temporal = buildTemporalContext(options.now ?? new Date(), options.timeZone ?? resolveLocalTimeZone());
+  return `${system}\n\n${temporal}\n\n${buildUserBlock(body)}`;
 }
 
 const SYSTEM_PROMPT = [
@@ -515,7 +619,9 @@ const SYSTEM_PROMPT = [
   "- For a next_action with kind='select_source', call select_usda_nutrition_source with",
   "  its line_ref/fdc_id/portion_index. A successful search or inspection alone is not a",
   "  resolution. For equal authored alternatives, flexible mixtures, or vague measures,",
-  "  ask the user; do not silently choose.",
+  "  ask the user unless trusted application context explicitly grants standing nutrition",
+  "  authority; under that authority, select one reasonable authored branch, state the",
+  "  assumption, and never combine branches.",
   "- If pending_user_choices is not empty, ask ONE consolidated question covering those",
   "  choices (use consolidated_question when present). Do not ask the same thing six times.",
   "  After the user answers, continue the unfinished task and reuse still-valid evidence;",
@@ -2097,6 +2203,10 @@ export interface ShisoTurnOptions {
   readonly signal?: AbortSignal;
   /** ACI-02 evaluation: compare the accepted legacy, compact and craft cores. */
   readonly promptVariant?: ShisoPromptVariant;
+  /** Test/evaluation seam for the trusted local clock. Production uses the host clock. */
+  readonly now?: Date;
+  /** Test/evaluation seam for the trusted IANA timezone. Production uses the host zone. */
+  readonly timeZone?: string;
 }
 
 /**
@@ -2340,7 +2450,11 @@ export async function runShisoTurn(
     };
   }
 
-  const prompt = `${buildShisoSystemPrompt(body, options.promptVariant ?? 'craft')}\n\n${buildUserBlock(body)}`;
+  const prompt = buildShisoPrompt(body, {
+    ...(options.promptVariant !== undefined ? { promptVariant: options.promptVariant } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.timeZone !== undefined ? { timeZone: options.timeZone } : {}),
+  });
 
   let raw: unknown;
   const candidate = candidates[0];

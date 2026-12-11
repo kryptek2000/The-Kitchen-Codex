@@ -166,9 +166,20 @@ export function bridgeAuthenticatedSemanticsToAdvisorySuggestions(input: {
   });
 
   // --- 4. the RELEASED ambiguity / alternatives withholding ------------------
-  // Purely subtractive: an ambiguous or alternative-reading line never silently
-  // selects one reading.
-  const eligible = withholdNonDeterministicAdaptations({ interpretations, outcome: adapted });
+  // Purely subtractive: an ambiguous or equal-choice line never silently
+  // selects one reading. An authored parenthetical substitute with a primary
+  // branch may proceed; the application owns that primary-branch policy.
+  const authoredTextByLineRef = new Map(
+    materialized.context.provider_context.ingredients.map((ingredient) => [
+      ingredient.line_ref,
+      ingredient.source_text,
+    ] as const)
+  );
+  const eligible = withholdNonDeterministicAdaptations({
+    interpretations,
+    outcome: adapted,
+    ...(authoredTextByLineRef.size > 0 ? { authoredTextByLineRef } : {}),
+  });
 
   // --- 5. COMPLETE, EXPLICIT PER-TARGET CLASSIFICATION ---------------------
   // Every accepted canonical interpretation must land in exactly one bounded
@@ -193,7 +204,8 @@ export function bridgeAuthenticatedSemanticsToAdvisorySuggestions(input: {
     ) {
       continue;
     }
-    if (hasExplicitAiAdvancedNonResolution(interpretation)) {
+    const authoredText = authoredTextByLineRef.get(ref);
+    if (hasExplicitAiAdvancedNonResolution(interpretation, authoredText)) {
       withheld.push(
         Object.freeze({
           line_ref: ref,

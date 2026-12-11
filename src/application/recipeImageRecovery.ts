@@ -438,7 +438,7 @@ export function mapRecipeImageRecoveryError(error: unknown): {
       return { message: 'No image generation provider is configured on the server.' };
     }
     if (code === 'IMAGE_PROVIDER_QUOTA') {
-      return { message: 'Image generation quota has been reached. Please try again later.' };
+      return { message: 'The image provider account has insufficient credits or quota. Add credits in the provider account or choose another image model.' };
     }
     if (code === 'IMAGE_PROVIDER_RATE_LIMIT') {
       return { message: 'Image generation is being rate limited. Please wait a moment and try again.' };

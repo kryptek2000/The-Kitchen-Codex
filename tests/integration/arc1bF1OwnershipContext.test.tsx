@@ -455,7 +455,7 @@ describe('ARC-1B-F1 real composition authority', () => {
     await scope.findByText('message held before deletion');
 
     fireEvent.click(await scope.findByRole('button', { name: 'Open full SHISO workspace' }));
-    fireEvent.click(await scope.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await scope.findByRole('button', { name: 'Delete message held before deletion' }));
     fireEvent.click(await scope.findByTestId('shiso-history-delete-confirm'));
     await waitFor(() => expect(scope.queryByText('message held before deletion')).toBeNull());
 

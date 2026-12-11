@@ -57,6 +57,22 @@ function bounded(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+/** Placeholder titles that should be replaced once the subject is known. */
+function isGenericConversationTitle(title: string): boolean {
+  return /^(?:new conversation|general conversation|recipe conversation|recipe creation|conversation)$/i.test(title.trim());
+}
+
+/** A bounded, human subject derived from the first user-authored message. */
+function derivedConversationTitle(firstUser: string): string {
+  const cleaned = redact(firstUser)
+    .replace(/^shiso[,:\s]+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length === 0) return '';
+  const firstSentence = cleaned.split(/(?<=[.!?])\s+/)[0] ?? cleaned;
+  return firstSentence.slice(0, MAX_TITLE_CHARS).trim();
+}
+
 /** Removes obvious credential shapes from derived preview/snippet text. */
 function redact(text: string): string {
   return text
@@ -262,7 +278,13 @@ function mergeMutationMetadata(
     const existing = rows.get(meta.key);
     rows.set(meta.key, existing === undefined
       ? meta
-      : Object.freeze({ ...existing, title: meta.title }));
+      : Object.freeze({
+          ...existing,
+          // A create-time placeholder must not pin the title forever. Keep the
+          // transcript-derived/refresh title once the subject is known; a real
+          // rename is non-generic and still wins.
+          title: isGenericConversationTitle(meta.title) ? existing.title : meta.title,
+        }));
   }
   const conversations = [...rows.values()]
     .filter((meta) => !isShisoConversationDeleted(settings, meta.key))
@@ -423,13 +445,20 @@ export async function buildConversationIndex(settings: SettingsAdapter): Promise
       ?? stored.messages.find((message) => message.role === 'user')?.text
       ?? '';
     const previous = existing.get(key);
+    const source = conversationSource(key);
+    const fallbackTitle = source === 'global' ? 'General conversation'
+      : source === 'create' ? 'Recipe creation'
+      : source === 'recipe' ? bounded(conversationRecipeIdentity(key), MAX_TITLE_CHARS) || 'Recipe conversation'
+      : 'New conversation';
+    const previousTitle = previous?.title ?? '';
+    const shouldDeriveTitle = previousTitle.length === 0 || isGenericConversationTitle(previousTitle);
+    const derivedTitle = shouldDeriveTitle ? derivedConversationTitle(firstUser) : '';
     conversations.push(Object.freeze({
       key,
-      title: previous?.title ?? (conversationSource(key) === 'global' ? 'General conversation'
-        : conversationSource(key) === 'create' ? 'Recipe creation'
-        : conversationSource(key) === 'recipe' ? bounded(conversationRecipeIdentity(key), MAX_TITLE_CHARS) || 'Recipe conversation'
-        : 'New conversation'),
-      source: conversationSource(key),
+      title: shouldDeriveTitle && derivedTitle.length > 0
+        ? derivedTitle
+        : previousTitle || fallbackTitle,
+      source,
       recipeIdentity: conversationRecipeIdentity(key),
       updatedAt: stored.updatedAt || previous?.updatedAt || '',
       preview: redact(firstUser).slice(0, MAX_PREVIEW_CHARS),

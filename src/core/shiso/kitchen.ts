@@ -100,19 +100,38 @@ function formatVolume(milliliters: number): string {
   return `${formatAmount(teaspoons)} tsp`;
 }
 
+/**
+ * The food name without its trailing preparation clause. Shopping lines such as
+ * "2 large eggs, lightly beaten" must pluralize "eggs", never "beaten".
+ */
+function foodHead(name: string): string {
+  const trimmed = name.trim();
+  const comma = trimmed.indexOf(',');
+  return comma < 0 ? trimmed : trimmed.slice(0, comma).trim();
+}
+
 function pluralizeFoodName(name: string, amount: number): string {
   const trimmed = name.trim();
   if (!trimmed) return trimmed;
-  if (amount > 1) {
-    if (trimmed.endsWith('s')) return trimmed;
-    if (/[^aeiou]y$/i.test(trimmed)) return `${trimmed.slice(0, -1)}ies`;
-    if (trimmed.endsWith('o')) return `${trimmed}es`;
-    return `${trimmed}s`;
-  }
-  if (trimmed.endsWith('ies')) return `${trimmed.slice(0, -3)}y`;
-  if (trimmed.endsWith('oes')) return trimmed.slice(0, -2);
-  if (trimmed.endsWith('s') && !trimmed.endsWith('ss')) return trimmed.slice(0, -1);
-  return trimmed;
+  const comma = trimmed.indexOf(',');
+  const head = comma < 0 ? trimmed : trimmed.slice(0, comma).trim();
+  const preparation = comma < 0 ? '' : trimmed.slice(comma);
+  // "bunches of kale" already names a plural unit; do not append an "s" to the
+  // food after "of".
+  if (/\bof\b/i.test(head)) return `${head}${preparation}`;
+  const pluralized = (() => {
+    if (amount > 1) {
+      if (head.endsWith('s')) return head;
+      if (/[^aeiou]y$/i.test(head)) return `${head.slice(0, -1)}ies`;
+      if (head.endsWith('o')) return `${head}es`;
+      return `${head}s`;
+    }
+    if (head.endsWith('ies')) return `${head.slice(0, -3)}y`;
+    if (head.endsWith('oes')) return head.slice(0, -2);
+    if (head.endsWith('s') && !head.endsWith('ss')) return head.slice(0, -1);
+    return head;
+  })();
+  return `${pluralized}${preparation}`;
 }
 
 function formatCountUnit(unit: string, amount: number): string {
@@ -144,8 +163,17 @@ const INGREDIENT_CATEGORY_RULES: ReadonlyArray<{ category: string; pattern: RegE
 ];
 
 export function categorizeShoppingIngredient(name: string): string {
+  // Categorize the FOOD, not its preparation clause, and use the singular form
+  // so "English cucumbers" matches the cucumber rule.
+  const food = singularIngredient(foodHead(name));
+  // "Salt and black pepper" is a seasoning line even though the broad Produce
+  // rule also matches the word "pepper". Keep specific seasonings ahead of the
+  // produce rules; bell/chilli peppers still fall through to Produce.
+  if (/\b(?:salt|black pepper|white pepper|ground pepper|peppercorn|pepper flakes|red pepper flakes|cayenne pepper|paprika|cumin|coriander seed|turmeric|curry powder|chilli powder|chili powder|cinnamon|nutmeg|ground clove|whole clove|cardamom|star anise|bay leaf|oregano|saffron|vanilla|baking powder|baking soda|yeast)\b/i.test(food)) {
+    return 'Spices & Baking';
+  }
   for (const rule of INGREDIENT_CATEGORY_RULES) {
-    if (rule.pattern.test(name)) return rule.category;
+    if (rule.pattern.test(food)) return rule.category;
   }
   return 'Other';
 }

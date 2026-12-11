@@ -97,7 +97,7 @@ describe('ARC-1B-F3 residual metadata cleanup', () => {
       </ShisoEntryProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
-    expect(await screen.findByText('question A')).toBeTruthy();
+    expect((await screen.findAllByText('question A')).length).toBeGreaterThan(0);
 
     const transcriptKey = shisoConversationStorageKey('global');
     const originalSet = storage.setItem;
@@ -106,7 +106,7 @@ describe('ARC-1B-F3 residual metadata cleanup', () => {
       originalSet(key, value);
     };
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete question A' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
 
     expect(await screen.findByTestId('shiso-history-delete-error')).toBeTruthy();
@@ -175,7 +175,7 @@ describe('ARC-1B-F3 residual metadata cleanup', () => {
       </ShisoEntryProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
-    expect(await screen.findByText('active question')).toBeTruthy();
+    expect((await screen.findAllByText('active question')).length).toBeGreaterThan(0);
 
     const transcriptKey = shisoConversationStorageKey('global');
     let transcriptRemovals = 0;
@@ -190,7 +190,7 @@ describe('ARC-1B-F3 residual metadata cleanup', () => {
       originalSet(key, value);
     };
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete active question' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
     expect(await screen.findByTestId('shiso-history-delete-error')).toBeTruthy();
     expect(storage.getItem(transcriptKey)).toBeNull();

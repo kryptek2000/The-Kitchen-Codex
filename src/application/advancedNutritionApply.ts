@@ -275,7 +275,19 @@ function verifyPersistedBlock(
  * recipe through the injected writer. Never throws; always returns a closed
  * result with bounded, input-redacted failures.
  */
-export async function applyAdvancedNutrition(requestRaw: unknown): Promise<AdvancedNutritionApplyResult> {
+export interface AdvancedNutritionApplyOptions {
+  /**
+   * ACI-LA1-F1: trusted application policy. The standing Vault nutrition grant
+   * is resolved by the App, never by the request/model, and permits a single
+   * SHISO-delegated authored alternative to satisfy Apply eligibility.
+   */
+  readonly delegatedNutritionSelection?: boolean;
+}
+
+export async function applyAdvancedNutrition(
+  requestRaw: unknown,
+  options?: AdvancedNutritionApplyOptions,
+): Promise<AdvancedNutritionApplyResult> {
   try {
     if (!isPlainObject(requestRaw)) return fail('unsafe_request');
 
@@ -328,7 +340,7 @@ export async function applyAdvancedNutrition(requestRaw: unknown): Promise<Advan
         ? { reviewReasons: reviewReasonsField.value }
         : {}),
       ...(computedAtField.ok && computedAtField.present ? { computedAt: computedAtField.value } : {}),
-    });
+    }, options);
     if (!authorization.ok) {
       return fail(mapAuthorizationFailure((authorization as { ok: false; failure: { code: string } }).failure.code));
     }

@@ -38,6 +38,7 @@
 
 import { isPlainObject, toInertValue } from './schema';
 import type { AiResolutionIssueKind, AiResolutionSuggestion } from './aiResolution';
+import { classifyAuthoredAlternatives } from './authoredAlternatives';
 
 export const AI_ADVANCED_CONTRACT_VERSION = 'nutrition_ai_advanced_interpretation_v1';
 
@@ -1266,6 +1267,12 @@ export interface AiAdvancedResolutionEligibleAdaptation extends AiAdvancedAdaptO
 export function withholdNonDeterministicAdaptations(input: {
   readonly interpretations: ReadonlyArray<AiAdvancedIngredientInterpretation>;
   readonly outcome: AiAdvancedAdaptOutcome;
+  /**
+   * Authored source text by line ref. When supplied, an `(or ...)` parenthetical
+   * with an authored primary branch is a permitted substitute, not an equal
+   * choice; it may proceed. Missing text stays conservative (withheld).
+   */
+  readonly authoredTextByLineRef?: ReadonlyMap<string, string>;
 }): AiAdvancedResolutionEligibleAdaptation {
   const withheldReasonByLineRef = new Map<string, AiAdvancedWithheldReason>();
   for (const interpretation of input.interpretations) {
@@ -1274,7 +1281,11 @@ export function withholdNonDeterministicAdaptations(input: {
       continue;
     }
     if (interpretation.alternatives.length > 0) {
-      withheldReasonByLineRef.set(interpretation.line_ref, 'alternatives');
+      const authored = input.authoredTextByLineRef?.get(interpretation.line_ref);
+      const policy = authored === undefined ? null : classifyAuthoredAlternatives(authored);
+      if (policy === null || policy.equal) {
+        withheldReasonByLineRef.set(interpretation.line_ref, 'alternatives');
+      }
     }
   }
 
@@ -1319,9 +1330,16 @@ export function hasUsableAiAdvancedSemanticContent(
  * interpretation but may never become an automatic identity decision.
  */
 export function hasExplicitAiAdvancedNonResolution(
-  interpretation: AiAdvancedIngredientInterpretation
+  interpretation: AiAdvancedIngredientInterpretation,
+  authoredText?: string,
 ): boolean {
-  return interpretation.ambiguity.ambiguous === true || interpretation.alternatives.length > 0;
+  if (interpretation.ambiguity.ambiguous === true) return true;
+  if (interpretation.alternatives.length === 0) return false;
+  // An authored parenthetical substitute has a primary branch and is not an
+  // equal-choice blocker. Genuine `X or Y` alternatives remain withheld.
+  if (authoredText === undefined) return true;
+  const policy = classifyAuthoredAlternatives(authoredText);
+  return policy === null || policy.equal;
 }
 
 /**

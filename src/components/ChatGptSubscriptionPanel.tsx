@@ -425,12 +425,12 @@ export function ChatGptSubscriptionPanel({
             Local-only experimental connection
           </div>
           <p className="text-[11px] leading-[1.5] text-[var(--text-muted,#6B7280)]">
-            OAuth runs in your system browser. Access, refresh, and ID tokens stay only in trusted
-            Electron main-process memory for this session. They are never exposed to the React
-            renderer, written to disk, or stored in the Recipe Vault. Sign-in is required again
-            after the application restarts. Plain-text ChatGPT plan requests, Shiso conversation,
-            and Create for Me recipe drafts are supported. Structured nutrition, metadata recovery,
-            web search, and general structured-output operations are not enabled for this connection.
+            {status.sessionOnly
+              ? 'OAuth runs in your system browser. Access, refresh, and ID tokens stay only in trusted Electron main-process memory for this session. They are never exposed to the React renderer, written to disk, or stored in the Recipe Vault. Sign-in is required again after the application restarts.'
+              : 'OAuth runs in your system browser. Access, refresh, and ID tokens remain in the trusted Electron main process and are stored only in an OS-keyring-encrypted desktop envelope. They are never exposed to the React renderer, written to the Recipe Vault, or stored in plaintext. The account is restored after restart when secure storage is available.'}{' '}
+            Plain-text ChatGPT plan requests, Shiso conversation, and Create for Me recipe drafts
+            are supported. Structured nutrition, metadata recovery, web search, and general
+            structured-output operations are not enabled for this connection.
           </p>
         </div>
 
@@ -515,7 +515,7 @@ export function ChatGptSubscriptionPanel({
               <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
                 <label className="block min-w-[240px] flex-1 space-y-1">
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
-                    This-session ChatGPT accounts
+                    {status.sessionOnly ? 'This-session ChatGPT accounts' : 'Saved ChatGPT accounts'}
                   </span>
                   <select
                     value={savedAccount}
@@ -543,8 +543,11 @@ export function ChatGptSubscriptionPanel({
             {!active && (
               <div className="space-y-2">
                 <p className="text-[12px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
-                  Sign-in is required after application restart. No OAuth credential is retained
-                  between sessions.
+                  {status.sessionOnly
+                    ? 'Sign-in is required after application restart. No OAuth credential is retained between sessions in this environment.'
+                    : status.accounts.length > 0
+                      ? 'No active encrypted ChatGPT account is currently loaded. Saved accounts remain in encrypted desktop storage; select one above or sign in again.'
+                      : 'After sign-in, this account is stored in an encrypted desktop envelope and restored after restart when secure storage is available.'}
                 </p>
                 <button
                   type="button"

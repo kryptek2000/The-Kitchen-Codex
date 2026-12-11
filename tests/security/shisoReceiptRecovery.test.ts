@@ -1159,7 +1159,7 @@ describe('ACI-01-F2 — Save recovery is bound to the intended persistence outco
     expect(outcome.toolsUsed).toEqual(['apply_nutrition_corrections', 'select_usda_nutrition_source']);
     expect(outcome.message).not.toBe('The lime source is verified.');
     expect(outcome.message).toContain('could not confirm the full requested operation');
-    expect(outcome.message).toContain('select_usda_nutrition_source');
+    expect(outcome.message).toContain('nutrition source selection');
     expect(outcome.message).toContain('Verified the lime source');
   }, 60000);
 

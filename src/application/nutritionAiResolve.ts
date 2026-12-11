@@ -568,9 +568,15 @@ function applyCanonicalInterpretations(input: {
       ? { authoritativeByLineRef: input.authoritativeByLineRef }
       : {}),
   });
+  const authoredTextByLineRef = new Map(
+    input.args.rows
+      .filter((row) => typeof row.original_text === 'string' && row.original_text.length > 0)
+      .map((row) => [row.line_ref, row.original_text] as const)
+  );
   const eligible = withholdNonDeterministicAdaptations({
     interpretations: accepted.interpretations,
     outcome: adapted,
+    ...(authoredTextByLineRef.size > 0 ? { authoredTextByLineRef } : {}),
   });
   return {
     ok: true,
