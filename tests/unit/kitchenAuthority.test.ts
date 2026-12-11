@@ -4,6 +4,7 @@ import {
   EMPTY_KITCHEN_AUTHORITY_SCOPES,
   autonomousScopesForTask,
   createKitchenAuthorityWriter,
+  describeKitchenAuthorityPersistenceFailure,
   describeKitchenAuthorityScopes,
   grantKitchenAuthority,
   kitchenAuthorityCoversTask,
@@ -211,5 +212,30 @@ describe('ACI-06 task scope coverage', () => {
     expect(secondResult.applied).toBe(true);
     expect(persisted).toHaveLength(1);
     expect((persisted[0] as { scopes: { shopping: boolean } }).scopes.shopping).toBe(true);
+  });
+
+  it('reports failed revocations truthfully and distinguishes failed grants', () => {
+    const removal = describeKitchenAuthorityPersistenceFailure(
+      { plan: true, shopping: true, cooking: false, timers: false },
+      { plan: true, shopping: false, cooking: false, timers: false },
+    );
+    expect(removal).toContain('Removed permissions are now disabled for this application session');
+    expect(removal).toContain('could not be saved');
+    expect(removal).toContain('may return after restarting');
+    expect(removal).not.toContain('Nothing changed');
+
+    const grant = describeKitchenAuthorityPersistenceFailure(
+      { plan: true, shopping: false, cooking: false, timers: false },
+      { plan: true, shopping: true, cooking: false, timers: false },
+    );
+    expect(grant).toContain('The new permission could not be saved, so it is not active');
+    expect(grant).not.toContain('may return after restarting');
+
+    const both = describeKitchenAuthorityPersistenceFailure(
+      { plan: true, shopping: true, cooking: false, timers: false },
+      { plan: true, shopping: false, cooking: true, timers: false },
+    );
+    expect(both).toContain('Removed permissions are now disabled for this application session');
+    expect(both).toContain('new permission could not be saved and is not active');
   });
 });

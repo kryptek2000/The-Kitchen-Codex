@@ -245,3 +245,26 @@ export function createKitchenAuthorityWriter(
     generation: () => generation,
   };
 }
+
+/**
+ * Truthful message for a failed permission-setting write. Removals are
+ * effective for the current application session even when persistence fails;
+ * a failed grant is not active. Neither case may claim a durable write.
+ */
+export function describeKitchenAuthorityPersistenceFailure(
+  before: ShisoKitchenAuthorityScopes,
+  after: ShisoKitchenAuthorityScopes,
+): string {
+  const removed = KITCHEN_AUTHORITY_SCOPE_KEYS.some((key) => before[key] && !after[key]);
+  const added = KITCHEN_AUTHORITY_SCOPE_KEYS.some((key) => !before[key] && after[key]);
+  if (removed && added) {
+    return 'Removed permissions are now disabled for this application session, but the new permission could not be saved and is not active. Previously persisted permissions may return after restarting if the storage failure remains unresolved.';
+  }
+  if (removed) {
+    return 'Removed permissions are now disabled for this application session, but the permission change could not be saved. Previously persisted permissions may return after restarting if the storage failure remains unresolved.';
+  }
+  if (added) {
+    return 'The new permission could not be saved, so it is not active. Your existing permissions are unchanged.';
+  }
+  return 'The permission change could not be saved. No new permission is active.';
+}

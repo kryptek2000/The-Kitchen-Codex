@@ -170,6 +170,7 @@ import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
   KITCHEN_AUTHORITY_SCOPE_KEYS,
   autonomousScopesForTask,
+  describeKitchenAuthorityPersistenceFailure,
   describeKitchenAuthorityScopes,
   kitchenScopesCoverTask,
   mergeKitchenAuthorityScopes,
@@ -510,7 +511,7 @@ function ShisoKitchenAutonomyPanel({
     try {
       await authority.onChange(next);
     } catch {
-      setError('The kitchen autonomy setting could not be saved. Nothing changed.');
+      setError(describeKitchenAuthorityPersistenceFailure(authority.scopes, next));
     } finally {
       setSaving(false);
     }
@@ -527,7 +528,7 @@ function ShisoKitchenAutonomyPanel({
     try {
       await authority.onRevoke();
     } catch {
-      setError('Revocation could not be removed from local storage. It is disabled for this session, but a restart may restore the old grant.');
+      setError('Kitchen autonomy is now off for this application session, but the revocation could not be saved. Previously persisted permissions may return after restarting if the storage failure remains unresolved.');
     } finally {
       setSaving(false);
     }
@@ -687,7 +688,7 @@ function ShisoKitchenApprovalCard({
       try {
         await authority.onChange(mergeKitchenAuthorityScopes(authority.scopes, requiredScopes));
       } catch {
-        setError('The standing permission could not be saved. Nothing was executed. You can approve this one task instead.');
+        setError('The standing permission could not be saved, so it is not active. Nothing was executed. You can approve this one task instead.');
         setSaving(false);
         return;
       }
