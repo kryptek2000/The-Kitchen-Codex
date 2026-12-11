@@ -95,7 +95,7 @@ describe('ARC-1B-F2 physical deletion feedback', () => {
       </ShisoEntryProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Open full SHISO workspace' }));
-    expect(await screen.findByText('question A')).toBeTruthy();
+    expect((await screen.findAllByText('question A')).length).toBeGreaterThan(0);
 
     const transcriptKey = shisoConversationStorageKey('global');
     const originalRemove = storage.removeItem;
@@ -104,12 +104,12 @@ describe('ARC-1B-F2 physical deletion feedback', () => {
       originalRemove(key);
     };
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete General conversation' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete question A' }));
     fireEvent.click(await screen.findByTestId('shiso-history-delete-confirm'));
 
     expect(await screen.findByTestId('shiso-history-delete-error')).toBeTruthy();
     expect(storage.getItem(transcriptKey)).not.toBeNull();
-    expect(screen.getByText('question A')).toBeTruthy();
+    expect(screen.getAllByText('question A').length).toBeGreaterThan(0);
     // The inline confirmation remains available for the retry.
     expect(screen.getByTestId('shiso-history-delete-confirm')).toBeTruthy();
 
@@ -118,7 +118,7 @@ describe('ARC-1B-F2 physical deletion feedback', () => {
     await waitFor(() => expect(screen.queryByText('question A')).toBeNull());
     await waitFor(() => expect(storage.getItem(transcriptKey)).toBeNull());
     expect(screen.queryByTestId('shiso-history-delete-error')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete General conversation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete question A' })).toBeNull();
 
     // The metadata row is physically gone as well.
     const rawIndex = storage.getItem(SHISO_CONVERSATION_INDEX_KEY);

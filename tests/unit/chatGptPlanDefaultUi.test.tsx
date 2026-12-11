@@ -248,6 +248,28 @@ describe('ChatGPT plan Default Text AI', () => {
     expect(screen.getByText(/no other provider will be used automatically/i)).toBeTruthy();
   });
 
+  it('describes encrypted desktop credential persistence truthfully', async () => {
+    mockBridge(
+      status({
+        connected: false,
+        activeAccount: null,
+        sessionOnly: false,
+        persistence: 'encrypted_desktop',
+        restoredFromDisk: true,
+        signInRequiredAfterRestart: false,
+        models: [],
+      })
+    );
+    const settings = memorySettings();
+    render(<ChatGptSubscriptionPanel settings={settings} network={network()} />);
+
+    await screen.findByText(/OS-keyring-encrypted desktop envelope/i);
+    expect(screen.getByText('Saved ChatGPT accounts')).toBeTruthy();
+    expect(screen.getByText(/Saved accounts remain in encrypted desktop storage/i)).toBeTruthy();
+    expect(screen.queryByText(/stay only in trusted Electron main-process memory/i)).toBeNull();
+    expect(screen.queryByText('This-session ChatGPT accounts')).toBeNull();
+  });
+
   it('does not offer a local default when the server has no native bridge', async () => {
     mockBridge();
     const settings = memorySettings();

@@ -4710,7 +4710,9 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
                   className={`text-[12px] mt-1 ${applyEligibility ? 'text-[var(--text-primary,#F3F4F6)]' : 'text-[var(--text-primary,#F3F4F6)]'}`}
                 >
                   {applyEligibility
-                    ? 'This reviewed result is eligible for Apply. Nothing is saved automatically.'
+                    ? nutritionAuthority?.enabled
+                      ? 'This reviewed result is eligible for Apply. Under your standing Vault authority, eligible results may be applied and saved automatically; unresolved choices or failed verification prevent saving.'
+                      : 'This reviewed result is eligible for Apply. Nothing is saved automatically.'
                     : 'This reviewed result is not eligible for Apply yet.'}
                 </p>
               )}

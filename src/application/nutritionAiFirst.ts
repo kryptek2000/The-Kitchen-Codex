@@ -56,6 +56,7 @@ import type {
   AdvancedNutritionSession,
   Phase4Row,
 } from '../core/nutritionV2/phase4';
+import { classifyAuthoredAlternatives } from '../core/nutritionV2/authoredAlternatives';
 import type { ObsidianRecipe } from '../types';
 
 /**
@@ -192,14 +193,27 @@ async function requestWholeRecipeInterpretations(
   }
   const interpretations = sanitized.interpretations as ReadonlyArray<AiAdvancedIngredientInterpretation>;
 
-  // Explicit ambiguity / authored alternatives are withheld from selection: an
-  // AI-first pass must never silently choose one reading for the user.
+  // Explicit ambiguity / EQUAL authored alternatives are withheld from
+  // selection: an AI-first pass must never silently choose between equal
+  // readings. A parenthetical permitted substitute has an authored primary
+  // branch and may proceed; the application uses the primary branch.
+  const authoredTextByLineRef = new Map(
+    args.rows
+      .filter((row) => typeof row.original_text === 'string' && row.original_text.length > 0)
+      .map((row) => [row.line_ref, row.original_text] as const)
+  );
   const withheld: AiAdvancedWithheldInterpretation[] = [];
   for (const interpretation of interpretations) {
     if (interpretation.ambiguity.ambiguous === true) {
       withheld.push({ line_ref: interpretation.line_ref, reason: 'ambiguous' });
-    } else if (interpretation.alternatives.length > 0) {
-      withheld.push({ line_ref: interpretation.line_ref, reason: 'alternatives' });
+      continue;
+    }
+    if (interpretation.alternatives.length > 0) {
+      const authored = authoredTextByLineRef.get(interpretation.line_ref);
+      const policy = authored === undefined ? null : classifyAuthoredAlternatives(authored);
+      if (policy === null || policy.equal) {
+        withheld.push({ line_ref: interpretation.line_ref, reason: 'alternatives' });
+      }
     }
   }
   return { ok: true, interpretations, withheld };

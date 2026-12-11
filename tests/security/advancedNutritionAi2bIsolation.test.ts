@@ -239,6 +239,7 @@ describe('AI-2B isolation — application requester', () => {
       '../core/nutritionV2/aiAdvancedPlanWire',
       '../core/nutritionV2/aiAdvancedPlanTarget',
       '../core/nutritionV2/schema',
+      '../core/nutritionV2/authoredAlternatives',
       '../core/nutritionV2/nutritionCapabilities',
     ]);
     for (const specifier of importSpecifiers(source)) {

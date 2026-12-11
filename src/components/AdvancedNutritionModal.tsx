@@ -1469,8 +1469,9 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                     ✨ {AI_ADVANCED_NUTRITION_LABEL}
                   </p>
                   <p className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
-                    Review any ingredient that needs attention. Estimates stay labeled, and nothing is
-                    saved automatically.
+                    {nutritionAuthority?.enabled
+                      ? 'Review any ingredient that needs attention. Estimates stay labeled; eligible results may be applied and saved automatically under your standing Vault authority. Unresolved choices or failed verification prevent saving.'
+                      : 'Review any ingredient that needs attention. Estimates stay labeled, and nothing is saved automatically.'}
                   </p>
                 </div>
                 <button

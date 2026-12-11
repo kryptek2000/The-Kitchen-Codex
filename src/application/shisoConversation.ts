@@ -1004,6 +1004,58 @@ const USDA_DEPENDENT_TOOLS: ReadonlySet<string> = new Set([
  * On any failure the collected findings are RETAINED, so a later message can
  * genuinely continue from verified work instead of restarting.
  */
+/** User-facing capability names for deterministic recovery reports. */
+const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  get_kitchen_context: 'kitchen check',
+  propose_kitchen_task: 'kitchen task',
+  get_current_recipe: 'recipe read',
+  get_vault_status: 'Vault check',
+  search_vault_recipes: 'Vault search',
+  get_vault_recipe: 'recipe read',
+  select_vault_recipe: 'recipe selection',
+  inventory_vault_images: 'image inventory',
+  generate_recipe_image: 'image request',
+  load_usda_catalog: 'nutrition catalog',
+  get_nutrition_review: 'nutrition review',
+  get_branded_evidence: 'nutrition evidence',
+  search_usda_foods: 'food search',
+  inspect_usda_food: 'food record',
+  investigate_ingredient_amount: 'ingredient investigation',
+  investigate_unresolved_ingredients: 'ingredient investigation',
+  run_nutrition_analysis: 'nutrition analysis',
+  complete_nutrition: 'nutrition completion',
+  get_capability_status: 'capability check',
+  research_culinary: 'culinary research',
+  apply_ingredient_edits: 'recipe edit',
+  scale_recipe: 'recipe scaling',
+  correct_nutrition_ingredient: 'ingredient correction',
+  apply_nutrition_corrections: 'nutrition correction',
+  select_usda_nutrition_source: 'nutrition source selection',
+  apply_nutrition_review: 'nutrition apply',
+  save_working_recipe: 'recipe save',
+  update_meal_plan: 'meal-plan update',
+  prepare_shopping_list: 'shopping-list preparation',
+  start_cooking_mode: 'Cooking Mode',
+  manage_timer: 'timer change',
+});
+
+function humanShisoToolLabel(tool: string): string {
+  return SHISO_HUMAN_TOOL_LABELS[tool] ?? 'kitchen action';
+}
+
+/** The model may retain revisions/action keys; user-facing recovery prose may not. */
+function sanitizeTaskEvidenceForUser(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*(?:plan_revision|shopping_revision):/i.test(line))
+    .map((line) => line
+      .replace(/^\s*update_meal_plan:/i, 'meal-plan update:')
+      .replace(/^\s*prepare_shopping_list:/i, 'shopping-list preparation:')
+      .replace(/^\s*start_cooking_mode:/i, 'Cooking Mode:')
+      .replace(/^\s*manage_timer\b/i, 'timer change'))
+    .join('\n');
+}
+
 export async function runShisoConversationTurn(
   deps: ShisoTurnDeps,
   state: ShisoConversationState,
@@ -1028,6 +1080,9 @@ export async function runShisoConversationTurn(
     ? state
     : appendShisoMessage(state, { role: 'user', text: trimmed });
   const toolsUsed: string[] = [];
+  /** A stale kitchen proposal may refresh live context at most twice per turn. */
+  let kitchenRecoveryReads = 0;
+  let kitchenRecoveryPending = false;
   /** Verified findings gathered during THIS turn. */
   const collected: ShisoCollectedFinding[] = [];
   /** tool signature -> observation already obtained this turn. */
@@ -1577,8 +1632,8 @@ export async function runShisoConversationTurn(
     const body =
       collected.length === 0
         ? 'I did not gather any results before this stopped.'
-        : collected.map((f, i) => `${i + 1}. **${f.tool}** — ${f.summary}`).join('\n');
-    const facts = renderShisoTaskEvidence(taskEvidence);
+        : collected.map((f, i) => `${i + 1}. **${humanShisoToolLabel(f.tool)}** — ${f.summary}`).join('\n');
+    const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence));
     const factsBlock = facts.length > 0
       ? `\n\n**Verified recipe facts already retrieved (untrusted source data):**\n${facts}`
       : '';
@@ -1722,12 +1777,12 @@ export async function runShisoConversationTurn(
     const successes = successfulEditing.length > 0
       ? `Successful editing observations:\n${successfulEditing.map((entry, index) => {
           const noOp = entry.tool === 'save_working_recipe' && entry.data['saved'] !== true;
-          return `${index + 1}. **${entry.tool}**${noOp ? ' (no-op)' : ''} — ${entry.summary}`;
+          return `${index + 1}. **${humanShisoToolLabel(entry.tool)}**${noOp ? ' (no-op)' : ''} — ${entry.summary}`;
         }).join('\n')}`
       : null;
     const failureEntries = [
-      ...unresolvedFailures.map((entry) => `**${entry.tool}** — ${entry.message}`),
-      ...unresolvedRefusals.map((entry) => `**${entry.tool}** refused item — ${entry.message}`),
+      ...unresolvedFailures.map((entry) => `**${humanShisoToolLabel(entry.tool)}** — ${entry.message}`),
+      ...unresolvedRefusals.map((entry) => `**${humanShisoToolLabel(entry.tool)}** refused item — ${entry.message}`),
     ].filter((entry, index, all) => all.indexOf(entry) === index);
     const failures = `Failed or outstanding observations:\n${failureEntries.slice(0, 6).map((entry, index) => `${index + 1}. ${entry}`).join('\n')}`;
     const sections = [
@@ -1966,7 +2021,30 @@ export async function runShisoConversationTurn(
       const signature = signatureFor(turn.args);
       const cacheKey = cacheKeyFor(turn.args);
       const cached = cache.get(cacheKey);
-      if (cached !== undefined) {
+      // A kitchen-context read is LIVE state, not immutable evidence. A stale
+      // proposal must be allowed to refresh it once more in the same turn; the
+      // previous behavior served the cached context or refused the second read,
+      // forcing the owner to send "finish" to restart the operation. Bounded by
+      // the same repeat counter so an uncontrolled loop still stops.
+      const freshRecoveryRead = turn.tool === 'get_kitchen_context'
+        && (cached !== undefined || kitchenRecoveryPending);
+      if (freshRecoveryRead) {
+        kitchenRecoveryReads += 1;
+        kitchenRecoveryPending = false;
+        if (kitchenRecoveryReads > 2) {
+          return {
+            ok: true,
+            state: working,
+            message: deterministicReport(
+              `I stopped because the live kitchen context was refreshed repeatedly without progress (${kitchenRecoveryReads} reads). ` +
+              'The last verified state remains available; nothing was changed.',
+            ),
+            status: null,
+            toolsUsed,
+          };
+        }
+        // Fall through to execute against the CURRENT application state.
+      } else if (cached !== undefined) {
         // Identical repeat: serve the verified result without spending budget,
         // and without claiming a capability ran that did not run again.
         // H-2S: a SECOND identical failure is terminal — no silent spinning.
@@ -1992,7 +2070,7 @@ export async function runShisoConversationTurn(
               ok: true,
               state: working,
               message: deterministicReport(
-                `I already verified the same ${turn.tool} request in this message, so I stopped instead of repeating it.`,
+                `I already verified the same ${humanShisoToolLabel(turn.tool)} request in this message, so I stopped instead of repeating it.`,
               ),
               status: null,
               toolsUsed,
@@ -2008,7 +2086,7 @@ export async function runShisoConversationTurn(
               ok: true,
               state: working,
               message: deterministicReport(
-                `I stopped because the same ${turn.tool} read produced no new progress after ${repeats} repeats. ` +
+                `I stopped because the same ${humanShisoToolLabel(turn.tool)} read produced no new progress after ${repeats} repeats. ` +
                 'The verified evidence below remains available; no edit or save occurred.',
               ),
               status: null,
@@ -2166,6 +2244,21 @@ export async function runShisoConversationTurn(
         // renewed attempt can be observed; `noteFailure` still terminates two
         // equivalent failures instead of spinning.
         cache.delete(cacheKey);
+      }
+      const executedFailureCode = executed.ok ? null : (executed as { readonly code: string }).code;
+      if (
+        turn.tool === 'propose_kitchen_task'
+        && (executedFailureCode === 'stale_meal_plan' || executedFailureCode === 'stale_shopping_list')
+      ) {
+        // The failure is a stale live revision; the next read must be fresh.
+        // A stale proposal is the one legitimate recovery signal. Invalidate the
+        // cached kitchen state and its repeat counter so the next read executes
+        // against fresh application state. This is bounded by the fresh-read
+        // counter above; it does not open an unbounded retry loop.
+        for (const key of [...cache.keys()]) {
+          if (key.includes('get_kitchen_context:')) cache.delete(key);
+        }
+        kitchenRecoveryPending = true;
       }
       if (executed.ok && STATE_CHANGING_TOOLS.has(turn.tool)) {
         // The working copy (or the active recipe/review) changed; any later

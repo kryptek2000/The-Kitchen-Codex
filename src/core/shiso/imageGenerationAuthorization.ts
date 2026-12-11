@@ -41,6 +41,14 @@ const IMAGE_PROCESS_QUESTION = new RegExp(
 /** A bare follow-up that refers to an already-established target. */
 const FOLLOW_UP_REQUEST = /\b(?:generate|create|make|produce|render|add)\s+(?:one|it|that(?: one)?)\b|\bdo\s+it\b|\bgo\s+ahead\s+(?:and\s+)?(?:generate|create|make)\b/i;
 
+/**
+ * Natural continuation/retry of an already-established image task. These are
+ * never generic authorization: the surface must still resolve an exact active
+ * target before opening the quote. A retry may reopen the confirmation flow; it
+ * must never silently dispatch a paid provider call.
+ */
+const RETRY_REQUEST = /\b(?:try\s+again|retry|finish(?:\s+the)?\s+(?:image|photo|picture)|finish\s+it|continue(?:\s+the)?\s+(?:image|photo|picture)|resume(?:\s+the)?\s+(?:image|photo|picture)|do\s+the\s+(?:image|photo|picture))\b/i;
+
 /** A pronoun reference that cannot identify a target by itself. */
 const FOLLOW_UP_REFERENCE = /\b(?:for|of|to)\s+(?:it|that(?: one)?|the (?:missing|first|selected) one)\b|\b(?:one|that)\s+for\s+(?:it|that|this)\b/i;
 
@@ -100,6 +108,16 @@ export function classifyImageFollowUpRequest(message: string): boolean {
   if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text) || INVENTORY_OR_INFORMATION.test(text)) return false;
   if (/\bhow\b[^.!?]{0,60}\b(?:generate|create|make|produce|render)\b/i.test(text)) return false;
   return FOLLOW_UP_REQUEST.test(text);
+}
+
+/** True for a natural retry/continuation of an already-established image task. */
+export function classifyImageRetryRequest(message: string): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return false;
+  if (/\?/.test(text) || /^(?:how|why|what|did|does|is|are|was|were)\b/.test(text)) return false;
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text) || INVENTORY_OR_INFORMATION.test(text)) return false;
+  return RETRY_REQUEST.test(text);
 }
 
 /** True when the message refers to an already-established target, not "this recipe". */

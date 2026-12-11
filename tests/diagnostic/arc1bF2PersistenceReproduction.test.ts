@@ -213,7 +213,7 @@ describe('ARC-1B-F2 storage reproduction', () => {
     const index = await settings.get<{ conversations: Array<{ key: string; title: string }> }>(SHISO_CONVERSATION_INDEX_KEY);
     expect(index?.conversations.find((meta) => meta.key === 'global:a')?.title).toBe('Renamed A');
     expect(index?.conversations.find((meta) => meta.key === 'global:b')?.title).toBe('Renamed B');
-    expect(index?.conversations.find((meta) => meta.key === 'global:c')?.title).toBe('New conversation');
+    expect(index?.conversations.find((meta) => meta.key === 'global:c')?.title).toBe('question C');
   });
 
   it('A: transcript removal succeeds but a rejected metadata write is reported as a partial failure', async () => {

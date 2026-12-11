@@ -323,7 +323,11 @@ export function mapImageProviderErrorToHttp(error: unknown): {
     : "";
   switch (code) {
     case "QUOTA":
-      return { status: 503, error: "Image generation quota has been reached. Please try again later.", code: "IMAGE_PROVIDER_QUOTA" };
+      return {
+        status: 503,
+        error: "The image provider account has insufficient credits or quota. Add credits in the provider account or choose another image model.",
+        code: "IMAGE_PROVIDER_QUOTA",
+      };
     case "RATE_LIMIT":
       return {
         status: 503,

@@ -739,7 +739,10 @@ describe('AI-0 provider neutrality', () => {
     const source = readFileSync(join(CORE_DIR, 'aiAdvanced.ts'), 'utf8');
     const importLines = source.split('\n').filter((line) => /^import\b/.test(line.trim()));
     for (const line of importLines) {
-      expect(line).toMatch(/from '\.\/(schema|aiResolution)'/);
+      // ACI-LA1: authoredAlternatives is a pure, provider-free policy module
+      // with no imports of its own, in the same contract class as schema and
+      // aiResolution. No provider or server import is admitted.
+      expect(line).toMatch(/from '\.\/(schema|aiResolution|authoredAlternatives)'/);
     }
   });
 });

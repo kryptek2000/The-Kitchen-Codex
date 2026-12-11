@@ -19,6 +19,10 @@ export interface ChatGptStatusView {
   enabled: boolean;
   secureStorage: boolean;
   sessionOnly: boolean;
+  /** Electron main-process persistence truth for this environment. */
+  persistence?: 'encrypted_desktop' | 'session_memory' | 'unavailable';
+  /** True when this status was restored from the encrypted desktop envelope. */
+  restoredFromDisk?: boolean;
   signInRequiredAfterRestart: boolean;
   legacyCredentials: 'none' | 'removed' | 'present_inert';
   connected: boolean;
