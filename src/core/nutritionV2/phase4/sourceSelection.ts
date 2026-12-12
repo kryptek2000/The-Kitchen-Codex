@@ -24,7 +24,7 @@ import { projectCulinaryIngredient } from './ingredientInvestigation';
 import { phase4Reducer } from './state';
 import type { AdaptedIngredient, AdvancedNutritionSession, MatchChoice, Phase4State } from './types';
 import { buildEdibleYieldChoice } from './edibleYield';
-import { EDIBLE_BASIS_ISSUE_CODE } from '../calculation/edibleBasis';
+import { EDIBLE_BASIS_ISSUE_CODE, detectEdibleBasisMismatch } from '../calculation/edibleBasis';
 import { combineAiContributionsWithPreview } from '../aiContribution';
 import type { AdvisoryNutritionPreview } from '../calculation/types';
 
@@ -205,6 +205,18 @@ export function selectAuthenticatedNutritionSource(
     const rationale = (edibleYieldRationale ?? '').trim();
     if (rationale.length === 0) {
       return fail('invalid_request', 'A short reason for the edible-yield assumption is required.');
+    }
+    // A yield can discard material present in the purchased ingredient, but it
+    // cannot add a component the authored line explicitly excluded. Carry the
+    // F4 composition evidence through the yield-bearing path instead of letting
+    // the yield silently bypass it.
+    const composition = detectEdibleBasisMismatch(entry.ingredient.original, hit.description);
+    if (composition.compositionConflict !== null) {
+      return fail(
+        EDIBLE_BASIS_ISSUE_CODE,
+        `The selected USDA record cannot represent this authored ingredient: ${composition.compositionConflict}. ` +
+        'An edible yield cannot introduce an excluded component. Choose a compatible nutritional record.',
+      );
     }
     const built = buildEdibleYieldChoice(session, adapted, next, {
       lineRef,

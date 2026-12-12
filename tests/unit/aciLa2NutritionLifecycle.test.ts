@@ -28,6 +28,7 @@ import {
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
 import { buildCalculationRequest } from '../../src/core/nutritionV2/phase4/rows';
 import { computeEdibleYieldSelectionDigest } from '../../src/core/nutritionV2/calculation/edibleYield';
+import { CALCULATION_VERSION } from '../../src/core/nutritionV2/calculation/types';
 import { validateCodexNutrition } from '../../src/core/nutritionV2/validate';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
 import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
@@ -237,12 +238,14 @@ servings: 1
     expect(made.ok).toBe(true);
     if (!made.ok) return;
     const cases = [
-      { line: '200 g boneless, skin-on chicken breast', fdcId: 7203, ok: true, grams: 200 },
-      { line: '200 g boneless, skinless chicken breast', fdcId: 7204, ok: true, grams: 200 },
-      { line: '57 g unsalted butter', fdcId: 7104, ok: true, grams: 57 },
-      { line: '200 g boneless, skinless chicken breast', fdcId: 7203, ok: false, grams: 0 },
-      { line: '200 g bone-in chicken breast', fdcId: 7203, ok: false, grams: 0 },
-      { line: '200 g skin-on chicken breast', fdcId: 7204, ok: false, grams: 0 },
+      { line: '200 g boneless, skin-on chicken breast', fdcId: 7203, ok: true, grams: 200, mass: 'direct_mass' },
+      { line: '200 g boneless, skinless chicken breast', fdcId: 7204, ok: true, grams: 200, mass: 'direct_mass' },
+      { line: '57 g unsalted butter', fdcId: 7104, ok: true, grams: 57, mass: 'direct_mass' },
+      { line: '200 g bone-in chicken breast', fdcId: 7203, yieldPercent: 60, ok: true, grams: 120, mass: 'edible_yield' },
+      { line: '200 g boneless, skinless chicken breast', fdcId: 7203, ok: false, grams: 0, mass: null },
+      { line: '200 g bone-in chicken breast', fdcId: 7203, ok: false, grams: 0, mass: null },
+      { line: '200 g skin-on chicken breast', fdcId: 7204, ok: false, grams: 0, mass: null },
+      { line: '200 g boneless, skinless chicken breast', fdcId: 7203, yieldPercent: 60, ok: false, grams: 0, mass: null },
     ];
     for (const testCase of cases) {
       const markdown = `---\ntitle: Basis Fixture\nservings: 1\n---\n# Basis Fixture\n## Ingredients\n- ${testCase.line}\n## Instructions\n1. Cook.\n`;
@@ -256,18 +259,92 @@ servings: 1
         lineRef,
         fdcId: testCase.fdcId,
         selectionOrigin: 'shiso_user_directed',
+        ...(testCase.yieldPercent !== undefined
+          ? { edibleYieldPercent: testCase.yieldPercent, edibleYieldRationale: 'Illustrative test yield.' }
+          : {}),
       });
       expect(outcome.ok, testCase.line).toBe(testCase.ok);
       if (outcome.ok) {
         const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === lineRef);
-        expect(evidence?.mass_source).toBe('direct_mass');
+        expect(evidence?.mass_source).toBe(testCase.mass);
         expect(evidence?.resolved_grams).toBeCloseTo(testCase.grams, 6);
         expect(evidence?.mass_basis_issue).toBeUndefined();
       } else {
         expect(outcome.code).toBe('edible_basis_required');
-        expect(outcome.summary).toContain('incompatible included component');
+        if (testCase.yieldPercent !== undefined) {
+          expect(outcome.summary).toMatch(/cannot represent|cannot introduce/);
+        } else {
+          expect(outcome.summary).toContain('incompatible included component');
+        }
       }
     }
+
+    // Even a directly supplied, structurally valid yield selection cannot make
+    // the calculator accept a record that includes an authored-excluded
+    // component.
+    const incompatibleLine = '200 g boneless, skinless chicken breast';
+    const markdown = `---\ntitle: Direct Yield Fixture\nservings: 1\n---\n# Direct Yield Fixture\n## Ingredients\n- ${incompatibleLine}\n## Instructions\n1. Cook.\n`;
+    const recipe = parseObsidianRecipeMarkdown(markdown, 'Direct Yield Fixture.md', 'Recipes/Direct Yield Fixture.md') as ObsidianRecipe;
+    const adaptation = adaptRecipe(recipe);
+    expect(adaptation.ok).toBe(true);
+    if (!adaptation.ok) return;
+    const controller = createShisoNutritionReviewController(recipe, made.session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const lineRef = controller.getState().rows[0]!.line_ref;
+    const search = made.session.searchFoods('7203', 1);
+    expect(search.ok).toBe(true);
+    if (!search.ok || search.results[0] === undefined) return;
+    const row = controller.getState().rows[0]!;
+    const manualMatch = {
+      kind: 'manual' as const,
+      fdc_id: 7203,
+      review_digest: row.review_digest ?? '',
+      record_digest: search.results[0].record_digest,
+      catalog_digest: made.session.metadata().catalog_digest,
+      selectionOrigin: 'shiso_user_directed' as const,
+      description: search.results[0].description,
+    };
+    const manualState = phase4Reducer(controller.getState(), {
+      type: 'select_match',
+      lineRef,
+      choice: manualMatch,
+    });
+    const plainRequest = buildCalculationRequest(adaptation.recipe.adapted, manualState) as {
+      readonly ingredients: ReadonlyArray<Record<string, unknown>>;
+    };
+    const plain = made.session.calculate(plainRequest as never);
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    const evidence = plain.preview.ingredients[0]!;
+    expect(evidence.mass_basis_issue).toContain('incompatible included component');
+    const payload = {
+      calculation_version: CALCULATION_VERSION,
+      line_ref: lineRef,
+      ingredient_identity_digest: evidence.ingredient_identity_digest,
+      bundle_release: made.session.metadata().bundle_release,
+      fdc_id: 7203,
+      record_digest: evidence.record_digest!,
+      purchased_grams: 200,
+      yield_percent: 60,
+      edible_grams: 120,
+      basis: 'shiso_estimate' as const,
+      rationale_digest: `sha256:${'a'.repeat(64)}`,
+    };
+    const forged = {
+      ...payload,
+      selection_digest: computeEdibleYieldSelectionDigest(payload as never),
+    };
+    const directRequest = {
+      ...plainRequest,
+      ingredients: plainRequest.ingredients.map((entry, index) =>
+        index === 0 ? { ...entry, edible_yield_selection: forged } : entry,
+      ),
+    };
+    const direct = made.session.calculate(directRequest as never);
+    expect(direct.ok).toBe(false);
+    if ('failure' in direct) expect(direct.failure.code).toBe('invalid_portion_selection');
   }, 240_000);
 
   it('projects an accepted AI mass estimate as resolved evidence instead of leaving the row unresolved', () => {

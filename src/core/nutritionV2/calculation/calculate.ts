@@ -1036,6 +1036,14 @@ function evaluateIngredient(
       grams = authority.grams;
       massSource = 'direct_mass';
       if (prepared.edibleYieldSelection !== undefined) {
+        // A yield may discard purchased material, but it must never introduce a
+        // component the authored line explicitly excluded (for example skin in
+        // a skinless line). This is the shared defense for a directly supplied
+        // yield selection, not only the UI/SHISO selection path.
+        const basis = detectEdibleBasisMismatch(parsed.original_text, record.description);
+        if (basis.compositionConflict !== null) {
+          return { ok: false, code: 'invalid_portion_selection' };
+        }
         const sanitized = sanitizeEdibleYieldSelection(prepared.edibleYieldSelection);
         if (sanitized.ok !== true) return { ok: false, code: 'invalid_portion_selection' };
         const selection = sanitized.selection;
