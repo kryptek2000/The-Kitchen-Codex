@@ -32,6 +32,8 @@ import { validateCodexNutrition } from '../../src/core/nutritionV2/validate';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
 import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
 import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
+import { buildMatchingBundle } from '../fixtures/usdaMatchingFixtures';
+import { createAdvancedNutritionSession } from '../../src/core/nutritionV2/phase4/session';
 import { buildAiEstimateSelection } from '../../src/core/nutritionV2/phase4/aiEstimateSelection';
 import { deriveAiEstimateIdentityEvidence } from '../../src/core/nutritionV2/phase4/aiEstimateIdentityEvidence';
 import type { AiEstimateChoice } from '../../src/core/nutritionV2/phase4/types';
@@ -223,6 +225,49 @@ servings: 1
     expect(evidence?.mass_source).toBe('direct_mass');
     expect(evidence?.resolved_grams).toBeCloseTo(114, 6);
     expect(evidence?.mass_basis_issue).toBeUndefined();
+  }, 240_000);
+
+  it('accepts compatible boneless/skin component bases and still refuses excluded components', () => {
+    const bundle = buildMatchingBundle([
+      { fdcId: 7203, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, breast, meat and skin, raw', caloriesAmount: 172 },
+      { fdcId: 7204, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, breast, meat only, raw', caloriesAmount: 120 },
+      { fdcId: 7104, dataType: 'sr_legacy', description: 'Butter, unsalted' },
+    ]);
+    const made = createAdvancedNutritionSession(bundle.manifest, bundle.records);
+    expect(made.ok).toBe(true);
+    if (!made.ok) return;
+    const cases = [
+      { line: '200 g boneless, skin-on chicken breast', fdcId: 7203, ok: true, grams: 200 },
+      { line: '200 g boneless, skinless chicken breast', fdcId: 7204, ok: true, grams: 200 },
+      { line: '57 g unsalted butter', fdcId: 7104, ok: true, grams: 57 },
+      { line: '200 g boneless, skinless chicken breast', fdcId: 7203, ok: false, grams: 0 },
+      { line: '200 g bone-in chicken breast', fdcId: 7203, ok: false, grams: 0 },
+      { line: '200 g skin-on chicken breast', fdcId: 7204, ok: false, grams: 0 },
+    ];
+    for (const testCase of cases) {
+      const markdown = `---\ntitle: Basis Fixture\nservings: 1\n---\n# Basis Fixture\n## Ingredients\n- ${testCase.line}\n## Instructions\n1. Cook.\n`;
+      const recipe = parseObsidianRecipeMarkdown(markdown, 'Basis Fixture.md', 'Recipes/Basis Fixture.md') as ObsidianRecipe;
+      const controller = createShisoNutritionReviewController(recipe, made.session);
+      expect(controller).not.toBeNull();
+      if (controller === null) continue;
+      controller.analyze();
+      const lineRef = controller.getState().rows[0]!.line_ref;
+      const outcome = controller.selectUsdaNutritionSource({
+        lineRef,
+        fdcId: testCase.fdcId,
+        selectionOrigin: 'shiso_user_directed',
+      });
+      expect(outcome.ok, testCase.line).toBe(testCase.ok);
+      if (outcome.ok) {
+        const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === lineRef);
+        expect(evidence?.mass_source).toBe('direct_mass');
+        expect(evidence?.resolved_grams).toBeCloseTo(testCase.grams, 6);
+        expect(evidence?.mass_basis_issue).toBeUndefined();
+      } else {
+        expect(outcome.code).toBe('edible_basis_required');
+        expect(outcome.summary).toContain('incompatible included component');
+      }
+    }
   }, 240_000);
 
   it('projects an accepted AI mass estimate as resolved evidence instead of leaving the row unresolved', () => {

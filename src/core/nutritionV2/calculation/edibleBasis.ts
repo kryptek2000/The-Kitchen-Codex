@@ -26,6 +26,8 @@ export interface EdibleBasisMismatch {
   readonly recordIndicators: ReadonlyArray<string>;
   readonly authoredIndicators: ReadonlyArray<string>;
   readonly wholeFormCues: ReadonlyArray<string>;
+  /** Exact included/excluded component conflict, when that is the reason. */
+  readonly componentConflict: string | null;
 }
 
 interface IndicatorRule {
@@ -101,12 +103,64 @@ const WHOLE_FORM_CUES: ReadonlyArray<WholeFormRule> = Object.freeze([
   },
 ]);
 
+type ComponentFact = 'included' | 'excluded' | 'unknown';
+
+const BONE_EXCLUDED = /\bboneless\b|\bbones?\s+(?:removed|trimmed|discarded|cut\s+off)\b/i;
+const BONE_INCLUDED = /\bbone[- ]?in\b|\bwith\s+bones?\b|\bbones?\s+in\b/i;
+const SKIN_EXCLUDED = /\bskinless\b|\bskin\s+(?:removed|trimmed|discarded|cut\s+off)\b/i;
+const SKIN_INCLUDED = /\bskin[- ]?on\b|\bwith\s+skin\b|\bskin\s+on\b/i;
+
+function authoredComponent(text: string, included: RegExp, excluded: RegExp): ComponentFact {
+  const saysIncluded = included.test(text);
+  const saysExcluded = excluded.test(text);
+  if (saysIncluded && saysExcluded) return 'unknown';
+  if (saysExcluded) return 'excluded';
+  if (saysIncluded) return 'included';
+  return 'unknown';
+}
+
+interface MeatComponentEvaluation {
+  readonly status: 'compatible' | 'incompatible' | 'unknown';
+  readonly conflict: string | null;
+}
+
+/**
+ * Evaluates the authored bone/skin basis against the record's included
+ * components. `recordHasSkin` is true for `meat and skin`, false for
+ * `meat only`; both records exclude bone.
+ */
+function evaluateMeatComponents(text: string, recordHasSkin: boolean): MeatComponentEvaluation {
+  const bone = authoredComponent(text, BONE_INCLUDED, BONE_EXCLUDED);
+  const skin = authoredComponent(text, SKIN_INCLUDED, SKIN_EXCLUDED);
+  if (bone === 'included') {
+    return { status: 'incompatible', conflict: 'the record excludes bone but the authored line is bone-in' };
+  }
+  if (recordHasSkin && skin === 'excluded') {
+    return { status: 'incompatible', conflict: 'the record includes skin but the authored line is skinless' };
+  }
+  if (!recordHasSkin && skin === 'included') {
+    return { status: 'incompatible', conflict: 'the record excludes skin but the authored line is skin-on' };
+  }
+  if (recordHasSkin) {
+    // The record contains no bone. An explicit boneless authored mass is the
+    // compatible edible meat-and-skin basis; skin-on (or unstated skin) agrees.
+    return bone === 'excluded'
+      ? { status: 'compatible', conflict: null }
+      : { status: 'unknown', conflict: null };
+  }
+  // meat-only record: any explicit bone or skin exclusion is compatible.
+  return bone === 'excluded' || skin === 'excluded'
+    ? { status: 'compatible', conflict: null }
+    : { status: 'unknown', conflict: null };
+}
+
 const NO_MISMATCH: EdibleBasisMismatch = Object.freeze({
   required: false,
   message: null,
   recordIndicators: Object.freeze([]),
   authoredIndicators: Object.freeze([]),
   wholeFormCues: Object.freeze([]),
+  componentConflict: null,
 });
 
 /**
@@ -122,6 +176,27 @@ export function detectEdibleBasisMismatch(
   const recordIndicators = INDICATORS.filter((rule) => rule.record.test(recordDescription));
   if (recordIndicators.length === 0) return NO_MISMATCH;
 
+  const recordHasMeatAndSkin = recordIndicators.some((rule) => rule.id === 'meat_and_skin');
+  const recordHasMeatOnly = recordIndicators.some((rule) => rule.id === 'meat_only');
+  const component = recordHasMeatAndSkin || recordHasMeatOnly
+    ? evaluateMeatComponents(authoredText, recordHasMeatAndSkin)
+    : null;
+  if (component?.status === 'compatible') return NO_MISMATCH;
+  if (component?.status === 'incompatible') {
+    const recordLabels = recordIndicators.map((rule) => rule.label);
+    return Object.freeze({
+      required: true,
+      message:
+        `The selected USDA record (${recordLabels.join(', ')}) has an incompatible included component: ` +
+        `${component.conflict}. Choose a compatible source or supply a justified edible yield before this ` +
+        `line can contribute edible nutrition.`,
+      recordIndicators: Object.freeze(recordLabels),
+      authoredIndicators: Object.freeze([]),
+      wholeFormCues: Object.freeze([]),
+      componentConflict: component.conflict,
+    });
+  }
+
   const authoredIndicators = INDICATORS.filter((rule) =>
     recordIndicators.some((recordRule) => recordRule.id === rule.id) &&
     rule.authored.some((pattern) => pattern.test(authoredText))
@@ -132,7 +207,7 @@ export function detectEdibleBasisMismatch(
   // `meat and skin` explicitly names a component mixture of a whole part, so it
   // is sufficient evidence by itself. Other edible-fraction descriptions need
   // an authored whole/refuse cue so ordinary direct-mass cuts stay untouched.
-  const componentMixture = recordIndicators.some((rule) => rule.id === 'meat_and_skin');
+  const componentMixture = recordHasMeatAndSkin;
   if (!componentMixture && wholeFormCues.length === 0) return NO_MISMATCH;
 
   const recordLabels = recordIndicators.map((rule) => rule.label);
@@ -147,5 +222,6 @@ export function detectEdibleBasisMismatch(
     recordIndicators: Object.freeze(recordLabels),
     authoredIndicators: Object.freeze([]),
     wholeFormCues: Object.freeze(cueLabels),
+    componentConflict: null,
   });
 }
