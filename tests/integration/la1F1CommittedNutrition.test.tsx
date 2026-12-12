@@ -1143,6 +1143,9 @@ it('mounted Wings: completes all twelve authored lines, accepts four AI contribu
     tool('run_nutrition_analysis'),
     tool('search_usda_foods', { query: '7201' }),
     selection(wingsLine, 999999),
+    // The same authenticated record WITHOUT the required yield must be refused:
+    // the purchased wing mass cannot become edible meat-and-skin nutrition.
+    selection(wingsLine, 7201),
     selection(wingsLine, 7201, {
       edible_yield_percent: 60,
       edible_yield_rationale: rationale,
@@ -1160,8 +1163,11 @@ it('mounted Wings: completes all twelve authored lines, accepts four AI contribu
   const discovery = observations.find((entry) => entry.tool === 'search_usda_foods');
   expect(discovery?.ok).toBe(true);
   expect(discovery?.data?.['results']?.some((entry: any) => entry.fdc_id === 7201)).toBe(true);
-  const invalidWingSelection = observations.find((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false);
-  expect(invalidWingSelection?.code).toBe('invalid_selection');
+  const failedWingSelections = observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false);
+  expect(failedWingSelections[0]?.code).toBe('invalid_selection');
+  expect(failedWingSelections[1]?.code).toBe('edible_basis_required');
+  expect(failedWingSelections[1]?.message).toContain('edible fraction');
+  expect(failedWingSelections[1]?.message).toContain('edible yield');
   const wingSelection = observations.find((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === true);
   expect(wingSelection?.data?.['description']).toBe('Chicken, broilers or fryers, wing, meat and skin, raw');
   expect(wingSelection?.data?.['resolved_grams']).toBeCloseTo(907.18474 * 0.6, 6);
@@ -1387,4 +1393,104 @@ it('mounted Wings: completes all twelve authored lines, accepts four AI contribu
   expect((settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length).toBe(historyBeforeRevoked);
   act(() => app.current().discardWorkingRecipe());
   await waitFor(() => expect(app.current().workingRecipe).toBeNull(), limit);
+}, 240000);
+
+it('mounted Wings: an omitted edible yield cannot persist the purchased mass as resolved edible nutrition', async () => {
+  const app = await mountApp(WINGS_MARKDOWN, { session: WINGS_SESSION, title: 'Mango Habanero Wings' });
+  await prepare(app, true);
+  const adaptation = adaptRecipe(app.recipe);
+  if (!adaptation.ok) throw new Error('wings adaptation failed');
+  const adapted = adaptation.recipe.adapted;
+  const refs = adapted.map((entry) => entry.line_ref);
+  const wingsLine = refs[0]!;
+  const selection = (
+    lineRef: string,
+    fdcId: number,
+    extra: Record<string, unknown> = {},
+  ) => tool('select_usda_nutrition_source', { line_ref: lineRef, fdc_id: fdcId, ...extra });
+
+  // The exact omission probe: the authenticated edible meat-and-skin record is
+  // selected without the required yield. The shared calculator boundary must
+  // refuse to turn the purchased wing mass into edible nutrition.
+  cycle(
+    tool('run_nutrition_analysis'),
+    selection(wingsLine, 7201),
+  );
+  await send('Analyze the wings recipe and select the authenticated wing source without a yield assumption.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'run_nutrition_analysis' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false)).toBe(true),
+    { timeout: 30000 },
+  );
+  const omitted = observations.find((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false);
+  expect(omitted?.code).toBe('edible_basis_required');
+  expect(omitted?.message).toContain('edible fraction');
+  expect(omitted?.message).toContain('edible yield');
+
+  // Resolve the other seven source-backed lines and read the review. The wing
+  // remains honestly unresolved; it must not appear as a 907.18474 g edible line.
+  cycle(
+    selection(refs[2]!, 7100, { portion_index: 0 }),
+    selection(refs[3]!, 7101, { portion_index: 0 }),
+    selection(refs[4]!, 7102, { portion_index: 0 }),
+    selection(refs[7]!, 7103, { portion_index: 0 }),
+  );
+  await send('Select the authenticated sources for salt, garlic powder, mango, and honey.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(4),
+    { timeout: 30000 },
+  );
+  cycle(
+    selection(refs[9]!, 7106, { portion_index: 0 }),
+    selection(refs[10]!, 7104, { portion_index: 0 }),
+    selection(refs[11]!, 7105, { portion_index: 0 }),
+    tool('get_nutrition_review', { include_ingredients: true }),
+  );
+  await send('Select the water, butter, and cilantro sources, then show the nutrition review.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(7),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'get_nutrition_review')).toBe(true),
+    { timeout: 30000 },
+  );
+  const reviewed = observations.find((entry) => entry.tool === 'get_nutrition_review')?.data;
+  expect(reviewed?.total_ingredient_lines).toBe(12);
+  expect(reviewed?.unresolved_count).toBeGreaterThanOrEqual(1);
+  const reviewedWings = reviewed?.ingredients?.find((entry: any) => entry.line_ref === wingsLine);
+  expect(reviewedWings?.resolved_grams).toBeNull();
+  expect(reviewedWings?.mass_source).not.toBe('edible_yield');
+  expect(reviewedWings?.mass_basis_issue).toBeNull();
+
+  // Standing authority may complete the honest partial review, but it cannot
+  // persist the omitted full purchased mass as a resolved edible contribution.
+  cycle();
+  await send('Complete the nutrition for this recipe.');
+  await waitFor(
+    () => expect(document.body.textContent).toMatch(
+      /Standing nutrition authority applied|still need|Nothing was applied or saved|No ingredient edits or saves were made/,
+    ),
+    { timeout: 60000 },
+  );
+  expect(document.body.textContent).toContain('edible yield');
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const markdown = await readFile(app.recipePath, 'utf8');
+  const readback = parseObsidianRecipeMarkdown(markdown, app.recipe.fileName, app.recipe.filePath) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    status?: string;
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  if (block !== undefined) {
+    const persistedWing = block.ingredients?.find((entry) => entry['line_ref'] === wingsLine);
+    expect(persistedWing).toBeUndefined();
+    expect(block.unresolved?.some((entry) => entry['line_ref'] === wingsLine)).toBe(true);
+    expect(block.status).toBe('partial');
+    expect(JSON.stringify(block)).not.toContain('907.18474');
+  }
+  await record(app, 'wings-omitted-yield');
 }, 240000);

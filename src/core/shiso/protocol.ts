@@ -1131,6 +1131,7 @@ export type ShisoObservationFailureCode =
   | 'stale_recipe'
   | 'invalid_selection'
   | 'explicit_choice_required'
+  | 'edible_basis_required'
   | 'selection_rejected'
   // H-2 editing capabilities. `no_edit_owner` / `no_save_owner` mean the
   // application surface that owns the working state is not mounted, so Shiso

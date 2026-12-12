@@ -707,6 +707,8 @@ export interface IngredientEvidenceView {
   readonly fdc_id: number | undefined;
   readonly mass_source: string | undefined;
   readonly resolved_grams: number | undefined;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly mass_basis_issue?: string;
   readonly portion_index: number | undefined;
   readonly count_ingredient_amount: number | undefined;
   readonly count_portion_amount: number | undefined;

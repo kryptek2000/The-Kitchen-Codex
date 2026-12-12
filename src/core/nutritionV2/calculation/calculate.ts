@@ -59,6 +59,7 @@ import {
 import { contributionFor, isWithinCanonicalBound, roundCanonicalTotal, stableSum } from './numeric';
 import { isValidStrictServingCount } from './servings';
 import { sanitizeEdibleYieldSelection } from './edibleYield';
+import { detectEdibleBasisMismatch } from './edibleBasis';
 import {
   CALCULATION_SCHEMA,
   CALCULATION_VERSION,
@@ -300,6 +301,8 @@ interface EvaluatedIngredient extends IngredientIdentityFacts {
   readonly rangeRepresentative: WrittenMassRangeEvidence | undefined;
   /** Disclosed edible-yield assumption applied to the authored purchased mass. */
   readonly edibleYield: EdibleYieldEvidence | undefined;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly massBasisIssue: string | undefined;
   readonly contributions: Partial<Record<NutrientId, number>>;
   readonly contributingNutrients: ReadonlyArray<NutrientId>;
   readonly outcome: IngredientOutcome;
@@ -345,6 +348,7 @@ function fullPayload(e: EvaluatedIngredient) {
       : {}),
     ...(e.aiEstimate !== undefined ? { ai_estimate: e.aiEstimate } : {}),
     ...(e.edibleYield !== undefined ? { edible_yield: e.edibleYield } : {}),
+    ...(e.massBasisIssue !== undefined ? { mass_basis_issue: e.massBasisIssue } : {}),
     resolved_grams: e.grams ?? null,
     outcome: e.outcome,
     contributing_nutrients: [...e.contributingNutrients],
@@ -949,6 +953,7 @@ function evaluateIngredient(
     outcome: 'no_match',
     aiEstimate: undefined,
     edibleYield: undefined,
+    massBasisIssue: undefined,
   };
   const identityDigest = digestOf(identityPayload(base));
 
@@ -975,6 +980,7 @@ function evaluateIngredient(
   let householdQuantity: number | undefined;
   let householdSelectionDigest: string | undefined;
   let edibleYield: EdibleYieldEvidence | undefined;
+  let massBasisIssue: string | undefined;
   let aiEstimateLower: number | undefined;
   let aiEstimateUpper: number | undefined;
   let aiEstimateRepresentative: number | undefined;
@@ -1059,6 +1065,18 @@ function evaluateIngredient(
           edible_grams: selection.edible_grams,
           basis: selection.basis,
         });
+      } else {
+        // A whole/purchased authored mass cannot silently become the edible
+        // mass of a record that explicitly names an edible fraction. The line
+        // stays unresolved until a justified yield or a compatible source is
+        // supplied; this is the shared calculator boundary for manual and
+        // SHISO workflows.
+        const basis = detectEdibleBasisMismatch(parsed.original_text, record.description);
+        if (basis.required) {
+          grams = undefined;
+          massSource = undefined;
+          massBasisIssue = basis.message ?? 'An edible-yield assumption is required for this source.';
+        }
       }
     } else if (authority.kind === 'user_mass') {
       const userResult = sanitizeUserMassSelection(prepared.userMassSelection);
@@ -1315,6 +1333,7 @@ function evaluateIngredient(
           }
         : undefined,
     edibleYield,
+    massBasisIssue,
     contributions,
     contributingNutrients,
     outcome,
@@ -1446,7 +1465,11 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
     // live preview, Phase 5 Apply, and the persisted block.
     const unresolved: UnresolvedIngredient[] = evidence
       .filter((entry) => entry.outcome !== 'calculated' && entry.outcome !== 'qualitative')
-      .map((entry) => Object.freeze({ line_ref: entry.lineRef, outcome: entry.outcome }));
+      .map((entry) => Object.freeze({
+        line_ref: entry.lineRef,
+        outcome: entry.outcome,
+        ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
+      }));
 
     const totalKeys = Object.keys(totals) as NutrientId[];
     let status: CalculationStatus;
@@ -1473,6 +1496,7 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         ...(entry.grams !== undefined ? { resolved_grams: entry.grams } : {}),
         ...(entry.aiEstimate !== undefined ? { ai_estimate: Object.freeze({ ...entry.aiEstimate }) } : {}),
         ...(entry.edibleYield !== undefined ? { edible_yield: Object.freeze({ ...entry.edibleYield }) } : {}),
+        ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
         ...(entry.portionIndex !== undefined ? { portion_index: entry.portionIndex } : {}),
         ...(entry.countPortionAmount !== undefined
           ? {

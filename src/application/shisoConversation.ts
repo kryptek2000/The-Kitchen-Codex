@@ -413,6 +413,7 @@ async function tryCulinaryIdentityProgress(
   let selected = 0;
   const selectedSources: string[] = [];
   const selectedLineRefs: string[] = [];
+  const basisFailures: Array<{ readonly lineRef: string; readonly message: string }> = [];
   for (const action of actions.slice(0, 8)) {
     if (action['kind'] !== 'select_source') continue;
     const lineRef = action['line_ref'];
@@ -440,13 +441,32 @@ async function tryCulinaryIdentityProgress(
       const roundedGrams = grams === null ? null : Math.round(grams * 100) / 100;
       if (description !== null) selectedSources.push(`${description}${roundedGrams !== null ? ` (${roundedGrams} g)` : ''}`);
       selectedLineRefs.push(lineRef);
+    } else {
+      const failure = selection as Extract<ShisoObservation, { ok: false }>;
+      if (failure.code === 'edible_basis_required') {
+        // A deterministic selection cannot repair a purchased-versus-edible
+        // basis mismatch by itself. Keep the actionable problem for the final
+        // report and block automatic Apply/Save until the owner/SHISO supplies a
+        // justified yield or a compatible source.
+        basisFailures.push({ lineRef, message: failure.message });
+      }
     }
   }
-  const pending = Array.isArray(data['pending_user_choices'])
-    ? data['pending_user_choices'].filter((entry): entry is Record<string, unknown> =>
-        entry !== null && typeof entry === 'object' && !Array.isArray(entry))
-    : [];
-  const question = typeof data['consolidated_question'] === 'string' ? data['consolidated_question'] : null;
+  const pending = [
+    ...(Array.isArray(data['pending_user_choices'])
+      ? data['pending_user_choices'].filter((entry): entry is Record<string, unknown> =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+      : []),
+    ...basisFailures.map((failure) => Object.freeze({
+      kind: 'measurement',
+      line_ref: failure.lineRef,
+      reason: 'edible_basis_required',
+      note: failure.message,
+    })),
+  ];
+  const question = typeof data['consolidated_question'] === 'string'
+    ? data['consolidated_question']
+    : basisFailures[0]?.message ?? null;
   return { tools, pending, question, selected, selectedSources, selectedLineRefs, investigation, error: null };
 }
 

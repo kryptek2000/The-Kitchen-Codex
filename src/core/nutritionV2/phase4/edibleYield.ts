@@ -79,7 +79,7 @@ export function buildEdibleYieldChoice(
     !evidence ||
     evidence.fdc_id !== input.fdcId ||
     evidence.record_digest === undefined ||
-    evidence.mass_source !== 'direct_mass'
+    (evidence.mass_source !== 'direct_mass' && evidence.mass_basis_issue === undefined)
   ) {
     return { ok: false, reason: 'That source does not resolve this line from its authored purchased mass.' };
   }

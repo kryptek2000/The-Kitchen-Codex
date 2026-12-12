@@ -24,6 +24,7 @@ import { projectCulinaryIngredient } from './ingredientInvestigation';
 import { phase4Reducer } from './state';
 import type { AdaptedIngredient, AdvancedNutritionSession, MatchChoice, Phase4State } from './types';
 import { buildEdibleYieldChoice } from './edibleYield';
+import { EDIBLE_BASIS_ISSUE_CODE } from '../calculation/edibleBasis';
 import { combineAiContributionsWithPreview } from '../aiContribution';
 import type { AdvisoryNutritionPreview } from '../calculation/types';
 
@@ -160,10 +161,21 @@ export function selectAuthenticatedNutritionSource(
   const calculated = session.calculate(buildCalculationRequest(adapted, next));
   if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
   const evidence = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
-  if (!evidence || evidence.fdc_id !== fdcId || evidence.resolved_grams === undefined) {
+  // A missing edible yield is expected on the FIRST dry run when the caller is
+  // supplying that yield: the assumption is built and re-verified below.
+  const pendingBasisResolution =
+    edibleYieldPercent !== undefined && evidence?.mass_basis_issue !== undefined;
+  if (!evidence || evidence.fdc_id !== fdcId || (evidence.resolved_grams === undefined && !pendingBasisResolution)) {
+    if (evidence?.mass_basis_issue !== undefined) {
+      return fail(EDIBLE_BASIS_ISSUE_CODE, evidence.mass_basis_issue);
+    }
     return fail('invalid_selection', 'The selected USDA source did not produce a verified ingredient amount.');
   }
-  if (hasDirectRecipeMass(entry.ingredient) && evidence.mass_source !== 'direct_mass') {
+  if (
+    hasDirectRecipeMass(entry.ingredient) &&
+    evidence.mass_source !== 'direct_mass' &&
+    !pendingBasisResolution
+  ) {
     return fail('invalid_selection', 'The selected USDA source did not produce a verified authored mass.');
   }
   let preview = combine(calculated.preview);

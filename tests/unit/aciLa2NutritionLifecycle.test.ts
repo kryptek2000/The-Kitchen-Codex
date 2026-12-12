@@ -163,7 +163,7 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     expect(pepperDescriptions.every((description) => !description.includes('sandwich'))).toBe(true);
   }, 240_000);
 
-  it('accepts an identity-only source selection for a direct-mass line (no portion index)', () => {
+  it('refuses an identity-only source selection when the record is an edible fraction of the authored whole form', () => {
     const controller = createShisoNutritionReviewController(wingsRecipe(), session);
     expect(controller).not.toBeNull();
     if (controller === null) return;
@@ -175,10 +175,54 @@ describe('ACI-LA2 nutrition lifecycle', () => {
       fdcId: 172390,
       selectionOrigin: 'shiso_user_directed',
     });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('edible_basis_required');
+      expect(outcome.summary).toContain('edible fraction');
+      expect(outcome.summary).toContain('edible yield');
+    }
+    expect(controller.getState().matches[wingsRef]?.fdc_id).not.toBe(172390);
+    expect(controller.getState().edibleYields?.[wingsRef]).toBeUndefined();
+  }, 240_000);
+
+  it('accepts an identity-only source selection for a compatible direct-mass line', () => {
+    const markdown = `---
+title: Ordinary Direct Mass
+servings: 1
+---
+
+# Ordinary Direct Mass
+
+## Ingredients
+- 114 g unsalted butter
+
+## Instructions
+1. Melt the butter.
+`;
+    const recipe = parseObsidianRecipeMarkdown(
+      markdown,
+      'Ordinary Direct Mass.md',
+      'Recipes/Ordinary Direct Mass.md',
+    ) as ObsidianRecipe;
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const butterRef = controller.getState().rows[0]!.line_ref;
+    const hit = session.searchFoods('butter, unsalted', 1);
+    expect(hit.ok).toBe(true);
+    if (!hit.ok || hit.results[0] === undefined) return;
+    const outcome = controller.selectUsdaNutritionSource({
+      lineRef: butterRef,
+      fdcId: hit.results[0].fdc_id,
+      selectionOrigin: 'shiso_user_directed',
+    });
     expect(outcome.ok).toBe(true);
-    const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === wingsRef);
+    if (!outcome.ok) return;
+    const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === butterRef);
     expect(evidence?.mass_source).toBe('direct_mass');
-    expect(evidence?.resolved_grams).toBeCloseTo(907.18474, 3);
+    expect(evidence?.resolved_grams).toBeCloseTo(114, 6);
+    expect(evidence?.mass_basis_issue).toBeUndefined();
   }, 240_000);
 
   it('projects an accepted AI mass estimate as resolved evidence instead of leaving the row unresolved', () => {
@@ -372,31 +416,54 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     if (!adaptedResult.ok) return;
     const adapted = adaptedResult.recipe.adapted;
 
-    // Missing assumption: the authored direct mass remains authoritative.
-    const plainSelection = controller.selectUsdaNutritionSource({
+    // Missing assumption: the calculator refuses to turn the purchased wing
+    // mass into edible meat-and-skin nutrition. The line stays unresolved with
+    // an actionable basis issue and contributes nothing.
+    const search = session.searchFoods('172390', 1);
+    expect(search.ok).toBe(true);
+    if (!search.ok || search.results[0] === undefined) return;
+    const row = controller.getState().rows.find((entry) => entry.line_ref === wingsRef);
+    const manualMatch = {
+      kind: 'manual' as const,
+      fdc_id: 172390,
+      review_digest: row?.review_digest ?? '',
+      record_digest: search.results[0].record_digest,
+      catalog_digest: session.metadata().catalog_digest,
+      selectionOrigin: 'shiso_user_directed' as const,
+      description: search.results[0].description,
+    };
+    const manualState = phase4Reducer(controller.getState(), {
+      type: 'select_match',
       lineRef: wingsRef,
-      fdcId: 172390,
-      selectionOrigin: 'shiso_user_directed',
+      choice: manualMatch,
     });
-    expect(plainSelection.ok).toBe(true);
-    const plainRequest = buildCalculationRequest(adapted, controller.getState());
+    const plainRequest = buildCalculationRequest(adapted, manualState);
     const plain = session.calculate(plainRequest as never);
     expect(plain.ok).toBe(true);
     if (!plain.ok) return;
     const plainLine = plain.preview.ingredients.find((entry) => entry.line_ref === wingsRef);
-    expect(plainLine?.mass_source).toBe('direct_mass');
-    expect(plainLine?.resolved_grams).toBeCloseTo(907.18474, 6);
+    expect(plainLine?.outcome).toBe('no_mass');
+    expect(plainLine?.mass_source).toBeUndefined();
+    expect(plainLine?.resolved_grams).toBeUndefined();
     expect(plainLine?.edible_yield).toBeUndefined();
-    const plainRequestIngredients = (plainRequest as { readonly ingredients: ReadonlyArray<Record<string, unknown>> }).ingredients;
-    const plainWingsTotals = session.calculate({
-      servings: 1,
-      nutrient_scope: ['calories'],
-      ingredients: [plainRequestIngredients[0]!],
-    } as never);
-    expect(plainWingsTotals.ok).toBe(true);
-    if (!plainWingsTotals.ok) return;
-    const fullCalories = plainWingsTotals.preview.totals.calories?.amount;
-    expect(fullCalories).toBeGreaterThan(0);
+    expect(plainLine?.mass_basis_issue).toContain('edible fraction');
+    expect(plainLine?.mass_basis_issue).toContain('edible yield');
+    expect(plainLine?.contributing_nutrients).toEqual([]);
+    expect(plain.preview.unresolved.find((entry) => entry.line_ref === wingsRef)?.mass_basis_issue)
+      .toContain('edible fraction');
+    // The MANUAL workflow uses the same reducer/calculator boundary. Its live
+    // row must show the basis issue instead of a resolved 907.18474 g mass.
+    const live = projectLiveRows(
+      manualState,
+      new Map(),
+      adapted,
+      session,
+      ingredientEvidenceViews(plain.preview),
+    );
+    const liveWing = live.find((entry) => entry.line_ref === wingsRef);
+    expect(liveWing?.status).toBe('needs_amount');
+    expect(liveWing?.resolved_grams).toBeUndefined();
+    expect(liveWing?.mass_basis_issue).toContain('edible fraction');
 
     // Valid assumption: the SAME calculator derives the edible mass and scales
     // the contribution instead of accepting a caller-supplied number.
@@ -430,7 +497,8 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     } as never);
     expect(validWingsTotals.ok).toBe(true);
     if (!validWingsTotals.ok) return;
-    expect(validWingsTotals.preview.totals.calories?.amount).toBeCloseTo((fullCalories ?? 0) * 0.6, 6);
+    expect(validWingsTotals.preview.totals.calories?.amount).toBeGreaterThan(0);
+    expect(validWingsTotals.preview.ingredients[0]?.mass_basis_issue).toBeUndefined();
 
     const validSelection = state.edibleYields?.[wingsRef]?.selection;
     expect(validSelection).toBeDefined();
@@ -574,5 +642,76 @@ servings: 2
     const persistedWings = block?.ingredients?.find((entry) => entry['line_ref'] === wingsRef);
     expect(persistedWings?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate' });
     expect(persistedWings?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 6);
+  }, 240_000);
+
+  it('does not let hydration revive a legacy full-purchased-mass wing block as resolved edible nutrition', () => {
+    const recipe = wingsRecipe();
+    const adaptedResult = adaptRecipe(recipe);
+    expect(adaptedResult.ok).toBe(true);
+    if (!adaptedResult.ok) return;
+    const adapted = adaptedResult.recipe.adapted;
+    const wingsRef = adapted[0]!.line_ref;
+    const rows = buildReviewRows(session, adapted);
+    const legacyBlock = {
+      schema: 5,
+      basis: 'total',
+      servings: adaptedResult.recipe.base_servings,
+      status: 'complete',
+      computed_at: '2026-12-12T00:00:00.000Z',
+      ingredient_digest: `sha256:${'0'.repeat(64)}`,
+      dv_standard: 'fda_adult_4plus_2020',
+      sources: ['usda_fdc'],
+      source_releases: { usda_fdc: session.metadata().bundle_release },
+      nutrient_scope: ['calories'],
+      nutrients: {},
+      ingredients: [{
+        line_ref: wingsRef,
+        source: 'usda_fdc',
+        source_food_id: '172390',
+        source_release: session.metadata().bundle_release,
+        match_status: 'confirmed',
+        resolved: true,
+        user_confirmed: true,
+        amount: { value: 907.18474, unit: 'g' },
+        conversion_basis: 'direct_mass',
+      }],
+      unresolved: [],
+      ai_contributions: [],
+    };
+    const hydrated = hydrateWorkingReview({
+      session,
+      recipeKey: adaptedResult.recipe.recipe_key,
+      baseServings: adaptedResult.recipe.base_servings,
+      adapted,
+      rows,
+      savedBlock: legacyBlock as never,
+    });
+    expect(hydrated).not.toBeNull();
+    if (hydrated === null) return;
+    expect(hydrated.matches[wingsRef]?.fdc_id).toBe(172390);
+    const state = {
+      ...INITIAL_PHASE4_STATE,
+      status: 'ready',
+      recipeKey: adaptedResult.recipe.recipe_key,
+      sessionIdentity: 'legacy-hydration',
+      baseServings: adaptedResult.recipe.base_servings,
+      selectedServings: adaptedResult.recipe.base_servings,
+      rows,
+      matches: hydrated.matches,
+      portions: hydrated.portions,
+      countPortions: hydrated.countPortions,
+      userMasses: hydrated.userMasses,
+      householdPortions: hydrated.householdPortions,
+      edibleYields: hydrated.edibleYields,
+      aiEstimates: hydrated.aiEstimates,
+    } as Phase4State;
+    const calculated = session.calculate(buildCalculationRequest(adapted, state));
+    expect(calculated.ok).toBe(true);
+    if (!calculated.ok) return;
+    const wing = calculated.preview.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(wing?.outcome).toBe('no_mass');
+    expect(wing?.resolved_grams).toBeUndefined();
+    expect(wing?.mass_basis_issue).toContain('edible fraction');
+    expect(calculated.preview.unresolved.find((entry) => entry.line_ref === wingsRef)?.outcome).toBe('no_mass');
   }, 240_000);
 });

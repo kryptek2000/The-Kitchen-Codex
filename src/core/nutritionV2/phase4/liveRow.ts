@@ -83,6 +83,8 @@ export interface LiveRowState {
   readonly selected_description: string | undefined;
   readonly resolved_grams: number | undefined;
   readonly mass_source: LiveRowMassSource | undefined;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly mass_basis_issue?: string;
   readonly portion_index: number | undefined;
   readonly user_mass_quantity: number | undefined;
   readonly user_mass_unit: string | undefined;
@@ -325,10 +327,16 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   if (authority.kind === 'direct_mass') {
     resolvedGrams = authority.grams;
     massSource = 'direct_mass';
-    // A justified edible-yield assumption transforms the authored purchased
-    // mass. The calculator is the authority for the resulting edible grams, so
-    // the live row shows only what its dry run verifies.
-    if (edibleYield !== undefined && entry !== undefined) {
+    // The calculator may refuse to treat a purchased/whole authored mass as an
+    // edible-fraction record's mass. The live row must show that uncertainty,
+    // never the raw authored grams.
+    if (evidence?.mass_basis_issue !== undefined) {
+      resolvedGrams = undefined;
+      massSource = undefined;
+    } else if (edibleYield !== undefined && entry !== undefined) {
+      // A justified edible-yield assumption transforms the authored purchased
+      // mass. The calculator is the authority for the resulting edible grams, so
+      // the live row shows only what its dry run verifies.
       const dry = session.calculate({
         servings: 1,
         nutrient_scope: ['calories'],
@@ -493,6 +501,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     selected_description: selectedDescription,
     resolved_grams: resolvedGrams,
     mass_source: massSource,
+    ...(evidence?.mass_basis_issue !== undefined ? { mass_basis_issue: evidence.mass_basis_issue } : {}),
     portion_index: portionIndex,
     user_mass_quantity: userMassQuantity,
     user_mass_unit: userMassUnit,

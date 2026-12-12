@@ -2349,14 +2349,18 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                             {effective?.partial_known ? ` · ${effective.unknown_nutrients.length} nutrient(s) remain unknown` : ''}
                           </p>
                         ) : (
-                          <p className="text-[13px] text-[var(--text-secondary,#9CA3AF)]">
-                            {status === 'review_suggested'
-                              ? 'Best candidate needs your confirmation.'
-                              : status === 'needs_match'
-                                ? 'No confident source match.'
-                                : status === 'qualitative'
-                                  ? 'Qualitative — not measurable.'
-                                  : 'Not analyzed yet.'}
+                          <p className="text-[13px] text-[var(--text-secondary,#9CA3AF)]" data-testid="advanced-nutrition-row-note">
+                            {effective?.mass_basis_issue
+                              ? effective.mass_basis_issue
+                              : status === 'review_suggested'
+                                ? 'Best candidate needs your confirmation.'
+                                : status === 'needs_match'
+                                  ? 'No confident source match.'
+                                  : status === 'needs_amount'
+                                    ? 'Food identified; edible amount unresolved.'
+                                    : status === 'qualitative'
+                                      ? 'Qualitative — not measurable.'
+                                      : 'Not analyzed yet.'}
                           </p>
                         )}
                       </div>

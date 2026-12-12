@@ -1030,6 +1030,7 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
       food_authority: r.food_authority,
       mass_source: r.mass_source,
       resolved_grams: r.resolved_grams ?? null,
+      mass_basis_issue: effective?.mass_basis_issue ?? null,
       });
     });
   }
@@ -1335,6 +1336,7 @@ function investigateIngredientAmount(ctx: ShisoToolContext, lineRef: string): Sh
     food_authority: row.food_authority,
     mass_source: row.mass_source,
     resolved_grams: row.resolved_grams ?? null,
+    mass_basis_issue: row.mass_basis_issue ?? null,
   };
 
   // Why is it unresolved, according to the deterministic engine itself?
@@ -1355,6 +1357,24 @@ function investigateIngredientAmount(ctx: ShisoToolContext, lineRef: string): Sh
           match_class: c.match_class,
           record_digest: c.record_digest,
         })),
+      },
+    );
+  }
+
+  // needs_amount caused by a purchased-versus-edible basis mismatch: the food
+  // and the authored mass are known, but the selected record is an edible
+  // fraction. The ONLY resolutions are a justified edible yield or a compatible
+  // whole-form source; a source portion cannot repair this.
+  if (row.mass_basis_issue !== undefined) {
+    return ok(
+      'investigate_ingredient_amount',
+      `${row.original_text.slice(0, 60)} — edible yield required`,
+      {
+        ...base,
+        diagnosis: 'edible_basis_required',
+        actionable:
+          'Supply a justified edible-yield percentage and rationale through select_usda_nutrition_source, ' +
+          'or choose a compatible whole-form source. The authored quantity must not change.',
       },
     );
   }
@@ -3807,7 +3827,7 @@ async function selectUsdaNutritionSource(
   if (!outcome.ok) {
     const code = outcome.code === 'invalid_request' || outcome.code === 'invalid_selection' ||
       outcome.code === 'stale_recipe' || outcome.code === 'no_nutrition_review' ||
-      outcome.code === 'explicit_choice_required'
+      outcome.code === 'explicit_choice_required' || outcome.code === 'edible_basis_required'
       ? outcome.code
       : outcome.code === 'no_active_review'
         ? 'no_nutrition_review'

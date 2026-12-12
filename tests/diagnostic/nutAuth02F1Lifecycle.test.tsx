@@ -300,10 +300,13 @@ async function mountApp(name = 'Disposable NUT-AUTH-02 F1 Vault'): Promise<Mount
 }
 
 async function openNutrition(app: MountedApp): Promise<HTMLInputElement> {
-  fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
-  await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
+  // Opening the review authenticates and loads the USDA bundle. Under the
+  // four-worker inventory that real work can exceed Testing Library's default
+  // one-second async window; the assertions themselves are unchanged.
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }, { timeout: 15000 }));
+  await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, { timeout: 15000 });
   await waitFor(() => expect(app.current().canApplyNutritionReview).toBe(true), { timeout: 15000 });
-  return screen.findByTestId('shiso-nutrition-authority-toggle') as Promise<HTMLInputElement>;
+  return screen.findByTestId('shiso-nutrition-authority-toggle', {}, { timeout: 15000 }) as Promise<HTMLInputElement>;
 }
 
 async function applyReview(app: MountedApp): Promise<void> {

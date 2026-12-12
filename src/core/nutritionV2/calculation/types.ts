@@ -302,6 +302,13 @@ export interface IngredientCalculationEvidence {
    */
   readonly edible_yield?: EdibleYieldEvidence;
   /**
+   * Actionable purchased-versus-edible measurement-basis uncertainty. Present
+   * when the selected record names an edible fraction but the authored direct
+   * mass is a whole/purchased form and no justified yield resolves it. The line
+   * has no resolved edible mass and contributes no nutrients.
+   */
+  readonly mass_basis_issue?: string;
+  /**
    * Verified Kitchen Codex household-portion evidence for a
    * `household_portion` result. Every field is re-derived and re-verified by the
    * calculation boundary; the working-state selection is never trusted alone.
@@ -328,6 +335,8 @@ export interface IngredientCalculationEvidence {
 export interface UnresolvedIngredient {
   readonly line_ref: string;
   readonly outcome: IngredientOutcome;
+  /** Review-only actionable basis issue; never persisted as schema evidence. */
+  readonly mass_basis_issue?: string;
 }
 
 export interface NutrientTotalResult {

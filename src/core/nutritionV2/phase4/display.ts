@@ -274,6 +274,7 @@ export function ingredientEvidenceViews(
         fdc_id: entry.fdc_id,
         mass_source: entry.mass_source,
         resolved_grams: entry.resolved_grams,
+        mass_basis_issue: entry.mass_basis_issue,
         portion_index: entry.portion_index,
         count_ingredient_amount: entry.count_ingredient_amount,
         count_portion_amount: entry.count_portion_amount,
