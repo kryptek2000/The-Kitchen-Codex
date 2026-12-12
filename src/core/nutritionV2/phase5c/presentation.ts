@@ -197,11 +197,28 @@ function detectAdvancedStale(
     const upper = q.kind === 'range' ? q.upper : q.amount;
     if (lower === null || upper === null) continue;
     const low = convertMassToGrams(lower, unit), high = convertMassToGrams(upper, unit);
-    const saved = block.ingredients.find(e => e.line_ref === entry.line_ref)?.amount?.value;
+    const savedEntry = block.ingredients.find(e => e.line_ref === entry.line_ref);
+    const saved = savedEntry?.amount?.value;
     if (saved !== undefined && low !== undefined && high !== undefined &&
         (saved < low - 0.01 || saved > high + 0.01)) {
-      reasons.push('quantity_conflict');
-      break;
+      // A schema-v7 edible-yield assumption intentionally transforms the
+      // authored purchased mass into a smaller edible mass. That disclosed
+      // transformation is not a quantity conflict when its own purchased and
+      // edible grams bind the authored line and the saved amount.
+      const yieldEvidence = (savedEntry as { readonly edible_yield?: {
+        readonly purchased_grams?: number;
+        readonly edible_grams?: number;
+      } } | undefined)?.edible_yield;
+      const explainedByEdibleYield = yieldEvidence !== undefined &&
+        typeof yieldEvidence.purchased_grams === 'number' &&
+        typeof yieldEvidence.edible_grams === 'number' &&
+        yieldEvidence.purchased_grams >= low - 0.01 &&
+        yieldEvidence.purchased_grams <= high + 0.01 &&
+        Math.abs(yieldEvidence.edible_grams - saved) <= 0.01;
+      if (!explainedByEdibleYield) {
+        reasons.push('quantity_conflict');
+        break;
+      }
     }
   }
 

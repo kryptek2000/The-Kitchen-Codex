@@ -328,6 +328,7 @@ export function createShisoNutritionReviewController(
     portions: analysis.portions,
     countPortions: analysis.countPortions,
     householdPortions: analysis.householdPortions,
+    edibleYields: state.edibleYields,
     preview: analysis.preview,
   });
 
@@ -399,6 +400,7 @@ export function createShisoNutritionReviewController(
         countPortions: preserved.countPortions,
         householdPortions: preserved.householdPortions,
         userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
+        edibleYields: state.edibleYields,
         preview: analysis.preview,
       });
       if (recalculate()) {
@@ -466,6 +468,7 @@ export function createShisoNutritionReviewController(
           portions: preserved.portions,
           countPortions: preserved.countPortions,
           householdPortions: preserved.householdPortions,
+          edibleYields: state.edibleYields,
           preview: analysis.preview,
         });
         return buildAnalysisOutcome(analysis, signal);
@@ -481,6 +484,7 @@ export function createShisoNutritionReviewController(
         countPortions: preserved.countPortions,
         householdPortions: preserved.householdPortions,
         userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
+        edibleYields: state.edibleYields,
         preview: analysis.preview,
       });
       if (recalculate()) {

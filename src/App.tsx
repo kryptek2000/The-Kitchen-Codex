@@ -216,6 +216,7 @@ import {
   currentSavedRecipeForStandingWrite,
   nutritionFingerprint,
   recipeWithoutNutrition,
+  sameNutritionValue,
   validateNutritionWriteAuthority,
   semanticRecipeDigest,
   NutritionWriteAuthorityBlockedError,
@@ -1825,6 +1826,10 @@ export default function App({
     if (next === null) {
       nutritionCorrectionOperationRef.current = null;
       nutritionCorrectionAppliedRef.current = null;
+      // A completed save or an explicit discard ends the independent working
+      // review too. Leaving it registered made a freshly reopened saved recipe
+      // report an unsaved working-nutrition state.
+      shisoNutritionReviewRef.current = null;
     }
     if (next === null || (options?.invalidateOperation ?? true)) {
       nutritionWriteAuthorityRef.current = null;
@@ -4215,7 +4220,10 @@ export default function App({
     const recipe = selectedRecipe;
     const record = restorableNutritionChange;
     if (recipe === null || record === null) return;
-    if (JSON.stringify(recipe.codexNutrition ?? null) !== JSON.stringify(record.next ?? null)) {
+    // Compare the nutrition values semantically. A Vault refresh may recreate
+    // the same block with different object/key order; JSON.stringify would then
+    // refuse a valid restore as if newer work existed.
+    if (!sameNutritionValue(recipe.codexNutrition ?? null, record.next ?? null)) {
       setVaultNotice({
         tone: 'error',
         message: 'Nutrition changed after this history entry was recorded, so Restore stopped without overwriting newer work.',
@@ -4255,13 +4263,21 @@ export default function App({
       await commitRecipeWrite(restored, recipe, { useDesiredRawMarkdown: record.previous === undefined });
       const remaining = nutritionChangeHistory.filter((item) => item.id !== record.id);
       setNutritionChangeHistory(remaining);
-      await settingsAdapter.set(SHISO_NUTRITION_HISTORY_SETTING, remaining);
+      // The canonical restore is complete here. Publish that fact immediately;
+      // the history-setting cleanup is not part of the user-visible write and
+      // must not delay the confirmation under slow or parallel disk I/O.
       setVaultNotice({
         tone: 'success',
         message: record.corrections !== undefined && record.corrections.length > 0
           ? `Restored the previous nutrition values and the exact authored ingredient line for "${recipe.title}".`
           : `Restored the previous nutrition values for "${recipe.title}".`,
       });
+      try {
+        await settingsAdapter.set(SHISO_NUTRITION_HISTORY_SETTING, remaining);
+      } catch {
+        // Keep the successful restore. A stale history entry is harmless: the
+        // restore guard refuses any entry whose saved block no longer matches.
+      }
     } catch (error) {
       setVaultNotice({
         tone: 'error',

@@ -26,6 +26,9 @@ import {
   type Phase4State,
 } from '../../src/core/nutritionV2/phase4';
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
+import { buildCalculationRequest } from '../../src/core/nutritionV2/phase4/rows';
+import { computeEdibleYieldSelectionDigest } from '../../src/core/nutritionV2/calculation/edibleYield';
+import { validateCodexNutrition } from '../../src/core/nutritionV2/validate';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
 import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
 import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
@@ -333,6 +336,10 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     expect(persisted?.['conversion_basis']).toBe('direct_mass');
     expect(persisted?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 5);
     expect(markdown).toContain('edible_yield');
+    // Schema 7 is the only contract that carries edible_yield. Downgrading the
+    // discriminator while keeping the field must fail, not silently persist it.
+    expect(validateCodexNutrition(block).ok).toBe(true);
+    expect(validateCodexNutrition({ ...block, schema: 6 }).ok).toBe(false);
 
     const reparsed = parseObsidianRecipeMarkdown(markdown, 'Mango Habanero Wings.md', 'Recipes/Mango Habanero Wings.md') as ObsidianRecipe;
     expect(reparsed.codexNutrition).toBeDefined();
@@ -351,5 +358,221 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     expect(hydrated?.edibleYields[wingsRef]?.yield_percent).toBe(60);
     expect(hydrated?.edibleYields[wingsRef]?.rationale).toBe(rationale);
     expect(hydrated?.edibleYields[wingsRef]?.edible_grams).toBeCloseTo(907.18474 * 0.6, 3);
+  }, 240_000);
+
+  it('refuses missing, invalid, conflicting, and forged edible-yield authority without inventing mass', () => {
+    const recipe = wingsRecipe();
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const wingsRef = controller.getState().rows[0]!.line_ref;
+    const adaptedResult = adaptRecipe(recipe);
+    expect(adaptedResult.ok).toBe(true);
+    if (!adaptedResult.ok) return;
+    const adapted = adaptedResult.recipe.adapted;
+
+    // Missing assumption: the authored direct mass remains authoritative.
+    const plainSelection = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef,
+      fdcId: 172390,
+      selectionOrigin: 'shiso_user_directed',
+    });
+    expect(plainSelection.ok).toBe(true);
+    const plainRequest = buildCalculationRequest(adapted, controller.getState());
+    const plain = session.calculate(plainRequest as never);
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    const plainLine = plain.preview.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(plainLine?.mass_source).toBe('direct_mass');
+    expect(plainLine?.resolved_grams).toBeCloseTo(907.18474, 6);
+    expect(plainLine?.edible_yield).toBeUndefined();
+    const plainRequestIngredients = (plainRequest as { readonly ingredients: ReadonlyArray<Record<string, unknown>> }).ingredients;
+    const plainWingsTotals = session.calculate({
+      servings: 1,
+      nutrient_scope: ['calories'],
+      ingredients: [plainRequestIngredients[0]!],
+    } as never);
+    expect(plainWingsTotals.ok).toBe(true);
+    if (!plainWingsTotals.ok) return;
+    const fullCalories = plainWingsTotals.preview.totals.calories?.amount;
+    expect(fullCalories).toBeGreaterThan(0);
+
+    // Valid assumption: the SAME calculator derives the edible mass and scales
+    // the contribution instead of accepting a caller-supplied number.
+    const yieldSelection = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef,
+      fdcId: 172390,
+      selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 60,
+      edibleYieldRationale: 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.',
+    });
+    expect(yieldSelection.ok).toBe(true);
+    if (!yieldSelection.ok) return;
+    const state = controller.getState();
+    const validRequest = buildCalculationRequest(adapted, state) as {
+      readonly servings: number;
+      readonly nutrient_scope: ReadonlyArray<string>;
+      readonly ingredients: ReadonlyArray<Record<string, unknown>>;
+    };
+    const valid = session.calculate(validRequest as never);
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    const validLine = valid.preview.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(validLine?.mass_source).toBe('edible_yield');
+    expect(validLine?.resolved_grams).toBeCloseTo(907.18474 * 0.6, 6);
+    expect(validLine?.edible_yield?.purchased_grams).toBeCloseTo(907.18474, 6);
+    expect(validLine?.edible_yield?.edible_grams).toBeCloseTo(907.18474 * 0.6, 6);
+    const validWingsTotals = session.calculate({
+      servings: 1,
+      nutrient_scope: ['calories'],
+      ingredients: [validRequest.ingredients[0]!],
+    } as never);
+    expect(validWingsTotals.ok).toBe(true);
+    if (!validWingsTotals.ok) return;
+    expect(validWingsTotals.preview.totals.calories?.amount).toBeCloseTo((fullCalories ?? 0) * 0.6, 6);
+
+    const validSelection = state.edibleYields?.[wingsRef]?.selection;
+    expect(validSelection).toBeDefined();
+    if (validSelection === undefined) return;
+    const runYield = (patch: Record<string, unknown>) => {
+      const forged = { ...validSelection, ...patch } as Record<string, unknown>;
+      const { selection_digest: _ignored, ...payload } = forged;
+      const selection = {
+        ...forged,
+        selection_digest: computeEdibleYieldSelectionDigest(payload as never),
+      };
+      const request = {
+        ...validRequest,
+        ingredients: validRequest.ingredients.map((entry, index) =>
+          index === 0 ? { ...entry, edible_yield_selection: selection } : entry,
+        ),
+      };
+      return session.calculate(request as never);
+    };
+    const badDigest = session.calculate({
+      ...validRequest,
+      ingredients: validRequest.ingredients.map((entry, index) =>
+        index === 0
+          ? {
+              ...entry,
+              edible_yield_selection: {
+                ...validSelection,
+                selection_digest: `sha256:${'0'.repeat(64)}`,
+              },
+            }
+          : entry,
+      ),
+    } as never);
+    expect(badDigest.ok).toBe(false);
+    for (const patch of [
+      { yield_percent: 100, edible_grams: 907.18474 },
+      { purchased_grams: 500, edible_grams: 300 },
+      { record_digest: `sha256:${'0'.repeat(64)}` },
+      { line_ref: 'ing:not-this-line' },
+      { ingredient_identity_digest: `sha256:${'0'.repeat(64)}` },
+      { bundle_release: 'not-the-authenticated-release' },
+      { basis: 'verified_usda' },
+      { rationale_digest: 'not-a-digest' },
+      { fabricated_provenance: true },
+    ]) {
+      expect(runYield(patch).ok, JSON.stringify(patch)).toBe(false);
+    }
+
+    // Conflicting assumption: an edible yield is a transformation of authored
+    // direct mass, so it cannot coexist with a source-portion authority.
+    const conflictRequest = {
+      ...validRequest,
+      ingredients: validRequest.ingredients.map((entry, index) =>
+        index === 0 ? { ...entry, portion_selection: {} } : entry,
+      ),
+    };
+    const conflict = session.calculate(conflictRequest as never);
+    expect(conflict.ok).toBe(false);
+    if ('failure' in conflict) expect(conflict.failure.code).toBe('invalid_portion_selection');
+  }, 240_000);
+
+  it('applies an edible yield only to its own direct-mass line and leaves another direct-mass line untouched', async () => {
+    const markdown = `---
+title: Two Direct Masses
+servings: 2
+---
+
+# Two Direct Masses
+
+## Ingredients
+- 2 lb chicken wings, split into flats and drumettes, tips removed
+- 114 g unsalted butter
+
+## Instructions
+1. Roast the wings and melt the butter.
+`;
+    const recipe = parseObsidianRecipeMarkdown(
+      markdown,
+      'Two Direct Masses.md',
+      'Recipes/Two Direct Masses.md',
+    ) as ObsidianRecipe;
+    const controller = createShisoNutritionReviewController(recipe, session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const adaptedResult = adaptRecipe(recipe);
+    expect(adaptedResult.ok).toBe(true);
+    if (!adaptedResult.ok) return;
+    const adapted = adaptedResult.recipe.adapted;
+    const wingsRef = adapted[0]!.line_ref;
+    const butterRef = adapted[1]!.line_ref;
+
+    const butterHit = session.searchFoods('butter, unsalted', 1);
+    expect(butterHit.ok).toBe(true);
+    if (!butterHit.ok || butterHit.results.length === 0) throw new Error('butter fixture record is missing');
+    const butterSelection = controller.selectUsdaNutritionSource({
+      lineRef: butterRef,
+      fdcId: butterHit.results[0]!.fdc_id,
+      selectionOrigin: 'shiso_user_directed',
+    });
+    expect(butterSelection.ok).toBe(true);
+    const wingsSelection = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef,
+      fdcId: 172390,
+      selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 60,
+      edibleYieldRationale: 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.',
+    });
+    expect(wingsSelection.ok).toBe(true);
+    expect(controller.getState().edibleYields?.[butterRef]).toBeUndefined();
+    const preview = controller.getState().preview;
+    const butterLine = preview?.ingredients.find((entry) => entry.line_ref === butterRef);
+    expect(butterLine?.mass_source).toBe('direct_mass');
+    expect(butterLine?.resolved_grams).toBeCloseTo(114, 6);
+    expect(butterLine?.edible_yield).toBeUndefined();
+    const wingsLine = preview?.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(wingsLine?.mass_source).toBe('edible_yield');
+    expect(wingsLine?.resolved_grams).toBeCloseTo(907.18474 * 0.6, 6);
+
+    let written: ObsidianRecipe | null = null;
+    const applied = await applyAdvancedNutrition({
+      session,
+      recipe,
+      state: controller.getState(),
+      expectedMode: 'create',
+      write: async (updated: ObsidianRecipe) => { written = updated; },
+      readBack: async () => serializeRecipeToObsidianMarkdown(written as ObsidianRecipe),
+    }, {});
+    expect(applied.ok, JSON.stringify(applied)).toBe(true);
+    const block = (written as unknown as {
+      codexNutrition?: {
+        schema?: number;
+        ingredients?: ReadonlyArray<Record<string, any>>;
+      };
+    } | null)?.codexNutrition;
+    expect(block?.schema).toBe(7);
+    const persistedButter = block?.ingredients?.find((entry) => entry['line_ref'] === butterRef);
+    expect(persistedButter?.['conversion_basis']).toBe('direct_mass');
+    expect(persistedButter?.['edible_yield']).toBeUndefined();
+    expect(persistedButter?.['amount']?.value).toBeCloseTo(114, 6);
+    const persistedWings = block?.ingredients?.find((entry) => entry['line_ref'] === wingsRef);
+    expect(persistedWings?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate' });
+    expect(persistedWings?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 6);
   }, 240_000);
 });

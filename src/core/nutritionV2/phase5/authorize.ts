@@ -881,7 +881,15 @@ function authorizeNutritionPersistenceInternal(
       const supplementsField = ownField(aiNutrition.value, 'supplements');
       if (!supplementsField.ok) return fail('unsafe_request');
       let validatedSupplements: readonly AiNutrientSupplement[] = [];
-      if (supplementsField.present && supplementsField.value !== undefined) {
+      // Empty is "no supplements", not an invalid supplement payload. Older
+      // accepted state could persist the empty array verbatim.
+      if (supplementsField.present && supplementsField.value !== undefined && !Array.isArray(supplementsField.value)) {
+        return fail('stale_preview');
+      }
+      const hasSupplements = supplementsField.present &&
+        Array.isArray(supplementsField.value) &&
+        supplementsField.value.length > 0;
+      if (supplementsField.present && supplementsField.value !== undefined && hasSupplements) {
         const sourcesByRef = new Map<string, {
           nutrient_ids: ReadonlyArray<NutrientId>;
           source_food_id?: string;

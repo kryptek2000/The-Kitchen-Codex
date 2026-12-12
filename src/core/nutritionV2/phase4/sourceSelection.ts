@@ -176,6 +176,9 @@ export function selectAuthenticatedNutritionSource(
     householdPortions: next.householdPortions,
     userMasses: next.userMasses,
     aiEstimates: next.aiEstimates,
+    // A source selection on ANOTHER line must never erase a disclosed yield
+    // that is already bound to its own direct-mass line.
+    edibleYields: next.edibleYields,
     preview,
   });
 

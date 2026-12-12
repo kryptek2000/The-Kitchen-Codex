@@ -1960,6 +1960,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           householdPortions: next.householdPortions,
           userMasses: next.userMasses,
           aiEstimates: next.aiEstimates,
+          edibleYields: next.edibleYields,
           preview: correctedPreview,
         });
 
@@ -2047,6 +2048,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: next.householdPortions,
         userMasses: next.userMasses,
         aiEstimates: next.aiEstimates,
+        edibleYields: next.edibleYields,
         preview: next.preview!,
       });
       return {
@@ -2271,6 +2273,9 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       countPortions,
       householdPortions,
       userMasses,
+      // Re-analysis is not a reset of an existing disclosed yield. The
+      // calculator still verifies the yield against the current source.
+      edibleYields: state.edibleYields,
       preview,
     });
     // Visible transition/feedback: the analyzer run is observable even when the
@@ -2460,6 +2465,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           householdPortions: merged.householdPortions,
           userMasses: merged.userMasses,
           aiEstimates: merged.aiEstimates,
+          edibleYields: merged.edibleYields,
           preview,
         });
         return {
@@ -3086,6 +3092,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: latest.householdPortions,
         userMasses: latest.userMasses,
         aiEstimates: latest.aiEstimates,
+        edibleYields: latest.edibleYields,
         preview: combined,
       });
       phase4StateRef.current = next;
@@ -3104,6 +3111,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: latest.householdPortions,
         userMasses: latest.userMasses,
         aiEstimates: latest.aiEstimates,
+        edibleYields: latest.edibleYields,
         preview: combined,
       });
       const accepted = incoming.filter((entry) => contributions.some((candidate) => candidate === entry)).length;
@@ -3370,6 +3378,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
               householdPortions: publishedState.householdPortions,
               userMasses: publishedState.userMasses,
               aiEstimates: publishedState.aiEstimates,
+              edibleYields: publishedState.edibleYields,
               preview: publishedPreview,
             });
             phase4StateRef.current = publishedState;
@@ -3381,6 +3390,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
               householdPortions: publishedState.householdPortions,
               userMasses: publishedState.userMasses,
               aiEstimates: publishedState.aiEstimates,
+              edibleYields: publishedState.edibleYields,
               preview: publishedPreview,
             });
             await new Promise<void>((resolve) => setTimeout(resolve, 0));

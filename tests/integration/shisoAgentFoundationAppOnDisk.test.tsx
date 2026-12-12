@@ -416,7 +416,10 @@ describe('SHISO agent foundation real App save closure', () => {
     const send = async (message: string, reply: string) => {
       fireEvent.change(composer, { target: { value: message } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-      await screen.findByText(reply);
+      // This turn executes four authenticated tools before the provider reply.
+      // The default one-second Testing Library window is not a completion
+      // signal for that real work under parallel shard load.
+      await screen.findByText(reply, {}, { timeout: 15000 });
     };
 
     await send('Analyze the complete nutrition for this recipe.', 'The authenticated nutrition review is ready.');
@@ -1618,6 +1621,10 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }));
     await screen.findByRole('dialog', { name: 'Advanced Nutrition' });
     await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    // Wait for the real reviewed result, not merely the bundle loader, before
+    // invoking the same Apply owner the UI uses. Under parallel load the
+    // calculator can still be resolving when the loader promise settles.
+    await screen.findByText(/This reviewed result is eligible for Apply/, {}, { timeout: 15000 });
 
     let applied!: Awaited<ReturnType<ShisoEntryPoints['applyNutritionReview']>>;
     await act(async () => {

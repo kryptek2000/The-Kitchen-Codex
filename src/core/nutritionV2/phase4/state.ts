@@ -385,11 +385,16 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       if (action.supplements?.some((entry) => !allowed.has(entry.line_ref))) return state;
       const sameReview = state.aiNutrition?.recipe_key === action.recipeKey &&
         state.aiNutrition?.servings === action.servings;
-      const supplements = action.supplements !== undefined
+      // An EMPTY supplement list is the same fact as no supplements. Keeping it
+      // as a present field made Apply reject a valid review as stale.
+      const requestedSupplements = action.supplements !== undefined
         ? action.supplements
         : sameReview
           ? state.aiNutrition?.supplements
           : undefined;
+      const supplements = requestedSupplements !== undefined && requestedSupplements.length > 0
+        ? requestedSupplements
+        : undefined;
       return withPreviewStale({
         ...state,
         aiNutrition: {

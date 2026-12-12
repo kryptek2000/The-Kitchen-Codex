@@ -1272,6 +1272,27 @@ export async function runShisoConversationTurn(
     } catch {
       result = { ok: false, tool: 'complete_nutrition', code: 'unsupported', message: 'Nutrition completion could not be run.' };
     }
+    // A published review context can exist while its active analysis owner is
+    // not yet able to accept the prepared contributions (the mounted card can
+    // still be publishing its review under parallel load). Retry only on an
+    // ownership failure, after refreshing through the real owner; a real
+    // calculation/rejection result is never retried.
+    let ownerRefreshUsed = false;
+    if (
+      result.ok === false &&
+      (result.code === 'no_nutrition_review' || result.code === 'analysis_unavailable') &&
+      deps.toolContext.runAnalysis !== undefined
+    ) {
+      try {
+        const refreshed = await deps.toolContext.runAnalysis(deps.signal);
+        if (refreshed.ok) {
+          ownerRefreshUsed = true;
+          result = await executeShisoTool({ tool: 'complete_nutrition' }, deps.toolContext, deps.signal);
+        }
+      } catch {
+        // Preserve the original bounded failure.
+      }
+    }
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     const summary = result.ok ? result.summary : (result as { readonly message: string }).message;
     const data = result.ok ? result.data : {};
@@ -1340,7 +1361,13 @@ export async function runShisoConversationTurn(
       : culinaryProgress.selected > 0
         ? `${selectedProgress}The prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.`
         : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
-    const shortcutTools = [...culinaryProgress.tools, 'complete_nutrition'];
+    const shortcutTools = [
+      ...culinaryProgress.tools,
+      ...(ownerRefreshUsed && !culinaryProgress.tools.includes('run_nutrition_analysis')
+        ? ['run_nutrition_analysis']
+        : []),
+      'complete_nutrition',
+    ];
     let shortcutState = working;
     const saveIntent = classifySaveIntent(trimmed);
     const explicitSave = saveIntent.authorized;
