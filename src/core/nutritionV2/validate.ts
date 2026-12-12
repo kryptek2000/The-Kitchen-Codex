@@ -44,6 +44,7 @@ import {
   CODEX_NUTRITION_SCHEMA_V4,
   CODEX_NUTRITION_SCHEMA_V5,
   CODEX_NUTRITION_SCHEMA_V6,
+  CODEX_NUTRITION_SCHEMA_V7,
   CODEX_NUTRITION_BASIS_TOTAL,
   NUTRITION_SOURCE_IDS,
   DATASET_BACKED_SOURCE_IDS,
@@ -76,6 +77,8 @@ import {
   type CodexNutritionV4,
   type CodexNutritionV5,
   type CodexNutritionV6,
+  type CodexNutritionV7,
+  type IngredientEvidenceV7,
   type IngredientEvidenceV4,
   type IngredientEvidenceV6,
   type QuantityEstimateEvidence,
@@ -193,6 +196,8 @@ const EVIDENCE_KEYS_V2 = new Set([...EVIDENCE_KEYS_V1, 'household_portion']);
 const EVIDENCE_KEYS_V3 = new Set([...EVIDENCE_KEYS_V2, 'range_representative']);
 const EVIDENCE_KEYS_V4 = new Set([...EVIDENCE_KEYS_V3, 'quantity_estimate', 'count_portion']);
 const EVIDENCE_KEYS_V6 = new Set([...EVIDENCE_KEYS_V4, 'source_nutrients']);
+/** v7 evidence keys: the v6 set plus the disclosed edible-yield assumption. */
+const EVIDENCE_KEYS_V7 = new Set([...EVIDENCE_KEYS_V6, 'edible_yield']);
 const HOUSEHOLD_PORTION_EVIDENCE_KEYS = new Set([
   'registry_release',
   'record_key',
@@ -252,7 +257,7 @@ class Diagnostics {
   }
 }
 
-export interface AdvancedNutritionValidation<T = CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6> {
+export interface AdvancedNutritionValidation<T = CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7> {
   ok: boolean;
   errors: string[];
   /** Present only when `ok`. */
@@ -401,17 +406,18 @@ interface CodexNutritionValidationOptions {
 
 function validateInertCodexNutrition(
   raw: Record<string, unknown>,
-  version: 1 | 2 | 3 | 4 | 5 | 6,
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7,
   options?: CodexNutritionValidationOptions,
 ): AdvancedNutritionValidation {
   const isV2 = version === CODEX_NUTRITION_SCHEMA_V2;
-  const isV6 = version === CODEX_NUTRITION_SCHEMA_V6;
+  const isV7 = version === CODEX_NUTRITION_SCHEMA_V7;
+  const isV6 = version === CODEX_NUTRITION_SCHEMA_V6 || isV7;
   const isV5 = version === CODEX_NUTRITION_SCHEMA_V5 || isV6;
   const isV4 = version === CODEX_NUTRITION_SCHEMA_V4 || isV5;
   const isV3 = version === CODEX_NUTRITION_SCHEMA_V3 || isV4;
   const supportsHousehold = isV2 || isV3;
   const topLevelKeys = isV6 ? V6_KEYS : version === CODEX_NUTRITION_SCHEMA_V5 ? V5_KEYS : isV3 ? V3_KEYS : isV2 ? V2_KEYS : V1_KEYS;
-  const evidenceKeys = isV6 ? EVIDENCE_KEYS_V6 : isV4 ? EVIDENCE_KEYS_V4 : isV3 ? EVIDENCE_KEYS_V3 : isV2 ? EVIDENCE_KEYS_V2 : EVIDENCE_KEYS_V1;
+  const evidenceKeys = isV7 ? EVIDENCE_KEYS_V7 : isV6 ? EVIDENCE_KEYS_V6 : isV4 ? EVIDENCE_KEYS_V4 : isV3 ? EVIDENCE_KEYS_V3 : isV2 ? EVIDENCE_KEYS_V2 : EVIDENCE_KEYS_V1;
   const conversionBases: ReadonlyArray<string> = isV4 ? [...CONVERSION_BASES_V3, 'estimated_quantity'] : isV3 ? CONVERSION_BASES_V3 : isV2 ? CONVERSION_BASES_V2 : CONVERSION_BASES_V1;
   const diag = new Diagnostics();
 
@@ -879,6 +885,41 @@ function validateInertCodexNutrition(
           }
         }
       }
+      let edibleYield: IngredientEvidenceV7['edible_yield'];
+      if (isV7 && hasOwn(entry, 'edible_yield')) {
+        const e = entry.edible_yield;
+        if (!isPlainObject(e) || Object.keys(e).some((key) => !['purchased_grams', 'yield_percent', 'edible_grams', 'basis', 'rationale'].includes(key))) {
+          diag.add('invalid_edible_yield');
+        } else {
+          const purchased = e.purchased_grams, percent = e.yield_percent, edible = e.edible_grams;
+          if (
+            typeof purchased !== 'number' || !Number.isFinite(purchased) || purchased <= 0 ||
+            typeof percent !== 'number' || !Number.isFinite(percent) || percent <= 0 || percent >= 100 ||
+            typeof edible !== 'number' || !Number.isFinite(edible) || edible <= 0 ||
+            Math.abs(purchased * (percent / 100) - edible) > 1e-6 ||
+            (e.basis !== 'shiso_estimate' && e.basis !== 'authenticated_source') ||
+            typeof e.rationale !== 'string' || e.rationale.trim().length === 0 || e.rationale.length > 240 ||
+            conversionBasis !== 'direct_mass' ||
+            entry.resolved !== true ||
+            amount?.unit !== 'g' ||
+            typeof amount.value !== 'number' ||
+            Math.abs(amount.value - edible) > 1e-6 ||
+            hasOwn(entry, 'household_portion') ||
+            hasOwn(entry, 'quantity_estimate') ||
+            hasOwn(entry, 'count_portion')
+          ) {
+            diag.add('invalid_edible_yield');
+          } else {
+            edibleYield = {
+              purchased_grams: purchased,
+              yield_percent: percent,
+              edible_grams: edible,
+              basis: e.basis,
+              rationale: e.rationale.trim(),
+            };
+          }
+        }
+      }
       ingredients.push({
         line_ref: typeof lineRef === 'string' ? lineRef : '',
         ...(typeof entry.line_digest === 'string' ? { line_digest: entry.line_digest } : {}),
@@ -900,6 +941,7 @@ function validateInertCodexNutrition(
         ...(quantityEstimate ? { quantity_estimate: quantityEstimate } : {}),
         ...(countPortion ? { count_portion: countPortion } : {}),
         ...(sourceNutrients !== undefined ? { source_nutrients: sourceNutrients } : {}),
+        ...(edibleYield !== undefined ? { edible_yield: edibleYield } : {}),
       });
     }
   }
@@ -1256,7 +1298,7 @@ function validateInertCodexNutrition(
     ...(aiContributions ? { ai_contributions: aiContributions } : {}),
     ...(nutrientSupplements ? { nutrient_supplements: nutrientSupplements } : {}),
     ...(sourceAmounts ? { source_amounts: sourceAmounts } : {}),
-  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
+  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
   return { ok: true, errors: [], value };
 }
 
@@ -1347,6 +1389,7 @@ export function validateCodexNutrition(
     }
     if (!isPlainObject(materialized.value)) return { ok: false, errors: ['not_an_object'] };
     const inert = materialized.value;
+    if (inert.schema === CODEX_NUTRITION_SCHEMA_V7) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V7, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V6) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V5) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V5, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V4) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V4);
@@ -1370,6 +1413,7 @@ export type DecodeResult =
   | { kind: 'v4'; value: CodexNutritionV4 }
   | { kind: 'v5'; value: CodexNutritionV5 }
   | { kind: 'v6'; value: CodexNutritionV6 }
+  | { kind: 'v7'; value: CodexNutritionV7 }
   | { kind: 'opaque'; value: OpaqueCodexNutrition }
   | { kind: 'malformed'; errors: string[] };
 
@@ -1404,6 +1448,11 @@ export function decodeCodexNutrition(raw: unknown): DecodeResult {
       if (inert.schema === CODEX_NUTRITION_SCHEMA_V4) {
         const validation = validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V4);
         if (validation.ok && validation.value) return { kind: 'v4', value: validation.value as CodexNutritionV4 };
+        return { kind: 'malformed', errors: validation.errors };
+      }
+      if (inert.schema === CODEX_NUTRITION_SCHEMA_V7) {
+        const validation = validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V7);
+        if (validation.ok && validation.value) return { kind: 'v7', value: validation.value as CodexNutritionV7 };
         return { kind: 'malformed', errors: validation.errors };
       }
       if (inert.schema === CODEX_NUTRITION_SCHEMA_V6) {
@@ -1478,7 +1527,9 @@ export function encodeCodexNutrition(block: AdvancedNutritionBlock): Record<stri
   // block is only ever encoded under schema v2/v3, a written-range block only
   // under schema v3, and a v1 block can never carry either extension.
   const validation =
-    inert.schema === CODEX_NUTRITION_SCHEMA_V6
+    inert.schema === CODEX_NUTRITION_SCHEMA_V7
+      ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V7)
+      : inert.schema === CODEX_NUTRITION_SCHEMA_V6
       ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6)
       : inert.schema === CODEX_NUTRITION_SCHEMA_V5
       ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V5)
@@ -1512,9 +1563,9 @@ export function encodeCodexNutrition(block: AdvancedNutritionBlock): Record<stri
     nutrients,
     ingredients: value.ingredients,
     unresolved: value.unresolved,
-    ...((value.schema === CODEX_NUTRITION_SCHEMA_V5 || value.schema === CODEX_NUTRITION_SCHEMA_V6) && 'ai_contributions' in value ? { ai_contributions: value.ai_contributions } : {}),
-    ...(value.schema === CODEX_NUTRITION_SCHEMA_V6 && 'nutrient_supplements' in value ? { nutrient_supplements: value.nutrient_supplements } : {}),
-    ...(value.schema === CODEX_NUTRITION_SCHEMA_V6 && 'source_amounts' in value ? { source_amounts: value.source_amounts } : {}),
+    ...(value.schema >= CODEX_NUTRITION_SCHEMA_V5 && 'ai_contributions' in value ? { ai_contributions: value.ai_contributions } : {}),
+    ...(value.schema >= CODEX_NUTRITION_SCHEMA_V6 && 'nutrient_supplements' in value ? { nutrient_supplements: value.nutrient_supplements } : {}),
+    ...(value.schema >= CODEX_NUTRITION_SCHEMA_V6 && 'source_amounts' in value ? { source_amounts: value.source_amounts } : {}),
     ...(value.manual_override ? { manual_override: value.manual_override } : {}),
     ...(value.extensions ? { extensions: value.extensions } : {}),
   };

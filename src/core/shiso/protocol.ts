@@ -119,6 +119,8 @@ export const SHISO_LIMITS = Object.freeze({
   maxIngredientEditUnitChars: 24,
   /** Preparation-text bound for one structured edit (H-2). */
   maxIngredientEditPreparationChars: 160,
+  /** Edible-yield rationale bound for ONE source-selection call. */
+  maxEdibleYieldRationaleChars: 240,
   /** Line refs accepted by ONE `apply_nutrition_corrections` call (H-2). */
   maxCorrectionLineRefs: 24,
   /**
@@ -387,6 +389,14 @@ export type ShisoToolArgs =
        * is the mass authority, and a source portion would conflict with it.
        */
       readonly portion_index?: number;
+      /**
+       * Optional edible/consumed percentage of the AUTHORED purchased mass
+       * (bone, shells, peels, pits). It transforms direct mass; it is never a
+       * second estimate of the same fact. Requires `edible_yield_rationale`.
+       */
+      readonly edible_yield_percent?: number;
+      /** Bounded disclosure of how the edible-yield assumption was chosen. */
+      readonly edible_yield_rationale?: string;
     }
   | {
       readonly tool: 'investigate_ingredient_amount';
@@ -819,6 +829,14 @@ export interface ShisoNutritionSourceSelectionOutcome {
   readonly description?: string;
   readonly resolved_grams?: number;
   readonly portion?: string;
+  /** Disclosed edible-yield assumption actually applied by the application. */
+  readonly edible_yield?: {
+    readonly purchased_grams: number;
+    readonly yield_percent: number;
+    readonly edible_grams: number;
+    readonly basis: 'shiso_estimate' | 'authenticated_source';
+    readonly rationale: string;
+  };
   /** True only when the working selection actually changed. */
   readonly changed?: boolean;
   readonly summary: string;
@@ -1261,6 +1279,8 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         instruction_limit: { type: 'integer' },
         fdc_id: { type: 'integer' },
         portion_index: { type: 'integer' },
+        edible_yield_percent: { type: 'number' },
+        edible_yield_rationale: { type: 'string', maxLength: 240 },
         recipe_id: { type: 'string' },
         line_ref: { type: 'string' },
         cursor: { type: 'string' },

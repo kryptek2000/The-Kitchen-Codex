@@ -430,6 +430,7 @@ export function lineCalculationInput(
   const household = state.householdPortions?.[entry.line_ref];
   // AI-3: the working estimate, if the user explicitly accepted one.
   const aiEstimate = state.aiEstimates?.[entry.line_ref];
+  const edibleYield = state.edibleYields?.[entry.line_ref];
   // The ONE canonical count-identity context for this line: the sanitized
   // bounded hint bound to the stored count-portion choice. The calculator
   // re-derives the SAME candidate set/digest the live projection displays.
@@ -470,6 +471,9 @@ export function lineCalculationInput(
     // the 4x bound and the deterministic midpoint.
     ...(aiEstimate
       ? { ai_estimate_selection: aiEstimate.selection }
+      : {}),
+    ...(edibleYield
+      ? { edible_yield_selection: edibleYield.selection }
       : {}),
     // LOWEST authority: supplied only when the working state actually carries a
     // verified household choice, so a line with no stored household choice is

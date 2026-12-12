@@ -248,6 +248,51 @@ const CALCIUM_SESSION_RESULT = createAdvancedNutritionSession({
 if (!CALCIUM_SESSION_RESULT.ok) throw new Error('calcium fixture USDA session failed');
 const CALCIUM_SESSION = CALCIUM_SESSION_RESULT.session;
 
+// ---------------------------------------------------------------------------
+// ACI-LA2-F1-B — mounted Wings lifecycle
+// ---------------------------------------------------------------------------
+
+const WINGS_MARKDOWN = `---
+title: "Mango Habanero Wings"
+tags:
+  - food/recipes
+category: Dinner
+cuisine: Test fixture
+servings: 4
+---
+# Mango Habanero Wings
+## Ingredients
+- [ ] 2 lb chicken wings, split into flats and drumettes, tips removed
+- [ ] 2 tsp aluminum-free baking powder
+- [ ] 0.75 tsp fine sea salt, divided
+- [ ] 0.5 tsp garlic powder
+- [ ] 1 cup ripe mango, peeled and diced
+- [ ] 1 habanero pepper, stemmed, halved, and seeded; use to taste
+- [ ] 2 tbsp fresh lime juice
+- [ ] 1 tbsp honey
+- [ ] 1 tbsp apple cider vinegar
+- [ ] 2 tbsp water
+- [ ] 1 tbsp unsalted butter
+- [ ] 2 tbsp fresh cilantro, chopped
+## Instructions
+1. Toss the wings with baking powder and salt.
+2. Roast until crisp.
+3. Simmer the mango, habanero, lime, honey, vinegar and water into a glaze.
+4. Toss the wings in the glaze with butter and cilantro.
+`;
+
+const WINGS_BUNDLE = buildMatchingBundle([
+  { fdcId: 7201, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, wing, meat and skin, raw', caloriesAmount: 191 },
+  { fdcId: 7202, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, wing, meat only, raw', caloriesAmount: 120 },
+]);
+const WINGS_RECORDS = WINGS_BUNDLE.records.map(({ record_digest, ...record }) => withCanonicalRecordDigest(record));
+const WINGS_SESSION_RESULT = createAdvancedNutritionSession({
+  ...WINGS_BUNDLE.manifest,
+  canonical_content_digest: computeCanonicalContentDigest(WINGS_RECORDS),
+}, WINGS_RECORDS);
+if (!WINGS_SESSION_RESULT.ok) throw new Error('wings fixture USDA session failed');
+const WINGS_SESSION = WINGS_SESSION_RESULT.session;
+
 function CaptureShiso({ onReady }: { readonly onReady: (value: ShisoEntryPoints) => void }) {
   const shiso = useShiso();
   useEffect(() => onReady(shiso), [onReady, shiso]);
@@ -273,8 +318,9 @@ const roots: string[] = [];
 
 async function mountApp(
   markdown = RECIPE_MARKDOWN,
-  options: { readonly failWrites?: boolean; readonly session?: typeof SESSION } = {},
+  options: { readonly failWrites?: boolean; readonly session?: typeof SESSION; readonly title?: string } = {},
 ): Promise<MountedApp> {
+  const recipeTitle = options.title ?? 'Correction Fixture';
   window.localStorage.clear();
   settingsValues.clear();
   settingsValues.set(AI_SELECTION_SETTINGS_KEY, {
@@ -291,10 +337,10 @@ async function mountApp(
   const rootPath = await mkdtemp(join('/tmp', 'tkc-nut-intel-correction-'));
   roots.push(rootPath);
   const name = 'Disposable Correction Vault';
-  const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Correction Fixture.md');
+  const recipePath = join(rootPath, 'Recipes', 'Dinner', `${recipeTitle}.md`);
   await mkdir(dirname(recipePath), { recursive: true });
   await writeFile(recipePath, markdown, 'utf8');
-  await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll('Correction Fixture', 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
+  await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll(recipeTitle, 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
   const root = new DiskDirectoryHandle(name, rootPath, options.failWrites === true);
   (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
 
@@ -324,10 +370,10 @@ async function mountApp(
   fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }, { timeout: 15000 }));
   await screen.findByText(new RegExp(`Connected live to vault "${name}"`), {}, { timeout: 15000 });
   fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Correction Fixture' }, { timeout: 15000 }));
+  fireEvent.click(await screen.findByRole('button', { name: recipeTitle }, { timeout: 15000 }));
 
   const loaded = await loadVaultContent(createBrowserVaultAdapter(root));
-  const recipe = loaded.recipes.find((entry) => entry.title === 'Correction Fixture');
+  const recipe = loaded.recipes.find((entry) => entry.title === recipeTitle);
   if (!recipe) throw new Error('disposable recipe was not loaded');
   const adaptation = adaptRecipe(recipe);
   if (!adaptation.ok) throw new Error('recipe adaptation failed');
@@ -941,3 +987,70 @@ it.each(['recipe','Vault'])('holds a nutrition tool request across an actual %s 
   expect(await readFile(neighborPath,'utf8')).toBe(other);
   expect(await readFile(app.recipePath,'utf8')).toContain('111');
 },60000);
+
+it('mounted Wings: selects the raw wing record with a disclosed edible yield, applies and saves it', async () => {
+  const app = await mountApp(WINGS_MARKDOWN, { session: WINGS_SESSION, title: 'Mango Habanero Wings' });
+  const adaptation = adaptRecipe(app.recipe);
+  if (!adaptation.ok) throw new Error('wings adaptation failed');
+  const wingsLine = adaptation.recipe.adapted[0]!.line_ref;
+  const rationale = 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.';
+  cycle(
+    tool('run_nutrition_analysis'),
+    tool('select_usda_nutrition_source', {
+      line_ref: wingsLine,
+      fdc_id: 7201,
+      edible_yield_percent: 60,
+      edible_yield_rationale: rationale,
+    }),
+    tool('apply_nutrition_review'),
+  );
+  await send('Complete the wings nutrition, treat 60% of the purchased wing weight as edible, and apply it.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'apply_nutrition_review' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  // Explicit don't-save protection: a Save requested while the owner said not
+  // to save is refused and the Vault file stays at its prior bytes.
+  const beforeSave = await readFile(app.recipePath, 'utf8');
+  cycle(tool('save_working_recipe'));
+  await send('Do not save yet.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'save_working_recipe' && entry.ok === false)).toBe(true),
+    { timeout: 30000 },
+  );
+  expect(await readFile(app.recipePath, 'utf8')).toBe(beforeSave);
+
+  cycle(tool('save_working_recipe'));
+  await send('Save my changes.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'save_working_recipe' && entry.data?.['saved'] === true)).toBe(true),
+    { timeout: 30000 },
+  );
+  const selection = observations.find((entry) => entry.tool === 'select_usda_nutrition_source');
+  expect(selection?.ok).toBe(true);
+  expect(selection?.data?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate' });
+  expect(selection?.data?.['edible_yield']?.purchased_grams).toBeCloseTo(907.18474, 3);
+  expect(selection?.data?.['edible_yield']?.edible_grams).toBeCloseTo(907.18474 * 0.6, 3);
+
+  const markdown = await readFile(app.recipePath, 'utf8');
+  const readback = parseObsidianRecipeMarkdown(markdown, app.recipe.fileName, app.recipe.filePath) as ObsidianRecipe;
+  const block = readback.codexNutrition as { schema?: number; ingredients?: ReadonlyArray<Record<string, any>> } | undefined;
+  expect(block?.schema).toBe(7);
+  const persisted = block?.ingredients?.find((entry) => entry['line_ref'] === wingsLine);
+  expect(persisted?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate', rationale });
+  expect(persisted?.['conversion_basis']).toBe('direct_mass');
+  expect(persisted?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 3);
+
+  const { hydrateWorkingReview } = await import('../../src/core/nutritionV2/phase4');
+  const { buildReviewRows } = await import('../../src/core/nutritionV2/phase4/rows');
+  const hydrated = hydrateWorkingReview({
+    session: WINGS_SESSION,
+    recipeKey: adaptation.recipe.recipe_key,
+    baseServings: adaptation.recipe.base_servings,
+    adapted: adaptation.recipe.adapted,
+    rows: buildReviewRows(WINGS_SESSION, adaptation.recipe.adapted),
+    savedBlock: readback.codexNutrition as never,
+  });
+  expect(hydrated?.edibleYields[wingsLine]?.yield_percent).toBe(60);
+  expect(hydrated?.edibleYields[wingsLine]?.rationale).toBe(rationale);
+}, 120000);

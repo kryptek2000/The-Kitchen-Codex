@@ -23,6 +23,7 @@ import { buildCountPortionChoice } from './countPortion';
 import { projectCulinaryIngredient } from './ingredientInvestigation';
 import { phase4Reducer } from './state';
 import type { AdaptedIngredient, AdvancedNutritionSession, MatchChoice, Phase4State } from './types';
+import { buildEdibleYieldChoice } from './edibleYield';
 import { combineAiContributionsWithPreview } from '../aiContribution';
 import type { AdvisoryNutritionPreview } from '../calculation/types';
 
@@ -32,6 +33,9 @@ export interface ShisoSourceSelectionRequest {
   /** Omit for a line whose authored mass is already authoritative. */
   readonly portionIndex?: number;
   readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+  /** Disclosed edible fraction of the AUTHORED purchased direct mass. */
+  readonly edibleYieldPercent?: number;
+  readonly edibleYieldRationale?: string;
 }
 
 export type ShisoSourceSelectionResult =
@@ -44,6 +48,13 @@ export type ShisoSourceSelectionResult =
       readonly changed: boolean;
       readonly recalculation: 'complete' | 'partial';
       readonly summary: string;
+      readonly edible_yield?: {
+        readonly purchased_grams: number;
+        readonly yield_percent: number;
+        readonly edible_grams: number;
+        readonly basis: 'shiso_estimate' | 'authenticated_source';
+        readonly rationale: string;
+      };
     }
   | { readonly ok: false; readonly code: string; readonly summary: string };
 
@@ -53,7 +64,7 @@ export function selectAuthenticatedNutritionSource(
   state: Phase4State,
   request: ShisoSourceSelectionRequest,
 ): ShisoSourceSelectionResult {
-  const { lineRef, fdcId, portionIndex, selectionOrigin } = request;
+  const { lineRef, fdcId, portionIndex, selectionOrigin, edibleYieldPercent, edibleYieldRationale } = request;
   const fail = (code: string, summary: string): ShisoSourceSelectionResult => ({ ok: false, code, summary });
   const row = state.rows.find((candidate) => candidate.line_ref === lineRef);
   const entry = adapted.find((candidate) => candidate.line_ref === lineRef);
@@ -155,7 +166,8 @@ export function selectAuthenticatedNutritionSource(
   if (hasDirectRecipeMass(entry.ingredient) && evidence.mass_source !== 'direct_mass') {
     return fail('invalid_selection', 'The selected USDA source did not produce a verified authored mass.');
   }
-  const preview = combine(calculated.preview);
+  let preview = combine(calculated.preview);
+  let resolvedGrams = evidence.resolved_grams;
   next = phase4Reducer(next, {
     type: 'apply_analysis',
     matches: next.matches,
@@ -166,16 +178,68 @@ export function selectAuthenticatedNutritionSource(
     aiEstimates: next.aiEstimates,
     preview,
   });
+
+  let edibleYield: {
+    purchased_grams: number;
+    yield_percent: number;
+    edible_grams: number;
+    basis: 'shiso_estimate' | 'authenticated_source';
+    rationale: string;
+  } | undefined;
+  if (edibleYieldPercent !== undefined) {
+    const rationale = (edibleYieldRationale ?? '').trim();
+    if (rationale.length === 0) {
+      return fail('invalid_request', 'A short reason for the edible-yield assumption is required.');
+    }
+    const built = buildEdibleYieldChoice(session, adapted, next, {
+      lineRef,
+      fdcId,
+      yieldPercent: edibleYieldPercent,
+      rationale,
+    });
+    if (built.ok !== true) return fail('invalid_yield', built.reason);
+    next = phase4Reducer(next, { type: 'set_edible_yield', lineRef, choice: built.choice });
+    const finalCalc = session.calculate(buildCalculationRequest(adapted, next));
+    if (!finalCalc.ok) return fail('invalid_yield', 'The calculator rejected the edible-yield assumption.');
+    preview = combine(finalCalc.preview);
+    const finalEvidence = finalCalc.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
+    if (finalEvidence?.resolved_grams === undefined || finalEvidence.mass_source !== 'edible_yield') {
+      return fail('invalid_yield', 'The calculator did not apply the edible-yield assumption.');
+    }
+    resolvedGrams = finalEvidence.resolved_grams;
+    edibleYield = {
+      purchased_grams: built.choice.purchased_grams,
+      yield_percent: built.choice.yield_percent,
+      edible_grams: built.choice.edible_grams,
+      basis: built.choice.basis,
+      rationale: built.choice.rationale,
+    };
+    next = phase4Reducer(next, {
+      type: 'apply_analysis',
+      matches: next.matches,
+      portions: next.portions,
+      countPortions: next.countPortions,
+      householdPortions: next.householdPortions,
+      userMasses: next.userMasses,
+      aiEstimates: next.aiEstimates,
+      edibleYields: next.edibleYields,
+      preview,
+    });
+  }
+
   return {
     ok: true,
     state: next,
     description: hit.description,
-    resolved_grams: evidence.resolved_grams,
+    resolved_grams: resolvedGrams,
     ...(portionLabel !== undefined ? { portion: portionLabel } : {}),
+    ...(edibleYield !== undefined ? { edible_yield: edibleYield } : {}),
     changed: selectionFingerprint(next) !== beforeSelection,
     recalculation: preview.status === 'complete' ? 'complete' : 'partial',
-    summary: hasDirectRecipeMass(entry.ingredient)
-      ? `Verified ${hit.description}: authored mass ${evidence.resolved_grams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`
-      : `Verified ${hit.description}: ${portionLabel ?? 'authenticated USDA portion'} → ${evidence.resolved_grams} g. The working nutrition review was recalculated; nothing was saved.`,
+    summary: edibleYield !== undefined
+      ? `Verified ${hit.description}: ${edibleYield.purchased_grams} g purchased × ${edibleYield.yield_percent}% edible = ${edibleYield.edible_grams} g. Assumption: ${edibleYield.rationale} This is a disclosed estimate, not USDA evidence. The working nutrition review was recalculated; nothing was saved.`
+      : hasDirectRecipeMass(entry.ingredient)
+        ? `Verified ${hit.description}: authored mass ${resolvedGrams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`
+        : `Verified ${hit.description}: ${portionLabel ?? 'authenticated USDA portion'} → ${resolvedGrams} g. The working nutrition review was recalculated; nothing was saved.`,
   };
 }

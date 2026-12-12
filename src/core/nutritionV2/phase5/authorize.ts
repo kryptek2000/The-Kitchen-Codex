@@ -50,7 +50,7 @@ import {
   type CodexNutritionV3,
   type CodexNutritionV4,
   type CodexNutritionV5,
-  type CodexNutritionV6,
+  type CodexNutritionV6, CodexNutritionV7,
   type IngredientEvidenceV2,
   type IngredientEvidenceV3,
   type IngredientEvidenceV4,
@@ -170,6 +170,8 @@ function resolvePersistenceMode(
     case 'v3':
     case 'v4':
     case 'v5':
+    case 'v6':
+    case 'v7':
       return { ok: true, mode: 'replace' };
     case 'opaque':
       // A safe but unknown FUTURE schema is never authorized for overwrite.
@@ -278,13 +280,18 @@ function conversionBasisFor(
   if (massSource === 'direct_mass') return 'direct_mass';
   if (massSource === 'source_portion' || massSource === 'count_portion') return 'source_portion';
   if (massSource === 'household_portion') return 'household_portion';
+  // The edible-yield assumption transforms the authored direct mass; the
+  // persisted basis remains direct mass with the explicit yield evidence.
+  if (massSource === 'edible_yield') return 'direct_mass';
   return undefined;
 }
 
-interface BlockBuild {
-  readonly ok: true;
-  readonly block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
-}
+type BlockBuild =
+  | {
+      readonly ok: true;
+      readonly block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
+    }
+  | { readonly ok: false };
 
 /**
  * Canonicalizes a Phase 3 written-mass-range representative from the GENUINE
@@ -349,6 +356,13 @@ function buildPersistenceBlock(
   computedAt: string,
   reviewReasonByRef: ReadonlyMap<string, 'needs_review'>,
   sourcePreview: AdvisoryNutritionPreview,
+  edibleYieldsByRef: ReadonlyMap<string, {
+    readonly purchased_grams: number;
+    readonly yield_percent: number;
+    readonly edible_grams: number;
+    readonly basis: 'shiso_estimate' | 'authenticated_source';
+    readonly rationale: string;
+  }> = new Map(),
 ): BlockBuild {
   const supplements = preview.nutrient_supplements ?? [];
   const hasSupplements = supplements.length > 0;
@@ -394,6 +408,7 @@ function buildPersistenceBlock(
   let hasCountEvidence = false;
   let hasHouseholdBasis = false;
   let hasRangeRepresentative = false;
+  let hasEdibleYield = false;
   for (const entry of preview.ingredients) {
     if (entry.outcome !== 'calculated') continue;
     if (entry.fdc_id === undefined || entry.resolved_grams === undefined) continue;
@@ -402,6 +417,30 @@ function buildPersistenceBlock(
     if (entry.mass_source === 'count_portion') hasCountEvidence = true;
     if (conversion === 'household_portion') hasHouseholdBasis = true;
     const canonicalGrams = roundCanonicalTotal(entry.resolved_grams);
+    // Edible-yield provenance: the assumption is SHISO's disclosed judgment
+    // over the authored purchased mass, re-bound to the authenticated source.
+    // It is never represented as USDA nutrient evidence.
+    let edibleYield: import('../schema').IngredientEvidenceV7['edible_yield'];
+    if (entry.mass_source === 'edible_yield') {
+      const choice = edibleYieldsByRef.get(entry.line_ref);
+      if (choice === undefined || entry.edible_yield === undefined) return { ok: false };
+      if (
+        choice.purchased_grams !== entry.edible_yield.purchased_grams ||
+        choice.yield_percent !== entry.edible_yield.yield_percent ||
+        Math.abs(choice.edible_grams - canonicalGrams) > 1e-6 ||
+        choice.basis !== entry.edible_yield.basis
+      ) {
+        return { ok: false };
+      }
+      edibleYield = {
+        purchased_grams: choice.purchased_grams,
+        yield_percent: choice.yield_percent,
+        edible_grams: choice.edible_grams,
+        basis: choice.basis,
+        rationale: choice.rationale,
+      };
+      hasEdibleYield = true;
+    }
     // Persisted written-mass-range provenance: the marker exists ONLY for a
     // resolved `direct_mass` line and is coherent with the stored amount. It is
     // deterministic recipe-authored evidence, never AI-supplied and never
@@ -466,6 +505,7 @@ function buildPersistenceBlock(
       ...(entry.mass_source === 'ai_estimate' && entry.ai_estimate ? { quantity_estimate: { ...entry.ai_estimate, representative_grams: canonicalGrams } } : {}),
       ...(householdPortion ? { household_portion: householdPortion } : {}),
       ...(rangeRepresentative ? { range_representative: rangeRepresentative } : {}),
+      ...(edibleYield !== undefined ? { edible_yield: edibleYield } : {}),
       // SINC-4R1: persisted source coverage is copied from the GENUINE
       // Apply-time preview, never from the client. It is the proof later
       // decode/hydration use to reject a conflicting supplement.
@@ -518,7 +558,9 @@ function buildPersistenceBlock(
       if (total && total.covered_ingredient_count > 0) sourceAmounts[id] = total.amount;
     }
   }
-  const schema = hasSupplements
+  const schema = hasEdibleYield
+    ? 7
+    : hasSupplements
     ? 6
     : preview.ai_contributions?.length
       ? 5
@@ -546,7 +588,7 @@ function buildPersistenceBlock(
     ...(preview.ai_contributions?.length ? { ai_contributions: [...preview.ai_contributions] } : {}),
     ...(hasSupplements ? { nutrient_supplements: [...supplements] } : {}),
     ...(hasSupplements ? { source_amounts: sourceAmounts } : {}),
-  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
+  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
   return { ok: true, block };
 }
 
@@ -645,6 +687,45 @@ function authorizeNutritionPersistenceInternal(
     }
 
     // The reviewed preview is a stale-detection claim only — never authority.
+    const edibleYieldsField = ownField(state, 'edibleYields');
+    const edibleYieldsByRef = new Map<string, {
+      readonly purchased_grams: number;
+      readonly yield_percent: number;
+      readonly edible_grams: number;
+      readonly basis: 'shiso_estimate' | 'authenticated_source';
+      readonly rationale: string;
+    }>();
+    if (edibleYieldsField.ok && edibleYieldsField.present && edibleYieldsField.value !== null && edibleYieldsField.value !== undefined) {
+      const materializedYields = materializeNarrow(edibleYieldsField.value);
+      if (!materializedYields.ok || !isPlainObject(materializedYields.value)) return fail('invalid_request');
+      for (const [lineRef, rawChoice] of Object.entries(materializedYields.value)) {
+        if (lineRef.length === 0 || lineRef.length > 500 || !isPlainObject(rawChoice)) return fail('invalid_request');
+        const c = rawChoice;
+        const purchased = c['purchased_grams'];
+        const percent = c['yield_percent'];
+        const edible = c['edible_grams'];
+        const basis = c['basis'];
+        const rationale = c['rationale'];
+        if (
+          typeof purchased !== 'number' || !Number.isFinite(purchased) || purchased <= 0 ||
+          typeof percent !== 'number' || !Number.isFinite(percent) || percent <= 0 || percent >= 100 ||
+          typeof edible !== 'number' || !Number.isFinite(edible) || edible <= 0 ||
+          Math.abs(purchased * (percent / 100) - edible) > 1e-6 ||
+          (basis !== 'shiso_estimate' && basis !== 'authenticated_source') ||
+          typeof rationale !== 'string' || rationale.trim().length === 0 || rationale.length > 240
+        ) {
+          return fail('invalid_request');
+        }
+        edibleYieldsByRef.set(lineRef, {
+          purchased_grams: purchased,
+          yield_percent: percent,
+          edible_grams: edible,
+          basis,
+          rationale: rationale.trim(),
+        });
+      }
+    }
+
     const previewField = ownField(state, 'preview');
     if (!previewField.ok) return fail('unsafe_request');
     if (!previewField.present || !isPlainObject(previewField.value)) return fail('stale_preview');
@@ -833,7 +914,8 @@ function authorizeNutritionPersistenceInternal(
     if (!previewStillBinds(claimedPreview, persistencePreview)) return fail('calculation_mismatch');
 
     // --- Build the canonical block from the GENUINE result ------------------
-    const built = buildPersistenceBlock(persistencePreview, computedAt.value, reviewReasonByRef, trusted.preview);
+    const built = buildPersistenceBlock(persistencePreview, computedAt.value, reviewReasonByRef, trusted.preview, edibleYieldsByRef);
+    if (built.ok !== true) return fail('invalid_request');
 
     // --- REPLACE-MODE REGRESSION GATE ---------------------------------------
     // An explicit re-Apply must never silently downgrade a previously applied
@@ -849,7 +931,7 @@ function authorizeNutritionPersistenceInternal(
       // The existing block may be stored in its encoded frontmatter form; use
       // the SAME decoding the mode resolution already performed.
       const decodedExisting = decodeCodexNutrition(existingField.value);
-      if (decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6')) {
+      if (decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6' || decodedExisting.kind === 'v7')) {
         const derivedResolved = new Set(
           built.block.ingredients.filter((entry) => entry.resolved === true).map((entry) => entry.line_ref)
         );

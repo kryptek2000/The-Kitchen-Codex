@@ -36,4 +36,5 @@ export * from './aiPlanReconcile';
 // isolated matching namespace directly.
 export { projectIngredientAlternatives } from '../matching/query';
 export * from './ingredientInvestigation';
+export * from './edibleYield';
 export type { AiResolutionIssueKind } from '../aiResolution';

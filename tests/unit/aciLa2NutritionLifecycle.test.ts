@@ -18,6 +18,7 @@ import {
   buildReviewRows,
   ingredientEvidenceViews,
   phase4Reducer,
+  hydrateWorkingReview,
   projectLiveRows,
   type AdvancedNutritionSession,
   type AdaptedIngredient,
@@ -26,7 +27,8 @@ import {
 } from '../../src/core/nutritionV2/phase4';
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
-import { parseObsidianRecipeMarkdown } from '../../src/utils/markdownParser';
+import { applyAdvancedNutrition } from '../../src/application/advancedNutritionApply';
+import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
 import { buildAiEstimateSelection } from '../../src/core/nutritionV2/phase4/aiEstimateSelection';
 import { deriveAiEstimateIdentityEvidence } from '../../src/core/nutritionV2/phase4/aiEstimateIdentityEvidence';
 import type { AiEstimateChoice } from '../../src/core/nutritionV2/phase4/types';
@@ -235,4 +237,119 @@ describe('ACI-LA2 nutrition lifecycle', () => {
     expect(after[limeIndex]!.resolved_grams).toBe(30.5);
   }, 240_000);
 
+
+  it('applies one disclosed edible-yield assumption over purchased mass and replaces rather than stacks it', () => {
+    const controller = createShisoNutritionReviewController(wingsRecipe(), session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const wingsRef = controller.getState().rows[0]!.line_ref;
+    const rationale = 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.';
+    const first = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef,
+      fdcId: 172390,
+      selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 60,
+      edibleYieldRationale: rationale,
+    });
+    expect(first).toMatchObject({ ok: true });
+    if (!first.ok) return;
+    expect(first.edible_yield).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate', rationale });
+    expect(first.resolved_grams).toBeCloseTo(907.18474 * 0.6, 3);
+    const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(evidence?.mass_source).toBe('edible_yield');
+    expect(evidence?.edible_yield?.purchased_grams).toBeCloseTo(907.18474, 3);
+
+    // A second identical assumption is idempotent; a different one replaces it.
+    const again = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef, fdcId: 172390, selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 60, edibleYieldRationale: rationale,
+    });
+    expect(again.ok).toBe(true);
+    expect(controller.getState().edibleYields?.[wingsRef]?.yield_percent).toBe(60);
+    const replaced = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef, fdcId: 172390, selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 55, edibleYieldRationale: rationale,
+    });
+    expect(replaced.ok).toBe(true);
+    if (!replaced.ok) return;
+    expect(replaced.resolved_grams).toBeCloseTo(907.18474 * 0.55, 3);
+    expect(controller.getState().edibleYields?.[wingsRef]?.yield_percent).toBe(55);
+  }, 240_000);
+
+  it('rejects an invalid edible-yield percentage or a missing rationale without changing the review', () => {
+    const controller = createShisoNutritionReviewController(wingsRecipe(), session);
+    if (controller === null) return;
+    controller.analyze();
+    const wingsRef = controller.getState().rows[0]!.line_ref;
+    const before = controller.getState();
+    for (const percent of [0, 100, -5, Number.NaN]) {
+      const outcome = controller.selectUsdaNutritionSource({
+        lineRef: wingsRef, fdcId: 172390, edibleYieldPercent: percent, edibleYieldRationale: 'disclose',
+      });
+      expect(outcome.ok).toBe(false);
+    }
+    const noRationale = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef, fdcId: 172390, edibleYieldPercent: 60, edibleYieldRationale: '   ',
+    });
+    expect(noRationale.ok).toBe(false);
+    expect(controller.getState().edibleYields?.[wingsRef]).toBeUndefined();
+    expect(controller.getState().operationSeq).toBe(before.operationSeq);
+  }, 240_000);
+
+  it('persists the edible-yield assumption as schema-v7 provenance and reopens it', async () => {
+    const recipe = wingsRecipe();
+    const controller = createShisoNutritionReviewController(recipe, session);
+    if (controller === null) return;
+    controller.analyze();
+    const wingsRef = controller.getState().rows[0]!.line_ref;
+    const rationale = 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.';
+    const selected = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef, fdcId: 172390, selectionOrigin: 'shiso_user_directed',
+      edibleYieldPercent: 60, edibleYieldRationale: rationale,
+    });
+    expect(selected.ok).toBe(true);
+    if (!selected.ok) return;
+
+    let written: ObsidianRecipe | null = null;
+    let markdown = '';
+    const result = await applyAdvancedNutrition({
+      session,
+      recipe,
+      state: controller.getState(),
+      expectedMode: 'create',
+      write: async (updated: ObsidianRecipe) => {
+        written = updated;
+        markdown = serializeRecipeToObsidianMarkdown(updated);
+      },
+      readBack: async () => markdown,
+    }, {});
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(written).not.toBeNull();
+    const block = (written as unknown as { codexNutrition?: { schema?: number; ingredients?: ReadonlyArray<Record<string, any>> } }).codexNutrition;
+    expect(block?.schema).toBe(7);
+    const persisted = block?.ingredients?.find((entry) => entry['line_ref'] === wingsRef);
+    expect(persisted?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate', rationale });
+    expect(persisted?.['conversion_basis']).toBe('direct_mass');
+    expect(persisted?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 5);
+    expect(markdown).toContain('edible_yield');
+
+    const reparsed = parseObsidianRecipeMarkdown(markdown, 'Mango Habanero Wings.md', 'Recipes/Mango Habanero Wings.md') as ObsidianRecipe;
+    expect(reparsed.codexNutrition).toBeDefined();
+    const adaptedResult = adaptRecipe(reparsed);
+    expect(adaptedResult.ok).toBe(true);
+    if (!adaptedResult.ok) return;
+    const hydrated = hydrateWorkingReview({
+      session,
+      recipeKey: adaptedResult.recipe.recipe_key,
+      baseServings: adaptedResult.recipe.base_servings,
+      adapted: adaptedResult.recipe.adapted,
+      rows: buildReviewRows(session, adaptedResult.recipe.adapted),
+      // The block was just proven schema 7; OpaqueCodexNutrition is impossible here.
+      savedBlock: reparsed.codexNutrition as Exclude<typeof reparsed.codexNutrition, { kind: 'opaque' }>,
+    });
+    expect(hydrated?.edibleYields[wingsRef]?.yield_percent).toBe(60);
+    expect(hydrated?.edibleYields[wingsRef]?.rationale).toBe(rationale);
+    expect(hydrated?.edibleYields[wingsRef]?.edible_grams).toBeCloseTo(907.18474 * 0.6, 3);
+  }, 240_000);
 });

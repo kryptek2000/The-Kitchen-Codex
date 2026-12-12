@@ -60,7 +60,9 @@ export type LiveRowMassSource =
   | 'direct_mass'
   | 'household_portion'
   /** BOUNDED AI MASS ESTIMATE (AI-3, lowest mass authority, preview-only). */
-  | 'ai_estimate';
+  | 'ai_estimate'
+  /** Authored direct mass reduced by a disclosed edible-yield assumption. */
+  | 'edible_yield';
 
 /** The live food-identity authority of a resolved row. */
 export type LiveRowFoodAuthority =
@@ -272,6 +274,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   const userMass = state.userMasses[lineRef];
   const household = state.householdPortions?.[lineRef];
   const aiEstimate = state.aiEstimates?.[lineRef];
+  const edibleYield = state.edibleYields?.[lineRef];
 
   // The recipe's own declared direct mass (g/kg/oz/lb), when the line declares
   // one. It is food-independent and survives a food change.
@@ -322,6 +325,23 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   if (authority.kind === 'direct_mass') {
     resolvedGrams = authority.grams;
     massSource = 'direct_mass';
+    // A justified edible-yield assumption transforms the authored purchased
+    // mass. The calculator is the authority for the resulting edible grams, so
+    // the live row shows only what its dry run verifies.
+    if (edibleYield !== undefined && entry !== undefined) {
+      const dry = session.calculate({
+        servings: 1,
+        nutrient_scope: ['calories'],
+        ingredients: [lineCalculationInput(entry, state, row)],
+      });
+      if (dry.ok) {
+        const applied = dry.preview.ingredients[0];
+        if (applied?.mass_source === 'edible_yield' && applied.resolved_grams !== undefined) {
+          resolvedGrams = applied.resolved_grams;
+          massSource = 'edible_yield';
+        }
+      }
+    }
     const representative = measurement?.range_representative;
     if (representative !== undefined) {
       massRepresentative = Object.freeze({

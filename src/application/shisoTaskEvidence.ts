@@ -312,7 +312,7 @@ function renderRecipe(recipe: RecipeEvidence): string {
   const sortedSteps = [...recipe.instructions.entries()].sort(([a], [b]) => a - b);
   const stepText = sortedSteps.map(([index, step]) => `${index + 1}. ${step}`).join(' ');
   const ingredients = recipe.ingredients.join('; ');
-  const ingredientNote = recipe.ingredientsTruncated ? `, first ${recipe.ingredients.length}` : '';
+  const ingredientNote = recipe.ingredientsTruncated ? `, TRUNCATED to first ${recipe.ingredients.length}` : '';
   const instructionNote = recipe.instructionsTruncated ? `, shown ${sortedSteps.length}` : '';
   const body = [
     `RECIPE: ${recipe.title}`,

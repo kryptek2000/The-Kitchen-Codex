@@ -252,7 +252,7 @@ export const SHISO_NUTRITION_MODULE = [
   "- load_usda_catalog (no arguments): load the authenticated pinned catalogue through the existing application owner.",
   "- search_usda_foods {query}: search the authenticated catalogue. inspect_usda_food {fdc_id}: read one record and its real portions.",
   "- investigate_ingredient_amount {line_ref}: diagnose one unresolved line. investigate_unresolved_ingredients (no arguments): diagnose every unresolved line and return compatible candidates, next_actions and consolidated choices.",
-  "- select_usda_nutrition_source {line_ref, fdc_id, portion_index}: promote an authenticated food and portion into the working review. Omit portion_index only when the authored line already declares a direct mass. This is the correct operation for a wrong nutrition binding on unchanged authored text.",
+  "- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: promote an authenticated food and portion into the working review. Omit portion_index only when the authored line already declares a direct mass. This is the correct operation for a wrong nutrition binding on unchanged authored text. When the authored mass is a PURCHASED quantity containing inedible refuse (bone, shells, peels, pits), you may add ONE edible-yield percentage with a one-line reason; it transforms the authored mass and is saved as a disclosed assumption, never as USDA nutrient evidence. Do not apply it to an already-edible line or when refuse is negligible, and never change the authored ingredient.",
   "- run_nutrition_analysis (no arguments): prepare source-backed and validated AI estimates in the unsaved review. complete_nutrition (no arguments): complete the missing review through the existing bounded stages.",
   "- apply_nutrition_corrections {line_refs?}: deterministic authenticated corrections. Report only the applied/failed/regressed entries and the before→after counts it returns.",
   "- correct_nutrition_ingredient {line_ref, corrected_text}: correct a GENUINELY wrong authored ingredient line. Do not use it to respell the same quantity/unit/food.",
@@ -1744,13 +1744,33 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const lineRef = rec['line_ref'];
       const fdcId = rec['fdc_id'];
       const portionIndex = rec['portion_index'];
+      const rawYieldPercent = rec['edible_yield_percent'];
+      const rawYieldRationale = rec['edible_yield_rationale'];
       if (typeof lineRef !== 'string' || lineRef.trim().length === 0 || lineRef.trim().length > SHISO_LIMITS.maxSelectionLineRefChars) return null;
       if (typeof fdcId !== 'number' || !Number.isSafeInteger(fdcId) || fdcId <= 0) return null;
-      if (portionIndex === undefined || portionIndex === null) {
-        return { tool, line_ref: lineRef.trim(), fdc_id: fdcId };
+      if (portionIndex !== undefined && portionIndex !== null) {
+        if (typeof portionIndex !== 'number' || !Number.isSafeInteger(portionIndex) || portionIndex < 0) return null;
       }
-      if (typeof portionIndex !== 'number' || !Number.isSafeInteger(portionIndex) || portionIndex < 0) return null;
-      return { tool, line_ref: lineRef.trim(), fdc_id: fdcId, portion_index: portionIndex };
+      let edibleYieldPercent: number | undefined;
+      let edibleYieldRationale: string | undefined;
+      if (rawYieldPercent !== undefined && rawYieldPercent !== null) {
+        if (typeof rawYieldPercent !== 'number' || !Number.isFinite(rawYieldPercent) || rawYieldPercent <= 0 || rawYieldPercent >= 100) return null;
+        if (typeof rawYieldRationale !== 'string') return null;
+        const rationale = rawYieldRationale.trim().slice(0, SHISO_LIMITS.maxEdibleYieldRationaleChars);
+        if (rationale.length === 0) return null;
+        edibleYieldPercent = rawYieldPercent;
+        edibleYieldRationale = rationale;
+      } else if (rawYieldRationale !== undefined && rawYieldRationale !== null) {
+        return null;
+      }
+      return {
+        tool,
+        line_ref: lineRef.trim(),
+        fdc_id: fdcId,
+        ...(typeof portionIndex === 'number' ? { portion_index: portionIndex } : {}),
+        ...(edibleYieldPercent !== undefined ? { edible_yield_percent: edibleYieldPercent } : {}),
+        ...(edibleYieldRationale !== undefined ? { edible_yield_rationale: edibleYieldRationale } : {}),
+      };
     }
     case 'investigate_ingredient_amount': {
       const lineRef = rec['line_ref'];

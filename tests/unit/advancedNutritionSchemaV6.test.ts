@@ -334,9 +334,9 @@ describe('SINC-4 — schema v6 supplemental nutrients', () => {
   });
 
   it('preserves an unknown future schema as bounded opaque data', () => {
-    const future = { ...v6(), schema: 7 };
+    const future = { ...v6(), schema: 99 };
     const decoded = decodeCodexNutrition(future);
     expect(decoded.kind).toBe('opaque');
-    if (decoded.kind === 'opaque') expect(decoded.value.schema).toBe(7);
+    if (decoded.kind === 'opaque') expect(decoded.value.schema).toBe(99);
   });
 });

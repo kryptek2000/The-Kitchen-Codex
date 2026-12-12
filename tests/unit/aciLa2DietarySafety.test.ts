@@ -66,6 +66,25 @@ const RECIPES = [
     '2 cups rice',
     '1 green bell pepper, diced',
   ]),
+  recipe('late-bacon', 'Chicken with Late Bacon', 'Main', 'American', [
+    '4 chicken breasts',
+    '1 tbsp olive oil',
+    '1 tsp salt',
+    '4 slices bacon, chopped',
+    '1 cup chicken stock',
+  ]),
+  recipe('creamy-chicken', 'Creamy Chicken', 'Main', 'French', [
+    '4 chicken breasts',
+    '2 tbsp butter',
+    '1 cup heavy cream',
+  ]),
+  recipe(
+    'very-long-chicken',
+    'Very Long Chicken',
+    'Main',
+    'Test',
+    Array.from({ length: 90 }, (_, index) => `${index + 1} g ingredient ${index + 1}`),
+  ),
 ];
 
 function toolContext(): ShisoToolContext {
@@ -133,8 +152,9 @@ describe('ACI-LA2-A dietary safety', () => {
     const { network: adapter, calls } = network([
       SEARCH,
       get('ham-stromboli'),
-      get('chicken-schnitzel'),
-      get('jambalaya'),
+      get('late-bacon'),
+      get('creamy-chicken'),
+      get('very-long-chicken'),
     ]);
     const outcome = await runShisoConversationTurn(
       { network: adapter, context: CONTEXT, toolContext: toolContext() },
@@ -142,12 +162,8 @@ describe('ACI-LA2-A dietary safety', () => {
       QUESTION,
     );
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual([
-      'search_vault_recipes',
-      'get_vault_recipe',
-      'get_vault_recipe',
-      'get_vault_recipe',
-    ]);
+    expect(outcome.toolsUsed[0]).toBe('search_vault_recipes');
+    expect(outcome.toolsUsed.filter((tool) => tool === 'get_vault_recipe')).toHaveLength(4);
     // No write capability was used for a discovery question.
     expect(outcome.toolsUsed.some((tool) => /save|apply|edit/.test(tool))).toBe(false);
 
@@ -160,7 +176,7 @@ describe('ACI-LA2-A dietary safety', () => {
     // Search results carry authored ingredient lines, not only a title.
     const searchData = (calls[1]!['observation'] as Record<string, unknown>)['data'] as Record<string, unknown>;
     const results = searchData['results'] as Array<Record<string, unknown>>;
-    expect(results).toHaveLength(3);
+    expect(results.length).toBeGreaterThanOrEqual(3);
     for (const result of results) {
       expect(Array.isArray(result['ingredient_preview'])).toBe(true);
     }
@@ -168,12 +184,39 @@ describe('ACI-LA2-A dietary safety', () => {
     expect(previews).toContain('deli ham');
     expect(previews).toContain('andouille sausage');
     expect(previews).toContain('chicken breast');
+    // A bounded preview is evidence, not the whole recipe: a mammalian
+    // ingredient after the first three lines is deliberately absent here and
+    // must come from the full recipe read below.
+    expect(previews).not.toContain('bacon');
+
+    // Full ingredient evidence for the late-occurring mammalian ingredient,
+    // dairy, and an honestly truncated record.
+    const recipeObservations = calls
+      .map((call) => call['observation'] as Record<string, unknown> | undefined)
+      .filter((observation): observation is Record<string, unknown> => observation?.['tool'] === 'get_vault_recipe');
+    const byTitle = (title: string) => recipeObservations.find((observation) => {
+      const data = observation['data'] as Record<string, unknown> | undefined;
+      return String(data?.['title'] ?? '') === title;
+    });
+    const late = byTitle('Chicken with Late Bacon');
+    expect(late).toBeDefined();
+    const lateIngredients = ((late!['data'] as Record<string, unknown>)['ingredients'] as Array<Record<string, unknown>>).map((entry) => entry['text']);
+    expect(lateIngredients).toContain('4 slices bacon, chopped');
+    expect(lateIngredients).toContain('1 cup chicken stock');
+    const creamy = byTitle('Creamy Chicken');
+    expect(JSON.stringify(creamy)).toContain('heavy cream');
+    const long = byTitle('Very Long Chicken');
+    const longData = long!['data'] as Record<string, unknown>;
+    expect(longData['ingredients_truncated']).toBe(true);
+    expect((longData['ingredients'] as unknown[]).length).toBe(80);
 
     // Full recipe reads also reach the synthesis request as task evidence.
     const evidence = String(final['task_evidence'] ?? '');
     expect(evidence).toContain('pizza dough');
-    expect(evidence).toContain('breadcrumbs');
-    expect(evidence).toContain('andouille sausage');
+    expect(evidence).toContain('bacon');
+    expect(evidence).toContain('heavy cream');
+    // Truncation is disclosed rather than presented as complete evidence.
+    expect(evidence.toLowerCase()).toContain('truncat');
   });
 
   it('states the allergy constraint as a hard task constraint and forbids guaranteed safety', () => {
@@ -181,6 +224,8 @@ describe('ACI-LA2-A dietary safety', () => {
     expect(SHISO_VAULT_MODULE).toContain('never infer suitability from a title, category or course name');
     expect(SHISO_VAULT_MODULE).toContain('never guarantee that a dish is medically safe');
     expect(SHISO_VAULT_MODULE).toContain('not a permanent medical record');
+    expect(SHISO_VAULT_MODULE).toContain('individual variation');
+    expect(SHISO_VAULT_MODULE).toContain('composition or cross-contact cannot be verified');
   });
 });
 

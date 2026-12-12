@@ -12,7 +12,7 @@ import {
   savedReportGroups,
   savedReportMeta,
 } from '../core/nutritionV2/phase5c/savedReport';
-import type { CodexNutritionV1, CodexNutritionV2, CodexNutritionV3, CodexNutritionV4, CodexNutritionV5, CodexNutritionV6 } from '../core/nutritionV2/schema';
+import type { CodexNutritionV1, CodexNutritionV2, CodexNutritionV3, CodexNutritionV4, CodexNutritionV5, CodexNutritionV6, CodexNutritionV7 } from '../core/nutritionV2/schema';
 import { NUTRIENT_REGISTRY } from '../core/nutritionV2/nutrients';
 import { formatUnitLabel } from '../core/nutritionV2/phase4/display';
 
@@ -28,7 +28,7 @@ interface AdvancedNutritionSavedReportProps {
   /** Materialized, bounded recipe title (never a raw untrusted recipe). */
   title: string;
   /** The already-validated canonical saved block. */
-  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
+  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
   /**
    * SINC-4R2 trusted activation state for supplemental estimates. Absent means
    * no trusted verification is available, so v6 supplements are displayed as
@@ -170,11 +170,11 @@ export const AdvancedNutritionSavedReport: React.FC<AdvancedNutritionSavedReport
               </h2>
               <p className="truncate text-[13px] text-[var(--text-secondary,#9CA3AF)]">{title}</p>
               <p className="mt-0.5 font-mono text-[11px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)]">
-                {block.schema === 6 && (block.nutrient_supplements?.length ?? 0) > 0
+                {(block.schema === 6 || block.schema === 7) && (block.nutrient_supplements?.length ?? 0) > 0
                   ? supplementVerification === 'verified'
                     ? 'Source-backed + verified supplemental AI estimates · read-only'
                     : 'Source-backed + supplemental AI estimates — verification needed · read-only'
-                  : block.schema === 5 || block.schema === 6
+                  : block.schema === 5 || (block.schema === 6 || block.schema === 7)
                     ? 'Source-backed + AI-estimated · read-only'
                     : 'USDA reviewed · read-only'}
               </p>
@@ -218,7 +218,7 @@ export const AdvancedNutritionSavedReport: React.FC<AdvancedNutritionSavedReport
             </p>
           </div>
 
-          {block.schema === 6 && (block.nutrient_supplements?.length ?? 0) > 0 && supplementVerification !== 'verified' && (
+          {(block.schema === 6 || block.schema === 7) && (block.nutrient_supplements?.length ?? 0) > 0 && supplementVerification !== 'verified' && (
             <div
               data-testid="saved-supplement-verification-required"
               role="status"
@@ -237,7 +237,7 @@ export const AdvancedNutritionSavedReport: React.FC<AdvancedNutritionSavedReport
             </div>
           )}
 
-          {(block.schema === 5 || block.schema === 6) && (
+          {(block.schema === 5 || (block.schema === 6 || block.schema === 7)) && (
             <details className="rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)]" data-testid="saved-advanced-line-evidence">
               <summary className="min-h-[44px] cursor-pointer px-4 py-3 text-[13px] font-semibold text-[var(--text-primary,#F3F4F6)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring,#F59E0B)]">
                 Ingredient evidence · {meta.resolved_count} nutrition contributions
@@ -280,7 +280,7 @@ export const AdvancedNutritionSavedReport: React.FC<AdvancedNutritionSavedReport
             </details>
           )}
 
-          {block.schema === 6 && (block.nutrient_supplements?.length ?? 0) > 0 && (
+          {(block.schema === 6 || block.schema === 7) && (block.nutrient_supplements?.length ?? 0) > 0 && (
             <details
               className="rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)]"
               data-testid="saved-advanced-supplements"
@@ -439,12 +439,12 @@ export const AdvancedNutritionSavedReport: React.FC<AdvancedNutritionSavedReport
           <div className="space-y-1 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4 text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
             <p>
               Source: <span className="text-[var(--text-primary,#F3F4F6)]">
-                {block.schema === 5 || block.schema === 6
+                {block.schema === 5 || (block.schema === 6 || block.schema === 7)
                   ? (block.ai_contributions ?? []).some((entry) => entry.source_kind === 'usda_branded')
                     ? (block.ai_contributions ?? []).some((entry) => entry.classification === 'ai_estimate')
                       ? 'USDA FoodData Central + USDA Branded evidence and AI estimates'
                       : 'USDA FoodData Central + USDA Branded evidence'
-                    : block.schema === 6 && (block.nutrient_supplements?.length ?? 0) > 0
+                    : (block.schema === 6 || block.schema === 7) && (block.nutrient_supplements?.length ?? 0) > 0
                       ? 'USDA FoodData Central + separately labeled supplemental AI estimates'
                       : 'USDA FoodData Central + saved AI contributions'
                   : 'USDA FoodData Central'}

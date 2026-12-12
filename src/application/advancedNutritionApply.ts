@@ -258,7 +258,7 @@ function verifyPersistedBlock(
 ): void {
   const parsed = parseObsidianRecipeMarkdown(markdown, recipe.fileName, recipe.filePath);
   const decoded = decodeCodexNutrition(parsed.codexNutrition);
-  if (decoded.kind !== 'v1' && decoded.kind !== 'v2' && (decoded.kind !== 'v3' && decoded.kind !== 'v4' && decoded.kind !== 'v5' && decoded.kind !== 'v6')) {
+  if (decoded.kind !== 'v1' && decoded.kind !== 'v2' && (decoded.kind !== 'v3' && decoded.kind !== 'v4' && decoded.kind !== 'v5' && decoded.kind !== 'v6' && decoded.kind !== 'v7')) {
     throw new Error('advanced_nutrition_verify');
   }
   const encoded = encodeCodexNutrition(decoded.value);
@@ -319,7 +319,7 @@ export async function applyAdvancedNutrition(
     if (decodedExisting.kind === 'opaque') return fail('unknown_future_schema');
     if (decodedExisting.kind === 'malformed') return fail('invalid_existing_block');
     const currentMode: 'create' | 'replace' =
-      decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6')
+      decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6' || decodedExisting.kind === 'v7')
         ? 'replace'
         : 'create';
 

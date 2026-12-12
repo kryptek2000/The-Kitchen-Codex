@@ -65,6 +65,8 @@ export interface ShisoNutritionReviewController {
      * SHISO-directed behavior.
      */
     readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+    readonly edibleYieldPercent?: number;
+    readonly edibleYieldRationale?: string;
   }) => ShisoNutritionSourceSelectionOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
@@ -503,7 +505,7 @@ export function createShisoNutritionReviewController(
       state = next;
       return recalculate();
     },
-    selectUsdaNutritionSource: ({ lineRef, fdcId, portionIndex, selectionOrigin }) => {
+    selectUsdaNutritionSource: ({ lineRef, fdcId, portionIndex, selectionOrigin, edibleYieldPercent, edibleYieldRationale }) => {
       // ONE implementation shared with the Advanced Nutrition card. The card
       // and this owner previously validated the same contract differently.
       const outcome = selectAuthenticatedNutritionSource(session, adapted, state, {
@@ -511,6 +513,9 @@ export function createShisoNutritionReviewController(
         fdcId,
         ...(portionIndex !== undefined ? { portionIndex } : {}),
         ...(selectionOrigin !== undefined ? { selectionOrigin } : {}),
+        ...(edibleYieldPercent !== undefined
+          ? { edibleYieldPercent, edibleYieldRationale: edibleYieldRationale ?? '' }
+          : {}),
       });
       if (!outcome.ok) {
         return {
@@ -530,6 +535,7 @@ export function createShisoNutritionReviewController(
         description: outcome.description,
         resolved_grams: outcome.resolved_grams,
         ...(outcome.portion !== undefined ? { portion: outcome.portion } : {}),
+        ...(outcome.edible_yield !== undefined ? { edible_yield: outcome.edible_yield } : {}),
         changed: outcome.changed,
         summary: outcome.summary,
         recalculation: outcome.recalculation,

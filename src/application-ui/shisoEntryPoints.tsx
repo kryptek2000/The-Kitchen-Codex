@@ -291,6 +291,8 @@ export interface ShisoEntryPoints {
     readonly fdcId: number;
     readonly portionIndex?: number;
     readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+    readonly edibleYieldPercent?: number;
+    readonly edibleYieldRationale?: string;
   }) => Promise<ShisoNutritionSourceSelectionOutcome>;
   readonly canApplyNutritionSourceSelection: boolean;
   readonly registerNutritionSourceSelectionApplier: (
@@ -299,6 +301,8 @@ export interface ShisoEntryPoints {
       readonly fdcId: number;
       readonly portionIndex?: number;
       readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+      readonly edibleYieldPercent?: number;
+      readonly edibleYieldRationale?: string;
     }) => Promise<ShisoNutritionSourceSelectionOutcome>,
   ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;

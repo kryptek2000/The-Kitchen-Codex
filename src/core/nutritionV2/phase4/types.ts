@@ -536,6 +536,11 @@ export interface Phase4State {
   readonly householdPortions: Readonly<Record<string, HouseholdPortionChoice>>;
   /** BOUNDED AI mass estimates (AI-3, lowest mass authority). */
   readonly aiEstimates?: Readonly<Record<string, AiEstimateChoice>>;
+  /**
+   * Justified edible-yield assumptions over authored purchased mass. A yield
+   * is a transformation of direct mass, never a competing mass claim.
+   */
+  readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
   readonly aiNutrition?: { readonly recipe_key: string; readonly servings: number; readonly contributions: ReadonlyArray<AiNutrientContribution>; readonly supplements?: ReadonlyArray<AiNutrientSupplement> };
   readonly basis: BasisMode;
   readonly selectedServings: number;
@@ -543,6 +548,29 @@ export interface Phase4State {
   readonly previewKey: string | null;
   readonly failure: Phase4Failure | null;
   readonly operationSeq: number;
+}
+
+/**
+ * One accepted edible-yield assumption. Every field is application-derived from
+ * authenticated evidence; the model supplies only a bounded percentage and a
+ * rationale through the authorized capability.
+ */
+export interface EdibleYieldChoice {
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly review_digest: string;
+  /** Authored purchased mass the assumption applies to. */
+  readonly purchased_grams: number;
+  readonly yield_percent: number;
+  /** Derived edible/consumed mass (validated by the calculator). */
+  readonly edible_grams: number;
+  readonly basis: 'shiso_estimate' | 'authenticated_source';
+  /** Disclosed, bounded rationale stored with the working review. */
+  readonly rationale: string;
+  /** Local binding of the semantic inputs; never sent to a model. */
+  readonly snapshot_binding: string;
+  /** The Phase 3 selection re-verified by the calculator. */
+  readonly selection: import('../calculation/types').EdibleYieldSelection;
 }
 
 export type Phase4Action =
@@ -595,6 +623,7 @@ export type Phase4Action =
       readonly countPortions: Readonly<Record<string, CountPortionChoice>>;
       readonly userMasses: Readonly<Record<string, UserMassChoice>>;
       readonly householdPortions: Readonly<Record<string, HouseholdPortionChoice>>;
+      readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
       readonly aiNutrition?: { readonly recipe_key: string; readonly servings: number; readonly contributions: ReadonlyArray<AiNutrientContribution>; readonly supplements?: ReadonlyArray<AiNutrientSupplement> };
     }
   | {
@@ -616,7 +645,22 @@ export type Phase4Action =
        * plain analyzer run (the reducer then clears them).
        */
       readonly userMasses?: Readonly<Record<string, UserMassChoice>>;
+      readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
       readonly preview: AdvisoryNutritionPreview | undefined;
+    }
+  | {
+      /**
+       * Records ONE justified edible-yield assumption over the authored direct
+       * mass. It clears every competing non-direct mass choice for the line so
+       * the same assumption can never be applied twice.
+       */
+      readonly type: 'set_edible_yield';
+      readonly lineRef: string;
+      readonly choice: EdibleYieldChoice;
+    }
+  | {
+      readonly type: 'clear_edible_yield';
+      readonly lineRef: string;
     }
   | {
       readonly type: 'preview_succeeded';
