@@ -222,6 +222,20 @@ const PREPARATION_QUALIFIERS: ReadonlySet<string> = new Set([
   'coating',
   'dredging',
   'frying',
+  // Butchery / serving prose that follows the food in ordinary recipe lines.
+  // These are preparation actions or trimmings, never the food head:
+  // `chicken wings, split into flats and drumettes, tips removed`,
+  // `habanero pepper, ...; use to taste`.
+  'split',
+  'removed',
+  'joint',
+  'joints',
+  'jointed',
+  'tip',
+  'tips',
+  'flats',
+  'drumettes',
+  'use',
 ]);
 
 /** Bounded size/portion qualifiers. Preserved (not deleted) for Phase 4.5E. */
@@ -2039,14 +2053,31 @@ export function projectQueryText(
       !REFINEMENT_TOKENS.has(token)
   );
 
-  // PRIMARY identity, computed FIRST: the required head noun (the last CORE
-  // identity token, falling back to the last identity token), or the
+  // PRIMARY identity, computed FIRST: the required head noun, or the
   // directional alias anchor group when an alias fired. This is the ONE head
   // derivation; the anchor groups below are built FROM it, so production
   // matching authority consumes `primary_identity_tokens` directly.
+  //
+  // The head is derived from the LEADING authored clause only. Recipe grammar
+  // puts the food first and preparation, butchery, storage or serving prose
+  // after a comma/semicolon (`chicken wings, split into flats and drumettes,
+  // tips removed`). That prose is not food identity, so it must never supply
+  // the required anchor (`removed`, `split`, `bone`, `joints`, `use`, ...).
+  // Within the leading clause the existing head-final rule is unchanged.
+  const headSegment = normalized.split(/[,;]/, 1)[0] ?? normalized;
+  const headTokens = new Set(
+    headSegment
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+  );
+  const headCoreTokens = coreTokens.filter((token) => headTokens.has(token));
   let primaryIdentityTokens: string[];
   if (anchorOverride) {
     primaryIdentityTokens = [...anchorOverride[0]];
+  } else if (headCoreTokens.length > 0) {
+    primaryIdentityTokens = [headCoreTokens[headCoreTokens.length - 1]];
   } else if (coreTokens.length > 0) {
     primaryIdentityTokens = [coreTokens[coreTokens.length - 1]];
   } else if (identityTokens.length > 0) {

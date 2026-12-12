@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildGeneratedRecipeSchema,
   normalizeGeneratedRecipeDraft,
+  sanitizeGeneratedNotes,
   validateGeneratedRecipeDraft,
   MAX_GENERATED_INGREDIENTS,
   MAX_GENERATED_STEPS,
@@ -225,5 +226,24 @@ describe("GeneratedRecipeDraft — schema + validation (v0.7 Phase 2A)", () => {
       expect(s.properties["steps"]).toBeDefined();
       expect(s.required).toContain("title");
     }
+  });
+});
+
+describe("generated recipe notes never carry image-status claims", () => {
+  it("removes a stale image-status sentence but keeps culinary notes", () => {
+    expect(sanitizeGeneratedNotes("No image is attached. Serve with charred lime."))
+      .toBe("Serve with charred lime.");
+    expect(sanitizeGeneratedNotes("For extra crunch, broil 2 minutes. The image was saved to the Vault."))
+      .toBe("For extra crunch, broil 2 minutes.");
+  });
+
+  it("keeps multi-line authored culinary notes intact", () => {
+    const notes = "Use a wok for the best char.\nFinish with butter, not oil.";
+    expect(sanitizeGeneratedNotes(notes)).toBe(notes);
+  });
+
+  it("returns undefined when the note was only image status", () => {
+    expect(sanitizeGeneratedNotes("No image is attached.")).toBeUndefined();
+    expect(sanitizeGeneratedNotes(undefined)).toBeUndefined();
   });
 });

@@ -6,7 +6,6 @@ import {
   FolderCheck,
   RefreshCw,
   Settings2,
-  Sparkles,
 } from 'lucide-react';
 import { VaultSyncStatus } from '../types';
 import { KitchenCodexMark } from './BrandMark';
@@ -41,7 +40,6 @@ interface VaultHeaderProps {
   onOpenNewRecipeModal: () => void;
   onOpenRecipeGrabber: () => void;
   onOpenVaultIntelligence: () => void;
-  onOpenAskMyKitchen: () => void;
   legacyRecipeCount?: number;
   onRefreshVault: () => void;
   /** The recipe count of the single active Recipe Vault. */
@@ -66,7 +64,6 @@ export function VaultHeader({
   vaultView,
   favoriteCount,
   onOpenConnectVaultModal,
-  onOpenAskMyKitchen,
   onRefreshVault,
   recipeCount,
   onReconnectVault,
@@ -243,15 +240,6 @@ export function VaultHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            id="ask-my-kitchen-header-btn"
-            onClick={onOpenAskMyKitchen}
-            className="flex h-11 w-11 items-center justify-center rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] text-[var(--text-primary,#F3F4F6)] transition-colors duration-[140ms] hover:bg-amber-500/20"
-            aria-label="Ask My Kitchen"
-            title="Ask My Kitchen"
-          >
-            <Sparkles className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
           <button
             id="connect-local-vault-btn"
             onClick={onOpenConnectVaultModal}

@@ -79,6 +79,7 @@ vi.mock('../../server/modelConfig', () => ({
 
 const { researchCulinaryOnServer, CULINARY_RESEARCH_VERSION } = await import('../../server/culinaryResearch');
 type CulinaryResearchFailure = import('../../server/culinaryResearch').CulinaryResearchFailure;
+type CulinaryResearchResult = import('../../server/culinaryResearch').CulinaryResearchResult;
 
 const request = {
   request_version: CULINARY_RESEARCH_VERSION,
@@ -263,5 +264,38 @@ describe('ACI-04 — research operation boundaries', () => {
     if (!result.ok) return;
     expect(result.guardian.outcome).toBe('caution');
     expect(result.guardian.notes.length).toBeGreaterThan(0);
+  });
+
+  it('maps a model citation to the provider URL across www and trailing-slash variants', async () => {
+    mocks.state.citations = [{ url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' }];
+    mocks.state.providerText = JSON.stringify({
+      findings: [{ ...validFinding, source_url: 'https://www.nchfp.uga.edu/how/can/' }],
+      unresolved_aspects: [],
+      limitations: [],
+      conflicts: [],
+    });
+    const result = await researchCulinaryOnServer(request);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // The PROVIDER URL remains the retrieval target and the displayed source.
+    expect(result.findings[0]?.source_url).toBe('https://nchfp.uga.edu/how/can');
+    expect(mocks.state.fetchCalls).toEqual(['https://nchfp.uga.edu/how/can']);
+  });
+
+  it('fails honestly when no finding cites a provider-returned source', async () => {
+    mocks.state.citations = [{ url: 'https://nchfp.uga.edu/how/can', title: 'NCHFP' }];
+    mocks.state.providerText = JSON.stringify({
+      findings: [{ ...validFinding, source_url: 'https://invented.example/not-returned' }],
+      unresolved_aspects: [],
+      limitations: [],
+      conflicts: [],
+    });
+    const result = await researchCulinaryOnServer(request);
+    expect(result.ok).toBe(false);
+    const failure = result as Extract<CulinaryResearchResult, { ok: false }>;
+    expect(failure.code).toBe('invalid_evidence');
+    expect(failure.message).toMatch(/did not cite any source the provider actually returned/i);
+    // No arbitrary URL was retrieved.
+    expect(mocks.state.fetchCalls).toEqual([]);
   });
 });

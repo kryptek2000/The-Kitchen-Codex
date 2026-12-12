@@ -161,6 +161,7 @@ import { requestNutritionWebResearch } from '../application/nutritionWebResearch
 import { requestCulinaryResearch } from '../application/culinaryResearch';
 import type { ShisoKitchenCapability } from '../application/shisoKitchen';
 
+import { describeImageWorkflowStatus } from '../core/shiso/imageWorkflowStatus';
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
 import { useShisoDictation, useShisoHeartVoice } from '../application-ui/useShisoVoice';
@@ -2534,39 +2535,17 @@ export function ShisoModal({
           grant.consumed = true;
           await controller.generate(target);
           const state = controller.getState();
-          const quote = state.quote;
-          if (state.phase === 'confirming') {
-            return {
-              ok: true as const,
-              status: 'confirmation_required' as const,
-              message: `${quote?.costLabel ?? 'This image model requires confirmation.'} Confirm the image generation in the preview panel; nothing is saved automatically.`,
-              ...(quote?.provider.id ? { provider: quote.provider.id } : {}),
-              ...(quote?.model ? { model: quote.model } : {}),
-              ...(quote?.costLabel ? { costLabel: quote.costLabel } : {}),
-              requiresConfirmation: true as const,
-            };
-          }
-          if (state.phase === 'preview') {
-            return {
-              ok: true as const,
-              status: 'preview' as const,
-              message: 'The image preview is ready. Nothing has been saved; use Save Image or Cancel in the SHISO image panel.',
-              ...(state.preview?.provider ? { provider: state.preview.provider } : {}),
-              ...(state.preview?.model ? { model: state.preview.model } : {}),
-              requiresConfirmation: false as const,
-            };
-          }
-          if (state.phase === 'saved') {
-            return { ok: true as const, status: 'saved' as const, message: state.message ?? 'The image was saved to the Vault.' };
-          }
-          if (state.phase === 'idle' && state.message) {
-            return { ok: false as const, status: 'error' as const, message: state.message };
-          }
-          return {
-            ok: true as const,
-            status: 'generating' as const,
-            message: state.message ?? 'Image generation is in progress. Use the SHISO image panel to confirm, save, or cancel.',
-          };
+          return describeImageWorkflowStatus({
+            phase: state.phase,
+            ...(state.message !== undefined ? { message: state.message } : {}),
+            ...(state.quote?.costLabel !== undefined ? { costLabel: state.quote.costLabel } : {}),
+            ...(state.preview?.provider ?? state.quote?.provider.id
+              ? { provider: state.preview?.provider ?? state.quote?.provider.id }
+              : {}),
+            ...(state.preview?.model ?? state.quote?.model
+              ? { model: state.preview?.model ?? state.quote?.model }
+              : {}),
+          });
         };
       },
       get saveWorkingRecipe() {

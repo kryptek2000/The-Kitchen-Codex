@@ -270,6 +270,12 @@ export interface AdvancedNutritionAiUi {
   readonly brandedLookup?: AdvancedNutritionBrandedUi;
   readonly amountOffers: Readonly<Record<string, ReadonlyArray<AdvancedNutritionAiAmountOffer>>>;
   /**
+   * Per-line outcome of the manual AI-help pass. A click must always produce an
+   * observable result for the row it targeted (a suggestion, a portion offer,
+   * a review note or a truthful no-match explanation), never a silent no-op.
+   */
+  readonly rowMessages?: Readonly<Record<string, string>>;
+  /**
    * AI-3 estimate OFFERS. Display-only. An offer that merely exists never
    * changes the preview or Apply eligibility; only the second explicit click
    * can promote one into working state.
@@ -2582,11 +2588,20 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                               data-testid="advanced-nutrition-ai-help"
                               disabled={!ai.available || ai.running}
                               aria-disabled={!ai.available || ai.running}
+                              title={!ai.available ? ai.unavailableReason ?? 'AI assistance is unavailable. Search USDA manually.' : undefined}
                               onClick={() => ai.onResolve(row.line_ref)}
                               className="min-h-[40px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 text-[12px] text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-root,#0C0C0C)] disabled:cursor-not-allowed disabled:opacity-60"
                             >
                               {ai.running ? 'Asking AI…' : 'Ask AI for help'}
                             </button>
+                            {ai.rowMessages?.[row.line_ref] && (
+                              <p
+                                data-testid="advanced-nutrition-ai-row-message"
+                                className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]"
+                              >
+                                {ai.rowMessages[row.line_ref]}
+                              </p>
+                            )}
                             {ai.suggestions[row.line_ref] && (
                               <div
                                 data-testid="advanced-nutrition-ai-suggestion"
@@ -2782,7 +2797,15 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="text-[var(--text-secondary,#9CA3AF)]">Unresolved ingredients</dt>
-                  <dd className="text-right font-mono text-[var(--text-primary,#F3F4F6)]">{preview.unresolved.length}</dd>
+                  <dd className="text-right font-mono text-[var(--text-primary,#F3F4F6)]">
+                    {stale ? 'superseded' : preview.unresolved.length}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-[var(--text-secondary,#9CA3AF)]">Evidence snapshot</dt>
+                  <dd className="text-right font-mono text-[var(--text-primary,#F3F4F6)]">
+                    review revision {state.operationSeq}{stale ? ' · superseded' : ' · current'}
+                  </dd>
                 </div>
                 <div className="sm:col-span-2">
                   <dt className="text-[var(--text-secondary,#9CA3AF)]">Ingredient digest</dt>
@@ -2794,7 +2817,8 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
 
               {coverage && (
                 <p className="text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-                  Coverage: <span className="text-[var(--text-primary,#F3F4F6)]">{coverage.status}</span> · {coverage.unresolved_count} of {coverage.total_ingredients}{' '}
+                  {stale ? 'Previous preview (stale) coverage: ' : 'Coverage: '}
+                  <span className="text-[var(--text-primary,#F3F4F6)]">{coverage.status}</span> · {coverage.unresolved_count} of {coverage.total_ingredients}{' '}
                   ingredient lines unresolved.
                 </p>
               )}
@@ -2810,6 +2834,7 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                   }`}
                 >
                   <p className="font-semibold">
+                    {stale ? 'Previous preview (stale) · ' : ''}
                     {energy.kind === 'complete'
                       ? `Complete recipe calories: ${formatAmount(energy.amount)} kcal`
                       : energy.kind === 'partial_subtotal'
@@ -3051,7 +3076,9 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <span className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
-                        Nothing is written until you confirm.
+                        {nutritionAuthority?.enabled
+                          ? 'Standing authority may apply and save eligible results automatically; this manual Apply still waits for your confirmation.'
+                          : 'Nothing is written until you confirm.'}
                       </span>
                       <button
                         type="button"

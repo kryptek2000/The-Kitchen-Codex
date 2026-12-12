@@ -35,6 +35,31 @@ describe('AI resolution — server request boundary', () => {
     expect(rows?.[0].ingredient_text).toBe('4 cup broccoli florets');
   });
 
+  it('accepts bounded discovered source descriptions but never identifiers', () => {
+    const rows = sanitizeResolveRows([
+      {
+        line_ref: 'ing:0:aaa',
+        ingredient_text: '2 lb chicken wings, split',
+        discovered_sources: ['Chicken, wing, meat and skin, raw', 'Chicken wing, fried, coated'],
+      },
+    ]);
+    expect(rows?.[0].discovered_sources).toEqual([
+      'Chicken, wing, meat and skin, raw',
+      'Chicken wing, fried, coated',
+    ]);
+    // IDs or non-description shapes are not part of this discovery field.
+    expect(
+      sanitizeResolveRows([
+        { line_ref: 'a', ingredient_text: 'x', discovered_sources: [{ fdc_id: 1 }] },
+      ])
+    ).toBeUndefined();
+    expect(
+      sanitizeResolveRows([
+        { line_ref: 'a', ingredient_text: 'x', discovered_sources: 'Chicken wing' },
+      ])
+    ).toBeUndefined();
+  });
+
   it('rejects food-authority / unexpected fields in the request', () => {
     expect(
       sanitizeResolveRows([

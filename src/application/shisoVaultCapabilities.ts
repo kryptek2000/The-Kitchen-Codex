@@ -42,6 +42,13 @@ export interface ShisoVaultRecipeSummary {
   readonly servings: number | null;
   readonly difficulty: string;
   readonly matched_fields: readonly string[];
+  /**
+   * Bounded authored ingredient evidence for discovery/screening. A title or
+   * category is never enough to judge an allergy or dietary constraint, so the
+   * search result carries the actual lines (the full detail remains in
+   * `getRecipe`). It is untrusted recipe data, never authority.
+   */
+  readonly ingredient_preview: readonly string[];
 }
 
 export interface ShisoVaultRecipeDetail extends ShisoVaultRecipeSummary {
@@ -185,6 +192,12 @@ function summaryOf(recipe: ObsidianRecipe, matchedFields: readonly string[] = []
     servings: parseServings(recipe.servings),
     difficulty: boundedText(recipe.difficulty, MAX_METADATA_CHARS),
     matched_fields: Object.freeze([...matchedFields]),
+    ingredient_preview: Object.freeze(
+      recipe.ingredients
+        .slice(0, 3)
+        .map((ingredient) => boundedText(ingredient.original ?? ingredient.name, 100))
+        .filter(Boolean)
+    ),
   });
 }
 

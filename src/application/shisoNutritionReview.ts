@@ -34,6 +34,7 @@ import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome } from 
 import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
 import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
+import { selectAuthenticatedNutritionSource } from '../core/nutritionV2/phase4/sourceSelection';
 
 export interface ShisoNutritionReviewSeed {
   /**
@@ -503,164 +504,35 @@ export function createShisoNutritionReviewController(
       return recalculate();
     },
     selectUsdaNutritionSource: ({ lineRef, fdcId, portionIndex, selectionOrigin }) => {
-      const row = state.rows.find((candidate) => candidate.line_ref === lineRef);
-      const entry = adapted.find((candidate) => candidate.line_ref === lineRef);
-      const fail = (code: string, summary: string): ShisoNutritionSourceSelectionOutcome => ({
-        ok: false,
-        line_ref: lineRef,
-        summary,
-        recalculation: 'absent',
-        working_unsaved: state.status === 'preview_stale' || state.status === 'preview_current',
-        code,
+      // ONE implementation shared with the Advanced Nutrition card. The card
+      // and this owner previously validated the same contract differently.
+      const outcome = selectAuthenticatedNutritionSource(session, adapted, state, {
+        lineRef,
+        fdcId,
+        ...(portionIndex !== undefined ? { portionIndex } : {}),
+        ...(selectionOrigin !== undefined ? { selectionOrigin } : {}),
       });
-
-      const selectionFingerprint = (): string => JSON.stringify({
-        match: state.matches[lineRef] ?? null,
-        portion: state.portions[lineRef] ?? null,
-        count: state.countPortions[lineRef] ?? null,
-        userMass: state.userMasses[lineRef] ?? null,
-        household: state.householdPortions[lineRef] ?? null,
-        grams: state.preview?.ingredients.find((candidate) => candidate.line_ref === lineRef)?.resolved_grams ?? null,
-      });
-      const beforeSelection = selectionFingerprint();
-      if (!row || !entry) return fail('stale_recipe', 'The ingredient line is no longer part of the current nutrition review.');
-      if (!Number.isSafeInteger(fdcId) || fdcId <= 0) {
-        return fail('invalid_request', 'The USDA food selection is invalid.');
-      }
-      if (portionIndex !== undefined && (!Number.isSafeInteger(portionIndex) || portionIndex < 0)) {
-        return fail('invalid_request', 'The USDA portion selection is invalid.');
-      }
-      const exact = session.searchFoods(String(fdcId), 5);
-      const hit = exact.ok ? exact.results.find((result) => result.fdc_id === fdcId && result.exact_fdc_id) : undefined;
-      if (!hit) return fail('invalid_selection', 'That USDA record is not available in the authenticated catalog.');
-      const match = Object.freeze({
-        kind: 'manual' as const,
-        fdc_id: fdcId,
-        review_digest: row.review_digest ?? '',
-        record_digest: hit.record_digest,
-        catalog_digest: session.metadata().catalog_digest,
-        selectionOrigin: selectionOrigin ?? 'shiso_user_directed',
-        description: hit.description,
-      });
-      const selection = selectionFromMatchChoice(match, lineRef);
-      const directMass = hasDirectRecipeMass(entry.ingredient);
-      if (directMass) {
-        // The authored mass is the effective mass authority. Binding a source
-        // portion as well would create the calculator's direct-mass conflict;
-        // identity-only selection is the correct Phase 4 operation.
-        let next = phase4Reducer(state, { type: 'select_match', lineRef, choice: match });
-        const calculated = session.calculate(buildCalculationRequest(adapted, next));
-        if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
-        const evidence = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
-        if (!evidence || evidence.fdc_id !== fdcId || evidence.mass_source !== 'direct_mass' || evidence.resolved_grams === undefined) {
-          return fail('invalid_selection', 'The selected USDA source did not produce a verified authored mass.');
-        }
-        next = phase4Reducer(next, {
-          type: 'apply_analysis',
-          matches: next.matches,
-          portions: next.portions,
-          countPortions: next.countPortions,
-          householdPortions: next.householdPortions,
-          userMasses: next.userMasses,
-          aiEstimates: next.aiEstimates,
-          preview: calculated.preview,
-        });
-        state = next;
+      if (!outcome.ok) {
         return {
-          ok: true,
+          ok: false,
           line_ref: lineRef,
-          fdc_id: fdcId,
-          description: hit.description,
-          resolved_grams: evidence.resolved_grams,
-          changed: selectionFingerprint() !== beforeSelection,
-        summary: `Verified ${hit.description} for ${lineRef}: authored mass ${evidence.resolved_grams} g (no source portion; the authored mass is authoritative). The working nutrition review was recalculated; nothing was saved.`,
-          recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
-          working_unsaved: true,
+          summary: outcome.summary,
+          recalculation: 'absent',
+          working_unsaved: state.status === 'preview_stale' || state.status === 'preview_current',
+          code: (outcome as { code?: string }).code ?? 'selection_rejected',
         };
       }
-      if (portionIndex === undefined) {
-        return fail('invalid_selection', 'This ingredient needs an authenticated source portion because it does not declare its own mass.');
-      }
-      const portionReview = session.reviewPortions(fdcId);
-      const candidate = portionReview.ok
-        ? portionReview.review.candidates.find((entry) => entry.index === portionIndex)
-        : undefined;
-      if (candidate === undefined) {
-        return fail('invalid_selection', 'That USDA portion is not available for the authenticated food record.');
-      }
-      const measurementKind = projectCulinaryIngredient(
-        entry.ingredient.original ?? entry.ingredient.name ?? ''
-      ).measurement_kind;
-      // A count-like line whose authored unit did not parse canonically (for
-      // example `8 burrito-size tortillas`) still has an explicit amount and may
-      // use an authenticated per-item count portion. The count builder performs
-      // the stricter numerator/measure identity check below.
-      if (
-        (measurementKind === 'volume' && candidate.kind !== 'volume') ||
-        (measurementKind === 'count' && candidate.kind !== 'count') ||
-        (measurementKind === 'unknown' && candidate.kind !== 'count')
-      ) {
-        return fail('invalid_selection', 'That USDA portion does not match the authored measurement kind. Inspect the record and choose a compatible portion.');
-      }
-      let next = phase4Reducer(state, { type: 'select_match', lineRef, choice: match });
-      if (candidate.kind === 'count') {
-        // Count portions use the SAME count builder/action as Advanced Nutrition;
-        // selecting one through the source-portion action would lose the count
-        // requirement and fail closed for an otherwise valid authored count.
-        const count = buildCountPortionChoice(session, {
-          lineRef,
-          ingredient: entry.ingredient,
-          review: row.review,
-          selection,
-          fdcId,
-          portionIndex: candidate.index,
-          countRequirementHint: { unit: candidate.measure ?? null, size: null },
-        });
-        if (!count.ok) return fail('invalid_selection', 'That authenticated count portion could not be applied to this ingredient.');
-        next = phase4Reducer(next, { type: 'select_count_portion', lineRef, choice: count.choice });
-      } else {
-        const portion = buildPortionChoice(session, {
-          lineRef,
-          ingredient: entry.ingredient,
-          review: row.review,
-          selection,
-          fdcId,
-          portionIndex,
-        });
-        if (!portion.ok) return fail('invalid_selection', 'That USDA portion could not be authenticated for this ingredient.');
-        next = phase4Reducer(next, { type: 'select_portion', lineRef, choice: portion.choice });
-      }
-      const calculated = session.calculate(buildCalculationRequest(adapted, next));
-      if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
-      const evidence = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
-      if (!evidence || evidence.fdc_id !== fdcId || evidence.resolved_grams === undefined) {
-        return fail('invalid_selection', 'The selected USDA source did not produce a verified ingredient amount.');
-      }
-      next = phase4Reducer(next, {
-        type: 'apply_analysis',
-        matches: next.matches,
-        portions: next.portions,
-        countPortions: next.countPortions,
-        householdPortions: next.householdPortions,
-        userMasses: next.userMasses,
-        aiEstimates: next.aiEstimates,
-        preview: calculated.preview,
-      });
-      state = next;
-      const portionResult = session.reviewPortions(fdcId);
-      const portionCandidate = portionResult.ok
-        ? portionResult.review.candidates.find((candidate) => candidate.index === portionIndex)
-        : undefined;
+      state = outcome.state;
       return {
         ok: true,
         line_ref: lineRef,
         fdc_id: fdcId,
-        description: hit.description,
-        resolved_grams: evidence.resolved_grams,
-        ...(portionCandidate ? { portion: portionCandidate.display_label } : {}),
-        changed: selectionFingerprint() !== beforeSelection,
-        summary: `Verified ${hit.description} for ${lineRef}: ${portionCandidate?.display_label ?? 'authenticated USDA portion'} → ${evidence.resolved_grams} g. The working nutrition review was recalculated; nothing was saved.`,
-        recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
+        description: outcome.description,
+        resolved_grams: outcome.resolved_grams,
+        ...(outcome.portion !== undefined ? { portion: outcome.portion } : {}),
+        changed: outcome.changed,
+        summary: outcome.summary,
+        recalculation: outcome.recalculation,
         working_unsaved: true,
       };
     },

@@ -1558,18 +1558,21 @@ export async function runShisoConversationTurn(
    * result. A second identical failure now ends the turn immediately with a
    * truthful, actionable account instead of burning the remaining budget.
    */
-  const noteFailure = (signature: string, next: ShisoObservation): ShisoTurnOutcome | null => {
+  const noteFailure = (tool: string, signature: string, next: ShisoObservation): ShisoTurnOutcome | null => {
     if (next.ok) return null;
     const count = (failureCounts.get(signature) ?? 0) + 1;
     failureCounts.set(signature, count);
     if (count < 2) return null;
+    const editing = EDITING_TOOLS.has(tool);
     return {
       ok: true,
       state: working,
-      message:
-        'I stopped instead of repeating the same failing step, so nothing was changed.\n\n' +
-        'If you meant to change an ingredient, tell me the exact change in one line — for example: ' +
-        '"change 2 cups of flour to 3 cups".',
+      message: editing
+        ? 'I stopped instead of repeating the same failing step, so nothing was changed.\n\n' +
+          'If you meant to change an ingredient, tell me the exact change in one line — for example: ' +
+          '"change 2 cups of flour to 3 cups".'
+        : `I stopped instead of repeating the same failing ${humanShisoToolLabel(tool)} step. ` +
+          'No verified result was produced and nothing was changed. Try a narrower request or a different source, and I will take a different approach.',
       status: null,
       toolsUsed,
     };
@@ -1773,7 +1776,9 @@ export async function runShisoConversationTurn(
           ? unresolvedFailures.length === 0
             ? 'The applied changes exist only in the UNSAVED working copy; the refused changes were not applied and nothing is confirmed as persisted.'
             : 'No successful Apply or Vault-save observation was recorded; no recipe change is confirmed by this turn.'
-          : 'No write operation was attempted successfully in this turn.';
+          // Read-only work (research, search, inspection) has no write state to
+          // report. Saying "no write operation" here was irrelevant noise.
+          : null;
     const successes = successfulEditing.length > 0
       ? `Successful editing observations:\n${successfulEditing.map((entry, index) => {
           const noOp = entry.tool === 'save_working_recipe' && entry.data['saved'] !== true;
@@ -1787,11 +1792,13 @@ export async function runShisoConversationTurn(
     const failures = `Failed or outstanding observations:\n${failureEntries.slice(0, 6).map((entry, index) => `${index + 1}. ${entry}`).join('\n')}`;
     const sections = [
       unresolvedFailures.length > 0
-        ? 'I could not confirm the full requested operation. I will not report it as complete, applied, or saved.'
+        ? attemptedEditing
+          ? 'I could not confirm the full requested operation. I will not report it as complete, applied, or saved.'
+          : 'I could not complete the requested step. Nothing was changed.'
         : 'I could not apply every requested ingredient change. The refused changes were not applied and are still outstanding.',
       failures,
       ...(successes !== null ? [successes] : []),
-      stateLine,
+      ...(stateLine !== null ? [stateLine] : []),
     ];
     return sections.join('\n\n');
   };
@@ -2097,7 +2104,7 @@ export async function runShisoConversationTurn(
           observation = cached;
           continue;
         }
-        const terminal = noteFailure(signature, cached);
+        const terminal = noteFailure(turn.tool, signature, cached);
         if (terminal !== null) return terminal;
         retain(cached);
         observation = cached;
@@ -2277,7 +2284,7 @@ export async function runShisoConversationTurn(
       // H-2S: a repeated EQUIVALENT failure ends the turn with a truthful
       // account instead of consuming the rest of the budget.
       {
-        const terminal = noteFailure(signature, executed);
+        const terminal = noteFailure(turn.tool, signature, executed);
         if (terminal !== null) return terminal;
       }
       // A failure is recorded as a bounded finding so the model knows why the

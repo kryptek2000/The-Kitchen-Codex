@@ -390,3 +390,30 @@ describe('phase 2 confirmation — stale current catalog', () => {
     expect(failureOf(confirmIngredientReview(catalogB, reviewA, selectA))).toBe('stale_review');
   });
 });
+
+describe('trailing preparation prose never becomes the identity anchor', () => {
+  const CATALOG = makeCatalog([
+    { fdcId: 9001, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, wing, meat and skin, raw' },
+    { fdcId: 9002, dataType: 'sr_legacy', description: 'Turkey, wing, smoked, cooked' },
+    { fdcId: 9003, dataType: 'sr_legacy', description: 'Fish, salmon, red, canned, bones removed' },
+    { fdcId: 9004, dataType: 'sr_legacy', description: 'Seeds, sesame butter, tahini, from unroasted kernels' },
+    { fdcId: 9005, dataType: 'fndds', description: 'Pepper, for use on a sandwich' },
+    { fdcId: 9006, dataType: 'fndds', description: 'Peppers, raw, NFS' },
+  ]);
+
+  it('ranks the chicken-wing family above removed/bones records', () => {
+    const review = reviewIngredient(CATALOG, {
+      name: '2 lb chicken wings, split into flats and drumettes, tips removed',
+    });
+    const descriptions = review.candidates.map((candidate) => candidate.description);
+    expect(descriptions[0]).toContain('Chicken');
+    expect(descriptions.join(' ')).not.toMatch(/salmon|tahini/i);
+  });
+
+  it('does not anchor a habanero line on the serving word "use"', () => {
+    const review = reviewIngredient(CATALOG, {
+      name: '1 habanero pepper, stemmed, halved, and seeded; use to taste',
+    });
+    expect(review.candidates[0]?.description).toBe('Peppers, raw, NFS');
+  });
+});

@@ -211,7 +211,7 @@ export function captureShisoTaskEvidence(
         const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
         const failed = Array.isArray(data['failed']) ? data['failed'].length : 0;
         const persistence = text(data['persistence'], 40);
-        kitchenAction(store, `update_meal_plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}${data['superseded'] === true ? ', superseded=true' : ''}`);
+        kitchenAction(store, `Meal plan: ${applied} applied, ${failed} failed, persistence=${persistence}${data['shopping_needs_refresh'] === true ? ', shopping_needs_refresh=true' : ''}${data['superseded'] === true ? ', superseded=true' : ''}`);
       }
     }
     if (observation.tool === 'prepare_shopping_list') {
@@ -231,13 +231,13 @@ export function captureShisoTaskEvidence(
           return text((entry as Record<string, unknown>)['text'], 120);
         }).filter(Boolean),
       };
-      kitchenAction(store, `prepare_shopping_list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}${data['superseded'] === true ? ', superseded=true' : ''}`);
+      kitchenAction(store, `Shopping list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}${data['superseded'] === true ? ', superseded=true' : ''}`);
     }
     if (observation.tool === 'start_cooking_mode') {
       const title = text(data['recipe_title'], 200);
       const servings = typeof data['servings'] === 'number' ? data['servings'] : 0;
       if (title) kitchen.cooking = { title, servings };
-      kitchenAction(store, `start_cooking_mode: ${title} at ${servings} servings`);
+      kitchenAction(store, `Cooking mode: ${title} at ${servings} servings`);
     }
     if (observation.tool === 'manage_timer') {
       const action = text(data['action'], 20);
@@ -253,7 +253,7 @@ export function captureShisoTaskEvidence(
             remainingSeconds: typeof row['remaining_seconds'] === 'number' && Number.isFinite(row['remaining_seconds']) ? Math.max(0, Math.floor(row['remaining_seconds'])) : 0,
             running: row['running'] === true,
           };
-          kitchenAction(store, `manage_timer ${action}: ${label}, remaining=${view.remainingSeconds}s, running=${view.running}`);
+          kitchenAction(store, `Timer ${action}: ${label}, remaining=${view.remainingSeconds}s, running=${view.running}`);
           const index = view.id ? kitchen.timers.findIndex((entry) => entry.id === view.id) : -1;
           if (index >= 0) {
             kitchen.timers[index] = view;
@@ -264,7 +264,7 @@ export function captureShisoTaskEvidence(
       } else if (action === 'cancel') {
         const cancelledId = text(data['cancelled_timer_id'], 120);
         kitchen.timers = cancelledId ? kitchen.timers.filter((entry) => entry.id !== cancelledId) : kitchen.timers;
-        kitchenAction(store, `manage_timer cancel: ${cancelledId}`);
+        kitchenAction(store, `Timer cancel: ${cancelledId}`);
       }
       if (action === 'cancel') {
         const cancelledId = text(data['cancelled_timer_id'], 120)

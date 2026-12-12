@@ -145,8 +145,8 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).toContain('Monday dinner: Black Bean Tacos (2 servings)');
     expect(rendered).toContain('plan_revision: plan-2');
     expect(rendered).toContain('shopping_revision: shop-2');
-    expect(rendered).toContain('update_meal_plan: 1 applied, 0 failed, persistence=vault, superseded=true');
-    expect(rendered).toContain('prepare_shopping_list: 1 added, 1 combined');
+    expect(rendered).toContain('Meal plan: 1 applied, 0 failed, persistence=vault, superseded=true');
+    expect(rendered).toContain('Shopping list: 1 added, 1 combined');
     expect(rendered).toContain('superseded=true');
     expect(rendered).toContain('Cooking Mode: Lemon Herb Chicken at 4 servings');
     expect(rendered).toContain('Roast chicken (1500s, running)');
@@ -192,7 +192,7 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     }));
     const rendered = renderShisoTaskEvidence(store);
     expect(rendered).toContain('plan_revision: plan-1');
-    expect(rendered).not.toContain('update_meal_plan:');
+    expect(rendered).not.toContain('Meal plan: 1 applied');
   });
 
   it('clears Cooking Mode when a later context reports no active cooking', () => {

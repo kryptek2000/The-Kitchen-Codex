@@ -241,6 +241,13 @@ function buildCanonicalRequestRows(
   return rows.map((row) => {
     const entry = adaptedByRef.get(row.line_ref);
     const measurement = entry ? ingredientMeasurement(entry) : undefined;
+    const review = row.review as { candidates?: ReadonlyArray<{ description?: unknown }> } | undefined;
+    const discovered = Array.isArray(review?.candidates)
+      ? review!.candidates!
+          .map((candidate) => (typeof candidate.description === 'string' ? candidate.description.trim().slice(0, 160) : ''))
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
     return {
       line_ref: row.line_ref,
       ingredient_text: row.original_text || row.query,
@@ -248,6 +255,7 @@ function buildCanonicalRequestRows(
       amount: measurement?.amount ?? null,
       unit: measurement?.raw_unit,
       issue_kind: issueKinds?.[row.line_ref],
+      ...(discovered.length > 0 ? { discovered_sources: discovered } : {}),
     };
   });
 }

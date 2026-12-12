@@ -164,7 +164,7 @@ async function readFocusState(cdp: Cdp): Promise<{ id: string; focusVisible: boo
  * single-Tab neighbour relationship.
  *
  * The vault header's action group is ordered to match its visual reading
- * order (Sol RV-2): New Recipe Note -> Ask My Kitchen -> Connect Vault.
+ * order (Sol RV-2): New Recipe Note -> Connect Vault.
  * "New Recipe Note" is the primary creation action and was deliberately
  * promoted into the brand row so that it is the only header action shown on
  * the compact mobile layout, so it legitimately precedes the secondary
@@ -465,9 +465,6 @@ async function main(): Promise<void> {
     // --- 7d. Header hover states (Blood Moon) ---------------------------
     await evaluate(cdp, `window.scrollTo(0,0)`);
     await sleep(200);
-    const askHover = await hoverBackground(cdp, 'ask-my-kitchen-header-btn');
-    record('Ask My Kitchen brightens on hover (Blood Moon)', !!askHover && askHover.rest !== askHover.hov, JSON.stringify(askHover));
-    await screenshot(cdp, '/tmp/kc-brand-hover-ask.png');
     const connectHover = await hoverBackground(cdp, 'connect-local-vault-btn');
     record('Connect Vault brightens on hover (Blood Moon)', !!connectHover && connectHover.rest !== connectHover.hov, JSON.stringify(connectHover));
     await screenshot(cdp, '/tmp/kc-brand-hover-connect.png');
@@ -477,11 +474,11 @@ async function main(): Promise<void> {
     // the visual reading order, plus a focus ring on every stop and the
     // reverse (Shift+Tab) traversal. This is strictly stronger than the
     // previous single-Tab neighbour check, which broke whenever a control was
-    // inserted ahead of "Ask My Kitchen" — including the deliberate promotion
+    // inserted ahead of "Connect Vault" — including the deliberate promotion
     // of "New Recipe Note" into the brand row.
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
     await sleep(150);
-    const HEADER_ACTION_ORDER = ['create-new-recipe-btn', 'ask-my-kitchen-header-btn', 'connect-local-vault-btn'];
+    const HEADER_ACTION_ORDER = ['create-new-recipe-btn', 'connect-local-vault-btn'];
     const headerSeq = await focusSequenceCheck(cdp, 'refresh-vault-btn', HEADER_ACTION_ORDER);
     record(
       'header action group is keyboard-reachable in visual reading order',
@@ -496,7 +493,7 @@ async function main(): Promise<void> {
     const headerReverse = await focusReverseCheck(
       cdp,
       'connect-local-vault-btn',
-      ['ask-my-kitchen-header-btn', 'create-new-recipe-btn']
+      ['create-new-recipe-btn']
     );
     record(
       'Shift+Tab traverses the header action group in reverse',
@@ -513,8 +510,6 @@ async function main(): Promise<void> {
       await sleep(500);
       await evaluate(cdp, `window.scrollTo(0,0)`);
       await sleep(200);
-      const a = await hoverBackground(cdp, 'ask-my-kitchen-header-btn');
-      record(`Ask My Kitchen brightens on hover (${label})`, !!a && a.rest !== a.hov, JSON.stringify(a));
       const cc = await hoverBackground(cdp, 'connect-local-vault-btn');
       record(`Connect Vault brightens on hover (${label})`, !!cc && cc.rest !== cc.hov, JSON.stringify(cc));
     }

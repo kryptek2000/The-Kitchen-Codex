@@ -17,7 +17,7 @@
 
 import type { ObsidianRecipe } from '../types';
 import type { VaultAdapter } from './adapters/VaultAdapter';
-import type { GeneratedRecipeDraft, GeneratedRecipeProvenance } from '../schema/generatedRecipe';
+import { sanitizeGeneratedNotes, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../schema/generatedRecipe';
 import { normalizeCanonicalRecipe } from '../schema/recipeValidator';
 import { canonicalToObsidianRecipe } from '../schema/legacyAdapter';
 import { resolveNewRecipeVaultPath, resolveRecipeVaultPath, toVaultRelativePath } from '../core/vaultPath';
@@ -70,7 +70,7 @@ export function generatedDraftToObsidianRecipe(input: GeneratedRecipeSaveInput):
     servings: draft.servings,
     cuisine: draft.cuisine,
     difficulty: draft.difficulty,
-    notes: draft.notes,
+    notes: sanitizeGeneratedNotes(draft.notes),
     ingredients: draft.ingredients.map((ing) => {
       const amount = ing.amount ?? null;
       const hasAmount = amount !== null;

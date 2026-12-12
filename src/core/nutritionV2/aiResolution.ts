@@ -74,6 +74,12 @@ export interface AiResolutionRequestRow {
   readonly reason?: string;
   /** Trusted application state; never inferred by the model. */
   readonly issue_kind?: AiResolutionIssueKind;
+  /**
+   * Candidate USDA DESCRIPTIONS the application already discovered for this
+   * line. Discovery leads only: no FDC id, portion, gram or nutrient is sent,
+   * and the model may use them only to reformulate search wording.
+   */
+  readonly discovered_sources?: ReadonlyArray<string>;
 }
 
 export type AiResolutionConfidence = 'high' | 'medium' | 'low';

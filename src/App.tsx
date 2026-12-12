@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { AlertTriangle, BookOpen, ChevronRight, FolderOpen, Globe2, Plus, RotateCcw, Search, SearchX, SlidersHorizontal, Sparkles, Star, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, ChevronRight, FolderOpen, Globe2, Plus, RotateCcw, Search, SearchX, SlidersHorizontal, Star, X } from 'lucide-react';
 import {
   ObsidianRecipe,
   VaultSyncStatus,
@@ -303,7 +303,6 @@ import { ActiveTimersBar } from './components/ActiveTimersBar';
 import { ConnectVaultModal } from './components/ConnectVaultModal';
 import { RecipeGrabberModal } from './components/RecipeGrabberModal';
 import { VaultIntelligenceModal } from './components/VaultIntelligenceModal';
-import { AskMyKitchenModal } from './components/AskMyKitchenModal';
 import { AboutUpdatesModal } from './components/AboutUpdatesModal';
 import { summarizeVaultHealth } from './utils/vaultIntelligence';
 
@@ -1519,7 +1518,6 @@ export default function App({
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [isGrabberOpen, setIsGrabberOpen] = useState(false);
   const [isVaultIntelligenceOpen, setIsVaultIntelligenceOpen] = useState(false);
-  const [isAskMyKitchenOpen, setIsAskMyKitchenOpen] = useState(false);
   const [vaultIntelligenceRecipeId, setVaultIntelligenceRecipeId] = useState<string | null>(null);
   const [editingRecipe, setEditingRecipe] = useState<ObsidianRecipe | null>(null);
   const [isWindowDragging, setIsWindowDragging] = useState(false);
@@ -6385,7 +6383,6 @@ export default function App({
           setEditingRecipe(null);
           setIsEditorOpen(true);
         }}
-        onOpenAskMyKitchen={() => setIsAskMyKitchenOpen(true)}
         onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
         onOpenVaultIntelligence={() => {
           setVaultIntelligenceRecipeId(null);
@@ -6436,7 +6433,6 @@ export default function App({
           setVaultIntelligenceRecipeId(null);
           setIsVaultIntelligenceOpen(true);
         }}
-        onOpenAskMyKitchen={() => setIsAskMyKitchenOpen(true)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onRefreshVault={async () => {
           if (vaultAuthority.writesBlocked()) {
@@ -6742,14 +6738,6 @@ export default function App({
                   >
                     <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                     New Recipe Note
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsAskMyKitchenOpen(true)}
-                    className="hidden min-h-[48px] items-center justify-center gap-2 rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-4 text-sm font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors duration-[140ms] hover:border-[var(--accent-text,#F59E0B)] hover:text-[var(--accent-text,#F59E0B)] lg:inline-flex"
-                  >
-                    <Sparkles className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                    Ask My Kitchen
                   </button>
                 </div>
               </div>
@@ -7119,7 +7107,6 @@ export default function App({
               { label: 'Themes', action: () => setActiveTab('themes') },
               { label: 'AI Settings', action: () => setActiveTab('providers') },
               { label: 'Connect Vault', action: () => setIsConnectVaultOpen(true) },
-              { label: 'Ask My Kitchen', action: () => setIsAskMyKitchenOpen(true) },
               { label: 'Dataview Table', action: () => setActiveTab('dataview') },
             ].map((item) => (
               <button
@@ -7362,23 +7349,6 @@ export default function App({
         }}
       />
 
-      {/* Ask My Kitchen Modal */}
-      <AskMyKitchenModal
-        isOpen={isAskMyKitchenOpen}
-        onClose={() => setIsAskMyKitchenOpen(false)}
-        allRecipes={recipes}
-        currentRecipe={selectedRecipe}
-        network={networkAdapter}
-        onSelectRecipe={(recipe) => {
-          setIsAskMyKitchenOpen(false);
-          setSelectedRecipe(recipe);
-        }}
-        onWebImport={(handoff) => {
-          setGrabberInitialUrl(handoff.sourceUrl);
-          setIsAskMyKitchenOpen(false);
-          setIsGrabberOpen(true);
-        }}
-      />
     </div>
     </VaultAssetScopeProvider>
   );

@@ -1275,4 +1275,27 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     expect(body['ok']).toBe(false);
     expect(body['code']).toBe('provider_invalid_response');
   }, 60000);
+
+  it('does not add write-operation language to a read-only research failure', async () => {
+    prov.script = [
+      { kind: 'tool_request', tool: 'research_culinary', args: { tool: 'research_culinary', question: 'popular Mexican soup recipe' } },
+      { kind: 'reply', text: 'Here is a Mexican soup idea from my own culinary knowledge.' },
+    ];
+    const outcome = await runShisoConversationTurn(
+      {
+        network: network(),
+        context: { recipe: null, nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false }, recipeKey: 'k1', sessionIdentity: 's1' },
+        toolContext: toolCtx(),
+      },
+      initialShisoConversation(),
+      'find me a popular recipe on the web for a mexican type of soup',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.message).toContain('External research is not available');
+    expect(outcome.message).toContain('I could not complete the requested step. Nothing was changed.');
+    // Read-only work must not inherit Apply/Save/write failure language.
+    expect(outcome.message).not.toMatch(/write operation/i);
+    expect(outcome.message).not.toMatch(/ingredient change/i);
+    expect(outcome.message).not.toMatch(/Apply or Vault-save/i);
+  }, 60000);
 });

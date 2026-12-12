@@ -173,6 +173,25 @@ export function canonicalResearchUrl(raw: string): string | null {
   return parsed.toString();
 }
 
+/**
+ * Comparison-only citation identity. It never changes the URL that is fetched
+ * or shown: it only lets a model's citation of `https://example.com/page/`
+ * match the provider's `https://www.example.com/page`.
+ */
+export function researchCitationKey(raw: string): string {
+  try {
+    const parsed = new URL(String(raw ?? '').trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+    parsed.hash = '';
+    parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (parsed.port === '443') parsed.port = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 function extractReadableText(html: string): string {
   return html
     .replace(/<script\b[\s\S]*?<\/script[^>]*>/gi, ' ')
@@ -684,16 +703,27 @@ export async function researchCulinaryOnServer(
     );
   }
 
+  // Citation identity is matched tolerantly (scheme/host case, `www.`, default
+  // port, trailing slash) because a model routinely cites the readable form of
+  // the page while the provider returns its canonical URL. The PROVIDER URL
+  // remains the only retrieval target; this mapping never widens the allowlist.
+  const citationByMatchKey = new Map(citations.map((citation) => [researchCitationKey(citation.url), citation]));
+  const findings = parsed.findings.map((finding) => {
+    const citation = citationByMatchKey.get(researchCitationKey(finding.source_url));
+    return citation !== undefined && citation.url !== finding.source_url
+      ? { ...finding, source_url: citation.url }
+      : finding;
+  });
   const citationByUrl = new Map(citations.map((citation) => [citation.url, citation]));
   // Fetch only provider-cited pages that at least one finding references. This
   // prevents the model from widening retrieval to an arbitrary URL.
-  const referencedUrls = [...new Set(parsed.findings.map((finding) => finding.source_url))]
+  const referencedUrls = [...new Set(findings.map((finding) => finding.source_url))]
     .filter((url) => citationByUrl.has(url))
     .slice(0, MAX_SOURCES);
   if (referencedUrls.length === 0) {
     return failure(
       'invalid_evidence',
-      'No research finding cited a provider-returned source. Do not present the result as verified.',
+      'The research model did not cite any source the provider actually returned, so nothing can be verified. Answer from your own culinary knowledge and say that external verification was unavailable.',
       true,
     );
   }
@@ -726,7 +756,7 @@ export async function researchCulinaryOnServer(
     );
   }
 
-  const verification = verifyCulinaryFindings(parsed.findings, sources);
+  const verification = verifyCulinaryFindings(findings, sources);
   if (verification.verified.length === 0) {
     return failure(
       'no_supported_evidence',

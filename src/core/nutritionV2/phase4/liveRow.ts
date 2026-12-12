@@ -271,6 +271,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   const count = state.countPortions[lineRef];
   const userMass = state.userMasses[lineRef];
   const household = state.householdPortions?.[lineRef];
+  const aiEstimate = state.aiEstimates?.[lineRef];
 
   // The recipe's own declared direct mass (g/kg/oz/lb), when the line declares
   // one. It is food-independent and survives a food change.
@@ -294,6 +295,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     hasSourcePortion: portion !== undefined,
     hasCountPortion: count !== undefined,
     hasHouseholdPortion: household !== undefined,
+    hasAiEstimate: aiEstimate !== undefined,
   });
 
   let resolvedGrams: number | undefined;
@@ -334,7 +336,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     (authority.kind === 'user_mass' ||
       authority.kind === 'source_portion' ||
       authority.kind === 'count_portion' ||
-      authority.kind === 'household_portion') &&
+      authority.kind === 'household_portion' ||
+      authority.kind === 'ai_estimate') &&
     entry !== undefined
   ) {
     // FULL-BINDING DISPLAY VERIFICATION. For every explicit non-direct mass
@@ -360,7 +363,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
         (evidence.mass_source === 'user_mass' ||
           evidence.mass_source === 'source_portion' ||
           evidence.mass_source === 'count_portion' ||
-          evidence.mass_source === 'household_portion')
+          evidence.mass_source === 'household_portion' ||
+          evidence.mass_source === 'ai_estimate')
       ) {
         resolvedGrams = evidence.resolved_grams;
         massSource = evidence.mass_source;

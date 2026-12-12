@@ -1,0 +1,238 @@
+/**
+ * ACI-LA2-B/C/D/E nutrition lifecycle regressions.
+ *
+ * Real pinned USDA bundle, the production Phase-4/Phase-5 path and the real
+ * SHISO nutrition owner. Only the provider transport is stubbed where an AI
+ * estimate is involved; no ideal resolved data is injected.
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { USDA_BUNDLE_RELEASE_LOCK } from '../../src/core/nutritionV2/usda/releaseLock';
+import { composeAdvancedNutritionSessionFromBundle } from '../../src/core/nutritionV2/runtime';
+import {
+  INITIAL_PHASE4_STATE,
+  adaptRecipe,
+  analyzeRecipe,
+  buildReviewRows,
+  ingredientEvidenceViews,
+  phase4Reducer,
+  projectLiveRows,
+  type AdvancedNutritionSession,
+  type AdaptedIngredient,
+  type AnalyzedRow,
+  type Phase4State,
+} from '../../src/core/nutritionV2/phase4';
+import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
+import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
+import { parseObsidianRecipeMarkdown } from '../../src/utils/markdownParser';
+import { buildAiEstimateSelection } from '../../src/core/nutritionV2/phase4/aiEstimateSelection';
+import { deriveAiEstimateIdentityEvidence } from '../../src/core/nutritionV2/phase4/aiEstimateIdentityEvidence';
+import type { AiEstimateChoice } from '../../src/core/nutritionV2/phase4/types';
+import type { ObsidianRecipe } from '../../src/types';
+
+const BUNDLE_DIR = join(__dirname, '../../data/advanced-nutrition/usda', USDA_BUNDLE_RELEASE_LOCK.bundle_release);
+
+const LINES = [
+  '2 lb chicken wings, split into flats and drumettes, tips removed',
+  '2 tsp aluminum-free baking powder',
+  '0.75 tsp fine sea salt, divided',
+  '0.5 tsp garlic powder',
+  '1 cup ripe mango, peeled and diced',
+  '1 habanero pepper, stemmed, halved, and seeded; use to taste',
+  '2 tbsp fresh lime juice',
+  '1 tbsp honey',
+  '1 tbsp apple cider vinegar',
+  '2 tbsp water',
+  '1 tbsp unsalted butter',
+  '2 tbsp fresh cilantro, chopped',
+];
+
+const WINGS_MARKDOWN = `---
+title: Mango Habanero Wings
+servings: 4
+---
+
+# Mango Habanero Wings
+
+## Ingredients
+${LINES.map((line) => `- [ ] ${line}`).join('\n')}
+
+## Instructions
+1. Toss the wings with baking powder and salt.
+2. Roast until crisp.
+3. Simmer the mango, habanero, lime, honey, vinegar and water into a glaze.
+4. Toss the wings in the glaze with butter and cilantro.
+`;
+
+function structured(original: string): Record<string, unknown> {
+  const p = parseIngredient(original);
+  if (!p.ok) return { original };
+  return {
+    original,
+    ...(p.parsed.amount !== null ? { amount: p.parsed.amount } : {}),
+    ...(p.parsed.raw_unit !== undefined ? { unit: p.parsed.raw_unit } : {}),
+    name: p.parsed.query,
+  };
+}
+
+function wingsRecipe(): ObsidianRecipe {
+  return parseObsidianRecipeMarkdown(
+    WINGS_MARKDOWN,
+    'Mango Habanero Wings.md',
+    'Recipes/Mango Habanero Wings.md',
+  ) as ObsidianRecipe;
+}
+
+interface Prepared {
+  readonly adapted: ReadonlyArray<AdaptedIngredient>;
+  readonly state: Phase4State;
+  readonly analysis: ReturnType<typeof analyzeRecipe>;
+}
+
+function prepare(session: AdvancedNutritionSession): Prepared {
+  const adaptedResult = adaptRecipe(wingsRecipe());
+  if (!adaptedResult.ok) throw new Error('adapt failed');
+  const adapted = adaptedResult.recipe.adapted;
+  const rows = buildReviewRows(session, adapted);
+  const analysis = analyzeRecipe(session, adapted, adaptedResult.recipe.base_servings);
+  let state = phase4Reducer(INITIAL_PHASE4_STATE, {
+    type: 'initialize',
+    recipeKey: adaptedResult.recipe.recipe_key,
+    sessionIdentity: 'la2-session',
+    rows,
+    baseServings: adaptedResult.recipe.base_servings,
+  } as never);
+  state = phase4Reducer(state, {
+    type: 'apply_analysis',
+    matches: analysis.matches,
+    portions: analysis.portions,
+    countPortions: analysis.countPortions,
+    householdPortions: analysis.householdPortions,
+    preview: analysis.preview,
+  } as never);
+  return { adapted, state, analysis };
+}
+
+function liveRows(session: AdvancedNutritionSession, prepared: Prepared) {
+  return projectLiveRows(
+    prepared.state,
+    new Map<string, AnalyzedRow>(prepared.analysis.rows.map((row) => [row.line_ref, row])),
+    prepared.adapted,
+    session,
+    prepared.analysis.preview ? ingredientEvidenceViews(prepared.analysis.preview) : null,
+    prepared.analysis.portions,
+    prepared.analysis.countPortions,
+  );
+}
+
+describe('ACI-LA2 nutrition lifecycle', () => {
+  let session: AdvancedNutritionSession;
+
+  beforeAll(async () => {
+    const inputs = {
+      files: USDA_BUNDLE_RELEASE_LOCK.artifact_filenames.map((name: string) => ({
+        name,
+        bytes: new Uint8Array(readFileSync(join(BUNDLE_DIR, name))),
+      })),
+    };
+    const result = await composeAdvancedNutritionSessionFromBundle(inputs as never);
+    if (!result.ok) throw new Error('bundle failed');
+    session = result.session as AdvancedNutritionSession;
+  }, 240_000);
+
+  it('keeps chicken-wing discovery to chicken-wing records and pepper discovery to peppers', () => {
+    const prepared = prepare(session);
+    const birds = prepared.state.rows[0]!;
+    const birdCandidates = (birds.review as { candidates: ReadonlyArray<{ description: string }> }).candidates;
+    const descriptions = birdCandidates.map((candidate) => candidate.description.toLowerCase());
+    expect(descriptions.length).toBeGreaterThan(0);
+    expect(descriptions.some((description) => description.includes('chicken'))).toBe(true);
+    for (const description of descriptions) {
+      expect(description).not.toMatch(/turkey|salmon|tahini|sesame/);
+    }
+    const pepper = prepared.state.rows[5]!;
+    const pepperDescriptions = (pepper.review as { candidates: ReadonlyArray<{ description: string }> }).candidates.map((candidate) => candidate.description.toLowerCase());
+    expect(pepperDescriptions.some((description) => description.includes('pepper'))).toBe(true);
+    expect(pepperDescriptions.every((description) => !description.includes('sandwich'))).toBe(true);
+  }, 240_000);
+
+  it('accepts an identity-only source selection for a direct-mass line (no portion index)', () => {
+    const controller = createShisoNutritionReviewController(wingsRecipe(), session);
+    expect(controller).not.toBeNull();
+    if (controller === null) return;
+    controller.analyze();
+    const wingsRef = controller.getState().rows[0]!.line_ref;
+    const outcome = controller.selectUsdaNutritionSource({
+      lineRef: wingsRef,
+      // Chicken, broilers or fryers, wing, meat and skin, raw
+      fdcId: 172390,
+      selectionOrigin: 'shiso_user_directed',
+    });
+    expect(outcome.ok).toBe(true);
+    const evidence = controller.getState().preview?.ingredients.find((entry) => entry.line_ref === wingsRef);
+    expect(evidence?.mass_source).toBe('direct_mass');
+    expect(evidence?.resolved_grams).toBeCloseTo(907.18474, 3);
+  }, 240_000);
+
+  it('projects an accepted AI mass estimate as resolved evidence instead of leaving the row unresolved', () => {
+    const prepared = prepare(session);
+    const rows = liveRows(session, prepared);
+    const limeIndex = 6;
+    const limeRef = prepared.adapted[limeIndex].line_ref;
+    // Baseline: identity is matched but there is no volume portion, so the row
+    // truthfully needs an amount.
+    expect(rows[limeIndex]!.status).toBe('needs_amount');
+
+    const evidence = deriveAiEstimateIdentityEvidence({ session, state: prepared.state, lineRef: limeRef });
+    expect(evidence).not.toBeNull();
+    if (evidence === null) return;
+    const match = prepared.state.matches[limeRef]!;
+    const built = buildAiEstimateSelection(limeRef, evidence, {
+      fdc_id: evidence.fdc_id,
+      record_digest: evidence.record_digest,
+      review_digest: match.review_digest,
+      lower_grams: 25,
+      upper_grams: 36,
+      representative_grams: 30.5,
+      representative_policy: 'midpoint',
+      provenance: 'ai_estimate',
+      snapshot_binding: 'la2-test-snapshot',
+      selection: undefined,
+    } as never);
+    expect(built.ok).toBe(true);
+    if (built.ok !== true) return;
+    const choice = {
+      fdc_id: evidence.fdc_id,
+      record_digest: evidence.record_digest,
+      review_digest: match.review_digest,
+      lower_grams: 25,
+      upper_grams: 36,
+      representative_grams: 30.5,
+      representative_policy: 'midpoint',
+      provenance: 'ai_estimate',
+      snapshot_binding: 'la2-test-snapshot',
+      selection: built.selection,
+    } as unknown as AiEstimateChoice;
+    const next = phase4Reducer(prepared.state, { type: 'select_ai_estimate', lineRef: limeRef, choice });
+    expect(next).not.toBe(prepared.state);
+    // The accepted contribution invalidates the older preview instead of
+    // leaving its counts displayed as current.
+    expect(next.status).toBe('preview_stale');
+
+    const after = projectLiveRows(
+      next,
+      new Map<string, AnalyzedRow>(prepared.analysis.rows.map((row) => [row.line_ref, row])),
+      prepared.adapted,
+      session,
+      prepared.analysis.preview ? ingredientEvidenceViews(prepared.analysis.preview) : null,
+      prepared.analysis.portions,
+      prepared.analysis.countPortions,
+    );
+    expect(after[limeIndex]!.status).toBe('matched');
+    expect(after[limeIndex]!.mass_source).toBe('ai_estimate');
+    expect(after[limeIndex]!.resolved_grams).toBe(30.5);
+  }, 240_000);
+
+});
