@@ -23,6 +23,7 @@
  */
 
 import { ProviderOperationError } from "./providerErrors.js";
+import { providerFailureFromError } from "./providerFailure.js";
 import type { AiResearchCitation, AiResearchResult } from "./types.js";
 
 /** Fixed, non-general environment names written by the Electron main process. */
@@ -37,6 +38,8 @@ const MAX_MODEL_ID_CHARS = 128;
 const MAX_BRIDGE_RESPONSE_BYTES = 512 * 1024;
 const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ACCOUNT_KEY_PATTERN = /^acct_[a-f0-9]{32}$/;
+/** A successful catalog is execution authority for at most five minutes. */
+export const CHATGPT_PLAN_CATALOG_AUTHORITY_MAX_AGE_MS = 5 * 60_000;
 
 export interface ChatGptPlanBridgeConfig {
   readonly url: string;
@@ -53,7 +56,34 @@ interface ChatGptPlanCatalogCache {
   connected: boolean;
   planEnabled: boolean;
   activeAccountKey: string | null;
+  /** Last SUCCESSFUL authoritative discovery. Zero when none has succeeded. */
   fetchedAt: number;
+  lastSuccessAt: number;
+  lastAttemptAt: number;
+  /** Discovery state is separate from account state: a temporary failure is not disconnection. */
+  discovery: "ok" | "failed" | "unknown";
+  lastFailure?: ChatGptPlanCatalogFailure;
+  /** Desktop-reported protection of the OAuth session. */
+  persistence: "encrypted_desktop" | "session_memory" | "unavailable" | "unknown";
+  /** Monotonic local generation; increments on an observed account change. */
+  epoch: number;
+}
+
+export interface ChatGptPlanCatalogFailure {
+  readonly stage: "discovery";
+  readonly code: string;
+  readonly domainCode: string;
+  readonly status?: number;
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+  readonly at: number;
+}
+
+export interface ChatGptPlanRefreshResult {
+  readonly ok: boolean;
+  readonly configured: boolean;
+  readonly snapshot: ChatGptPlanConnectionSnapshot;
+  readonly failure?: ChatGptPlanCatalogFailure;
 }
 
 let cache: ChatGptPlanCatalogCache = {
@@ -62,7 +92,18 @@ let cache: ChatGptPlanCatalogCache = {
   planEnabled: false,
   activeAccountKey: null,
   fetchedAt: 0,
+  lastSuccessAt: 0,
+  lastAttemptAt: 0,
+  discovery: "unknown",
+  persistence: "unknown",
+  epoch: 0,
 };
+
+/** Coalesced, generation-aware discovery state, keyed by requested account. */
+let inFlightRefresh = new Map<string, Promise<ChatGptPlanRefreshResult>>();
+let refreshSequence = 0;
+let committedSequence = 0;
+
 
 /**
  * Reads the two fixed env names and validates the loopback origin. Returns null
@@ -132,45 +173,189 @@ interface BridgeEnvelope {
   connected?: unknown;
   planEnabled?: unknown;
   activeAccountKey?: unknown;
+  persistence?: unknown;
   models?: unknown;
   value?: unknown;
   error?: unknown;
 }
 
-function bridgeError(error: unknown, fallback: string): ProviderOperationError {
+function boundedRetryAfter(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  if (value < 0) return undefined;
+  return Math.min(Math.floor(value), 24 * 60 * 60 * 1000);
+}
+
+function bridgeError(
+  error: unknown,
+  fallback: string,
+  stage: "discovery" | "dispatch" = "dispatch",
+): ProviderOperationError {
   const row = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>;
   const code = typeof row.code === "string" ? row.code : "";
   const message = typeof row.message === "string" && row.message.trim()
     ? row.message.trim().slice(0, 400)
     : fallback;
+  const status = typeof row.status === "number" ? row.status : undefined;
+  const retryable = row.retryable === true;
+  const retryAfterMs = boundedRetryAfter(row.retryAfterMs);
+  const base = {
+    providerId: CHATGPT_PLAN_PROVIDER_ID,
+    stage,
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof retryAfterMs === "number" ? { retryAfterMs } : {}),
+    submitted: stage === "dispatch",
+    ...(stage === "discovery" ? { completion: "not_started" as const } : {}),
+  };
   switch (code) {
     case "CANCELLED":
-      return new ProviderOperationError("CANCELLED", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("CANCELLED", message, {
+        ...base,
+        domainCode: "CANCELLED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "TIMEOUT":
-      return new ProviderOperationError("TIMEOUT", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("TIMEOUT", message, {
+        ...base,
+        domainCode: "TIMEOUT",
+        retryable: false,
+        completion: "uncertain",
+      });
     case "SUBSCRIPTION_LIMIT":
-      return new ProviderOperationError("QUOTA", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("QUOTA", message, {
+        ...base,
+        domainCode: "QUOTA_EXHAUSTED",
+        retryable: false,
+      });
+    case "RATE_LIMITED":
+      return new ProviderOperationError("RATE_LIMIT", message, {
+        ...base,
+        domainCode: "RATE_LIMITED",
+        retryable: true,
+      });
     case "USAGE_UNAVAILABLE":
+      return new ProviderOperationError("UNAVAILABLE", message, {
+        ...base,
+        domainCode: "TEMPORARY_UNAVAILABLE",
+        retryable: true,
+      });
     case "NETWORK":
-      return new ProviderOperationError("UNAVAILABLE", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("NETWORK", message, {
+        ...base,
+        domainCode: "NETWORK",
+        retryable: false,
+        completion: "uncertain",
+      });
     case "REAUTH_REQUIRED":
+    case "REFRESH_FAILED":
+    case "AUTHENTICATION_FAILED":
+    case "ACCESS_DENIED":
+      return new ProviderOperationError("AUTH", message, {
+        ...base,
+        domainCode: "AUTHORIZATION_REJECTED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "NOT_CONNECTED":
+      return new ProviderOperationError("AUTH", message, {
+        ...base,
+        domainCode: "ACCOUNT_MISSING",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "PLAN_DISABLED":
+      return new ProviderOperationError("AUTH", message, {
+        ...base,
+        domainCode: "SCOPE_REJECTED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "NOT_ELIGIBLE":
-      return new ProviderOperationError("AUTH", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("AUTH", message, {
+        ...base,
+        domainCode: "ELIGIBILITY_DENIED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "UNSUPPORTED_MODEL":
+      return new ProviderOperationError("UNSUPPORTED_CAPABILITY", message, {
+        ...base,
+        domainCode: "MODEL_UNSUPPORTED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "UNSUPPORTED_CAPABILITY":
+      return new ProviderOperationError("UNSUPPORTED_CAPABILITY", message, {
+        ...base,
+        domainCode: "MODEL_UNSUPPORTED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "INVALID_REQUEST":
-      return new ProviderOperationError("UNSUPPORTED_CAPABILITY", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("PROVIDER_ERROR", message, {
+        ...base,
+        domainCode: "REQUEST_INVALID",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+        terminal: true,
+      });
     case "INVALID_MODEL_CATALOG":
     case "NO_MODELS":
+      return new ProviderOperationError("INVALID_RESPONSE", message, {
+        ...base,
+        domainCode: "INVALID_RESPONSE",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "STREAM_INCOMPLETE":
     case "RESPONSE_INCOMPLETE":
-      return new ProviderOperationError("INVALID_RESPONSE", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("INVALID_RESPONSE", message, {
+        ...base,
+        domainCode: "INVALID_RESPONSE",
+        retryable: false,
+        completion: "uncertain",
+      });
+    case "DISABLED":
+    case "SECURE_STORAGE_UNAVAILABLE":
+    case "OPERATION_IN_PROGRESS":
+      return new ProviderOperationError("UNAVAILABLE", message, {
+        ...base,
+        domainCode: "TEMPORARY_UNAVAILABLE",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      });
     case "RESPONSE_FAILED":
-      return new ProviderOperationError("PROVIDER_ERROR", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("PROVIDER_ERROR", message, {
+        ...base,
+        domainCode:
+          status === 400 || status === 422
+            ? "REQUEST_INVALID"
+            : status === 429
+              ? "RATE_LIMITED"
+              : status === 200 || status === 204
+                ? "INVALID_RESPONSE"
+                : typeof status === "number" && status >= 500
+                  ? "TEMPORARY_UNAVAILABLE"
+                  : "UNKNOWN",
+        retryable: retryable || status === 429 || status === 502 || status === 503,
+        ...(status === 400 || status === 422 ? { terminal: true } : {}),
+      });
     default:
-      return new ProviderOperationError("PROVIDER_ERROR", message, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      return new ProviderOperationError("PROVIDER_ERROR", message, {
+        ...base,
+        domainCode: "UNKNOWN",
+        retryable,
+      });
   }
 }
 
@@ -199,12 +384,24 @@ async function readBoundedJson(res: Response): Promise<BridgeEnvelope> {
 
 async function bridgeRequest(
   path: string,
-  init: { method: "GET" | "POST"; body?: unknown; timeoutMs?: number; signal?: AbortSignal },
+  init: {
+    method: "GET" | "POST";
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    stage?: "discovery" | "dispatch";
+  },
 ): Promise<BridgeEnvelope> {
+  const stage = init.stage ?? "dispatch";
   const config = getChatGptPlanBridgeConfig();
   if (!config) {
     throw new ProviderOperationError("UNAVAILABLE", "The ChatGPT plan bridge is not configured.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage,
+      domainCode: "TEMPORARY_UNAVAILABLE",
+      retryable: false,
+      submitted: false,
+      completion: "not_started",
     });
   }
   const timeout = AbortSignal.timeout(init.timeoutMs ?? 130_000);
@@ -227,15 +424,30 @@ async function bridgeRequest(
     if (init.signal?.aborted) {
       throw new ProviderOperationError("CANCELLED", "The ChatGPT plan request was cancelled.", {
         providerId: CHATGPT_PLAN_PROVIDER_ID,
+        stage,
+        domainCode: "CANCELLED",
+        retryable: false,
+        submitted: stage === "dispatch",
+        completion: stage === "dispatch" ? "uncertain" : "not_started",
       });
     }
     if (error && (error as { name?: string }).name === "TimeoutError") {
       throw new ProviderOperationError("TIMEOUT", "The ChatGPT plan bridge timed out.", {
         providerId: CHATGPT_PLAN_PROVIDER_ID,
+        stage,
+        domainCode: "TIMEOUT",
+        retryable: false,
+        submitted: stage === "dispatch",
+        completion: stage === "dispatch" ? "uncertain" : "not_started",
       });
     }
     throw new ProviderOperationError("NETWORK", "The ChatGPT plan bridge could not be reached.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage,
+      domainCode: "NETWORK",
+      retryable: false,
+      submitted: stage === "dispatch",
+      completion: stage === "dispatch" ? "uncertain" : "not_started",
     });
   }
   let payload: BridgeEnvelope;
@@ -245,54 +457,192 @@ async function bridgeRequest(
     if (error instanceof ProviderOperationError) throw error;
     throw new ProviderOperationError("INVALID_RESPONSE", "The ChatGPT plan bridge returned unreadable data.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage,
+      domainCode: "INVALID_RESPONSE",
+      retryable: false,
+      submitted: stage === "dispatch",
+      completion: stage === "dispatch" ? "uncertain" : "not_started",
     });
   }
   if (payload.ok !== true) {
-    throw bridgeError(payload.error, "The ChatGPT plan request did not succeed.");
+    throw bridgeError(payload.error, "The ChatGPT plan request did not succeed.", stage);
   }
   return payload;
+}
+
+function waitForRefreshResult(
+  promise: Promise<ChatGptPlanRefreshResult>,
+  signal?: AbortSignal,
+): Promise<ChatGptPlanRefreshResult> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.resolve({ ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() });
+  }
+  // Stop only THIS waiter on cancellation. The shared request continues for
+  // every other authorized waiter.
+  return new Promise<ChatGptPlanRefreshResult>((resolve) => {
+    let settled = false;
+    const finish = (value: ChatGptPlanRefreshResult) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = () => finish({ ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() });
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(finish, () => finish({ ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() }));
+  });
 }
 
 /**
  * Refreshes the bounded catalog/connection truth from the bridge. Safe to call
  * from the provider catalog route: it never throws and never spends provider
- * usage. A disconnected or unentitled account yields an explicit empty cache.
+ * usage.
+ *
+ * Truth rules:
+ *   - a SUCCESSFUL authoritative response may declare disconnection (empty
+ *     models) — that is not a discovery failure;
+ *   - a FAILED discovery leaves the last-known catalog available for DISPLAY but
+ *     clears execution authority and records the failure stage;
+ *   - `force` bypasses the freshness window, so a temporary negative result can
+ *     never block an explicit recovery attempt;
+ *   - concurrent callers share one bounded request; one waiter's cancellation
+ *     does not invalidate the shared refresh or another account's authority.
  */
-export async function refreshChatGptPlanCatalog(options: { maxAgeMs?: number } = {}): Promise<void> {
+export async function refreshChatGptPlanCatalog(options: {
+  maxAgeMs?: number;
+  force?: boolean;
+  signal?: AbortSignal;
+  accountKey?: string;
+} = {}): Promise<ChatGptPlanRefreshResult> {
   const maxAgeMs = options.maxAgeMs;
+  const force = options.force === true;
+  const requestedAccountKey = isValidChatGptPlanAccountKey(options.accountKey)
+    ? options.accountKey
+    : undefined;
+  const coalesceKey = requestedAccountKey ?? "*";
   if (
-    typeof maxAgeMs === 'number' &&
+    !force &&
+    typeof maxAgeMs === "number" &&
     Number.isFinite(maxAgeMs) &&
     maxAgeMs >= 0 &&
+    cache.discovery === "ok" &&
     cache.fetchedAt > 0 &&
     Date.now() - cache.fetchedAt <= maxAgeMs
   ) {
-    return;
+    return { ok: true, configured: isChatGptPlanBridgeConfigured(), snapshot: getChatGptPlanConnectionSnapshot() };
   }
   if (!isChatGptPlanBridgeConfigured()) {
-    cache = { models: [], connected: false, planEnabled: false, activeAccountKey: null, fetchedAt: 0 };
-    return;
-  }
-  try {
-    const payload = await bridgeRequest("/v1/models", { method: "GET", timeoutMs: 20_000 });
-    const connected = payload.connected === true;
-    const planEnabled = payload.planEnabled === true;
-    const activeAccountKey = isValidChatGptPlanAccountKey(payload.activeAccountKey)
-      ? payload.activeAccountKey
-      : null;
-    const models = connected && planEnabled ? sanitizeModels(payload.models) : [];
     cache = {
-      models,
-      connected,
-      planEnabled,
-      activeAccountKey,
-      fetchedAt: Date.now(),
+      models: [],
+      connected: false,
+      planEnabled: false,
+      activeAccountKey: null,
+      fetchedAt: 0,
+      lastSuccessAt: 0,
+      lastAttemptAt: Date.now(),
+      discovery: "unknown",
+      persistence: "unknown",
+      epoch: cache.epoch + 1,
     };
-  } catch {
-    // Fail closed: no models and no execution authority. A transient bridge
-    // failure must never be interpreted as connected/entitled.
-    cache = { models: [], connected: false, planEnabled: false, activeAccountKey: null, fetchedAt: Date.now() };
+    return { ok: false, configured: false, snapshot: getChatGptPlanConnectionSnapshot() };
   }
+
+  if (inFlightRefresh.has(coalesceKey)) {
+    if (options.signal?.aborted) {
+      return { ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() };
+    }
+    // Coalesce: the shared request is never aborted by an individual waiter.
+    return waitForRefreshResult(inFlightRefresh.get(coalesceKey)!, options.signal);
+  }
+
+  const attempt = ++refreshSequence;
+  const startedAt = Date.now();
+  const promise = (async (): Promise<ChatGptPlanRefreshResult> => {
+    try {
+      const payload = await bridgeRequest(
+        requestedAccountKey
+          ? `/v1/models?accountKey=${encodeURIComponent(requestedAccountKey)}`
+          : "/v1/models",
+        {
+          method: "GET",
+          timeoutMs: 20_000,
+          stage: "discovery",
+        },
+      );
+      // Out-of-order protection: only the newest attempt may commit.
+      if (attempt < committedSequence) {
+        return { ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() };
+      }
+      committedSequence = attempt;
+
+      const connected = payload.connected === true;
+      const planEnabled = payload.planEnabled === true;
+      const activeAccountKey = isValidChatGptPlanAccountKey(payload.activeAccountKey)
+        ? payload.activeAccountKey
+        : null;
+      const persistence =
+        payload.persistence === "encrypted_desktop" ||
+        payload.persistence === "session_memory" ||
+        payload.persistence === "unavailable"
+          ? payload.persistence
+          : "unknown";
+      const accountChanged =
+        cache.activeAccountKey !== null &&
+        activeAccountKey !== null &&
+        cache.activeAccountKey !== activeAccountKey;
+      const now = Date.now();
+      cache = {
+        models: connected && planEnabled ? sanitizeModels(payload.models) : [],
+        connected,
+        planEnabled,
+        activeAccountKey,
+        fetchedAt: now,
+        lastSuccessAt: now,
+        lastAttemptAt: startedAt,
+        discovery: "ok",
+        persistence,
+        epoch: accountChanged ? cache.epoch + 1 : cache.epoch,
+      };
+      return { ok: true, configured: true, snapshot: getChatGptPlanConnectionSnapshot() };
+    } catch (error) {
+      if (attempt < committedSequence) {
+        return { ok: false, configured: true, snapshot: getChatGptPlanConnectionSnapshot() };
+      }
+      committedSequence = attempt;
+      const failure = providerFailureFromError(error, { providerId: CHATGPT_PLAN_PROVIDER_ID });
+      const catalogueFailure: ChatGptPlanCatalogFailure = {
+        stage: "discovery",
+        code: failure.code,
+        domainCode: failure.domainCode,
+        ...(typeof failure.status === "number" ? { status: failure.status } : {}),
+        retryable: failure.retryable,
+        ...(typeof failure.retryAfterMs === "number" ? { retryAfterMs: failure.retryAfterMs } : {}),
+        at: Date.now(),
+      };
+      // Keep the last-known catalog for DISPLAY; clear execution authority by
+      // marking discovery failed. `isChatGptPlanAvailable` requires discovery ok.
+      cache = {
+        ...cache,
+        lastAttemptAt: startedAt,
+        discovery: "failed",
+        lastFailure: catalogueFailure,
+      };
+      return {
+        ok: false,
+        configured: true,
+        snapshot: getChatGptPlanConnectionSnapshot(),
+        failure: catalogueFailure,
+      };
+    } finally {
+      if (inFlightRefresh.get(coalesceKey) === promise) inFlightRefresh.delete(coalesceKey);
+    }
+  })();
+  inFlightRefresh.set(coalesceKey, promise);
+  if (options.signal) {
+    return waitForRefreshResult(promise, options.signal);
+  }
+  return promise;
 }
 
 /** The current models this account may execute. Empty when unavailable. */
@@ -309,7 +659,16 @@ export interface ChatGptPlanConnectionSnapshot {
   readonly connected: boolean;
   readonly planEnabled: boolean;
   readonly activeAccountKey: string | null;
+  /** Last SUCCESSFUL authoritative discovery (0 when none). */
   readonly fetchedAt: number;
+  readonly lastSuccessAt: number;
+  readonly lastAttemptAt: number;
+  readonly discovery: "ok" | "failed" | "unknown";
+  readonly failure?: ChatGptPlanCatalogFailure;
+  /** Desktop-reported OAuth session protection. */
+  readonly persistence: "encrypted_desktop" | "session_memory" | "unavailable" | "unknown";
+  /** Monotonic local generation (account switches). */
+  readonly epoch: number;
 }
 
 /** Read-only connection truth for status/catalog rows. */
@@ -319,13 +678,25 @@ export function getChatGptPlanConnectionSnapshot(): ChatGptPlanConnectionSnapsho
     planEnabled: cache.planEnabled,
     activeAccountKey: cache.activeAccountKey,
     fetchedAt: cache.fetchedAt,
+    lastSuccessAt: cache.lastSuccessAt,
+    lastAttemptAt: cache.lastAttemptAt,
+    discovery: cache.discovery,
+    ...(cache.lastFailure ? { failure: { ...cache.lastFailure } } : {}),
+    persistence: cache.persistence,
+    epoch: cache.epoch,
   };
 }
 
-/** True when the bridge has a live, plan-enabled account for this account key. */
+/**
+ * True only when the LAST discovery succeeded AND the bridge has a live,
+ * plan-enabled account for this account key. A temporary discovery failure is
+ * never execution authority, and stale catalog data is never authorization.
+ */
 export function isChatGptPlanAvailable(accountKey?: string): boolean {
   if (!isChatGptPlanBridgeConfigured()) return false;
+  if (cache.discovery !== "ok") return false;
   if (!cache.connected || !cache.planEnabled) return false;
+  if (cache.fetchedAt <= 0 || Date.now() - cache.fetchedAt > CHATGPT_PLAN_CATALOG_AUTHORITY_MAX_AGE_MS) return false;
   if (accountKey && cache.activeAccountKey !== accountKey) return false;
   return true;
 }
@@ -338,10 +709,21 @@ export async function inferWithChatGptPlan(options: {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<string> {
+  if (options.signal?.aborted) {
+    throw new ProviderOperationError("CANCELLED", "The ChatGPT plan request was cancelled.", {
+      providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage: "dispatch",
+      domainCode: "CANCELLED",
+      retryable: false,
+      submitted: false,
+      completion: "not_started",
+    });
+  }
   const payload = await bridgeRequest("/v1/infer", {
     method: "POST",
     timeoutMs: options.timeoutMs ?? 130_000,
     signal: options.signal,
+    stage: "dispatch",
     body: {
       ...(options.accountKey ? { accountKey: options.accountKey } : {}),
       model: options.model,
@@ -353,6 +735,11 @@ export async function inferWithChatGptPlan(options: {
   if (!text.trim()) {
     throw new ProviderOperationError("INVALID_RESPONSE", "The ChatGPT plan returned an empty response.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage: "response",
+      domainCode: "INVALID_RESPONSE",
+      retryable: false,
+      submitted: true,
+      completion: "failed",
     });
   }
   return text;
@@ -423,10 +810,21 @@ export async function researchWithChatGptPlan(options: {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<AiResearchResult> {
+  if (options.signal?.aborted) {
+    throw new ProviderOperationError("CANCELLED", "The ChatGPT plan research request was cancelled.", {
+      providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage: "dispatch",
+      domainCode: "CANCELLED",
+      retryable: false,
+      submitted: false,
+      completion: "not_started",
+    });
+  }
   const payload = await bridgeRequest("/v1/research", {
     method: "POST",
     timeoutMs: options.timeoutMs ?? 130_000,
     signal: options.signal,
+    stage: "dispatch",
     body: {
       ...(options.accountKey ? { accountKey: options.accountKey } : {}),
       model: options.model,
@@ -443,6 +841,11 @@ export async function researchWithChatGptPlan(options: {
   if (!text) {
     throw new ProviderOperationError("INVALID_RESPONSE", "The ChatGPT plan research turn returned no text.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
+      stage: "response",
+      domainCode: "INVALID_RESPONSE",
+      retryable: false,
+      submitted: true,
+      completion: "failed",
     });
   }
   const searchRequests = typeof value?.searchRequests === "number" && Number.isInteger(value.searchRequests)
@@ -458,5 +861,19 @@ export async function researchWithChatGptPlan(options: {
 
 /** Test-only reset (never used by production callers). */
 export function resetChatGptPlanCatalogForTests(): void {
-  cache = { models: [], connected: false, planEnabled: false, activeAccountKey: null, fetchedAt: 0 };
+  cache = {
+    models: [],
+    connected: false,
+    planEnabled: false,
+    activeAccountKey: null,
+    fetchedAt: 0,
+    lastSuccessAt: 0,
+    lastAttemptAt: 0,
+    discovery: "unknown",
+    persistence: "unknown",
+    epoch: 0,
+  };
+  inFlightRefresh = new Map();
+  refreshSequence = 0;
+  committedSequence = 0;
 }

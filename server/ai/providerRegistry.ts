@@ -34,9 +34,12 @@ import {
   ProviderOperationError,
   isFallbackEligible,
   toProviderDiagnostic,
+  throwIfCallerCancelled,
+  callerCancellationError,
   type ProviderDiagnostic,
   type ProviderErrorCode,
 } from "./providerErrors.js";
+import { providerFailureFromError, isSafeToRetry } from "./providerFailure.js";
 import { logFallbackAttempt } from "../providerDiagnostics.js";
 import type { CredentialSource } from "./credentialResolver.js";
 
@@ -105,6 +108,17 @@ export interface FallbackResult<T> {
   providerId: string;
   model: string;
   diagnostics: ProviderDiagnostic[];
+  /** Total PHYSICAL adapter invocations (never model decisions). */
+  physicalAttempts: number;
+}
+
+/** One observable physical attempt (sanitized; no payloads). */
+export interface FallbackAttemptEvent {
+  readonly attempt: number;
+  readonly providerId: string;
+  readonly model: string;
+  readonly phase: "start" | "success" | "failure";
+  readonly failure?: ReturnType<typeof providerFailureFromError>;
 }
 
 let defaultProvider: AiProvider | null = null;
@@ -314,6 +328,22 @@ export interface FallbackRunOptions<T> {
   registry?: RegisteredProvider[];
   /** Executes one candidate. Throws on failure. */
   run: (candidate: AiCandidate) => Promise<T>;
+  /** Caller cancellation; checked before every physical dispatch and backoff. */
+  signal?: AbortSignal;
+  /** Absolute wall-clock deadline for the whole run (ms since epoch). */
+  deadlineAt?: number;
+  /**
+   * Absolute physical attempt ceiling for the whole run. When omitted the
+   * per-candidate policy is the only bound.
+   */
+  maxPhysicalAttempts?: number;
+  /** Sanitized attempt observer for local diagnostics. */
+  onAttempt?: (event: FallbackAttemptEvent) => void;
+  /**
+   * ASA-02-F1: revalidate current credential/account/policy authority
+   * immediately before each physical dispatch. Throwing stops the operation.
+   */
+  preDispatch?: (candidate: AiCandidate) => void | Promise<void>;
   /**
    * When true, an AUTH failure on one provider may fall back to a DIFFERENT
    * provider if one remains. The primary AUTH failure stays in `diagnostics`.
@@ -348,12 +378,14 @@ function terminalError(
 }
 
 /**
- * Explicit fallback policy: executes capable candidates in order, falling back
- * only on fallback-eligible errors; AUTH falls back only when a different
- * provider remains AND allowAuthFallback is set; never falls back on a capability
- * mismatch. Same-model retry is OPT-IN via `options.retry` (default: exactly one
- * attempt per candidate). Returns the winning result + diagnostics, or throws a
- * normalized terminal error carrying the sanitized attempt trail.
+ * Explicit bounded execution policy: executes capable candidates in order,
+ * falling back only on positively transient, safe errors; never on capability,
+ * policy, validation, auth, quota, cancellation, invalid output or an ambiguous
+ * submission. Same-model retry is OPT-IN and capped at ONE retry.
+ *
+ * Every physical adapter invocation is counted. Cancellation and the deadline
+ * are checked immediately before dispatch and throughout backoff. A successful
+ * result also carries the total attempt count.
  */
 export async function runWithAiFallback<T>(
   options: FallbackRunOptions<T>
@@ -362,52 +394,199 @@ export async function runWithAiFallback<T>(
   const capable = selectCandidates(regs, options.candidates, options.requiredCapabilities);
   const diagnostics: ProviderDiagnostic[] = [];
   let last: ProviderOperationError | undefined;
+  let physicalAttempts = 0;
 
   if (capable.length === 0) {
     throw new ProviderOperationError(
       "UNSUPPORTED_CAPABILITY",
       "No configured provider/model supports the required capability.",
-      {}
+      {
+        stage: "selection",
+        domainCode: "MODEL_UNSUPPORTED",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+      }
     );
   }
 
   const retry = options.retry;
+  // One physical retry maximum, regardless of a larger configured value.
   const maxAttempts =
     retry && Number.isInteger(retry.maxAttemptsPerCandidate) && retry.maxAttemptsPerCandidate > 0
-      ? retry.maxAttemptsPerCandidate
+      ? Math.min(retry.maxAttemptsPerCandidate, 2)
       : 1;
   const retryableCodes = retry?.retryableCodes ?? [];
   const backoffMs = retry?.backoffMs ?? 600;
-  const sleep = retry?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = retry?.sleep;
+  const deadlineAt = options.deadlineAt;
+  const maxPhysicalAttempts =
+    typeof options.maxPhysicalAttempts === "number" && Number.isInteger(options.maxPhysicalAttempts) && options.maxPhysicalAttempts > 0
+      ? options.maxPhysicalAttempts
+      : Number.POSITIVE_INFINITY;
+
+  const deadlineExceeded = (): ProviderOperationError =>
+    new ProviderOperationError("TIMEOUT", "The provider execution deadline expired before dispatch.", {
+      stage: "preflight",
+      domainCode: "TIMEOUT",
+      retryable: false,
+      submitted: false,
+      completion: "not_started",
+    });
+
+  const preDispatchCheck = async (candidate: AiCandidate): Promise<void> => {
+    throwIfCallerCancelled(options.signal);
+    if (typeof deadlineAt === "number" && Date.now() >= deadlineAt) throw deadlineExceeded();
+    if (physicalAttempts >= maxPhysicalAttempts) {
+      throw new ProviderOperationError(
+        "PROVIDER_ERROR",
+        "The provider attempt budget was exhausted.",
+        {
+          stage: "preflight",
+          domainCode: "SUBMISSION_UNCERTAIN",
+          retryable: false,
+          submitted: false,
+          completion: "not_started",
+        }
+      );
+    }
+    // Revalidate authority immediately before dispatch. A credential store,
+    // account generation, managed policy or native catalog may have changed
+    // during backoff.
+    await options.preDispatch?.(candidate);
+    if (!candidate.provider.isAvailable()) {
+      const native = candidate.credentialSource === "native_plan";
+      throw new ProviderOperationError(
+        native ? "AUTH" : "UNAVAILABLE",
+        "The selected provider is no longer available for execution.",
+        {
+          stage: "preflight",
+          domainCode: native
+            ? "AUTHORIZATION_REJECTED"
+            : candidate.credentialSource === "session_only"
+              ? "CREDENTIAL_MISSING"
+              : "TEMPORARY_UNAVAILABLE",
+          retryable: false,
+          submitted: false,
+          completion: "not_started",
+          ...(native ? { terminal: true } : {}),
+        }
+      );
+    }
+  };
+
+  const wait = async (ms: number): Promise<void> => {
+    const effectiveMs = typeof deadlineAt === "number"
+      ? Math.max(0, Math.min(ms, deadlineAt - Date.now()))
+      : Math.max(0, ms);
+    if (typeof deadlineAt === "number" && Date.now() >= deadlineAt) throw deadlineExceeded();
+    if (options.signal?.aborted) throw callerCancellationError();
+    if (sleep) {
+      await sleep(effectiveMs);
+      throwIfCallerCancelled(options.signal);
+      if (typeof deadlineAt === "number" && Date.now() >= deadlineAt) throw deadlineExceeded();
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const signal = options.signal;
+      if (signal?.aborted) {
+        reject(callerCancellationError());
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, effectiveMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        reject(callerCancellationError());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
 
   for (let i = 0; i < capable.length; i++) {
     const candidate = capable[i];
-    // A `singleAttempt` candidate (trusted server state) is NEVER retried, even
-    // when the operation opts into same-model retry. Retries otherwise stay LOCAL
-    // to this candidate (A1, A2, ...) before the next candidate.
+    // A `singleAttempt` candidate (trusted server state) is NEVER retried. The
+    // flag is never cleared by an operation-level retry policy.
     const candidateMaxAttempts = candidate.singleAttempt ? 1 : maxAttempts;
     for (let attempt = 1; attempt <= candidateMaxAttempts; attempt++) {
+      await preDispatchCheck(candidate);
+      physicalAttempts += 1;
+      const attemptNumber = physicalAttempts;
+      options.onAttempt?.({
+        attempt: attemptNumber,
+        providerId: candidate.provider.id,
+        model: candidate.model,
+        phase: "start",
+      });
       try {
         const result = await options.run(candidate);
+        throwIfCallerCancelled(options.signal);
+        if (typeof deadlineAt === "number" && Date.now() >= deadlineAt) {
+          throw new ProviderOperationError(
+            "TIMEOUT",
+            "The provider returned after the execution deadline.",
+            {
+              stage: "transport",
+              domainCode: "TIMEOUT",
+              retryable: false,
+              submitted: true,
+              completion: "uncertain",
+              terminal: true,
+            }
+          );
+        }
+        options.onAttempt?.({
+          attempt: attemptNumber,
+          providerId: candidate.provider.id,
+          model: candidate.model,
+          phase: "success",
+        });
         // Successful fallback: surface intermediate attempt failures (sanitized)
         // so visibility is not discarded when a later provider/model recovers.
         for (const diag of diagnostics) logFallbackAttempt(diag);
-        return { result, providerId: candidate.provider.id, model: candidate.model, diagnostics };
+        return {
+          result,
+          providerId: candidate.provider.id,
+          model: candidate.model,
+          diagnostics,
+          physicalAttempts,
+        };
       } catch (err) {
         const normalized = normalizeProviderError(err, {
           providerId: candidate.provider.id,
           model: candidate.model,
         });
+        const failure = providerFailureFromError(normalized, {
+          providerId: candidate.provider.id,
+          model: candidate.model,
+        });
         diagnostics.push(toProviderDiagnostic(normalized));
         last = normalized;
+        options.onAttempt?.({
+          attempt: attemptNumber,
+          providerId: candidate.provider.id,
+          model: candidate.model,
+          phase: "failure",
+          failure,
+        });
 
         // Capability mismatch must never be treated as an ordinary runtime fallback.
         if (normalized.code === "UNSUPPORTED_CAPABILITY") throw normalized;
+        // Adapter/request/policy failures marked terminal are final.
+        if (normalized.terminal === true || normalized.code === "CANCELLED") throw normalized;
+
+        // ASA-02-F1: an ambiguous submission or uncertain completion stops the
+        // ENTIRE automatic inference operation. No same-model retry, alternate
+        // model, alternate provider or silent replay is permitted.
+        if (failure.completion === "uncertain") {
+          throw terminalError(normalized, diagnostics);
+        }
 
         // A TRUSTED terminal candidate ends AI fallback for this operation: no
-        // later model/provider/profile is attempted after it fails. This is set
-        // from server state only, so a future registry reordering cannot allow a
-        // paid/curated/provider candidate to run afterward.
+        // later model/provider/profile is attempted after it fails.
         if (candidate.terminalOnFailure) throw normalized;
 
         if (normalized.code === "AUTH") {
@@ -425,15 +604,21 @@ export async function runWithAiFallback<T>(
 
         if (!isFallbackEligible(normalized.code)) throw normalized;
 
-        // Same-model transient retry: bounded, only when opted in + code matches,
-        // and only while more attempts remain for THIS candidate.
+        // Same-model transient retry: bounded, only when opted in, only for a
+        // positively safe failure, and only while attempts and time remain.
         const canRetry =
-          candidateMaxAttempts > 1 && attempt < candidateMaxAttempts && retryableCodes.includes(normalized.code);
+          candidateMaxAttempts > 1 &&
+          attempt < candidateMaxAttempts &&
+          retryableCodes.includes(normalized.code) &&
+          failure.retryable &&
+          isSafeToRetry(failure) &&
+          physicalAttempts < maxPhysicalAttempts &&
+          (typeof deadlineAt !== "number" || Date.now() < deadlineAt);
         if (canRetry) {
-          await sleep(backoffMs);
+          await wait(backoffMs);
           continue; // retry the SAME provider/model candidate.
         }
-        break; // fallback-eligible but not same-model-retryable -> next candidate.
+        break; // fallback-eligible but not safely retryable -> next candidate.
       }
     }
   }

@@ -1272,6 +1272,8 @@ export async function runShisoConversationTurn(
   let modelInvocations = 0;
   let toolCalls = 0;
   let researchCalls = 0;
+  let executionTurnId: string | undefined;
+  let executionAttemptsRemaining: number | undefined;
   let observation: ShisoObservation | undefined;
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
@@ -2003,6 +2005,17 @@ export async function runShisoConversationTurn(
   // counter the server also enforces, or exhausts the hard ceiling below.
   for (let step = 0; step <= SHISO_LIMITS.maxModelInvocationsPerTurn; step += 1) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+    if (executionAttemptsRemaining === 0) {
+      return collected.length > 0
+        ? {
+            ok: true,
+            state: working,
+            message: deterministicReport('Shiso reached its provider attempt budget for this message. These results were already verified, so they are yours:'),
+            status: null,
+            toolsUsed,
+          }
+        : exhaustedReport('Shiso reached its provider attempt budget for this message.');
+    }
     // Reserve the final permitted model invocation for the answer itself. If
     // the client waits until the ceiling to set `finalize`, the finalize request
     // is a seventh call and the server correctly refuses it; the user then sees
@@ -2042,6 +2055,7 @@ export async function runShisoConversationTurn(
       model_invocations_used: modelInvocations,
       tool_calls_used: toolCalls,
       research_calls_used: researchCalls,
+      ...(executionTurnId ? { execution_turn_id: executionTurnId } : {}),
     };
     observation = undefined;
 
@@ -2115,6 +2129,12 @@ export async function runShisoConversationTurn(
       typeof turn.tool_calls_used === 'number' ? turn.tool_calls_used : toolCalls;
     researchCalls =
       typeof turn.research_calls_used === 'number' ? turn.research_calls_used : researchCalls;
+    if (typeof turn.execution_turn_id === 'string' && turn.execution_turn_id.length > 0) {
+      executionTurnId = turn.execution_turn_id;
+    }
+    if (typeof turn.execution_attempts_remaining === 'number') {
+      executionAttemptsRemaining = Math.max(0, Math.floor(turn.execution_attempts_remaining));
+    }
 
     if (turn.kind === 'tool_request') {
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);

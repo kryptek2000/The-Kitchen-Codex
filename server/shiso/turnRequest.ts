@@ -49,6 +49,7 @@ const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "model_invocations_used",
   "tool_calls_used",
   "research_calls_used",
+  "execution_turn_id",
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -269,6 +270,10 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
   const taskEvidence = typeof raw["task_evidence"] === "string"
     ? raw["task_evidence"].trim().slice(0, SHISO_LIMITS.maxTaskEvidenceChars)
     : "";
+  const rawLease = raw["execution_turn_id"];
+  const executionTurnId = typeof rawLease === "string" && /^[A-Za-z0-9-]{8,64}$/.test(rawLease)
+    ? rawLease
+    : undefined;
   return {
     turn_version: SHISO_TURN_CONTRACT_VERSION,
     user_message: trimmed,
@@ -283,6 +288,7 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
     model_invocations_used: boundedInt(raw["model_invocations_used"], 1000),
     tool_calls_used: boundedInt(raw["tool_calls_used"], 1000),
     research_calls_used: boundedInt(raw["research_calls_used"], 1000),
+    ...(executionTurnId ? { execution_turn_id: executionTurnId } : {}),
   };
 }
 

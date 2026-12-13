@@ -47,7 +47,13 @@ import {
   CHATGPT_PLAN_PROVIDER_ID,
   isChatGptPlanBridgeConfigured,
   chatGptPlanModelRows,
+  getChatGptPlanConnectionSnapshot,
 } from "./chatGptPlanBridge.js";
+import {
+  summarizeProviderReadiness,
+  type CredentialPersistence,
+  type ProviderReadinessSummary,
+} from "./providerReadiness.js";
 import { AI_OPERATIONS } from "./operations.js";
 import {
   getImageSelection,
@@ -156,6 +162,10 @@ export interface ProviderCatalogTextProvider {
   available: boolean;
   /** Truthful storage scope of the provider's operator secret. */
   storageScope: SecretStorageScope;
+  /** ASA-02: actual protection of the credential/session in use. */
+  credentialPersistence: CredentialPersistence;
+  /** ASA-02: discovery/account/capability readiness with a truthful next action. */
+  readiness: ProviderReadinessSummary;
   /** Whether provider secrets can be written through the secret boundary. */
   supportsSecretWrites: boolean;
   /** The connection-test surface for this provider. */
@@ -463,6 +473,21 @@ function textProviderRows(regs: RegisteredProvider[]): ProviderCatalogTextProvid
       // ChatGPT plan credentials are session-only in the trusted Electron
       // process. No server environment key exists for it.
       storageScope: isChatGptPlan ? "session_only" : "server_environment",
+      credentialPersistence: isChatGptPlan
+        ? getChatGptPlanConnectionSnapshot().persistence === "encrypted_desktop"
+          ? "encrypted_desktop"
+          : getChatGptPlanConnectionSnapshot().persistence === "session_memory"
+            ? "session_memory"
+            : getChatGptPlanConnectionSnapshot().persistence === "unavailable"
+              ? "unavailable"
+              : "unknown"
+        : "server_environment",
+      readiness: summarizeProviderReadiness({
+        providerId: registered.provider.id,
+        configured,
+        enabled,
+        available,
+      }),
       supportsSecretWrites: false,
       // The dedicated ChatGPT plan section owns its connection test. The generic
       // provider probe is deliberately unavailable for this native-only provider.

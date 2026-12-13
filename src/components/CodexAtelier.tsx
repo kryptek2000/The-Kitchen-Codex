@@ -10,7 +10,7 @@ import { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import { SettingsAdapter } from '../application/adapters/SettingsAdapter';
 import { ProviderSettings, ProviderStatusPanel, ProviderStatusLoading, ProviderStatusError } from '../application-ui/ProviderSettings';
 import { getCachedAiSelections, hydrateAiSelections, type SavedSelection } from '../application/aiSelection';
-import { fetchProviderStatus } from '../application-ui/providerStatus';
+import { fetchProviderStatusSnapshot, readinessStateLabel, credentialPersistenceLabel, type ProviderOperationReadinessView } from '../application-ui/providerStatus';
 import { fetchProviderCatalog } from '../application-ui/providerCatalog';
 import LivingLibrary from './LivingLibrary';
 import { ChatGptSubscriptionPanel } from './ChatGptSubscriptionPanel';
@@ -196,6 +196,7 @@ function AtelierOverview({
 }) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [statuses, setStatuses] = useState<ProviderStatusView[]>([]);
+  const [operationReadiness, setOperationReadiness] = useState<ProviderOperationReadinessView | null>(null);
   const [catalog, setCatalog] = useState<ProviderCatalogView | null>(null);
   const [savedText, setSavedText] = useState<SavedSelection>(() => getCachedAiSelections().textAi);
 
@@ -215,15 +216,17 @@ function AtelierOverview({
   const load = useCallback(async () => {
     setState('loading');
     try {
-      const [rows, cat] = await Promise.all([
-        fetchProviderStatus(network),
+      const [snapshot, cat] = await Promise.all([
+        fetchProviderStatusSnapshot(network, 'shisoConversation'),
         fetchProviderCatalog(network),
       ]);
-      setStatuses(rows);
+      setStatuses(snapshot.providers);
+      setOperationReadiness(snapshot.readiness ?? null);
       setCatalog(cat);
       setState('ready');
     } catch {
       setStatuses([]);
+      setOperationReadiness(null);
       setCatalog(null);
       setState('error');
     }
@@ -367,6 +370,24 @@ function AtelierOverview({
                 {statuses.filter((s) => s.configured).length} with operator key
               </span>
             </div>
+            {operationReadiness ? (
+              <div className="rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-3 space-y-1 text-[12px] text-[var(--text-secondary,#9CA3AF)]">
+                <div className="font-medium text-[var(--text-primary,#F3F4F6)]">
+                  Shiso execution:{' '}
+                  {operationReadiness.effective
+                    ? `${operationReadiness.effective.providerId} / ${operationReadiness.effective.model}`
+                    : 'No executable provider'}
+                </div>
+                <div>
+                  {operationReadiness.capability.ready ? 'Ready for this operation' : 'Not ready for this operation'}
+                  {operationReadiness.policy.selectionMode === 'server_managed' ? ' · operator-managed assignment' : ''}
+                  {operationReadiness.policy.conflict ? ' · your saved preference is overridden by managed policy' : ''}
+                </div>
+                {operationReadiness.failure ? (
+                  <div>{operationReadiness.failure.message}</div>
+                ) : null}
+              </div>
+            ) : null}
             {statuses.length === 0 ? (
               <p className="text-[12px] text-[var(--text-muted,#6B7280)]">No provider status available.</p>
             ) : (
@@ -375,20 +396,29 @@ function AtelierOverview({
                   <li key={s.providerId} className="flex items-center justify-between gap-3 py-2">
                     <div className="min-w-0">
                       <div className="text-[13px] text-[var(--text-primary,#F3F4F6)] truncate">{s.name || s.providerId}</div>
-                      <div className="text-[11px] text-[var(--text-muted,#6B7280)] truncate">{s.providerId}</div>
+                      <div className="text-[11px] text-[var(--text-muted,#6B7280)] truncate">
+                        {s.providerId}
+                        {s.credentialPersistence && s.credentialPersistence !== 'server_environment'
+                          ? ` · ${credentialPersistenceLabel(s.credentialPersistence)}`
+                          : ''}
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-[10px] uppercase tracking-wide font-semibold text-[var(--text-muted,#6B7280)]">
-                        {s.configured ? 'Operator key' : 'No operator key'}
+                        {s.readiness
+                          ? readinessStateLabel(s.readiness.state)
+                          : s.configured
+                            ? 'Configured'
+                            : 'No operator key'}
                       </span>
                       <span
                         className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                          s.enabled
+                          s.readiness?.state === 'ready' || (!s.readiness && s.enabled)
                             ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                             : 'bg-white/5 text-gray-400 border-white/10'
                         }`}
                       >
-                        {s.enabled ? 'Enabled' : 'Disabled'}
+                        {s.readiness ? (s.readiness.state === 'ready' ? 'Ready' : s.readiness.state === 'restricted' ? 'Restricted' : 'Check') : s.enabled ? 'Enabled' : 'Disabled'}
                       </span>
                     </div>
                   </li>

@@ -21,6 +21,7 @@
 import dotenv from "dotenv";
 import { runWithAiFallback, resolveRoleCandidates } from "./ai/provider.js";
 import { getRegisteredProviders } from "./ai/provider.js";
+import type { AiCandidate, RegisteredProvider } from "./ai/provider.js";
 import { resolveExecutableTextCandidates } from "./ai/effectiveSelection.js";
 import { normalizeProviderError } from "./ai/providerErrors.js";
 import type { AiJsonSchema } from "./ai/types.js";
@@ -146,7 +147,14 @@ export function buildKitchenInterpretSchema(): AiJsonSchema {
  * logged (redacted) and skipped; the first model that produces a result wins. If
  * every model fails it throws so the deterministic interpreter can take over.
  */
-async function aiInterpret(question: string, userSelection?: SelectionInput): Promise<unknown> {
+export async function aiInterpret(
+  question: string,
+  userSelection?: SelectionInput,
+  overrides?: {
+    candidates?: AiCandidate[];
+    registry?: RegisteredProvider[];
+  },
+): Promise<unknown> {
   const schema = buildKitchenInterpretSchema();
 
   // Interpret requires a structured-output-capable provider. Candidates are
@@ -156,8 +164,9 @@ async function aiInterpret(question: string, userSelection?: SelectionInput): Pr
   // then the deterministic interpreter takes over.
   try {
     const { result } = await runWithAiFallback<unknown>({
-      candidates: resolveRoleCandidates("kitchenInterpret", undefined, userSelection),
+      candidates: overrides?.candidates ?? resolveRoleCandidates("kitchenInterpret", undefined, userSelection),
       requiredCapabilities: ["structuredOutput"],
+      ...(overrides?.registry ? { registry: overrides.registry } : {}),
       run: (candidate) =>
         candidate.provider.generateStructured(
           buildPrompt(question),
@@ -204,5 +213,4 @@ export async function interpretKitchenQuestionOnServer(
   return interpretKitchenIntent(question, deps);
 }
 
-// Re-exported for callers that want to reuse the adapter directly.
-export { aiInterpret };
+// aiInterpret is exported for focused consumer-boundary verification.

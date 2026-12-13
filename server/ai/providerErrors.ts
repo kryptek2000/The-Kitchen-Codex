@@ -41,11 +41,59 @@ export const FALLBACK_ELIGIBLE_ERROR_CODES: ReadonlySet<ProviderErrorCode> = new
   "PROVIDER_ERROR",
 ]);
 
+/** Failure lifecycle stage (ASA-02); kept as strings here to avoid a type cycle. */
+export type ProviderErrorStage =
+  | "selection"
+  | "credential"
+  | "discovery"
+  | "preflight"
+  | "dispatch"
+  | "transport"
+  | "response";
+
+/** Condition-specific cause (ASA-02); a coarse `code` may cover several causes. */
+export type ProviderErrorDomain =
+  | "ACCOUNT_MISSING"
+  | "CREDENTIAL_MISSING"
+  | "AUTHORIZATION_EXPIRED"
+  | "AUTHORIZATION_REJECTED"
+  | "SCOPE_REJECTED"
+  | "ELIGIBILITY_DENIED"
+  | "MODEL_UNSUPPORTED"
+  | "REQUEST_INVALID"
+  | "POLICY_CONFLICT"
+  | "TEMPORARY_UNAVAILABLE"
+  | "RATE_LIMITED"
+  | "QUOTA_EXHAUSTED"
+  | "INVALID_RESPONSE"
+  | "CANCELLED"
+  | "TIMEOUT"
+  | "NETWORK"
+  | "SUBMISSION_UNCERTAIN"
+  | "UNKNOWN";
+
+export type ProviderCompletionState = "not_started" | "verified" | "uncertain" | "failed";
+
 export interface ProviderErrorContext {
   responseFailure?: StructuredResponseFailure;
   providerId?: string;
   model?: string;
   status?: number;
+  /** ASA-02: where the failure happened. */
+  stage?: ProviderErrorStage;
+  /** ASA-02: the specific cause behind the coarse code. */
+  domainCode?: ProviderErrorDomain;
+  /** ASA-02: evidence-based retryability (never inferred from a generic code alone). */
+  retryable?: boolean;
+  retryAfterMs?: number;
+  /** ASA-02: whether a provider submission is known to have happened. */
+  submitted?: boolean;
+  completion?: ProviderCompletionState;
+  /**
+   * ASA-02: terminal failures must never advance to another provider/model.
+   * Set for request-validation, policy and eligibility failures.
+   */
+  terminal?: boolean;
 }
 
 /** A sanitized, serializable diagnostic describing a failed provider attempt. */
@@ -54,6 +102,13 @@ export interface ProviderDiagnostic {
   providerId?: string;
   model?: string;
   status?: number;
+  /** ASA-02: sanitized lifecycle metadata. */
+  stage?: ProviderErrorStage;
+  domainCode?: ProviderErrorDomain;
+  retryable?: boolean;
+  retryAfterMs?: number;
+  submitted?: boolean;
+  completion?: ProviderCompletionState;
   /** Sanitized (secrets redacted) human-readable detail. */
   message?: string;
 }
@@ -70,6 +125,13 @@ export class ProviderOperationError extends Error {
   readonly providerId?: string;
   readonly model?: string;
   readonly status?: number;
+  readonly stage?: ProviderErrorStage;
+  readonly domainCode?: ProviderErrorDomain;
+  readonly retryable?: boolean;
+  readonly retryAfterMs?: number;
+  readonly submitted?: boolean;
+  readonly completion?: ProviderCompletionState;
+  readonly terminal?: boolean;
   private readonly rawCause?: unknown;
 
   constructor(code: ProviderErrorCode, message: string, ctx: ProviderErrorContext = {}, cause?: unknown) {
@@ -80,6 +142,13 @@ export class ProviderOperationError extends Error {
     if (ctx.providerId) this.providerId = ctx.providerId;
     if (ctx.model) this.model = ctx.model;
     if (typeof ctx.status === "number") this.status = ctx.status;
+    if (ctx.stage) this.stage = ctx.stage;
+    if (ctx.domainCode) this.domainCode = ctx.domainCode;
+    if (typeof ctx.retryable === "boolean") this.retryable = ctx.retryable;
+    if (typeof ctx.retryAfterMs === "number") this.retryAfterMs = ctx.retryAfterMs;
+    if (typeof ctx.submitted === "boolean") this.submitted = ctx.submitted;
+    if (ctx.completion) this.completion = ctx.completion;
+    if (ctx.terminal === true) this.terminal = true;
     if (cause !== undefined) {
       // DEFENSE-IN-DEPTH (BYOK-5F): store the internal cause as a genuinely
       // NON-ENUMERABLE own property so `Object.keys`, JSON serialization, object
@@ -163,9 +232,14 @@ export function classifyProviderError(error: unknown): ProviderErrorCode {
   // upstream text also says "exhausted". Keep it out of QUOTA.
   if (/capacity|overloaded|provider overloaded/i.test(message)) return "UNAVAILABLE";
 
-  // Quota / rate limiting. "Capacity"/"overloaded" is transient provider
-  // availability, not the user's credit balance; keep it out of QUOTA.
-  if (status === 429) return "RATE_LIMIT";
+  // Quota / rate limiting. A generic 429 is a rate limit; only explicit
+  // quota/exhaustion/credit evidence may claim QUOTA.
+  if (status === 429) {
+    const quotaEvidence = `${String(err["code"] ?? "")} ${message}`;
+    return /\b(insufficient_quota|quota|billing|credit)\b/i.test(quotaEvidence)
+      ? "QUOTA"
+      : "RATE_LIMIT";
+  }
   if (/quota|rate.?limit|too many requests|429|exhausted|billing|credit|insufficient_quota|spend.?limit|usage.?limit/i.test(message)) {
     return /cart|could|frequently|try again soon/i.test(message) ? "RATE_LIMIT" : "QUOTA";
   }
@@ -210,7 +284,24 @@ export function normalizeProviderError(
   if (error instanceof ProviderOperationError) {
     // Enrich with context if it was previously missing.
     if (!error.providerId && ctx.providerId) {
-      return new ProviderOperationError(error.code, error.message, { ...ctx, model: error.model ?? ctx.model, responseFailure: error.responseFailure }, error);
+      return new ProviderOperationError(
+        error.code,
+        error.message,
+        {
+          ...ctx,
+          model: error.model ?? ctx.model,
+          responseFailure: error.responseFailure,
+          ...(typeof error.status === "number" ? { status: error.status } : {}),
+          ...(error.stage ? { stage: error.stage } : {}),
+          ...(error.domainCode ? { domainCode: error.domainCode } : {}),
+          ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+          ...(typeof error.retryAfterMs === "number" ? { retryAfterMs: error.retryAfterMs } : {}),
+          ...(typeof error.submitted === "boolean" ? { submitted: error.submitted } : {}),
+          ...(error.completion ? { completion: error.completion } : {}),
+          ...(error.terminal ? { terminal: true } : {}),
+        },
+        error,
+      );
     }
     return error;
   }
@@ -233,6 +324,12 @@ export function toProviderDiagnostic(error: ProviderOperationError): ProviderDia
   if (error.providerId) diag.providerId = error.providerId;
   if (error.model) diag.model = error.model;
   if (typeof error.status === "number") diag.status = error.status;
+  if (error.stage) diag.stage = error.stage;
+  if (error.domainCode) diag.domainCode = error.domainCode;
+  if (typeof error.retryable === "boolean") diag.retryable = error.retryable;
+  if (typeof error.retryAfterMs === "number") diag.retryAfterMs = error.retryAfterMs;
+  if (typeof error.submitted === "boolean") diag.submitted = error.submitted;
+  if (error.completion) diag.completion = error.completion;
   const message = safeMessage(error);
   if (message) diag.message = message;
   return diag;

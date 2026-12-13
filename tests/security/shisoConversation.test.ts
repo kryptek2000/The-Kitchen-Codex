@@ -989,29 +989,45 @@ describe('SHISO — bounded conversational turn against the real route', () => {
   }, 60000);
 
   it('allows the reserved final model call to answer with verified recipe evidence', async () => {
-    prov.script = [{ kind: 'reply', text: 'Pairing: salmon with cucumber salad.' }];
+    prov.script = [
+      { kind: 'tool_request', tool: 'get_current_recipe', args: {} },
+      { kind: 'reply', text: 'Pairing: salmon with cucumber salad.' },
+    ];
+    const requestBody = {
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'finish the multi-recipe plan',
+      history: [],
+      context: { recipe: null, nutrition: { available: false } },
+      task_evidence: 'RECIPE: Honey Glazed Salmon\nRECIPE: Cucumber Salad',
+    };
+    const first = await fetch(`${baseUrl}/api/shiso/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${AI_ENDPOINT_TOKEN}` },
+      body: JSON.stringify({ ...requestBody, model_invocations_used: 0, tool_calls_used: 0 }),
+    });
+    expect(first.status).toBe(200);
+    const firstBody = await first.json();
+    expect(firstBody.kind).toBe('tool_request');
+    expect(typeof firstBody.execution_turn_id).toBe('string');
     const res = await fetch(`${baseUrl}/api/shiso/turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', authorization: `Bearer ${AI_ENDPOINT_TOKEN}` },
       body: JSON.stringify({
-        turn_version: 'shiso_turn_request_v1',
-        user_message: 'finish the multi-recipe plan',
-        history: [],
-        context: { recipe: null, nutrition: { available: false } },
-        task_evidence: 'RECIPE: Honey Glazed Salmon\nRECIPE: Cucumber Salad',
+        ...requestBody,
         finalize: true,
         model_invocations_used: 5,
         tool_calls_used: 5,
+        execution_turn_id: firstBody.execution_turn_id,
       }),
     });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.ok).toBe(true);
     expect(body.kind).toBe('reply');
-    expect(prov.calls).toBe(1);
+    expect(prov.calls).toBe(2);
     expect(prov.prompts[0]).toContain('VERIFIED RECIPE EVIDENCE');
     expect(prov.prompts[0]).toContain('RECIPE: Honey Glazed Salmon');
-    expect(prov.prompts[0]).toContain('THIS IS THE LAST STEP');
+    expect(prov.prompts[1]).toContain('THIS IS THE LAST STEP');
   }, 60000);
 
   it('keeps conversation continuity across turns', async () => {

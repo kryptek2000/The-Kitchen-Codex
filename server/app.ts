@@ -11,6 +11,11 @@ import express from "express";
 import { grabRecipeFromWeb } from "./recipeGrabber.js";
 import { readShisoTurnRequest } from "./shiso/turnRequest.js";
 import { runShisoTurn } from "./shiso/conversationTurn.js";
+import {
+  createShisoExecutionLease,
+  joinShisoExecutionLease,
+  type ShisoExecutionLease,
+} from "./shiso/turnExecution.js";
 import { estimateRecipeNutrientsWithAi } from "./shiso/aiNutrition.js";
 import { estimateRecipeNutrition } from "./nutritionEstimator.js";
 import { resolveIngredientFoodsOnServer } from "./nutritionResolve.js";
@@ -64,6 +69,8 @@ import {
 } from "./rateLimiter.js";
 import { interpretKitchenQuestionOnServer } from "./kitchenInterpret.js";
 import { getAiProviderStatus } from "./ai/providerStatus.js";
+import { providerReadinessView, normalizeReadinessOperation, resolveProviderReadiness } from "./ai/providerReadiness.js";
+import { getRecentExecutionDiagnostics } from "./ai/executionDiagnostics.js";
 import { buildProviderCatalog } from "./ai/providerCatalog.js";
 import { refreshOpenRouterCatalog } from "./ai/openRouterCatalog.js";
 import { refreshChatGptPlanCatalog } from "./ai/chatGptPlanBridge.js";
@@ -1738,13 +1745,102 @@ export function createApp(opts: CreateAppOptions): express.Express {
           });
         }
         const userSelection = parseTextSelectionHeader(req.headers);
-        const result = await runShisoTurn(body, { userSelection, signal: cancellation.signal });
-        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        // ASA-02-F1: one authoritative objective-turn lease spans every decision.
+        let execution: ShisoExecutionLease | null = null;
+        if (body.execution_turn_id) {
+          execution = joinShisoExecutionLease(body.execution_turn_id);
+          if (!execution) {
+            return res.status(400).json({
+              ok: false,
+              code: "invalid_request",
+              message: "This Shiso turn has expired. Start a new message.",
+              aiAttempted: false,
+            });
+          }
+        } else {
+          // A mid-turn request without its server-issued lease must not silently
+          // receive a fresh physical allowance or deadline. Backward counters are
+          // not execution authority.
+          if (body.model_invocations_used > 0 || body.observation !== undefined) {
+            return res.status(400).json({
+              ok: false,
+              code: "invalid_request",
+              message: "This Shiso turn has expired. Start a new message.",
+              aiAttempted: false,
+            });
+          }
+          execution = createShisoExecutionLease();
+        }
+        if (Date.now() >= execution.deadlineAt || execution.remainingAttempts() <= 0) {
+          const expired = {
+            ok: false as const,
+            code: "budget_exhausted" as const,
+            message: "This Shiso turn reached its execution deadline or physical attempt budget. Start a new message.",
+            aiAttempted: false,
+            execution_turn_id: execution.id,
+            execution_attempts_remaining: execution.remainingAttempts(),
+            execution_deadline_at: execution.deadlineAt,
+          };
+          execution.release();
+          return res.status(429).json(expired);
+        }
+        let result: Awaited<ReturnType<typeof runShisoTurn>>;
+        try {
+          result = await runShisoTurn(body, {
+            userSelection,
+            signal: cancellation.signal,
+            execution,
+          });
+        } catch (error) {
+          execution.release();
+          throw error;
+        }
+        const executionView = {
+          execution_turn_id: execution.id,
+          execution_attempts_remaining: execution.remainingAttempts(),
+          execution_deadline_at: execution.deadlineAt,
+        };
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) {
+          execution.release();
+          return;
+        }
+        const terminal = result.ok !== true || result.kind === "reply";
+        if (terminal) execution.release();
         if (result.ok !== true) {
           const status = result.code === "budget_exhausted" ? 429 : 503;
-          return res.status(status).json(result);
+          return res.status(status).json({
+            ok: false,
+            code: result.code,
+            message: result.message,
+            aiAttempted: result.aiAttempted,
+            ...(typeof result.aiAttempts === "number" ? { aiAttempts: result.aiAttempts } : {}),
+            ...executionView,
+          });
         }
-        return res.status(200).json(result);
+        if (result.kind === "reply") {
+          return res.status(200).json({
+            ok: true,
+            kind: "reply",
+            text: result.text,
+            proposals: result.proposals,
+            model_invocations_used: result.model_invocations_used,
+            tool_calls_used: result.tool_calls_used,
+            ...(typeof result.research_calls_used === "number" ? { research_calls_used: result.research_calls_used } : {}),
+            ...(typeof result.aiAttempts === "number" ? { aiAttempts: result.aiAttempts } : {}),
+            ...executionView,
+          });
+        }
+        return res.status(200).json({
+          ok: true,
+          kind: "tool_request",
+          tool: result.tool,
+          args: result.args,
+          model_invocations_used: result.model_invocations_used,
+          tool_calls_used: result.tool_calls_used,
+          ...(typeof result.research_calls_used === "number" ? { research_calls_used: result.research_calls_used } : {}),
+          ...(typeof result.aiAttempts === "number" ? { aiAttempts: result.aiAttempts } : {}),
+          ...executionView,
+        });
       } catch {
         if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
         return res.status(500).json({
@@ -2375,6 +2471,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
     res.json({
       providers: getAiProviderStatus(),
+      // ASA-02: the SAME readiness contract SHISO uses at execution time.
+      readiness: providerReadinessView(
+        resolveProviderReadiness(
+          normalizeReadinessOperation(req.query.operation),
+          selection,
+          getRegisteredProviders(),
+        ),
+      ),
       ...(selectionTruth !== undefined ? { selection: selectionTruth } : {}),
     });
   });
@@ -2388,6 +2492,15 @@ export function createApp(opts: CreateAppOptions): express.Express {
   app.get("/api/providers/catalog", requireAiAccessToken, async (_req, res) => {
     await Promise.all([refreshOpenRouterCatalog(), refreshChatGptPlanCatalog()]);
     res.json({ catalog: buildProviderCatalog() });
+  });
+
+  // ASA-02: bounded local execution diagnostics. Operational metadata only
+  // (anonymous correlation id, operation, provider/model ids, stage, elapsed
+  // time, attempt counts, completion stage). No prompts, recipes, credential
+  // values, account identifiers or raw provider payloads.
+  app.get("/api/providers/diagnostics", requireAiAccessToken, async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ traces: getRecentExecutionDiagnostics(50) });
   });
 
   // Provider connection test (BYOK-4): performs a REAL, bounded probe against

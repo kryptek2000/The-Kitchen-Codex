@@ -63,6 +63,35 @@ export {
   isFallbackEligible,
 } from "./providerErrors.js";
 export type { ProviderErrorCode, ProviderErrorContext, ProviderDiagnostic } from "./providerErrors.js";
+export {
+  createProviderFailure,
+  providerFailureFromError,
+  isSafeToRetry,
+  guidanceForDomain,
+  messageForDomain,
+} from "./providerFailure.js";
+export type {
+  ProviderFailure,
+  ProviderFailureStage,
+  ProviderDomainCode,
+  ProviderCompletionState,
+  ProviderGuidance,
+} from "./providerFailure.js";
+export {
+  resolveProviderReadiness,
+  summarizeProviderReadiness,
+} from "./providerReadiness.js";
+export type {
+  ProviderReadinessSnapshot,
+  ProviderReadinessSummary,
+  CredentialPersistence,
+  CredentialAuthorization,
+} from "./providerReadiness.js";
+export {
+  getRecentExecutionDiagnostics,
+  startExecutionTrace,
+} from "./executionDiagnostics.js";
+export type { ExecutionTrace, ExecutionAttemptTrace } from "./executionDiagnostics.js";
 export { OPERATION_REQUIRED_CAPABILITIES, operationRequiredCapabilities } from "./operations.js";
 export type { AiOperation } from "./operations.js";
 export { resolveRoleCandidates } from "./roleCandidates.js";

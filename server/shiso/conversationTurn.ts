@@ -21,12 +21,20 @@
  * unbounded spend.
  */
 
-import { coerceSelectionInput, resolveTextCandidateContext } from "../ai/effectiveSelection.js";
-import { refreshChatGptPlanCatalog } from "../ai/chatGptPlanBridge.js";
+import { coerceSelectionInput, resolveTextCandidateContext, textSelectionPricingBlock, validateUserTextSelection } from "../ai/effectiveSelection.js";
+import { refreshChatGptPlanCatalog, CHATGPT_PLAN_CATALOG_AUTHORITY_MAX_AGE_MS, getChatGptPlanConnectionSnapshot } from "../ai/chatGptPlanBridge.js";
 import { effectiveCapabilities, getRegisteredProviders, runWithAiFallback, selectCandidates, type RegisteredProvider } from "../ai/providerRegistry.js";
 import { resolveCredential } from "../ai/credentialResolver.js";
+import { getCredentialGeneration } from "../ai/capabilityVerificationStore.js";
+import { getSessionSecretStatus } from "../ai/sessionSecrets.js";
+import { getTextSelection } from "../ai/providerSelection.js";
+import { ProviderOperationError } from "../ai/providerErrors.js";
+import { createShisoExecutionLease, type ShisoExecutionLease } from "./turnExecution.js";
 import { parseTextSelectionHeader } from "../ai/parseSelectionMetadata.js";
 import { resolveThinkingProviderOptions } from "../ai/thinkingPolicy.js";
+import { resolveProviderReadiness } from "../ai/providerReadiness.js";
+import { providerFailureFromError, type ProviderFailure } from "../ai/providerFailure.js";
+import { startExecutionTrace } from "../ai/executionDiagnostics.js";
 import { extractProviderError, logModelAttempt } from "../providerDiagnostics.js";
 import { CULINARY_EXPERTISE_INSTRUCTIONS } from "../ai/culinaryExpertise.js";
 
@@ -2348,6 +2356,8 @@ export interface ShisoTurnOptions {
   readonly now?: Date;
   /** Test/evaluation seam for the trusted IANA timezone. Production uses the host zone. */
   readonly timeZone?: string;
+  /** ASA-02-F1: server-authoritative objective-turn lease. */
+  readonly execution?: ShisoExecutionLease;
 }
 
 /**
@@ -2371,24 +2381,157 @@ function classifyShisoProviderFailure(error: unknown): {
   readonly code: ShisoTurnFailureCode;
   readonly message: string;
   readonly modelHint: string;
+  readonly failure: ProviderFailure;
 } {
+  const failure = providerFailureFromError(error);
   const d = extractProviderError(error);
   const status = typeof d.status === "number" ? d.status : undefined;
   const code = (d.code ?? "").toUpperCase();
   const text = `${code} ${(d.message ?? "").toUpperCase()}`;
+  const modelHint = "<candidate>";
 
+  switch (failure.domainCode) {
+    case "ACCOUNT_MISSING":
+      return {
+        code: "credentials_missing",
+        message: "No provider account is connected. Connect it in AI Studio and try again; Shiso did not switch providers.",
+        modelHint,
+        failure,
+      };
+    case "CREDENTIAL_MISSING":
+      return {
+        code: "credentials_missing",
+        message: "The selected provider credential is missing or expired. Reconnect that provider in AI Settings and try again; no other credential or model was used.",
+        modelHint,
+        failure,
+      };
+    case "AUTHORIZATION_EXPIRED":
+    case "AUTHORIZATION_REJECTED":
+      return {
+        code: "credentials_missing",
+        message: "Shiso could not authenticate with the AI provider; the saved authorization was rejected or expired. Reconnect the account in AI Studio; Shiso did not switch providers.",
+        modelHint,
+        failure,
+      };
+    case "SCOPE_REJECTED":
+      return {
+        code: "no_capability_available",
+        message: "The connected account has not granted the plan access this request needs. Review account access in AI Studio; Shiso did not switch providers.",
+        modelHint,
+        failure,
+      };
+    case "ELIGIBILITY_DENIED":
+      return {
+        code: "no_capability_available",
+        message: "This provider account or workspace is not eligible for the requested operation. Review account access in AI Studio; Shiso did not switch providers.",
+        modelHint,
+        failure,
+      };
+    case "MODEL_UNSUPPORTED":
+      return {
+        code: "no_capability_available",
+        message: "The selected model cannot complete Shiso's request in its current mode. Choose a compatible text model in AI Settings; Shiso did not switch models.",
+        modelHint,
+        failure,
+      };
+    case "REQUEST_INVALID":
+      return {
+        code: "no_capability_available",
+        message: "The provider rejected this request as invalid for the selected model. Choose a compatible text model in AI Settings; Shiso did not retry.",
+        modelHint,
+        failure,
+      };
+    case "POLICY_CONFLICT":
+      return {
+        code: "no_capability_available",
+        message: "An operator-managed provider policy overrides the saved preference. Review the managed assignment in AI Studio; Shiso did not switch providers.",
+        modelHint,
+        failure,
+      };
+    case "TEMPORARY_UNAVAILABLE":
+      return {
+        code: "provider_unavailable",
+        message: failure.stage === "discovery"
+          ? "Shiso could not check the selected provider's model catalog right now. This does not prove the account is disconnected, and no reply was produced. Try again shortly."
+          : "The selected AI provider returned a service error and is temporarily unavailable. Try again later; Shiso did not switch models.",
+        modelHint,
+        failure,
+      };
+    case "RATE_LIMITED":
+      return {
+        code: "rate_limited",
+        message: "The AI provider is rate limiting requests right now. Shiso stopped without answering. Wait a moment and try again.",
+        modelHint,
+        failure,
+      };
+    case "QUOTA_EXHAUSTED":
+      return {
+        code: "quota_exhausted",
+        message: "The AI provider reported a quota or plan-usage limit. Shiso stopped without answering. Review usage with the provider or choose a different model in AI Settings.",
+        modelHint,
+        failure,
+      };
+    case "TIMEOUT":
+      return {
+        code: "provider_timeout",
+        message: "The AI provider took too long to answer this message. The request may have been received; Shiso did not replay it automatically. Anything already found is kept.",
+        modelHint,
+        failure,
+      };
+    case "NETWORK":
+      return {
+        code: "provider_network_error",
+        message: "Shiso could not reach the selected AI provider. The request may have been received; it was not replayed automatically. Check the connection and try again.",
+        modelHint,
+        failure,
+      };
+    case "INVALID_RESPONSE":
+      return {
+        code: "provider_invalid_response",
+        message: "The selected AI model returned a response Shiso could not validate. Nothing was accepted. Try again or choose another text model in AI Settings.",
+        modelHint,
+        failure,
+      };
+    case "CANCELLED":
+      return {
+        code: "cancelled",
+        message: "This Shiso turn was cancelled.",
+        modelHint,
+        failure,
+      };
+    case "SUBMISSION_UNCERTAIN":
+      return {
+        code: "provider_error",
+        message: "The provider submission may have been received, but completion could not be verified. It was not replayed automatically. Review the provider status before trying again.",
+        modelHint,
+        failure,
+      };
+    case "UNKNOWN":
+    default:
+      break;
+  }
+
+  // Conservative status-based fallback for coarse errors whose adapter did not
+  // supply a domain code. This preserves the established, bounded user copy.
   const isDeadline =
     status === 504 ||
     text.includes("DEADLINE_EXCEEDED") ||
     text.includes("TIMEOUT") ||
     text.includes("TIMED_OUT") ||
     text.includes("ETIMEDOUT");
-  const isRateLimited = status === 429 || code === "RATE_LIMIT" || code === "QUOTA" || text.includes("RATE_LIMITED") || text.includes("RESOURCE_EXHAUSTED");
+  const isRateLimited =
+    status === 429 ||
+    code === "RATE_LIMIT" ||
+    code === "QUOTA" ||
+    text.includes("RATE_LIMITED") ||
+    text.includes("RESOURCE_EXHAUSTED");
   const isQuota =
     isRateLimited &&
     (text.includes("QUOTA") || text.includes("RESOURCE_EXHAUSTED") || text.includes("BILLING"));
   const isPermission = status === 403 || text.includes("PERMISSION_DENIED");
-  const isAuth = status === 401 || (status !== 403 && (code === "AUTH" || text.includes("API_KEY_INVALID") || text.includes("UNAUTHENTICATED")));
+  const isAuth =
+    status === 401 ||
+    (status !== 403 && (code === "AUTH" || text.includes("API_KEY_INVALID") || text.includes("UNAUTHENTICATED")));
   const isNetwork = code === "NETWORK" || /\b(ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|FETCH_FAILED|NETWORK)\b|FETCH FAILED|DNS|SOCKET HANG UP/.test(text);
 
   if (isAuth) {
@@ -2396,14 +2539,16 @@ function classifyShisoProviderFailure(error: unknown): {
       code: "credentials_missing",
       message:
         "Shiso could not authenticate with the AI provider, so no reply was produced. Your recipes and nutrition data are unaffected. Check the provider key in AI Settings.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (isPermission) {
     return {
       code: "provider_error",
       message: "The selected AI provider denied permission for this model or request. Check the provider account and model access in AI Settings; Shiso did not switch models.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (isDeadline) {
@@ -2411,68 +2556,67 @@ function classifyShisoProviderFailure(error: unknown): {
       code: "provider_timeout",
       message:
         "The AI provider took too long to answer this message and timed out, so Shiso stopped rather than guessing. Anything it already found is kept. Try again when the provider is responsive.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (isQuota) {
     return {
       code: "quota_exhausted",
       message:
-        "The AI provider's free-usage quota for this model is exhausted. Shiso stopped without answering. Try again later or choose a different model in AI Settings.",
-      modelHint: "<candidate>",
+        "The AI provider reported that usage for this model is exhausted. Shiso stopped without answering. Review usage with the provider or choose a different model in AI Settings.",
+      modelHint,
+      failure,
     };
   }
   if (isRateLimited) {
     return {
       code: "rate_limited",
-      message:
-        "The AI provider is rate limiting requests right now. Shiso stopped without answering. Wait a moment and try again.",
-      modelHint: "<candidate>",
+      message: "The AI provider is rate limiting requests right now. Shiso stopped without answering. Wait a moment and try again.",
+      modelHint,
+      failure,
     };
   }
   if (code === "INVALID_RESPONSE") {
     return {
       code: "provider_invalid_response",
       message: "The selected AI model returned a response Shiso could not validate. Try again or choose another text model in AI Settings.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (code === "UNSUPPORTED_CAPABILITY" || status === 400 || status === 404) {
     return {
       code: "no_capability_available",
       message: "The selected model cannot complete Shiso's request in its current mode. Choose a compatible text model in AI Settings; Shiso did not switch models.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (isNetwork) {
     return {
       code: "provider_network_error",
       message: "Shiso could not reach the selected AI provider. Check the connection and try again; Shiso did not switch providers.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   if (status !== undefined && status >= 500) {
     return {
       code: "provider_unavailable",
       message: "The selected AI provider returned a service error. Try again later; Shiso did not switch models.",
-      modelHint: "<candidate>",
+      modelHint,
+      failure,
     };
   }
   return {
     code: "provider_error",
     message:
       "The selected AI provider could not complete this request. Your recipes and nutrition data are unaffected. Check AI Settings or try another compatible model.",
-    modelHint: "<candidate>",
+    modelHint,
+    failure,
   };
 }
-
-/**
- * SHISO-C1.5: the native ChatGPT plan has no API key. A disconnected, expired,
- * or unentitled account gets a concrete reconnect instruction and NEVER causes a
- * different provider to be selected.
- */
-const NATIVE_PLAN_UNAVAILABLE_MESSAGE =
-  'ChatGPT plan is selected as the Text AI provider, but it is not connected or its plan usage is unavailable. Reconnect the account in AI Studio → ChatGPT plan; Shiso did not switch providers.';
 
 /**
  * Runs one conversational step. Returns either a bounded reply (with any
@@ -2483,12 +2627,41 @@ export async function runShisoTurn(
   options: ShisoTurnOptions,
 ): Promise<ShisoTurnResponse> {
   if (options.signal?.aborted) {
-    return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: false };
+    return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: false, aiAttempts: 0 };
+  }
+  const execution = options.execution ?? createShisoExecutionLease();
+  if (Date.now() >= execution.deadlineAt) {
+    return {
+      ok: false,
+      code: 'provider_timeout',
+      message: 'This conversation turn reached its execution deadline before inference. Start a new message.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
+  }
+  if (!execution.beginDecision()) {
+    return {
+      ok: false,
+      code: 'budget_exhausted',
+      message: 'This conversation turn reached its reasoning budget. Please rephrase or start a new message.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
+  }
+  if (Date.now() >= execution.deadlineAt) {
+    return {
+      ok: false,
+      code: 'provider_timeout',
+      message: 'This conversation turn reached its execution deadline before inference. Start a new message.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
   }
   const modelInvocations = body.model_invocations_used + 1;
   const used = {
     model_invocations_used: modelInvocations,
     tool_calls_used: body.tool_calls_used,
+    aiAttempts: 0,
     research_calls_used: Math.max(
       typeof body.research_calls_used === 'number' && Number.isFinite(body.research_calls_used)
         ? Math.max(0, Math.floor(body.research_calls_used))
@@ -2523,44 +2696,127 @@ export async function runShisoTurn(
     // Non-spending readiness refresh: a plan that disconnected since the last
     // catalog read must fail with the reconnect instruction, not pass a stale
     // availability cache and fail inside the provider call.
+    const remainingMs = Math.max(1, execution.deadlineAt - Date.now());
+    const discoveryTimeout = AbortSignal.timeout(remainingMs);
+    const discoverySignal = options.signal
+      ? (typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([options.signal, discoveryTimeout])
+          : options.signal)
+      : discoveryTimeout;
     try {
-      await refreshChatGptPlanCatalog({ maxAgeMs: 15_000 });
+      await refreshChatGptPlanCatalog({ maxAgeMs: 15_000, signal: discoverySignal });
     } catch {
       // Availability resolution below remains authoritative and fail-closed.
+    }
+    if (options.signal?.aborted) {
+      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: false, aiAttempts: 0 };
+    }
+    if (Date.now() >= execution.deadlineAt) {
+      return {
+        ok: false,
+        code: 'provider_timeout',
+        message: 'This conversation turn reached its execution deadline during discovery. Start a new message.',
+        aiAttempted: false,
+        aiAttempts: 0,
+      };
     }
   }
   const context = resolveTextCandidateContext('shisoConversation', registry, options.userSelection as never);
   const candidates = selectCandidates(registry, context.candidates, []);
   if (candidates.length === 0) {
+    const readiness = resolveProviderReadiness(
+      'shisoConversation',
+      options.userSelection as never,
+      registry,
+    );
     const requested = selection.metadata;
-    if (nativePlanSelected) {
-      return {
-        ok: false,
-        code: 'provider_unavailable',
-        message: NATIVE_PLAN_UNAVAILABLE_MESSAGE,
-        aiAttempted: false,
-      };
-    }
-    if (context.credentialSource === 'session_only' && requested?.providerId) {
-      const credential = resolveCredential(requested.providerId, 'session_only');
-      if ('code' in credential) {
-        return {
-          ok: false,
-          code: 'credentials_missing',
-          message: 'The selected session key is missing or expired. Reconnect that provider in AI Settings and try again; no other credential or model was used.',
-          aiAttempted: false,
-        };
+    const readinessFailure = readiness.failure;
+    const nativeEffective = context.source === 'user_selected' && nativePlanSelected;
+
+    if (nativeEffective && readinessFailure) {
+      switch (readinessFailure.domainCode) {
+        case 'ACCOUNT_MISSING':
+          return {
+            ok: false,
+            code: 'credentials_missing',
+            message:
+              'ChatGPT plan is selected as the Text AI provider, but no eligible account is connected. Connect or reconnect the account in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        case 'AUTHORIZATION_EXPIRED':
+        case 'AUTHORIZATION_REJECTED':
+          return {
+            ok: false,
+            code: 'credentials_missing',
+            message:
+              'The ChatGPT plan session was rejected or expired. Reconnect the account in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        case 'SCOPE_REJECTED':
+          return {
+            ok: false,
+            code: 'no_capability_available',
+            message:
+              'The connected ChatGPT account has not granted plan usage. Review account access in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        case 'ELIGIBILITY_DENIED':
+          return {
+            ok: false,
+            code: 'no_capability_available',
+            message:
+              'This ChatGPT account or workspace is not eligible for plan usage in this app. Review account access in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        case 'MODEL_UNSUPPORTED':
+          return {
+            ok: false,
+            code: 'no_capability_available',
+            message:
+              'The selected ChatGPT model is not available to this account. Choose an available model in AI Studio → ChatGPT plan; Shiso did not switch models.',
+            aiAttempted: false,
+          };
+        case 'TEMPORARY_UNAVAILABLE':
+        case 'NETWORK':
+        case 'TIMEOUT':
+          return {
+            ok: false,
+            code: readinessFailure.stage === 'discovery' ? 'provider_unavailable' : 'provider_network_error',
+            message: readinessFailure.stage === 'discovery'
+              ? 'Shiso could not check the ChatGPT plan model catalog right now. This does not prove the account is disconnected. Try again shortly; Shiso did not switch providers.'
+              : 'Shiso could not reach the ChatGPT plan service right now. Try again shortly; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        default:
+          break;
       }
     }
-    if (context.credentialSource === 'server_environment' && requested?.providerId) {
-      const credential = resolveCredential(requested.providerId, 'server_environment');
-      if ('code' in credential) {
-        return {
-          ok: false,
-          code: 'credentials_missing',
-          message: 'No server credential is configured for the selected provider. Choose a configured credential source in AI Settings; Shiso did not switch providers.',
-          aiAttempted: false,
-        };
+
+    if (
+      readinessFailure?.domainCode === 'CREDENTIAL_MISSING' ||
+      readinessFailure?.domainCode === 'ACCOUNT_MISSING'
+    ) {
+      if (context.credentialSource === 'session_only' && requested?.providerId) {
+        const credential = resolveCredential(requested.providerId, 'session_only');
+        if ('code' in credential) {
+          return {
+            ok: false,
+            code: 'credentials_missing',
+            message: 'The selected session key is missing or expired. Reconnect that provider in AI Settings and try again; no other credential or model was used.',
+            aiAttempted: false,
+          };
+        }
+      }
+      if (context.credentialSource === 'server_environment' && requested?.providerId) {
+        const credential = resolveCredential(requested.providerId, 'server_environment');
+        if ('code' in credential) {
+          return {
+            ok: false,
+            code: 'credentials_missing',
+            message: 'No server credential is configured for the selected provider. Choose a configured credential source in AI Settings; Shiso did not switch providers.',
+            aiAttempted: false,
+          };
+        }
       }
     }
     return {
@@ -2568,7 +2824,9 @@ export async function runShisoTurn(
       code: 'no_capability_available',
       message: context.pricingBlocked
         ? 'The selected model is no longer verified at the acknowledged price. Review its current price in AI Settings before using it.'
-        : 'The selected provider or model is unavailable for Shiso. Check AI Settings; Shiso did not silently switch models.',
+        : readinessFailure?.domainCode === 'POLICY_CONFLICT'
+          ? 'An operator-managed provider policy overrides the saved preference. Review the managed assignment in AI Studio; Shiso did not switch providers.'
+          : 'The selected provider or model is unavailable for Shiso. Check AI Settings; Shiso did not silently switch models.',
       aiAttempted: false,
     };
   }
@@ -2580,6 +2838,7 @@ export async function runShisoTurn(
   });
 
   let raw: unknown;
+  let physicalAttempts = 0;
   const candidate = candidates[0];
   const registration = registry.find((entry) => entry.provider.id === candidate.provider.id);
   if (!registration) {
@@ -2587,27 +2846,194 @@ export async function runShisoTurn(
   }
   const structured = effectiveCapabilities(registration, candidate.model).structuredOutput;
   const cancellationSignal = options.signal;
+  // ASA-02-F1: capture the exact authority admitted for this decision and
+  // revalidate it immediately before every physical dispatch.
+  const admittedPolicy = getTextSelection();
+  const admittedProviderId = candidate.provider.id;
+  const admittedModel = candidate.model;
+  const admittedCredentialSource = context.credentialSource;
+  const admittedSessionProviderId = admittedCredentialSource === 'session_only'
+    ? selection.metadata?.providerId
+    : undefined;
+  const admittedCredentialGeneration = admittedSessionProviderId
+    ? getCredentialGeneration(admittedSessionProviderId)
+    : undefined;
+  const admittedNativeEpoch = admittedCredentialSource === 'native_plan'
+    ? getChatGptPlanConnectionSnapshot().epoch
+    : undefined;
+  const revalidateAuthority = (): void => {
+    if (Date.now() >= execution.deadlineAt) {
+      throw new ProviderOperationError('TIMEOUT', 'The Shiso objective deadline expired before dispatch.', {
+        stage: 'preflight',
+        domainCode: 'TIMEOUT',
+        retryable: false,
+        submitted: false,
+        completion: 'not_started',
+        terminal: true,
+      });
+    }
+    const currentPolicy = getTextSelection();
+    if (
+      currentPolicy.selectionMode !== admittedPolicy.selectionMode ||
+      currentPolicy.valid !== admittedPolicy.valid ||
+      currentPolicy.selectedProviderId !== admittedPolicy.selectedProviderId ||
+      currentPolicy.selectedModelId !== admittedPolicy.selectedModelId
+    ) {
+      throw new ProviderOperationError('AUTH', 'The managed provider policy changed during execution.', {
+        stage: 'preflight',
+        domainCode: 'POLICY_CONFLICT',
+        retryable: false,
+        submitted: false,
+        completion: 'not_started',
+        terminal: true,
+      });
+    }
+    if (admittedSessionProviderId) {
+      if (
+        getCredentialGeneration(admittedSessionProviderId) !== admittedCredentialGeneration ||
+        !getSessionSecretStatus(admittedSessionProviderId).configured
+      ) {
+        throw new ProviderOperationError('AUTH', 'The selected session credential was revoked or replaced.', {
+          stage: 'preflight',
+          domainCode: 'CREDENTIAL_MISSING',
+          retryable: false,
+          submitted: false,
+          completion: 'not_started',
+          terminal: true,
+        });
+      }
+    }
+    if (admittedCredentialSource === 'native_plan') {
+      const snapshot = getChatGptPlanConnectionSnapshot();
+      const stale = snapshot.fetchedAt <= 0 || Date.now() - snapshot.fetchedAt > CHATGPT_PLAN_CATALOG_AUTHORITY_MAX_AGE_MS;
+      if (
+        snapshot.epoch !== admittedNativeEpoch ||
+        !snapshot.connected ||
+        !snapshot.planEnabled ||
+        stale ||
+        (selection.metadata?.accountKey && snapshot.activeAccountKey !== selection.metadata.accountKey)
+      ) {
+        throw new ProviderOperationError('AUTH', 'The ChatGPT plan account authority changed during execution.', {
+          stage: 'preflight',
+          domainCode: 'AUTHORIZATION_REJECTED',
+          retryable: false,
+          submitted: false,
+          completion: 'not_started',
+          terminal: true,
+        });
+      }
+    }
+    if (admittedCredentialSource === 'server_environment' && selection.metadata?.providerId) {
+      const lease = resolveCredential(selection.metadata.providerId, 'server_environment');
+      if (!lease.ok) {
+        throw new ProviderOperationError('AUTH', 'The selected provider credential is no longer configured.', {
+          stage: 'preflight',
+          domainCode: 'CREDENTIAL_MISSING',
+          retryable: false,
+          submitted: false,
+          completion: 'not_started',
+          terminal: true,
+        });
+      }
+    }
+    if (selection.metadata?.providerId) {
+      const validated = validateUserTextSelection(selection.metadata, registry, context.credentialSource);
+      if (
+        !validated ||
+        validated.providerId !== admittedProviderId ||
+        (validated.modelId !== undefined && validated.modelId !== admittedModel)
+      ) {
+        throw new ProviderOperationError('UNSUPPORTED_CAPABILITY', 'The selected provider or model is no longer valid for this operation.', {
+          stage: 'preflight',
+          domainCode: 'MODEL_UNSUPPORTED',
+          retryable: false,
+          submitted: false,
+          completion: 'not_started',
+          terminal: true,
+        });
+      }
+    }
+    const pricingBlock = textSelectionPricingBlock(options.userSelection as never, registry);
+    if (pricingBlock) {
+      throw new ProviderOperationError('PROVIDER_ERROR', 'The acknowledged model price changed during execution.', {
+        stage: 'preflight',
+        domainCode: 'POLICY_CONFLICT',
+        retryable: false,
+        submitted: false,
+        completion: 'not_started',
+        terminal: true,
+      });
+    }
+  };
+  const trace = startExecutionTrace({
+    operation: 'shisoConversation',
+    providerId: candidate.provider.id,
+    model: candidate.model,
+    credentialSource: context.credentialSource,
+  });
+  const attemptStartedAt = new Map<number, number>();
+  let consumedThisRun = 0;
+  const commitUnrecordedAttempts = (): void => {
+    const delta = Math.max(0, physicalAttempts - consumedThisRun);
+    if (delta > 0) {
+      execution.recordAttempts(delta);
+      consumedThisRun += delta;
+    }
+  };
   try {
     if (cancellationSignal?.aborted) {
-      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: false };
+      trace.settle({ outcome: 'cancelled' });
+      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: false, aiAttempts: 0 };
     }
     const outcome = await runWithAiFallback<unknown>({
-      // One selected candidate only: no silent provider switch. Transient
-      // timeout/unavailable/provider errors may be retried once on the SAME
-      // candidate; auth, quota, rate-limit and permanent failures are terminal.
-      candidates: [{ ...candidate, singleAttempt: false, terminalOnFailure: false }],
+      // One selected candidate only: no silent provider switch. The candidate's
+      // trusted singleAttempt/terminalOnFailure policy is preserved verbatim.
+      candidates: [candidate],
       requiredCapabilities: [],
       registry,
+      ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+      deadlineAt: execution.deadlineAt,
+      maxPhysicalAttempts: execution.remainingAttempts(),
+      preDispatch: () => revalidateAuthority(),
       retry: {
-        maxAttemptsPerCandidate: 2,
+        maxAttemptsPerCandidate: candidate.singleAttempt ? 1 : 2,
         backoffMs: 250,
-        retryableCodes: ['TIMEOUT', 'UNAVAILABLE', 'PROVIDER_ERROR'],
+        retryableCodes: ['RATE_LIMIT', 'UNAVAILABLE', 'PROVIDER_ERROR'],
       },
-      // Shiso never switches providers. The bounded same-provider transient
-      // retry is configured above; auth/quota/rate-limit/permanent failures stay
-      // terminal. For models without schema-constrained output, ask for JSON text
-      // and run the exact same closed parser before any tool can be requested.
+      onAttempt: (event) => {
+        if (event.phase === 'start') {
+          if (!execution.consumeAttempt()) {
+            throw new ProviderOperationError('PROVIDER_ERROR', 'The Shiso objective physical attempt budget is exhausted.', {
+              stage: 'preflight',
+              domainCode: 'SUBMISSION_UNCERTAIN',
+              retryable: false,
+              submitted: false,
+              completion: 'not_started',
+              terminal: true,
+            });
+          }
+          consumedThisRun += 1;
+          physicalAttempts = Math.max(physicalAttempts, event.attempt);
+          attemptStartedAt.set(event.attempt, Date.now());
+          return;
+        }
+        trace.recordAttempt({
+          providerId: event.providerId,
+          model: event.model,
+          outcome: event.phase === 'success' ? 'success' : 'failure',
+          ...(event.failure ? { failure: event.failure } : {}),
+          ...(attemptStartedAt.has(event.attempt) ? { startedAt: attemptStartedAt.get(event.attempt) } : {}),
+        });
+        attemptStartedAt.delete(event.attempt);
+      },
+      // Shiso never switches providers. For models without schema-constrained
+      // output, ask for JSON text and run the exact same closed parser before any
+      // tool can be requested.
       run: async (selected) => {
+        // The adapter is entered: count the physical attempt even when the
+        // fallback runner's observer is unavailable (test seams, older callers).
+        physicalAttempts = Math.max(physicalAttempts, 1);
+        used.aiAttempts = physicalAttempts;
         const options = {
           model: selected.model,
           temperature: 0,
@@ -2626,52 +3052,117 @@ export async function runShisoTurn(
         }
       },
     });
+    physicalAttempts = outcome.physicalAttempts ?? Math.max(1, consumedThisRun);
+    used.aiAttempts = physicalAttempts;
+    commitUnrecordedAttempts();
+    trace.markStage('response_received');
     raw = outcome.result;
     if (cancellationSignal?.aborted) {
-      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: true };
+      trace.settle({ outcome: 'cancelled', verifiedCompletionStage: 'uncertain' });
+      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: true, aiAttempts: physicalAttempts };
     }
-  } catch (error) {
-    if (cancellationSignal?.aborted) {
-      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: true };
-    }
-    // Audit H-1: the human test saw "the AI provider is unavailable right now."
-    // for a failure that was actually a 504 DEADLINE_EXCEEDED. Every distinct
-    // cause collapsed into one string, so the user could not tell a timeout from
-    // a quota from a credential problem, and nothing was logged to diagnose it.
-    const classified = classifyShisoProviderFailure(error);
-    logModelAttempt('shiso', classified.modelHint, error);
-    if (
-      nativePlanSelected &&
-      (classified.code === 'credentials_missing' ||
-        classified.code === 'provider_error' ||
-        classified.code === 'provider_unavailable' ||
-        classified.code === 'no_capability_available')
-    ) {
+    if (Date.now() >= execution.deadlineAt) {
+      const failure = {
+        stage: 'transport' as const,
+        domainCode: 'TIMEOUT' as const,
+        code: 'TIMEOUT' as const,
+        retryable: false,
+        submitted: true,
+        completion: 'uncertain' as const,
+        guidance: 'check_service' as const,
+        message: 'The Shiso objective deadline expired before the provider result was accepted.',
+      };
+      trace.settle({ outcome: 'failure', failure, verifiedCompletionStage: 'uncertain' });
       return {
         ok: false,
-        code: 'provider_unavailable',
-        message: NATIVE_PLAN_UNAVAILABLE_MESSAGE,
+        code: 'provider_timeout',
+        message: 'The AI provider answered after the Shiso objective deadline, so the late result was rejected. Nothing was accepted.',
         aiAttempted: true,
+        aiAttempts: physicalAttempts,
       };
+    }
+  } catch (error) {
+    commitUnrecordedAttempts();
+    used.aiAttempts = physicalAttempts;
+    if (cancellationSignal?.aborted) {
+      trace.settle({ outcome: 'cancelled', verifiedCompletionStage: 'uncertain' });
+      return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: physicalAttempts > 0, aiAttempts: physicalAttempts };
+    }
+    // Audit H-1: distinct causes must not collapse into one string. ASA-02 uses
+    // the typed failure contract so discovery, authorization, model, request,
+    // transport and quota failures produce different remedies.
+    const classified = classifyShisoProviderFailure(error);
+    trace.settle({ outcome: 'failure', failure: classified.failure, verifiedCompletionStage: 'not_completed' });
+    logModelAttempt('shiso', classified.modelHint, error);
+    const nativeEffective = context.source === 'user_selected' && nativePlanSelected;
+    const failure = classified.failure;
+    if (nativeEffective) {
+      if (failure.domainCode === 'ACCOUNT_MISSING') {
+        return {
+          ok: false,
+          code: 'credentials_missing',
+          message: 'ChatGPT plan is selected as the Text AI provider, but no eligible account is connected. Connect or reconnect the account in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+          aiAttempted: physicalAttempts > 0,
+          aiAttempts: physicalAttempts,
+        };
+      }
+      if (failure.domainCode === 'AUTHORIZATION_EXPIRED' || failure.domainCode === 'AUTHORIZATION_REJECTED') {
+        return {
+          ok: false,
+          code: 'credentials_missing',
+          message: 'The ChatGPT plan session was rejected or expired. Reconnect the account in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+          aiAttempted: physicalAttempts > 0,
+          aiAttempts: physicalAttempts,
+        };
+      }
+      if (failure.domainCode === 'SCOPE_REJECTED' || failure.domainCode === 'ELIGIBILITY_DENIED') {
+        return {
+          ok: false,
+          code: 'no_capability_available',
+          message: 'This ChatGPT account is not eligible for the requested plan operation. Review account access in AI Studio → ChatGPT plan; Shiso did not switch providers.',
+          aiAttempted: physicalAttempts > 0,
+          aiAttempts: physicalAttempts,
+        };
+      }
     }
     return {
       ok: false,
       code: classified.code,
       message: classified.message,
-      aiAttempted: true,
+      aiAttempted: physicalAttempts > 0,
+      aiAttempts: physicalAttempts,
     };
   }
 
   const decision = parseShisoDecision(raw);
   if (decision === null) {
+    trace.markStage('parsed');
+    trace.settle({
+      outcome: 'failure',
+      failure: {
+        stage: 'response',
+        domainCode: 'INVALID_RESPONSE',
+        code: 'INVALID_RESPONSE',
+        retryable: false,
+        submitted: true,
+        completion: 'failed',
+        guidance: 'retry_later',
+        message: 'The model response was not a readable Shiso decision.',
+      },
+      verifiedCompletionStage: 'not_completed',
+    });
     logModelAttempt('shiso', '<candidate>', new Error('structured response was not a readable Shiso decision'));
     return {
       ok: false,
       code: 'provider_invalid_response',
       message: 'Shiso could not read the model response. Please try again.',
-      aiAttempted: true,
+      aiAttempted: physicalAttempts > 0,
+      aiAttempts: physicalAttempts,
     };
   }
+  // Only a parsed, schema-valid Shiso decision may settle the trace as success.
+  trace.markStage('validated');
+  trace.settle({ outcome: 'success', verifiedCompletionStage: 'validated' });
 
   if (decision.kind === 'tool_request') {
     // Finalizing: no tool budget remains, so another capability request is
