@@ -217,8 +217,28 @@ export function normalizeGeneratedRecipeDraft(raw: unknown): GeneratedRecipeDraf
     const d = trimString(r['difficulty'], 10);
     if (d === 'Easy' || d === 'Medium' || d === 'Hard') draft.difficulty = d;
   }
-  if (r['notes']) draft.notes = trimString(r['notes'], 2000);
+  if (r['notes']) draft.notes = sanitizeGeneratedNotes(trimString(r['notes'], 2000));
   return draft;
+}
+
+/**
+ * Image presence is application state, never a recipe note. A generated note
+ * that says "No image is attached" can be stale the moment the image workflow
+ * succeeds, so image-status sentences are removed from MODEL-GENERATED notes
+ * while every culinary sentence is preserved verbatim.
+ */
+export function sanitizeGeneratedNotes(notes: string | undefined): string | undefined {
+  if (notes === undefined) return undefined;
+  const imageStatus = /\b(?:no\s+)?(?:image|photo|picture)\b[^.!?\n]{0,100}\b(?:attach(?:ed)?|includ(?:ed|es)|generat(?:ed|es)|sav(?:ed|es)|availabl(?:e)|show(?:n|s)|display(?:ed|s)|provid(?:ed|es)|assign(?:ed|s))\b|\b(?:attach(?:ed)?|includ(?:ed|es)|generat(?:ed|es)|sav(?:ed|es))\b[^.!?\n]{0,60}\b(?:image|photo|picture)\b/i;
+  const keptLines: string[] = [];
+  for (const line of notes.split(/\r?\n/)) {
+    const sentences = line.split(/(?<=[.!?])\s+/);
+    const kept = sentences.filter((sentence) => !imageStatus.test(sentence));
+    const joined = kept.join(' ').trim();
+    if (joined.length > 0) keptLines.push(joined);
+  }
+  const result = keptLines.join('\n').trim();
+  return result.length > 0 ? result : undefined;
 }
 
 export interface GeneratedRecipeValidation {

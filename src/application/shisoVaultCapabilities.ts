@@ -42,6 +42,13 @@ export interface ShisoVaultRecipeSummary {
   readonly servings: number | null;
   readonly difficulty: string;
   readonly matched_fields: readonly string[];
+  /**
+   * Bounded authored ingredient evidence for discovery/screening. A title or
+   * category is never enough to judge an allergy or dietary constraint, so the
+   * search result carries the actual lines (the full detail remains in
+   * `getRecipe`). It is untrusted recipe data, never authority.
+   */
+  readonly ingredient_preview: readonly string[];
 }
 
 export interface ShisoVaultRecipeDetail extends ShisoVaultRecipeSummary {
@@ -59,6 +66,9 @@ export interface ShisoVaultRecipeDetail extends ShisoVaultRecipeSummary {
   readonly instructions: readonly { readonly text: string; readonly step_ref: string }[];
   readonly instructions_total: number;
   readonly instructions_truncated: boolean;
+  /** Total authored ingredient lines and whether the returned list is complete. */
+  readonly ingredients_total: number;
+  readonly ingredients_truncated: boolean;
   readonly metadata: Readonly<Record<string, string>>;
   readonly prepTime?: string;
   readonly cookTime?: string;
@@ -185,6 +195,12 @@ function summaryOf(recipe: ObsidianRecipe, matchedFields: readonly string[] = []
     servings: parseServings(recipe.servings),
     difficulty: boundedText(recipe.difficulty, MAX_METADATA_CHARS),
     matched_fields: Object.freeze([...matchedFields]),
+    ingredient_preview: Object.freeze(
+      recipe.ingredients
+        .slice(0, 3)
+        .map((ingredient) => boundedText(ingredient.original ?? ingredient.name, 100))
+        .filter(Boolean)
+    ),
   });
 }
 
@@ -218,6 +234,8 @@ function detailOf(recipe: ObsidianRecipe, matchedFields: readonly string[] = [])
     }))),
     instructions_total: recipe.instructions.length,
     instructions_truncated: recipe.instructions.length > MAX_INSTRUCTIONS || recipe.instructions.some((step) => step.text.length > MAX_TEXT_CHARS),
+    ingredients_total: recipe.ingredients.length,
+    ingredients_truncated: recipe.ingredients.length > MAX_INGREDIENTS,
     metadata: recipeMetadata(recipe),
     ...(boundedText(recipe.prepTime, 40) ? { prepTime: boundedText(recipe.prepTime, 40) } : {}),
     ...(boundedText(recipe.cookTime, 40) ? { cookTime: boundedText(recipe.cookTime, 40) } : {}),

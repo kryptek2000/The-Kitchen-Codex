@@ -25,6 +25,8 @@ export interface EffectiveNutritionLine {
   readonly line_ref: string;
   readonly source_status: LiveRowState['status'];
   readonly status: EffectiveNutritionStatus;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly mass_basis_issue?: string;
   /** A validated contribution may contain only unknown nutrients; it remains visible but is not coverage. */
   readonly candidate_contribution?: AiNutrientContribution;
   readonly contribution?: AiNutrientContribution;
@@ -186,19 +188,20 @@ export function deriveNutritionCoverage(
   let reviewSuggested = 0;
 
   const lines = rows.map((row): EffectiveNutritionLine => {
+    const issue = row.mass_basis_issue !== undefined ? { mass_basis_issue: row.mass_basis_issue } : {};
     if (row.status === 'matched') {
       sourceBacked += 1;
-      return { line_ref: row.line_ref, source_status: row.status, status: 'source_backed', known_nutrients: [], unknown_nutrients: [], resolved: true, partial_known: false };
+      return { line_ref: row.line_ref, source_status: row.status, status: 'source_backed', ...issue, known_nutrients: [], unknown_nutrients: [], resolved: true, partial_known: false };
     }
     if (row.status === 'qualitative') {
       qualitative += 1;
-      return { line_ref: row.line_ref, source_status: row.status, status: 'qualitative', known_nutrients: [], unknown_nutrients: [], resolved: true, partial_known: false };
+      return { line_ref: row.line_ref, source_status: row.status, status: 'qualitative', ...issue, known_nutrients: [], unknown_nutrients: [], resolved: true, partial_known: false };
     }
 
     const candidateContribution = candidateByRef.get(row.line_ref);
     if (candidateContribution?.disposition === 'excluded') {
       excluded += 1;
-      return { line_ref: row.line_ref, source_status: row.status, status: 'excluded', candidate_contribution: candidateContribution, known_nutrients: [], unknown_nutrients: [], resolved: false, partial_known: false };
+      return { line_ref: row.line_ref, source_status: row.status, status: 'excluded', ...issue, candidate_contribution: candidateContribution, known_nutrients: [], unknown_nutrients: [], resolved: false, partial_known: false };
     }
     const contribution = contributionByRef.get(row.line_ref);
     if (contribution) {
@@ -215,6 +218,7 @@ export function deriveNutritionCoverage(
         status: ai
           ? partial ? 'ai_estimated_partial' : 'ai_estimated'
           : partial ? 'source_backed_contribution_partial' : 'source_backed_contribution',
+        ...issue,
         candidate_contribution: candidateContribution,
         contribution,
         known_nutrients: known,
@@ -231,6 +235,7 @@ export function deriveNutritionCoverage(
       line_ref: row.line_ref,
       source_status: row.status,
       status: row.status,
+      ...issue,
       ...(candidateContribution ? { candidate_contribution: candidateContribution } : {}),
       unknown_nutrients: candidateContribution ? [...candidateContribution.unknown_nutrients] : [],
       known_nutrients: [],

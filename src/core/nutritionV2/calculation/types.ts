@@ -143,6 +143,13 @@ export interface CalculationIngredientInput {
   readonly count_portion_selection?: unknown;
   /** Explicit user-entered total ingredient-line weight (optional). */
   readonly user_mass_selection?: unknown;
+  /**
+   * Justified edible-yield assumption over the AUTHORED purchased mass. It is
+   * a transformation of direct mass, never a competing mass claim: the
+   * purchased quantity stays authored and this records how much of it is
+   * edible/consumed.
+   */
+  readonly edible_yield_selection?: unknown;
 }
 
 export interface CalculationRequest {
@@ -196,8 +203,46 @@ export interface AiEstimateEvidence {
   readonly provenance: 'ai_estimate';
 }
 
+/**
+ * A justified edible-yield assumption over one authored purchased mass. The
+ * calculator re-derives every binding: the authored direct mass, the ingredient
+ * identity, the authenticated food record, the percentage bounds and the
+ * arithmetic. It never trusts a caller-supplied edible mass.
+ */
+export interface EdibleYieldSelection {
+  readonly calculation_version: string;
+  readonly line_ref: string;
+  readonly ingredient_identity_digest: string;
+  readonly bundle_release: string;
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  /** The authored purchased mass this assumption applies to. */
+  readonly purchased_grams: number;
+  /** Edible/consumed fraction, strictly between 0 and 100. */
+  readonly yield_percent: number;
+  /** Derived `purchased_grams * yield_percent / 100` (re-verified). */
+  readonly edible_grams: number;
+  readonly basis: 'shiso_estimate' | 'authenticated_source';
+  /** Bounded digest of the disclosed rationale; the prose is stored with the review. */
+  readonly rationale_digest: string;
+  readonly selection_digest: string;
+}
+
+export interface EdibleYieldEvidence {
+  readonly purchased_grams: number;
+  readonly yield_percent: number;
+  readonly edible_grams: number;
+  readonly basis: 'shiso_estimate' | 'authenticated_source';
+}
+
 export type MassSource =
   | 'direct_mass'
+  /**
+   * The authored direct mass reduced by a justified edible-yield assumption
+   * (bone, shells, peels, pits). The purchased mass remains authored; the
+   * assumption is disclosed and persisted, never presented as USDA evidence.
+   */
+  | 'edible_yield'
   | 'source_portion'
   | 'count_portion'
   | 'user_mass'
@@ -250,6 +295,20 @@ export interface IngredientCalculationEvidence {
    */
   readonly ai_estimate?: AiEstimateEvidence;
   /**
+   * Edible-yield evidence for an `edible_yield` result: authored purchased
+   * grams, the applied percentage and the resulting edible grams. The
+   * assumption is SHISO's bounded estimate (or an authenticated source
+   * fraction), never USDA nutrient evidence.
+   */
+  readonly edible_yield?: EdibleYieldEvidence;
+  /**
+   * Actionable purchased-versus-edible measurement-basis uncertainty. Present
+   * when the selected record names an edible fraction but the authored direct
+   * mass is a whole/purchased form and no justified yield resolves it. The line
+   * has no resolved edible mass and contributes no nutrients.
+   */
+  readonly mass_basis_issue?: string;
+  /**
    * Verified Kitchen Codex household-portion evidence for a
    * `household_portion` result. Every field is re-derived and re-verified by the
    * calculation boundary; the working-state selection is never trusted alone.
@@ -276,6 +335,8 @@ export interface IngredientCalculationEvidence {
 export interface UnresolvedIngredient {
   readonly line_ref: string;
   readonly outcome: IngredientOutcome;
+  /** Review-only actionable basis issue; never persisted as schema evidence. */
+  readonly mass_basis_issue?: string;
 }
 
 export interface NutrientTotalResult {

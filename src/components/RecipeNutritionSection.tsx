@@ -228,14 +228,14 @@ export const RecipeNutritionSection: React.FC<RecipeNutritionSectionProps> = ({
             derivedNutrition={derivedNutrition}
             derivedPartialNutrients={advancedPartialNutrients(presentation)}
             derivedSourceLabel={derivedNutrition ? (() => {
-              if (presentation.advanced?.schema === 5 || presentation.advanced?.schema === 6) {
+              if (presentation.advanced?.schema === 5 || (presentation.advanced?.schema === 6 || presentation.advanced?.schema === 7)) {
                 const contributions = presentation.advanced.ai_contributions ?? [];
                 const hasBranded = contributions.some((line) => line.source_kind === 'usda_branded');
                 const hasAi = contributions.some((line) => line.classification === 'ai_estimate');
                 if (hasBranded && hasAi) return 'Advanced Nutrition · includes USDA Branded and AI estimates';
                 if (hasBranded) return 'Advanced Nutrition · includes USDA Branded evidence';
                 if (hasAi) return 'Advanced Nutrition · includes AI estimates';
-                if (presentation.advanced.schema === 6 && (presentation.advanced.nutrient_supplements?.length ?? 0) > 0) {
+                if ((presentation.advanced.schema === 6 || presentation.advanced.schema === 7) && (presentation.advanced.nutrient_supplements?.length ?? 0) > 0) {
                   return 'Advanced Nutrition · includes supplemental AI estimates';
                 }
                 return 'Advanced Nutrition · reviewed contributions';

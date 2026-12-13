@@ -60,8 +60,19 @@ describe('ACI-04 — SHISO research capability integration', () => {
     expect(args.context).toBe('Home cook.');
   });
 
-  it('turns an unusable research request into a precise research refusal, not another tool', () => {
+  it('accepts the protocol tool self-identification key in research args', () => {
     const decision = parseShisoDecision({
+      kind: 'tool_request',
+      tool: 'research_culinary',
+      args: { tool: 'research_culinary', question: 'What is epazote?' },
+    });
+    expect(decision?.kind).toBe('tool_request');
+    if (decision?.kind !== 'tool_request') return;
+    const args = decision.args as Extract<typeof decision.args, { tool: 'research_culinary' }>;
+    expect(args.question).toBe('What is epazote?');
+  });
+
+  it('turns an unusable research request into a precise research refusal, not another tool', () => {    const decision = parseShisoDecision({
       kind: 'tool_request',
       tool: 'research_culinary',
       args: { aspects: ['flavor'] },

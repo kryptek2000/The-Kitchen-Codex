@@ -283,8 +283,17 @@ export function extractWebResultsFromGrounding(
   rawProviderResponse: unknown
 ): Array<Record<string, unknown>> {
   if (!isPlainObject(rawProviderResponse)) return [];
-  const metadata = (rawProviderResponse as Record<string, unknown>)['groundingMetadata'];
-  if (!isPlainObject(metadata)) return [];
+  const raw = rawProviderResponse as Record<string, unknown>;
+  // The SDK exposes grounding metadata on the first candidate; some callers
+  // (and older mocks) pass the metadata-bearing object directly. Accept both
+  // shapes so a real provider response is never mistaken for "no citations".
+  const direct = raw['groundingMetadata'];
+  const candidates = raw['candidates'];
+  const candidateMetadata = Array.isArray(candidates) && isPlainObject(candidates[0])
+    ? (candidates[0] as Record<string, unknown>)['groundingMetadata']
+    : undefined;
+  const metadata = isPlainObject(direct) ? direct : isPlainObject(candidateMetadata) ? candidateMetadata : undefined;
+  if (metadata === undefined) return [];
   const chunks = (metadata as Record<string, unknown>)['groundingChunks'];
   if (!Array.isArray(chunks)) return [];
 

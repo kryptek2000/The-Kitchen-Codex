@@ -96,6 +96,7 @@ describe('ARC-1B-F2 context reproduction', () => {
         servings: 2,
         difficulty: 'Easy',
         matched_fields: ['title'],
+          ingredient_preview: [],
       }],
       total_matches: 1,
       truncated: false,

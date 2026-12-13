@@ -44,14 +44,12 @@ import {
   nutritionInterpretRateLimiter,
   shisoConversationRateLimiter,
   shisoResearchRateLimiter,
+  kitchenInterpretRateLimiter,
   nutritionPlanRateLimiter,
   nutritionContextRateLimiter,
   nutritionContextReconcileRateLimiter,
   usdaBrandedLookupRateLimiter,
   metadataRecoveryRateLimiter,
-  kitchenInterpretRateLimiter,
-  kitchenRankRateLimiter,
-  kitchenDiscoverRateLimiter,
   createRecipeRateLimiter,
   imageGenerateRateLimiter,
   imagePreviewRateLimiter,
@@ -65,8 +63,6 @@ import {
   getClientIp,
 } from "./rateLimiter.js";
 import { interpretKitchenQuestionOnServer } from "./kitchenInterpret.js";
-import { rankKitchenCandidatesOnServer } from "./kitchenRank.js";
-import { discoverKitchenRecipesOnServer } from "./kitchenDiscover.js";
 import { getAiProviderStatus } from "./ai/providerStatus.js";
 import { buildProviderCatalog } from "./ai/providerCatalog.js";
 import { refreshOpenRouterCatalog } from "./ai/openRouterCatalog.js";
@@ -139,16 +135,6 @@ import {
   sniffGeneratedImageMime,
   MAX_GENERATED_IMAGE_BYTES,
 } from "../src/core/recipeImage.js";
-import {
-  sanitizeCandidateEvidenceList,
-  MAX_KITCHEN_CANDIDATES,
-  MAX_RANKED_RESULTS,
-} from "../src/utils/kitchenRanking.js";
-import {
-  MAX_DISCOVERY_QUESTION_LENGTH,
-  MAX_WEB_RESULTS,
-} from "../src/utils/kitchenDiscovery.js";
-import { sanitizeKitchenIntent } from "../src/utils/kitchenIntent.js";
 import { safeFetchImage, WafProtectionError } from "./ssrfGuard.js";
 import { createSecurityMiddleware } from "./securityHeaders.js";
 import {
@@ -1783,6 +1769,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     routeCancellationMiddleware,
     requireAiAccessToken,
     shisoResearchRateLimiter,
+  kitchenInterpretRateLimiter,
     textPricingGuard,
     async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
@@ -2347,142 +2334,6 @@ export function createApp(opts: CreateAppOptions): express.Express {
         ok: false,
         error: "An unexpected error occurred while interpreting the question. Please try again.",
       });
-    }
-  });
-
-  // Ask My Kitchen candidate ranking endpoint with rate limiting & input
-  // validation. The client already built the DETERMINISTIC candidate set locally;
-  // this endpoint only ranks that compact evidence (never sees the vault).
-  // Ranking is advisory: a provider failure must NOT fail the local request, so
-  // this route returns a safe non-sensitive failure for the client to degrade.
-  app.post("/api/kitchen/rank", requireAiAccessToken, textPricingGuard, kitchenRankRateLimiter, async (req, res) => {
-    const clientIp = getClientIp(req);
-
-    try {
-      if (!req.body || typeof req.body !== "object") {
-        return res.status(400).json({ ok: false, error: "Invalid request payload." });
-      }
-
-      const rawQuestion = req.body.question;
-      if (typeof rawQuestion !== "string") {
-        return res.status(400).json({ ok: false, error: '"question" must be a string.' });
-      }
-      const question = rawQuestion.trim();
-      if (!question) {
-        return res.status(400).json({ ok: false, error: '"question" is required.' });
-      }
-      if (question.length > 500) {
-        return res.status(400).json({ ok: false, error: '"question" exceeds maximum length (500 characters).' });
-      }
-
-      if (!Array.isArray(req.body.candidates)) {
-        return res.status(400).json({ ok: false, error: '"candidates" must be an array.' });
-      }
-      if (req.body.candidates.length > MAX_KITCHEN_CANDIDATES) {
-        return res.status(400).json({
-          ok: false,
-          error: `"candidates" exceeds maximum length (${MAX_KITCHEN_CANDIDATES}).`,
-        });
-      }
-
-      const candidates = sanitizeCandidateEvidenceList(req.body.candidates, {
-        maxCandidates: MAX_KITCHEN_CANDIDATES,
-      });
-      if (candidates.length === 0) {
-        return res.status(400).json({ ok: false, error: '"candidates" must contain at least one valid candidate.' });
-      }
-
-      // Re-sanitize the intent defensively (never trust client intent). If it is
-      // invalid, fall back to a minimal vault intent so ranking still runs.
-      const sanitizedIntent = sanitizeKitchenIntent(req.body.intent) ?? {
-        version: 1,
-        intent: "find_recipes",
-        source: "vault",
-        constraints: {},
-        preferences: {},
-        requiresClarification: false,
-      };
-
-      const rawResultCount = req.body.resultCount;
-      const resultCount =
-        typeof rawResultCount === "number" && Number.isFinite(rawResultCount)
-          ? Math.max(1, Math.min(MAX_RANKED_RESULTS, Math.round(rawResultCount)))
-          : MAX_RANKED_RESULTS;
-
-      const userSelection = parseTextSelectionHeader(req.headers);
-
-      const ranked = await rankKitchenCandidatesOnServer({
-        question,
-        intent: sanitizedIntent,
-        candidates,
-        resultCount,
-      }, userSelection);
-
-      if (!ranked) {
-        return res.json({ ok: false, source: "deterministic" });
-      }
-
-      return res.json({ ok: true, source: "ai", ranked });
-    } catch (error: any) {
-      const errorMsg = error?.message || "";
-      console.error(`[${new Date().toISOString()}] [Client: ${clientIp}] Kitchen Rank Error:`, errorMsg);
-      return res.json({ ok: false, source: "deterministic" });
-    }
-  });
-
-  // Ask My Kitchen web discovery endpoint with rate limiting & input validation.
-  // Discovery is QUERY-ONLY: it never accepts or fetches an arbitrary URL target,
-  // never accesses the vault/filesystem, and never turns a web result into a
-  // Recipe. Result URLs come only from provider grounding (no hallucinated URLs).
-  app.post("/api/kitchen/discover", requireAiAccessToken, textPricingGuard, kitchenDiscoverRateLimiter, async (req, res) => {
-    const clientIp = getClientIp(req);
-
-    try {
-      if (!req.body || typeof req.body !== "object") {
-        return res.status(400).json({ ok: false, source: "web", reason: "unavailable", results: [] });
-      }
-
-      const rawQuestion = req.body.question;
-      if (typeof rawQuestion !== "string") {
-        return res.status(400).json({ ok: false, source: "web", reason: "unavailable", results: [] });
-      }
-      const question = rawQuestion.trim();
-      if (!question) {
-        return res.status(400).json({ ok: false, source: "web", reason: "unavailable", results: [] });
-      }
-      if (question.length > MAX_DISCOVERY_QUESTION_LENGTH) {
-        return res.status(400).json({
-          ok: false,
-          source: "web",
-          reason: "unavailable",
-          results: [],
-        });
-      }
-
-      const sanitizedIntent = sanitizeKitchenIntent(req.body.intent);
-      if (!sanitizedIntent) {
-        return res.status(400).json({ ok: false, source: "web", reason: "unavailable", results: [] });
-      }
-
-      const rawMax = req.body.maxResults;
-      const maxResults =
-        typeof rawMax === "number" && Number.isFinite(rawMax)
-          ? Math.max(1, Math.min(MAX_WEB_RESULTS, Math.round(rawMax)))
-          : MAX_WEB_RESULTS;
-
-      const userSelection = parseTextSelectionHeader(req.headers);
-
-      const response = await discoverKitchenRecipesOnServer({
-        question,
-        intent: sanitizedIntent,
-        maxResults,
-      }, userSelection);
-
-      return res.json(response);
-    } catch (error: any) {
-      const errorMsg = error?.message || "";
-      console.error(`[${new Date().toISOString()}] [Client: ${clientIp}] Kitchen Discovery Error:`, errorMsg);
-      return res.json({ ok: false, source: "web", reason: "unavailable", results: [] });
     }
   });
 

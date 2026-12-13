@@ -16,6 +16,7 @@ import React, { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
 import App from '../../src/App';
@@ -167,6 +168,120 @@ function scriptedNetwork(): NetworkAdapter {
         model_invocations_used: (inbound.model_invocations_used ?? 0) + 1,
         tool_calls_used: inbound.tool_calls_used ?? 0 });
     }
+    if (path === '/api/shiso/nutrition') {
+      // Deterministic provider fixture for the four Wings lines that have no
+      // authenticated amount. The digest binds the fixture to the exact
+      // recipe snapshot the mounted App sent.
+      const request = body as {
+        recipe: {
+          title: string;
+          servings: number;
+          ingredients: Array<{ line_ref: string; text: string }>;
+          instructions: string[];
+        };
+      };
+      const canonical = JSON.stringify({
+        title: request.recipe.title.slice(0, 200),
+        servings: request.recipe.servings,
+        ingredients: request.recipe.ingredients,
+        instructions: request.recipe.instructions,
+      });
+      const digest = createHash('sha256').update(canonical).digest('hex');
+      const specs: ReadonlyArray<{
+        readonly match: RegExp;
+        readonly grams: number;
+        readonly basis: string;
+        readonly nutrients: Record<string, { readonly amount: number; readonly unit: string }>;
+        readonly unknown: readonly string[];
+        readonly assumption: string;
+      }> = [
+        {
+          match: /baking powder/i,
+          grams: 9.2,
+          basis: 'Two level teaspoons of double-acting baking powder, about 4.6 g each.',
+          nutrients: {
+            calories: { amount: 5, unit: 'kcal' },
+            protein: { amount: 0, unit: 'g' },
+            carbohydrates: { amount: 2.4, unit: 'g' },
+            fat: { amount: 0, unit: 'g' },
+            fiber: { amount: 0, unit: 'g' },
+            sodium: { amount: 976, unit: 'mg' },
+          },
+          unknown: [],
+          assumption: 'Estimated from a typical double-acting baking powder; sodium varies by brand.',
+        },
+        {
+          match: /habanero/i,
+          grams: 15,
+          basis: 'One small habanero pepper, stem and seeds removed, about 15 g.',
+          nutrients: {
+            calories: { amount: 6, unit: 'kcal' },
+            protein: { amount: 0.3, unit: 'g' },
+            carbohydrates: { amount: 1.2, unit: 'g' },
+            fat: { amount: 0.1, unit: 'g' },
+            fiber: { amount: 0.2, unit: 'g' },
+            sodium: { amount: 1, unit: 'mg' },
+          },
+          unknown: ['vitamin_c'],
+          assumption: 'Estimated from a typical raw habanero; vitamin C is not reported.',
+        },
+        {
+          match: /lime juice/i,
+          grams: 30,
+          basis: 'Two level tablespoons of fresh lime juice, about 15 g each.',
+          nutrients: {
+            calories: { amount: 8, unit: 'kcal' },
+            protein: { amount: 0.1, unit: 'g' },
+            carbohydrates: { amount: 2.6, unit: 'g' },
+            fat: { amount: 0, unit: 'g' },
+            fiber: { amount: 0.1, unit: 'g' },
+            sodium: { amount: 1, unit: 'mg' },
+          },
+          unknown: [],
+          assumption: 'Estimated from typical fresh lime juice; variety changes acidity, not energy materially.',
+        },
+        {
+          match: /apple cider vinegar/i,
+          grams: 15,
+          basis: 'One level tablespoon of apple cider vinegar, about 15 g.',
+          nutrients: {
+            calories: { amount: 3, unit: 'kcal' },
+            protein: { amount: 0, unit: 'g' },
+            carbohydrates: { amount: 0.1, unit: 'g' },
+            fat: { amount: 0, unit: 'g' },
+            fiber: { amount: 0, unit: 'g' },
+            sodium: { amount: 0, unit: 'mg' },
+          },
+          unknown: [],
+          assumption: 'Estimated from a typical 5% acidity apple cider vinegar.',
+        },
+      ];
+      const contributions = request.recipe.ingredients.flatMap((line) => {
+        const spec = specs.find((candidate) => candidate.match.test(line.text));
+        if (spec === undefined) return [];
+        return [{
+          line_ref: line.line_ref,
+          ingredient: line.text,
+          quantity_basis: spec.basis,
+          weight_grams: spec.grams,
+          classification: 'ai_estimate',
+          confidence: 'medium',
+          disposition: 'edible',
+          exclusion_role: 'none',
+          exclusion_assumption: '',
+          nutrients: spec.nutrients,
+          unknown_nutrients: spec.unknown,
+          assumptions: [spec.assumption],
+          sources: [],
+        }];
+      });
+      return response({
+        ok: true,
+        recipe_digest: digest,
+        servings: request.recipe.servings,
+        contributions,
+      });
+    }
     if (path === '/api/nutrition/product-access') {
       return response({ ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' });
     }
@@ -248,6 +363,62 @@ const CALCIUM_SESSION_RESULT = createAdvancedNutritionSession({
 if (!CALCIUM_SESSION_RESULT.ok) throw new Error('calcium fixture USDA session failed');
 const CALCIUM_SESSION = CALCIUM_SESSION_RESULT.session;
 
+// ---------------------------------------------------------------------------
+// ACI-LA2-F1-B — mounted Wings lifecycle
+// ---------------------------------------------------------------------------
+
+const WINGS_MARKDOWN = `---
+title: "Mango Habanero Wings"
+tags:
+  - food/recipes
+category: Dinner
+cuisine: Test fixture
+servings: 4
+---
+# Mango Habanero Wings
+## Ingredients
+- [ ] 2 lb chicken wings, split into flats and drumettes, tips removed
+- [ ] 2 tsp aluminum-free baking powder
+- [ ] 0.75 tsp fine sea salt, divided
+- [ ] 0.5 tsp garlic powder
+- [ ] 1 cup ripe mango, peeled and diced
+- [ ] 1 habanero pepper, stemmed, halved, and seeded; use to taste
+- [ ] 2 tbsp fresh lime juice
+- [ ] 1 tbsp honey
+- [ ] 1 tbsp apple cider vinegar
+- [ ] 2 tbsp water
+- [ ] 1 tbsp unsalted butter
+- [ ] 2 tbsp fresh cilantro, chopped
+## Instructions
+1. Toss the wings with baking powder and salt.
+2. Roast until crisp.
+3. Simmer the mango, habanero, lime, honey, vinegar and water into a glaze.
+4. Toss the wings in the glaze with butter and cilantro.
+`;
+
+const WINGS_BUNDLE = buildMatchingBundle([
+  { fdcId: 7201, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, wing, meat and skin, raw', caloriesAmount: 191 },
+  { fdcId: 7202, dataType: 'sr_legacy', description: 'Chicken, broilers or fryers, wing, meat only, raw', caloriesAmount: 120 },
+  { fdcId: 7107, dataType: 'sr_legacy', description: 'Leavening agents, baking powder, double-acting, straight phosphate', caloriesAmount: 53 },
+  { fdcId: 7100, dataType: 'sr_legacy', description: 'Salt, table', portions: [{ amount: 1, measure: 'tsp', gram_weight: 6, sequence: 1 }] },
+  { fdcId: 7101, dataType: 'sr_legacy', description: 'Spices, garlic powder', portions: [{ amount: 1, measure: 'tsp', gram_weight: 3.1, sequence: 1 }] },
+  { fdcId: 7102, dataType: 'sr_legacy', description: 'Mangos, raw', portions: [{ amount: 1, measure: 'cup', gram_weight: 165, sequence: 1 }] },
+  { fdcId: 7108, dataType: 'sr_legacy', description: 'Peppers, hot chili, habanero, raw', caloriesAmount: 40 },
+  { fdcId: 7109, dataType: 'sr_legacy', description: 'Lime juice, raw', caloriesAmount: 25 },
+  { fdcId: 7103, dataType: 'sr_legacy', description: 'Honey', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 21, sequence: 1 }] },
+  { fdcId: 7110, dataType: 'sr_legacy', description: 'Vinegar, cider', caloriesAmount: 21 },
+  { fdcId: 7106, dataType: 'sr_legacy', description: 'Water, tap', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 14.8, sequence: 1 }] },
+  { fdcId: 7104, dataType: 'sr_legacy', description: 'Butter, unsalted', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 14.2, sequence: 1 }] },
+  { fdcId: 7105, dataType: 'sr_legacy', description: 'Coriander (cilantro) leaves, raw', portions: [{ amount: 1, measure: 'tbsp', gram_weight: 4, sequence: 1 }] },
+]);
+const WINGS_RECORDS = WINGS_BUNDLE.records.map(({ record_digest, ...record }) => withCanonicalRecordDigest(record));
+const WINGS_SESSION_RESULT = createAdvancedNutritionSession({
+  ...WINGS_BUNDLE.manifest,
+  canonical_content_digest: computeCanonicalContentDigest(WINGS_RECORDS),
+}, WINGS_RECORDS);
+if (!WINGS_SESSION_RESULT.ok) throw new Error('wings fixture USDA session failed');
+const WINGS_SESSION = WINGS_SESSION_RESULT.session;
+
 function CaptureShiso({ onReady }: { readonly onReady: (value: ShisoEntryPoints) => void }) {
   const shiso = useShiso();
   useEffect(() => onReady(shiso), [onReady, shiso]);
@@ -273,8 +444,9 @@ const roots: string[] = [];
 
 async function mountApp(
   markdown = RECIPE_MARKDOWN,
-  options: { readonly failWrites?: boolean; readonly session?: typeof SESSION } = {},
+  options: { readonly failWrites?: boolean; readonly session?: typeof SESSION; readonly title?: string } = {},
 ): Promise<MountedApp> {
+  const recipeTitle = options.title ?? 'Correction Fixture';
   window.localStorage.clear();
   settingsValues.clear();
   settingsValues.set(AI_SELECTION_SETTINGS_KEY, {
@@ -291,10 +463,10 @@ async function mountApp(
   const rootPath = await mkdtemp(join('/tmp', 'tkc-nut-intel-correction-'));
   roots.push(rootPath);
   const name = 'Disposable Correction Vault';
-  const recipePath = join(rootPath, 'Recipes', 'Dinner', 'Correction Fixture.md');
+  const recipePath = join(rootPath, 'Recipes', 'Dinner', `${recipeTitle}.md`);
   await mkdir(dirname(recipePath), { recursive: true });
   await writeFile(recipePath, markdown, 'utf8');
-  await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll('Correction Fixture', 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
+  await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll(recipeTitle, 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
   const root = new DiskDirectoryHandle(name, rootPath, options.failWrites === true);
   (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
 
@@ -324,10 +496,10 @@ async function mountApp(
   fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }, { timeout: 15000 }));
   await screen.findByText(new RegExp(`Connected live to vault "${name}"`), {}, { timeout: 15000 });
   fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Correction Fixture' }, { timeout: 15000 }));
+  fireEvent.click(await screen.findByRole('button', { name: recipeTitle }, { timeout: 15000 }));
 
   const loaded = await loadVaultContent(createBrowserVaultAdapter(root));
-  const recipe = loaded.recipes.find((entry) => entry.title === 'Correction Fixture');
+  const recipe = loaded.recipes.find((entry) => entry.title === recipeTitle);
   if (!recipe) throw new Error('disposable recipe was not loaded');
   const adaptation = adaptRecipe(recipe);
   if (!adaptation.ok) throw new Error('recipe adaptation failed');
@@ -367,11 +539,18 @@ function tool(tool: string, args: Record<string, unknown> = {}) {
 }
 const final = { kind: 'reply', text: 'Fixture finished.' };
 async function prepare(app: MountedApp, standing = true) {
-  fireEvent.click(await screen.findByRole('button', { name: 'Generate Nutrition' }, limit));
-  await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, limit);
+  fireEvent.click(await screen.findByRole('button', { name: /^(?:Generate Nutrition|Open (?:Saved|Working) Advanced Report)$/ }, limit));
+  try {
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, { timeout: 2000 });
+  } catch {
+    // A saved block opens its read-only report first; the explicit
+    // Edit / Re-analyze action initializes the working analyzer.
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit / Re-analyze Nutrition' }, limit));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, limit);
+  }
   await waitFor(() => expect(app.current().canApplyNutritionReview).toBe(true), limit);
   const toggle = await screen.findByTestId('shiso-nutrition-authority-toggle') as HTMLInputElement;
-  if (standing && !toggle.checked) fireEvent.click(toggle);
+  if (toggle.checked !== standing) fireEvent.click(toggle);
   await waitFor(() => expect(toggle.checked).toBe(standing));
   fireEvent.click(screen.getByRole('button', { name: 'Close Advanced Nutrition' }));
 }
@@ -941,3 +1120,377 @@ it.each(['recipe','Vault'])('holds a nutrition tool request across an actual %s 
   expect(await readFile(neighborPath,'utf8')).toBe(other);
   expect(await readFile(app.recipePath,'utf8')).toContain('111');
 },60000);
+
+it('mounted Wings: completes all twelve authored lines, accepts four AI contributions, auto-applies and saves under standing authority, reopens, and refuses persistence after do-not-save or revocation', async () => {
+  const app = await mountApp(WINGS_MARKDOWN, { session: WINGS_SESSION, title: 'Mango Habanero Wings' });
+  await prepare(app, true);
+  const adaptation = adaptRecipe(app.recipe);
+  if (!adaptation.ok) throw new Error('wings adaptation failed');
+  const adapted = adaptation.recipe.adapted;
+  expect(adapted).toHaveLength(12);
+  const refs = adapted.map((entry) => entry.line_ref);
+  const wingsLine = refs[0]!;
+  const rationale = 'Bone, tips and joints are discarded; edible meat and skin are about 60% of purchased wing mass.';
+  const selection = (
+    lineRef: string,
+    fdcId: number,
+    extra: Record<string, unknown> = {},
+  ) => tool('select_usda_nutrition_source', { line_ref: lineRef, fdc_id: fdcId, ...extra });
+
+  // Turn 1: run the analysis, discover the authenticated wing record, reject a
+  // non-catalog selection, then select the real record with a disclosed yield.
+  cycle(
+    tool('run_nutrition_analysis'),
+    tool('search_usda_foods', { query: '7201' }),
+    selection(wingsLine, 999999),
+    // The same authenticated record WITHOUT the required yield must be refused:
+    // the purchased wing mass cannot become edible meat-and-skin nutrition.
+    selection(wingsLine, 7201),
+    selection(wingsLine, 7201, {
+      edible_yield_percent: 60,
+      edible_yield_rationale: rationale,
+    }),
+  );
+  await send('Analyze the wings recipe, find the authenticated wing record, and select it with a disclosed edible yield.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'run_nutrition_analysis' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  const discovery = observations.find((entry) => entry.tool === 'search_usda_foods');
+  expect(discovery?.ok).toBe(true);
+  expect(discovery?.data?.['results']?.some((entry: any) => entry.fdc_id === 7201)).toBe(true);
+  const failedWingSelections = observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false);
+  expect(failedWingSelections[0]?.code).toBe('invalid_selection');
+  expect(failedWingSelections[1]?.code).toBe('edible_basis_required');
+  expect(failedWingSelections[1]?.message).toContain('edible fraction');
+  expect(failedWingSelections[1]?.message).toContain('edible yield');
+  const wingSelection = observations.find((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === true);
+  expect(wingSelection?.data?.['description']).toBe('Chicken, broilers or fryers, wing, meat and skin, raw');
+  expect(wingSelection?.data?.['resolved_grams']).toBeCloseTo(907.18474 * 0.6, 6);
+  expect(wingSelection?.data?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate' });
+  expect(wingSelection?.data?.['edible_yield']?.purchased_grams).toBeCloseTo(907.18474, 6);
+  expect(wingSelection?.data?.['edible_yield']?.edible_grams).toBeCloseTo(907.18474 * 0.6, 6);
+
+  // Turn 2: select the authenticated source portions for the first four
+  // non-wing lines that are not AI-estimated.
+  cycle(
+    selection(refs[2]!, 7100, { portion_index: 0 }),
+    selection(refs[3]!, 7101, { portion_index: 0 }),
+    selection(refs[4]!, 7102, { portion_index: 0 }),
+    selection(refs[7]!, 7103, { portion_index: 0 }),
+  );
+  await send('Select the authenticated sources for salt, garlic powder, mango, and honey.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(5),
+    { timeout: 30000 },
+  );
+
+  // Turn 3: select the remaining source-backed lines, then read the live review.
+  cycle(
+    selection(refs[9]!, 7106, { portion_index: 0 }),
+    selection(refs[10]!, 7104, { portion_index: 0 }),
+    selection(refs[11]!, 7105, { portion_index: 0 }),
+    tool('get_nutrition_review', { include_ingredients: true }),
+  );
+  await send('Select the water, butter, and cilantro sources, then show the current nutrition review.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(8),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'get_nutrition_review')).toBe(true),
+    { timeout: 30000 },
+  );
+  const reviewed = observations.find((entry) => entry.tool === 'get_nutrition_review')?.data;
+  expect(reviewed?.total_ingredient_lines).toBe(12);
+  expect(reviewed?.resolved).toBe(12);
+  expect(reviewed?.source_backed).toBe(8);
+  expect(reviewed?.ai_estimated).toBe(4);
+  expect(reviewed?.partial_known).toBe(1);
+  expect(reviewed?.unresolved_count).toBe(0);
+  expect(reviewed?.counts_reconcile).toBe(true);
+  expect(reviewed?.working_review?.coverage).toMatchObject({
+    total: 12,
+    resolved: 12,
+    source_backed: 8,
+    ai_estimated: 4,
+    unresolved: 0,
+    partial_known: 1,
+    reconciled: true,
+  });
+  const reviewedWings = reviewed?.ingredients?.find((entry: any) => entry.line_ref === wingsLine);
+  expect(reviewedWings?.mass_source).toBe('edible_yield');
+  expect(reviewedWings?.resolved_grams).toBeCloseTo(907.18474 * 0.6, 6);
+  const aiLines = new Set(
+    (reviewed?.ingredients ?? [])
+      .filter((entry: any) => String(entry.status).startsWith('ai_estimated'))
+      .map((entry: any) => entry.line_ref),
+  );
+  expect(aiLines).toEqual(new Set([refs[1]!, refs[5]!, refs[6]!, refs[8]!]));
+  const reviewedTotals = reviewed?.working_review?.totals?.entire_recipe;
+  expect(typeof reviewedTotals?.calories).toBe('number');
+
+  // Turn 4: standing authority completes the remaining bounded work and applies
+  // and saves automatically. The four provider-shaped contributions were
+  // accepted by the mounted review, not supplied by the test as ideal rows.
+  const historyBefore = (settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length ?? 0;
+  cycle();
+  await send('Complete the nutrition for this recipe.');
+  await waitFor(
+    () => expect(document.body.textContent).toContain('Standing nutrition authority applied the reviewed result'),
+    { timeout: 60000 },
+  );
+  await waitFor(
+    async () => expect(await readFile(app.recipePath, 'utf8')).toContain('codex_nutrition:'),
+    { timeout: 60000 },
+  );
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), { timeout: 60000 });
+
+  const markdown = await readFile(app.recipePath, 'utf8');
+  const readback = parseObsidianRecipeMarkdown(markdown, app.recipe.fileName, app.recipe.filePath) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    schema?: number;
+    status?: string;
+    sources?: readonly string[];
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    ai_contributions?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  expect(block?.schema).toBe(7);
+  expect(block?.sources).toEqual(expect.arrayContaining(['usda_fdc', 'ai_estimate']));
+  expect(block?.ingredients).toHaveLength(8);
+  expect(block?.unresolved).toHaveLength(0);
+  expect(block?.ai_contributions).toHaveLength(4);
+  expect(new Set(block?.ai_contributions?.map((entry) => entry['line_ref']))).toEqual(
+    new Set([refs[1]!, refs[5]!, refs[6]!, refs[8]!]),
+  );
+  expect(new Set([
+    ...(block?.ingredients ?? []).map((entry) => entry['line_ref']),
+    ...(block?.ai_contributions ?? []).map((entry) => entry['line_ref']),
+  ])).toEqual(new Set(refs));
+  expect(block?.ai_contributions?.every((entry) => entry['classification'] === 'ai_estimate')).toBe(true);
+  const habaneroContribution = block?.ai_contributions?.find((entry) => entry['line_ref'] === refs[5]!);
+  expect(habaneroContribution?.['unknown_nutrients']).toContain('vitamin_c');
+  const persisted = block?.ingredients?.find((entry) => entry['line_ref'] === wingsLine);
+  expect(persisted?.['edible_yield']).toMatchObject({ yield_percent: 60, basis: 'shiso_estimate', rationale });
+  expect(persisted?.['conversion_basis']).toBe('direct_mass');
+  expect(persisted?.['amount']?.value).toBeCloseTo(907.18474 * 0.6, 6);
+  expect(persisted?.['source_food_id']).toBe('7201');
+  expect(persisted?.['source_release']).toBe(WINGS_SESSION.metadata().bundle_release);
+  expect((settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length).toBe(historyBefore + 1);
+  await record(app, 'wings-auto-saved');
+
+  // The saved block independently reconstructs the same edible yield, AI
+  // contributions, and provenance through the production hydration owner.
+  const { hydrateWorkingReview } = await import('../../src/core/nutritionV2/phase4');
+  const { buildReviewRows } = await import('../../src/core/nutritionV2/phase4/rows');
+  const hydrated = hydrateWorkingReview({
+    session: WINGS_SESSION,
+    recipeKey: adaptation.recipe.recipe_key,
+    baseServings: adaptation.recipe.base_servings,
+    adapted,
+    rows: buildReviewRows(WINGS_SESSION, adapted),
+    savedBlock: readback.codexNutrition as never,
+  });
+  expect(hydrated?.edibleYields[wingsLine]?.yield_percent).toBe(60);
+  expect(hydrated?.edibleYields[wingsLine]?.rationale).toBe(rationale);
+  expect(hydrated?.edibleYields[wingsLine]?.edible_grams).toBeCloseTo(907.18474 * 0.6, 6);
+  expect(hydrated?.aiNutrition?.contributions).toHaveLength(4);
+  expect(new Set(hydrated?.aiNutrition?.contributions.map((entry) => entry.line_ref))).toEqual(
+    new Set([refs[1]!, refs[5]!, refs[6]!, refs[8]!]),
+  );
+
+  // Mounted reopen: the real App reloads the canonical Markdown and reports the
+  // same saved totals and provenance.
+  fireEvent.click(screen.getByRole('button', { name: 'Close Shiso' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Back to Vault' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Mango Habanero Wings' }, limit));
+  const reviewsBeforeReopen = observations.filter((entry) => entry.tool === 'get_nutrition_review').length;
+  cycle(tool('get_current_recipe'), tool('get_nutrition_review', { include_ingredients: true }));
+  await send('Show the saved nutrition for the wings.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'get_nutrition_review')).toHaveLength(reviewsBeforeReopen + 1),
+    { timeout: 30000 },
+  );
+  const reopened = observations.filter((entry) => entry.tool === 'get_nutrition_review').at(-1)?.data;
+  const current = observations.filter((entry) => entry.tool === 'get_current_recipe').at(-1)?.data;
+  expect(reopened?.saved_nutrition?.state).toBe('saved');
+  expect(reopened?.saved_nutrition?.current).toBe(true);
+  expect(reopened?.saved_nutrition?.coverage).toMatchObject({ total: 12, resolved: 12, source_backed: 8, ai_estimated: 4 });
+  expect(reopened?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(reviewedTotals?.calories);
+  expect(current?.nutrition?.state).toBe('saved');
+  expect(current?.nutrition?.current).toBe(true);
+  expect(current?.working_nutrition_state).toBeNull();
+  await record(app, 'wings-reopened');
+
+  // Explicit do-not-save after a new working change: the review may recalculate,
+  // but no canonical write or restore-history entry occurs.
+  await prepare(app, true);
+  const appliesBeforeDoNotSave = observations.filter((entry) => entry.tool === 'apply_nutrition_review' && entry.ok).length;
+  cycle(
+    selection(wingsLine, 7201, {
+      edible_yield_percent: 55,
+      edible_yield_rationale: 'A drier roast discards more seam fat and connective tissue; about 55% remains edible.',
+    }),
+    tool('apply_nutrition_review'),
+  );
+  await send('Change the wing edible yield to 55 percent for this working review.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'apply_nutrition_review' && entry.ok).length).toBeGreaterThan(appliesBeforeDoNotSave),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect((app.current().workingRecipe?.changes ?? []).join(' ')).toContain('Advanced Nutrition applied'),
+    { timeout: 30000 },
+  );
+  const beforeDoNotSave = await readFile(app.recipePath, 'utf8');
+  const historyBeforeDoNotSave = (settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length ?? 0;
+  cycle();
+  await send('Complete the nutrition, but do not save.');
+  await waitFor(
+    () => expect(document.body.textContent).toMatch(/Nothing was applied or saved|No ingredient edits or saves were made/),
+    { timeout: 60000 },
+  );
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(await readFile(app.recipePath, 'utf8')).toBe(beforeDoNotSave);
+  expect((settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length).toBe(historyBeforeDoNotSave);
+  act(() => app.current().discardWorkingRecipe());
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), limit);
+
+  // Authority revocation: the same completion request can no longer persist.
+  await prepare(app, false);
+  const appliesBeforeRevoked = observations.filter((entry) => entry.tool === 'apply_nutrition_review' && entry.ok).length;
+  cycle(
+    selection(wingsLine, 7201, {
+      edible_yield_percent: 55,
+      edible_yield_rationale: 'A drier roast discards more seam fat and connective tissue; about 55% remains edible.',
+    }),
+    tool('apply_nutrition_review'),
+  );
+  await send('Change the wing edible yield to 55 percent for this working review.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'apply_nutrition_review' && entry.ok).length).toBeGreaterThan(appliesBeforeRevoked),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect((app.current().workingRecipe?.changes ?? []).join(' ')).toContain('Advanced Nutrition applied'),
+    { timeout: 30000 },
+  );
+  const beforeRevoked = await readFile(app.recipePath, 'utf8');
+  const historyBeforeRevoked = (settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length ?? 0;
+  cycle();
+  await send('Complete the nutrition for this recipe.');
+  await waitFor(
+    () => expect(document.body.textContent).toMatch(/Nothing was applied or saved|remain in the UNSAVED Advanced Nutrition review|No ingredient edits or saves were made/),
+    { timeout: 60000 },
+  );
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(await readFile(app.recipePath, 'utf8')).toBe(beforeRevoked);
+  expect((settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length).toBe(historyBeforeRevoked);
+  act(() => app.current().discardWorkingRecipe());
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), limit);
+}, 240000);
+
+it('mounted Wings: an omitted edible yield cannot persist the purchased mass as resolved edible nutrition', async () => {
+  const app = await mountApp(WINGS_MARKDOWN, { session: WINGS_SESSION, title: 'Mango Habanero Wings' });
+  await prepare(app, true);
+  const adaptation = adaptRecipe(app.recipe);
+  if (!adaptation.ok) throw new Error('wings adaptation failed');
+  const adapted = adaptation.recipe.adapted;
+  const refs = adapted.map((entry) => entry.line_ref);
+  const wingsLine = refs[0]!;
+  const selection = (
+    lineRef: string,
+    fdcId: number,
+    extra: Record<string, unknown> = {},
+  ) => tool('select_usda_nutrition_source', { line_ref: lineRef, fdc_id: fdcId, ...extra });
+
+  // The exact omission probe: the authenticated edible meat-and-skin record is
+  // selected without the required yield. The shared calculator boundary must
+  // refuse to turn the purchased wing mass into edible nutrition.
+  cycle(
+    tool('run_nutrition_analysis'),
+    selection(wingsLine, 7201),
+  );
+  await send('Analyze the wings recipe and select the authenticated wing source without a yield assumption.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'run_nutrition_analysis' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false)).toBe(true),
+    { timeout: 30000 },
+  );
+  const omitted = observations.find((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok === false);
+  expect(omitted?.code).toBe('edible_basis_required');
+  expect(omitted?.message).toContain('edible fraction');
+  expect(omitted?.message).toContain('edible yield');
+
+  // Resolve the other seven source-backed lines and read the review. The wing
+  // remains honestly unresolved; it must not appear as a 907.18474 g edible line.
+  cycle(
+    selection(refs[2]!, 7100, { portion_index: 0 }),
+    selection(refs[3]!, 7101, { portion_index: 0 }),
+    selection(refs[4]!, 7102, { portion_index: 0 }),
+    selection(refs[7]!, 7103, { portion_index: 0 }),
+  );
+  await send('Select the authenticated sources for salt, garlic powder, mango, and honey.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(4),
+    { timeout: 30000 },
+  );
+  cycle(
+    selection(refs[9]!, 7106, { portion_index: 0 }),
+    selection(refs[10]!, 7104, { portion_index: 0 }),
+    selection(refs[11]!, 7105, { portion_index: 0 }),
+    tool('get_nutrition_review', { include_ingredients: true }),
+  );
+  await send('Select the water, butter, and cilantro sources, then show the nutrition review.');
+  await waitFor(
+    () => expect(observations.filter((entry) => entry.tool === 'select_usda_nutrition_source' && entry.ok)).toHaveLength(7),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'get_nutrition_review')).toBe(true),
+    { timeout: 30000 },
+  );
+  const reviewed = observations.find((entry) => entry.tool === 'get_nutrition_review')?.data;
+  expect(reviewed?.total_ingredient_lines).toBe(12);
+  expect(reviewed?.unresolved_count).toBeGreaterThanOrEqual(1);
+  const reviewedWings = reviewed?.ingredients?.find((entry: any) => entry.line_ref === wingsLine);
+  expect(reviewedWings?.resolved_grams).toBeNull();
+  expect(reviewedWings?.mass_source).not.toBe('edible_yield');
+  expect(reviewedWings?.mass_basis_issue).toBeNull();
+
+  // Standing authority may complete the honest partial review, but it cannot
+  // persist the omitted full purchased mass as a resolved edible contribution.
+  cycle();
+  await send('Complete the nutrition for this recipe.');
+  await waitFor(
+    () => expect(document.body.textContent).toMatch(
+      /Standing nutrition authority applied|still need|Nothing was applied or saved|No ingredient edits or saves were made/,
+    ),
+    { timeout: 60000 },
+  );
+  expect(document.body.textContent).toContain('edible yield');
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const markdown = await readFile(app.recipePath, 'utf8');
+  const readback = parseObsidianRecipeMarkdown(markdown, app.recipe.fileName, app.recipe.filePath) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    status?: string;
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  if (block !== undefined) {
+    const persistedWing = block.ingredients?.find((entry) => entry['line_ref'] === wingsLine);
+    expect(persistedWing).toBeUndefined();
+    expect(block.unresolved?.some((entry) => entry['line_ref'] === wingsLine)).toBe(true);
+    expect(block.status).toBe('partial');
+    expect(JSON.stringify(block)).not.toContain('907.18474');
+  }
+  await record(app, 'wings-omitted-yield');
+}, 240000);

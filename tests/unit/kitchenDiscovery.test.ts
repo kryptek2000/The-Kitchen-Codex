@@ -166,6 +166,20 @@ describe('no fabricated URLs', () => {
     expect(out[0].sourceName).toBe('real.com');
   });
 
+  it('reads grounding chunks from the real SDK candidate shape', () => {
+    const out = sanitizeWebResults(
+      extractWebResultsFromGrounding({
+        candidates: [{
+          groundingMetadata: {
+            groundingChunks: [{ web: { uri: 'https://real.com/soup', title: 'Soup', domain: 'real.com' } }],
+          },
+        }],
+      })
+    );
+    expect(out.length).toBe(1);
+    expect(out[0].url).toBe('https://real.com/soup');
+  });
+
   it('model-text-only (no grounding) -> no results', () => {
     const out = sanitizeWebResults(extractWebResultsFromGrounding({ text: 'see http://faked.com/recipe for details' }));
     expect(out).toEqual([]);

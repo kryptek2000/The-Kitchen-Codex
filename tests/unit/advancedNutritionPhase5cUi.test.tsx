@@ -288,7 +288,7 @@ describe('phase 5C — consolidated Nutrition UI', () => {
   it('reports an unknown future schema and keeps the legacy fallback clearly labelled', () => {
     renderSection(
       recipe([FLOUR], {
-        frontmatter: { codex_nutrition: { schema: 7, basis: 'total' } },
+        frontmatter: { codex_nutrition: { schema: 99, basis: 'total' } },
         nutrition: { calories: 100 } as never,
       })
     );

@@ -177,7 +177,6 @@ describe('Brand lockup scale & surfaces', () => {
         onOpenNewRecipeModal={() => {}}
         onOpenRecipeGrabber={() => {}}
         onOpenVaultIntelligence={() => {}}
-        onOpenAskMyKitchen={() => {}}
         onRefreshVault={() => {}}
         recipeCount={3}
         noteCount={0}
@@ -279,7 +278,6 @@ describe('Header action hover states', () => {
         onOpenNewRecipeModal={() => {}}
         onOpenRecipeGrabber={() => {}}
         onOpenVaultIntelligence={() => {}}
-        onOpenAskMyKitchen={() => {}}
         onRefreshVault={() => {}}
         recipeCount={3}
         noteCount={0}
@@ -287,16 +285,19 @@ describe('Header action hover states', () => {
       />
     );
     return {
-      ask: document.getElementById('ask-my-kitchen-header-btn')!,
       connect: document.getElementById('connect-local-vault-btn')!,
       create: document.getElementById('create-for-me-header-btn')!,
     };
   }
 
-  it('gives Ask My Kitchen and Connect Vault explicit hover backgrounds', () => {
+  it('no longer renders the retired Ask My Kitchen header action', () => {
     headerButtons();
-    for (const btn of [document.getElementById('ask-my-kitchen-header-btn')!,
-                       document.getElementById('connect-local-vault-btn')!]) {
+    expect(document.getElementById('ask-my-kitchen-header-btn')).toBeNull();
+  });
+
+  it('gives Connect Vault an explicit hover background', () => {
+    headerButtons();
+    for (const btn of [document.getElementById('connect-local-vault-btn')!]) {
       expect(btn.className).toMatch(/hover:bg-amber-500\/20/);
       expect(btn.className).toMatch(/transition-colors/);
       expect(btn.className).not.toMatch(/outline-none/);

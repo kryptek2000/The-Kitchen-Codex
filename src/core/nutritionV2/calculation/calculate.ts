@@ -58,6 +58,8 @@ import {
 } from './householdPortion';
 import { contributionFor, isWithinCanonicalBound, roundCanonicalTotal, stableSum } from './numeric';
 import { isValidStrictServingCount } from './servings';
+import { sanitizeEdibleYieldSelection } from './edibleYield';
+import { detectEdibleBasisMismatch } from './edibleBasis';
 import {
   CALCULATION_SCHEMA,
   CALCULATION_VERSION,
@@ -70,6 +72,7 @@ import {
   type CalculationStatus,
   type IngredientCalculationEvidence,
   type IngredientOutcome,
+  type EdibleYieldEvidence,
   type MassSource,
   type MatchStatus,
   type NutrientTotalResult,
@@ -96,6 +99,8 @@ const INGREDIENT_INPUT_KEYS = new Set([
   // RANGE -- the calculator re-derives the midpoint it multiplies nutrients by.
   'ai_estimate_selection',
   'household_requirement_hint',
+  // Edible-yield assumption over the authored purchased mass (closed shape).
+  'edible_yield_selection',
 ]);
 const PORTION_SELECTION_KEYS = new Set([
   'calculation_version',
@@ -226,6 +231,8 @@ interface PreparedIngredient {
    * never trusts a caller-supplied gram value.
    */
   readonly aiEstimateSelection: unknown;
+  /** Justified edible-yield assumption over the authored purchased mass. */
+  readonly edibleYieldSelection: unknown;
   /**
    * Bounded interpretation-only household hint (closed unit/size/state
    * vocabulary). It may only FILL a source-missing dimension and is only used to
@@ -292,6 +299,10 @@ interface EvaluatedIngredient extends IngredientIdentityFacts {
    * is a `direct_mass` midpoint of a recipe-authored range.
    */
   readonly rangeRepresentative: WrittenMassRangeEvidence | undefined;
+  /** Disclosed edible-yield assumption applied to the authored purchased mass. */
+  readonly edibleYield: EdibleYieldEvidence | undefined;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly massBasisIssue: string | undefined;
   readonly contributions: Partial<Record<NutrientId, number>>;
   readonly contributingNutrients: ReadonlyArray<NutrientId>;
   readonly outcome: IngredientOutcome;
@@ -336,6 +347,8 @@ function fullPayload(e: EvaluatedIngredient) {
       ? { range_representative: e.rangeRepresentative }
       : {}),
     ...(e.aiEstimate !== undefined ? { ai_estimate: e.aiEstimate } : {}),
+    ...(e.edibleYield !== undefined ? { edible_yield: e.edibleYield } : {}),
+    ...(e.massBasisIssue !== undefined ? { mass_basis_issue: e.massBasisIssue } : {}),
     resolved_grams: e.grams ?? null,
     outcome: e.outcome,
     contributing_nutrients: [...e.contributingNutrients],
@@ -939,6 +952,8 @@ function evaluateIngredient(
     contributingNutrients: [],
     outcome: 'no_match',
     aiEstimate: undefined,
+    edibleYield: undefined,
+    massBasisIssue: undefined,
   };
   const identityDigest = digestOf(identityPayload(base));
 
@@ -964,6 +979,8 @@ function evaluateIngredient(
   let householdAuthorityClass: string | undefined;
   let householdQuantity: number | undefined;
   let householdSelectionDigest: string | undefined;
+  let edibleYield: EdibleYieldEvidence | undefined;
+  let massBasisIssue: string | undefined;
   let aiEstimateLower: number | undefined;
   let aiEstimateUpper: number | undefined;
   let aiEstimateRepresentative: number | undefined;
@@ -1007,10 +1024,68 @@ function evaluateIngredient(
     if (authority.kind === 'conflict') {
       return { ok: false, code: 'invalid_portion_selection' };
     }
+    // An edible-yield assumption is a transformation of AUTHORED DIRECT MASS,
+    // not a competing mass source. Any other mass authority makes it
+    // meaningless and contradictory, so it fails closed instead of being
+    // silently ignored.
+    if (prepared.edibleYieldSelection !== undefined && authority.kind !== 'direct_mass') {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
     if (authority.kind === 'direct_mass') {
       if (!isWithinCanonicalBound(authority.grams)) return { ok: false, code: 'numeric_overflow' };
       grams = authority.grams;
       massSource = 'direct_mass';
+      if (prepared.edibleYieldSelection !== undefined) {
+        // A yield may discard purchased material, but it must never introduce a
+        // component the authored line explicitly excluded (for example skin in
+        // a skinless line). This is the shared defense for a directly supplied
+        // yield selection, not only the UI/SHISO selection path.
+        const basis = detectEdibleBasisMismatch(parsed.original_text, record.description);
+        if (basis.compositionConflict !== null) {
+          return { ok: false, code: 'invalid_portion_selection' };
+        }
+        const sanitized = sanitizeEdibleYieldSelection(prepared.edibleYieldSelection);
+        if (sanitized.ok !== true) return { ok: false, code: 'invalid_portion_selection' };
+        const selection = sanitized.selection;
+        if (
+          selection.line_ref !== prepared.lineRef ||
+          selection.bundle_release !== inputs.bundleRelease ||
+          selection.fdc_id !== record.fdc_id ||
+          selection.record_digest !== record.record_digest ||
+          selection.ingredient_identity_digest !== identityDigest
+        ) {
+          return { ok: false, code: 'invalid_portion_selection' };
+        }
+        // The assumption must apply to the AUTHORED purchased mass this line
+        // actually declares, and never to an invented quantity.
+        if (
+          parsed.measurement_kind !== 'mass' ||
+          parsed.grams === undefined ||
+          Math.abs(parsed.grams - selection.purchased_grams) > 1e-6
+        ) {
+          return { ok: false, code: 'invalid_portion_selection' };
+        }
+        grams = selection.edible_grams;
+        massSource = 'edible_yield';
+        edibleYield = Object.freeze({
+          purchased_grams: selection.purchased_grams,
+          yield_percent: selection.yield_percent,
+          edible_grams: selection.edible_grams,
+          basis: selection.basis,
+        });
+      } else {
+        // A whole/purchased authored mass cannot silently become the edible
+        // mass of a record that explicitly names an edible fraction. The line
+        // stays unresolved until a justified yield or a compatible source is
+        // supplied; this is the shared calculator boundary for manual and
+        // SHISO workflows.
+        const basis = detectEdibleBasisMismatch(parsed.original_text, record.description);
+        if (basis.required) {
+          grams = undefined;
+          massSource = undefined;
+          massBasisIssue = basis.message ?? 'An edible-yield assumption is required for this source.';
+        }
+      }
     } else if (authority.kind === 'user_mass') {
       const userResult = sanitizeUserMassSelection(prepared.userMassSelection);
       if (!userResult.ok) return { ok: false, code: (userResult as { ok: false; code: Phase3FailureCode }).code };
@@ -1265,6 +1340,8 @@ function evaluateIngredient(
             provenance: AI_ESTIMATE_PROVENANCE_CLASS,
           }
         : undefined,
+    edibleYield,
+    massBasisIssue,
     contributions,
     contributingNutrients,
     outcome,
@@ -1335,6 +1412,7 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         userMassSelection: raw.user_mass_selection,
         householdPortionSelection: raw.household_portion_selection,
         aiEstimateSelection: raw.ai_estimate_selection,
+        edibleYieldSelection: raw.edible_yield_selection,
         householdRequirementHint: householdHintResult.hint,
       });
     }
@@ -1395,7 +1473,11 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
     // live preview, Phase 5 Apply, and the persisted block.
     const unresolved: UnresolvedIngredient[] = evidence
       .filter((entry) => entry.outcome !== 'calculated' && entry.outcome !== 'qualitative')
-      .map((entry) => Object.freeze({ line_ref: entry.lineRef, outcome: entry.outcome }));
+      .map((entry) => Object.freeze({
+        line_ref: entry.lineRef,
+        outcome: entry.outcome,
+        ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
+      }));
 
     const totalKeys = Object.keys(totals) as NutrientId[];
     let status: CalculationStatus;
@@ -1421,6 +1503,8 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         ...(entry.massSource !== undefined ? { mass_source: entry.massSource } : {}),
         ...(entry.grams !== undefined ? { resolved_grams: entry.grams } : {}),
         ...(entry.aiEstimate !== undefined ? { ai_estimate: Object.freeze({ ...entry.aiEstimate }) } : {}),
+        ...(entry.edibleYield !== undefined ? { edible_yield: Object.freeze({ ...entry.edibleYield }) } : {}),
+        ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
         ...(entry.portionIndex !== undefined ? { portion_index: entry.portionIndex } : {}),
         ...(entry.countPortionAmount !== undefined
           ? {

@@ -45,11 +45,12 @@ import type {
   CodexNutritionV3,
   CodexNutritionV4,
   CodexNutritionV5,
-  CodexNutritionV6,
+  CodexNutritionV6, CodexNutritionV7,
   HouseholdPortionEvidence,
   IngredientEvidence,
   IngredientEvidenceV2,
   IngredientEvidenceV4,
+  IngredientEvidenceV7,
 } from '../schema';
 import { derivedCountPortionGrams } from './liveRow';
 import { buildCalculationRequest, derivedSourcePortionGrams, ingredientMeasurement } from './rows';
@@ -57,6 +58,7 @@ import { buildPortionChoice } from './portion';
 import { buildCountPortionChoice } from './countPortion';
 import { buildUserMassChoice } from './userMass';
 import { buildHouseholdPortionChoice } from './householdPortion';
+import { buildEdibleYieldChoice } from './edibleYield';
 import type {
   AdaptedIngredient,
   AdvancedNutritionSession,
@@ -68,6 +70,7 @@ import type {
   PortionChoice,
   UserMassChoice,
   AiEstimateChoice,
+  EdibleYieldChoice,
 } from './types';
 
 /** ABSOLUTE tolerance (grams) for re-matching a persisted gram amount to a portion. */
@@ -86,6 +89,8 @@ export interface HydratedWorkingReview {
   readonly countPortions: Readonly<Record<string, CountPortionChoice>>;
   readonly userMasses: Readonly<Record<string, UserMassChoice>>;
   readonly householdPortions: Readonly<Record<string, HouseholdPortionChoice>>;
+  /** Reconstructed edible-yield assumptions over authored purchased mass. */
+  readonly edibleYields: Readonly<Record<string, EdibleYieldChoice>>;
   /** Number of ingredient lines whose reviewed state was reconstructed. */
   readonly hydrated_count: number;
   /**
@@ -104,7 +109,7 @@ export interface HydrateWorkingReviewParams {
   readonly adapted: ReadonlyArray<AdaptedIngredient>;
   readonly instructions?: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<Phase4Row>;
-  readonly savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
+  readonly savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
 }
 
 function parseFdcId(value: unknown): number | undefined {
@@ -177,6 +182,7 @@ export function hydrateWorkingReview(
   const countPortions: Record<string, CountPortionChoice> = {};
   const userMasses: Record<string, UserMassChoice> = {};
   const householdPortions: Record<string, HouseholdPortionChoice> = {};
+  const edibleYields: Record<string, EdibleYieldChoice> = {};
   // AI line contributions are line-bound to the current authored recipe and
   // validated as before. Persisted supplements are NOT activated here: they are
   // verified later against the genuine source-backed preview re-derived from
@@ -184,7 +190,7 @@ export function hydrateWorkingReview(
   // metadata, never proof.
   let contributions: ReadonlyArray<AiNutrientContribution> = [];
   let contributionsOk = true;
-  if ((savedBlock.schema === 5 || savedBlock.schema === 6) && recipeKey && savedBlock.servings === baseServings) {
+  if ((savedBlock.schema === 5 || savedBlock.schema === 6 || savedBlock.schema === 7) && recipeKey && savedBlock.servings === baseServings) {
     const lineRefs = adapted.map((entry) => entry.line_ref);
     const savedContributions = savedBlock.schema === 5
       ? savedBlock.ai_contributions
@@ -204,7 +210,7 @@ export function hydrateWorkingReview(
       if (contributionsOk && validated.ok) contributions = validated.contributions;
     }
   }
-  const savedSupplements: ReadonlyArray<AiNutrientSupplement> = savedBlock.schema === 6
+  const savedSupplements: ReadonlyArray<AiNutrientSupplement> = (savedBlock.schema === 6 || savedBlock.schema === 7)
     ? (savedBlock.nutrient_supplements ?? [])
     : [];
   const lineTextByRef = Object.fromEntries(adapted.map((entry) => [entry.line_ref, entry.ingredient.original]));
@@ -241,13 +247,46 @@ export function hydrateWorkingReview(
 
     const match = reviewedMatchFor(lineRef, fdcId, evidence.selection_origin);
     if (!match || evidence.source_release !== session.metadata().bundle_release) continue;
-    matches[lineRef] = match;
-    hydrated += 1;
 
     const grams = evidence.amount?.value;
+    if (evidence.conversion_basis === 'direct_mass') {
+      const persistedYield = (evidence as IngredientEvidenceV7).edible_yield;
+      if (persistedYield !== undefined) {
+        // A saved edible-yield result must reopen with its assumption. If the
+        // assumption cannot be rebuilt and proven, the line stays UNRESOLVED
+        // rather than silently reopening as the full purchased mass.
+        if (typeof grams !== 'number' || !Number.isFinite(grams) || grams <= 0) continue;
+        const built = buildEdibleYieldChoice(session, adapted, {
+          recipeKey,
+          rows,
+          matches: { ...matches, [lineRef]: match },
+          baseServings,
+        } as unknown as Phase4State, {
+          lineRef,
+          fdcId,
+          yieldPercent: persistedYield.yield_percent,
+          rationale: persistedYield.rationale,
+          basis: persistedYield.basis,
+        });
+        if (built.ok !== true) continue;
+        if (
+          built.choice.purchased_grams !== persistedYield.purchased_grams ||
+          built.choice.yield_percent !== persistedYield.yield_percent ||
+          built.choice.basis !== persistedYield.basis ||
+          built.choice.rationale !== persistedYield.rationale ||
+          !closeEnough(built.choice.edible_grams, grams)
+        ) {
+          continue;
+        }
+        edibleYields[lineRef] = built.choice;
+      }
+      matches[lineRef] = match;
+      hydrated += 1;
+      continue;
+    }
+    matches[lineRef] = match;
+    hydrated += 1;
     if (typeof grams !== 'number' || !Number.isFinite(grams) || grams <= 0) continue;
-    // A direct recipe mass resolves from the recipe itself; no working choice.
-    if (evidence.conversion_basis === 'direct_mass') continue;
 
     const selection = manualSelectionObject(lineRef, match);
     const measurement = ingredientMeasurement(entry);
@@ -500,6 +539,7 @@ export function hydrateWorkingReview(
     countPortions: Object.freeze(countPortions),
     userMasses: Object.freeze(userMasses),
     householdPortions: Object.freeze(householdPortions),
+    edibleYields: Object.freeze(edibleYields),
     hydrated_count: hydrated,
     ...(supplementVerification.quarantined.length > 0
       ? { quarantinedSupplements: Object.freeze([...supplementVerification.quarantined]) }

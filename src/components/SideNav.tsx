@@ -8,7 +8,6 @@ import {
   BrainCircuit,
   FolderOpen,
   Star,
-  ChefHat,
   Globe2,
   Plus,
 } from 'lucide-react';
@@ -31,7 +30,6 @@ interface SideNavProps {
   onReconnectVault: () => void;
   onOpenConnectVaultModal: () => void;
   onOpenNewRecipeModal: () => void;
-  onOpenAskMyKitchen: () => void;
   onOpenRecipeGrabber: () => void;
   onOpenVaultIntelligence: () => void;
   legacyRecipeCount?: number;
@@ -61,7 +59,6 @@ export function SideNav({
   onReconnectVault,
   onOpenConnectVaultModal,
   onOpenNewRecipeModal,
-  onOpenAskMyKitchen,
   onOpenRecipeGrabber,
   onOpenVaultIntelligence,
   legacyRecipeCount = 0,
@@ -152,9 +149,6 @@ export function SideNav({
           className={navItem(shisoActive)}
         >
           <ShisoAvatar form="compact" state="idle" className="kc-shiso-nav-avatar" /> Chat with SHISO
-        </button>
-        <button className={navItem(false)} onClick={onOpenAskMyKitchen}>
-          <ChefHat className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Ask My Kitchen
         </button>
         <button className={navItem(false)} onClick={onOpenVaultIntelligence}>
           <BrainCircuit className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Vault Intelligence

@@ -60,7 +60,9 @@ export type LiveRowMassSource =
   | 'direct_mass'
   | 'household_portion'
   /** BOUNDED AI MASS ESTIMATE (AI-3, lowest mass authority, preview-only). */
-  | 'ai_estimate';
+  | 'ai_estimate'
+  /** Authored direct mass reduced by a disclosed edible-yield assumption. */
+  | 'edible_yield';
 
 /** The live food-identity authority of a resolved row. */
 export type LiveRowFoodAuthority =
@@ -81,6 +83,8 @@ export interface LiveRowState {
   readonly selected_description: string | undefined;
   readonly resolved_grams: number | undefined;
   readonly mass_source: LiveRowMassSource | undefined;
+  /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
+  readonly mass_basis_issue?: string;
   readonly portion_index: number | undefined;
   readonly user_mass_quantity: number | undefined;
   readonly user_mass_unit: string | undefined;
@@ -271,6 +275,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   const count = state.countPortions[lineRef];
   const userMass = state.userMasses[lineRef];
   const household = state.householdPortions?.[lineRef];
+  const aiEstimate = state.aiEstimates?.[lineRef];
+  const edibleYield = state.edibleYields?.[lineRef];
 
   // The recipe's own declared direct mass (g/kg/oz/lb), when the line declares
   // one. It is food-independent and survives a food change.
@@ -294,6 +300,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     hasSourcePortion: portion !== undefined,
     hasCountPortion: count !== undefined,
     hasHouseholdPortion: household !== undefined,
+    hasAiEstimate: aiEstimate !== undefined,
   });
 
   let resolvedGrams: number | undefined;
@@ -320,6 +327,29 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   if (authority.kind === 'direct_mass') {
     resolvedGrams = authority.grams;
     massSource = 'direct_mass';
+    // The calculator may refuse to treat a purchased/whole authored mass as an
+    // edible-fraction record's mass. The live row must show that uncertainty,
+    // never the raw authored grams.
+    if (evidence?.mass_basis_issue !== undefined) {
+      resolvedGrams = undefined;
+      massSource = undefined;
+    } else if (edibleYield !== undefined && entry !== undefined) {
+      // A justified edible-yield assumption transforms the authored purchased
+      // mass. The calculator is the authority for the resulting edible grams, so
+      // the live row shows only what its dry run verifies.
+      const dry = session.calculate({
+        servings: 1,
+        nutrient_scope: ['calories'],
+        ingredients: [lineCalculationInput(entry, state, row)],
+      });
+      if (dry.ok) {
+        const applied = dry.preview.ingredients[0];
+        if (applied?.mass_source === 'edible_yield' && applied.resolved_grams !== undefined) {
+          resolvedGrams = applied.resolved_grams;
+          massSource = 'edible_yield';
+        }
+      }
+    }
     const representative = measurement?.range_representative;
     if (representative !== undefined) {
       massRepresentative = Object.freeze({
@@ -334,7 +364,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     (authority.kind === 'user_mass' ||
       authority.kind === 'source_portion' ||
       authority.kind === 'count_portion' ||
-      authority.kind === 'household_portion') &&
+      authority.kind === 'household_portion' ||
+      authority.kind === 'ai_estimate') &&
     entry !== undefined
   ) {
     // FULL-BINDING DISPLAY VERIFICATION. For every explicit non-direct mass
@@ -360,7 +391,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
         (evidence.mass_source === 'user_mass' ||
           evidence.mass_source === 'source_portion' ||
           evidence.mass_source === 'count_portion' ||
-          evidence.mass_source === 'household_portion')
+          evidence.mass_source === 'household_portion' ||
+          evidence.mass_source === 'ai_estimate')
       ) {
         resolvedGrams = evidence.resolved_grams;
         massSource = evidence.mass_source;
@@ -469,6 +501,7 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     selected_description: selectedDescription,
     resolved_grams: resolvedGrams,
     mass_source: massSource,
+    ...(evidence?.mass_basis_issue !== undefined ? { mass_basis_issue: evidence.mass_basis_issue } : {}),
     portion_index: portionIndex,
     user_mass_quantity: userMassQuantity,
     user_mass_unit: userMassUnit,

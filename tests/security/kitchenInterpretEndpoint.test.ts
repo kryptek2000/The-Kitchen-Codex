@@ -14,7 +14,7 @@ vi.mock("../../server/geminiClient.js", () => ({
   getGemini: vi.fn(() => null),
 }));
 
-describe("Ask My Kitchen /api/kitchen/interpret", () => {
+describe("Retained read-only /api/kitchen/interpret endpoint", () => {
   let server: http.Server;
   let baseUrl: string;
 

@@ -329,10 +329,10 @@ describe('schema v2 — version-specific decoding', () => {
     // v3 RETAINS every v2 meaning: a household-only block labeled 3 is valid v3.
     expect(validateCodexNutrition(validV2({ schema: 3 })).ok).toBe(true);
     // An unknown FUTURE schema (7+) keeps the opaque-preservation contract.
-    const future = validV2({ schema: 7 });
+    const future = validV2({ schema: 99 });
     const futureDecoded = decodeCodexNutrition(future);
     expect(futureDecoded.kind).toBe('opaque');
-    if (futureDecoded.kind === 'opaque') expect(futureDecoded.value.schema).toBe(7);
+    if (futureDecoded.kind === 'opaque') expect(futureDecoded.value.schema).toBe(99);
     expect(validateCodexNutrition(future).ok).toBe(false);
     expect(decodeCodexNutrition(validV2({ schema: 'two' })).kind).toBe('malformed');
   });

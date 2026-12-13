@@ -156,6 +156,8 @@ describe('phase 4 isolation — source purity', () => {
         'countPortion.ts',
         'deterministicAcceptanceView.ts',
         'display.ts',
+        // Disclosed edible-yield assumption over authored purchased mass.
+        'edibleYield.ts',
         'householdContext.ts',
         'householdPortion.ts',
         'hydrate.ts',
@@ -175,6 +177,9 @@ describe('phase 4 isolation — source purity', () => {
         'recipeContextExtraction.ts',
         'rows.ts',
         'session.ts',
+        // ONE authenticated source-selection implementation shared by the card
+        // and the SHISO nutrition owner (pure: session evidence only).
+        'sourceSelection.ts',
         'state.ts',
         'stored.ts',
         'types.ts',

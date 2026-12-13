@@ -38,7 +38,6 @@ function nav(onOpenShisoWorkspace: () => void) {
       onReconnectVault={() => {}}
       onOpenConnectVaultModal={() => {}}
       onOpenNewRecipeModal={() => {}}
-      onOpenAskMyKitchen={() => {}}
       onOpenRecipeGrabber={() => {}}
       onOpenVaultIntelligence={() => {}}
       onShisoOpen={() => {}}
@@ -61,6 +60,11 @@ function replyNetwork(): NetworkAdapter {
 }
 
 describe('S1 — sidebar placement', () => {
+  it('no longer exposes the retired Ask My Kitchen entry', () => {
+    const { container } = render(nav(() => {}));
+    expect(container.textContent).not.toContain('Ask My Kitchen');
+  });
+
   it('groups Chat with SHISO with the existing AI and companion tools', () => {
     const { container } = render(nav(() => {}));
     const navEl = container.querySelector('nav[aria-label="Primary"]')!;

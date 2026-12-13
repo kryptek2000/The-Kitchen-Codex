@@ -248,6 +248,7 @@ Rules:
 - Do NOT include markdown, YAML frontmatter, or any API/system commentary.
 - Do NOT include ingredient wikilinks (never use [[ ]]). Ingredients are plain text.
 - Do NOT invent unnecessary metadata merely to fill optional fields.
+- Do NOT describe image presence or attachment in notes. Image state belongs to the application, not the recipe text.
 - The schema requires title, ingredients, and steps; provide those truthfully.`;
 
 /**

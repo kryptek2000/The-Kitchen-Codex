@@ -186,7 +186,7 @@ describe('v0.8.0 FLAG fix — text pricing block reaches the HTTP response', () 
     }
   });
 
-  it('surfaces the block on rank / generate / grab / nutrition / recover routes too', async () => {
+  it('surfaces the block on generate / grab / nutrition / recover routes too', async () => {
     const { server, baseUrl } = await startApp({ OPENROUTER_API_KEY: SENTINEL });
     const stub = stubOpenRouter(async () => {
       throw new Error('provider must not be called');
@@ -194,7 +194,6 @@ describe('v0.8.0 FLAG fix — text pricing block reaches the HTTP response', () 
     try {
       await primeCatalog([paidModel()]);
       const routes: { path: string; body: unknown }[] = [
-        { path: '/api/kitchen/rank', body: { question: 'q', intent: {}, candidates: [] } },
         { path: '/api/recipes/generate', body: { prompt: 'q' } },
         { path: '/api/grab-recipe', body: { url: 'https://example.com/recipe' } },
         { path: '/api/estimate-nutrition', body: { ingredients: [] } },

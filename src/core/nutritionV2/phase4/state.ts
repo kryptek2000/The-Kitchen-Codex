@@ -24,6 +24,7 @@ import {
   type MatchChoice,
   type Phase4Action,
   type Phase4Row,
+  type EdibleYieldChoice,
   type Phase4State,
   type PortionChoice,
 } from './types';
@@ -55,6 +56,25 @@ export const INITIAL_PHASE4_STATE: Phase4State = Object.freeze({
 function withPreviewStale(state: Phase4State): Phase4State {
   if (state.preview === null) return state;
   return { ...state, status: 'preview_stale' };
+}
+
+/** Returns a copy of a per-line record without one key. */
+function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
+  if (record[key] === undefined) return record as Record<string, T>;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+/** Drops a line's edible-yield assumption when another mass choice replaces it. */
+function withoutEdibleYield(
+  state: Phase4State,
+  lineRef: string,
+): Readonly<Record<string, EdibleYieldChoice>> | undefined {
+  if (state.edibleYields?.[lineRef] === undefined) return state.edibleYields;
+  const next = { ...state.edibleYields };
+  delete next[lineRef];
+  return next;
 }
 
 function isValidBaseServings(value: unknown): value is number {
@@ -109,6 +129,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         // Hydration restores only estimates re-bound to the current authored
         // line and authenticated USDA identity. Older schemas carry none.
         aiEstimates: action.aiEstimates ?? {},
+        edibleYields: action.edibleYields ?? {},
         aiNutrition: action.aiNutrition,
         failure: null,
       };
@@ -133,6 +154,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         countPortions,
         userMasses,
         householdPortions,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -161,6 +183,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         userMasses,
         householdPortions,
         aiEstimates,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -197,6 +220,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         userMasses,
         householdPortions,
         aiEstimates,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -233,6 +257,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         countPortions,
         householdPortions,
         aiEstimates,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -262,6 +287,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         countPortions,
         userMasses,
         aiEstimates,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -284,7 +310,8 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         state.userMasses[action.lineRef] !== undefined ||
         state.portions[action.lineRef] !== undefined ||
         state.countPortions[action.lineRef] !== undefined ||
-        state.householdPortions[action.lineRef] !== undefined
+        state.householdPortions[action.lineRef] !== undefined ||
+        state.edibleYields?.[action.lineRef] !== undefined
       ) {
         return state;
       }
@@ -292,6 +319,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       const next: Phase4State = {
         ...state,
         aiEstimates,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -311,6 +339,45 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       return withPreviewStale(next);
     }
 
+    case 'set_edible_yield': {
+      if (state.recipeKey === null) return state;
+      if (!state.rows.some((row) => row.line_ref === action.lineRef)) return state;
+      const existing = state.edibleYields?.[action.lineRef];
+      // Replacing the SAME assumption is idempotent; a different one replaces it
+      // rather than stacking (one yield per line, never applied twice).
+      const choice = action.choice;
+      if (!Number.isFinite(choice.yield_percent) || choice.yield_percent <= 0 || choice.yield_percent >= 100) return state;
+      if (!Number.isFinite(choice.purchased_grams) || choice.purchased_grams <= 0) return state;
+      if (!Number.isFinite(choice.edible_grams) || choice.edible_grams <= 0) return state;
+      if (Math.abs(choice.purchased_grams * (choice.yield_percent / 100) - choice.edible_grams) > 1e-6) return state;
+      if (existing?.selection.selection_digest === choice.selection.selection_digest) return state;
+      const next: Phase4State = {
+        ...state,
+        edibleYields: { ...state.edibleYields, [action.lineRef]: choice },
+        // The yield transforms direct mass; every other mass source for the
+        // line is mutually exclusive with it.
+        portions: withoutKey(state.portions, action.lineRef),
+        countPortions: withoutKey(state.countPortions, action.lineRef),
+        userMasses: withoutKey(state.userMasses, action.lineRef),
+        householdPortions: withoutKey(state.householdPortions, action.lineRef),
+        aiEstimates: withoutKey(state.aiEstimates ?? {}, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
+      return withPreviewStale(next);
+    }
+
+    case 'clear_edible_yield': {
+      if (state.edibleYields?.[action.lineRef] === undefined) return state;
+      const next: Phase4State = {
+        ...state,
+        edibleYields: withoutEdibleYield(state, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
+      return withPreviewStale(next);
+    }
+
     case 'accept_ai_nutrition': {
       if (state.recipeKey !== action.recipeKey || action.servings !== state.baseServings) return state;
       const allowed = new Set(state.rows.map((row) => row.line_ref));
@@ -318,11 +385,16 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       if (action.supplements?.some((entry) => !allowed.has(entry.line_ref))) return state;
       const sameReview = state.aiNutrition?.recipe_key === action.recipeKey &&
         state.aiNutrition?.servings === action.servings;
-      const supplements = action.supplements !== undefined
+      // An EMPTY supplement list is the same fact as no supplements. Keeping it
+      // as a present field made Apply reject a valid review as stale.
+      const requestedSupplements = action.supplements !== undefined
         ? action.supplements
         : sameReview
           ? state.aiNutrition?.supplements
           : undefined;
+      const supplements = requestedSupplements !== undefined && requestedSupplements.length > 0
+        ? requestedSupplements
+        : undefined;
       return withPreviewStale({
         ...state,
         aiNutrition: {
@@ -386,6 +458,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         // reviewed user-entered weights carries them through explicitly.
         userMasses: action.userMasses ?? Object.freeze({}),
         aiEstimates: action.aiEstimates ?? state.aiEstimates,
+        edibleYields: action.edibleYields ?? {},
         failure: null,
         operationSeq: state.operationSeq + 1,
       };

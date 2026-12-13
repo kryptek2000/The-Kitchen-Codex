@@ -599,6 +599,58 @@ describe('ACI-05 — kitchen capability over existing owners', () => {
     expect(h.persistShopping).toHaveBeenCalledTimes(1);
   });
 
+  it('replaces obsolete generated items on refresh while preserving manual completion state', async () => {
+    const h = makeHost();
+    h.host.setShopping([
+      { category: 'Planned Meals · Protein', items: [{ id: 'old-chicken', text: '1 lb chicken', recipeSources: ['SHISO meal plan'], isChecked: true }] },
+      { category: 'Custom', items: [{ id: 'coffee', text: 'coffee', recipeSources: ['Custom'], isChecked: true }] },
+    ]);
+    const capability = createShisoKitchenCapability(h.host);
+    const plan = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Friday', meal: 'dinner', recipe_id: 'pasta' }],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.shopping_needs_refresh).toBe(true);
+    const refreshed = await capability.prepareShoppingList({
+      expectedPlanRevision: plan.plan_revision,
+      expectedShoppingRevision: plan.shopping_revision,
+    });
+    expect(refreshed.ok).toBe(true);
+    if (!refreshed.ok) return;
+    const texts = refreshed.shopping.map((item) => item.text);
+    // Obsolete generated lines from the previous plan are gone.
+    expect(texts).not.toContain('1 lb chicken');
+    // Newly generated lines come from the NEW plan.
+    expect(texts.some((text) => /tomato/i.test(text))).toBe(true);
+    // Manual items survive with their completion state.
+    expect(refreshed.shopping.find((item) => item.text === 'coffee')).toMatchObject({ checked: true });
+  });
+
+  it('preserves completion state of a regenerated generated item', async () => {
+    const h = makeHost();
+    h.host.setShopping([
+      { category: 'Planned Meals · Protein', items: [{ id: 'old-chicken', text: '1 lb chicken', recipeSources: ['SHISO meal plan'], isChecked: true }] },
+    ]);
+    const capability = createShisoKitchenCapability(h.host);
+    const plan = await capability.updateMealPlan({
+      expectedRevision: capability.getContext().plan_revision,
+      edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'chicken', servings: 4 }],
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const refreshed = await capability.prepareShoppingList({
+      expectedPlanRevision: plan.plan_revision,
+      expectedShoppingRevision: plan.shopping_revision,
+    });
+    expect(refreshed.ok).toBe(true);
+    if (!refreshed.ok) return;
+    // The measure is normalized (1 lb -> 453.59 g) but the identity is the same,
+    // so the owner's completion state follows the regenerated item.
+    expect(refreshed.shopping.find((item) => /chicken$/.test(item.text) && !/broth/.test(item.text))).toMatchObject({ checked: true });
+  });
+
   it('rejects stale shopping derivation and empty plans', async () => {
     const h = makeHost();
     const capability = createShisoKitchenCapability(h.host);

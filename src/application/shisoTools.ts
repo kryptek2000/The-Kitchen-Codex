@@ -314,6 +314,8 @@ export interface ShisoToolContext {
         readonly fdcId: number;
         readonly portionIndex?: number;
         readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
+        readonly edibleYieldPercent?: number;
+        readonly edibleYieldRationale?: string;
       }) => Promise<ShisoNutritionSourceSelectionOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
@@ -1028,6 +1030,7 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
       food_authority: r.food_authority,
       mass_source: r.mass_source,
       resolved_grams: r.resolved_grams ?? null,
+      mass_basis_issue: effective?.mass_basis_issue ?? null,
       });
     });
   }
@@ -1333,6 +1336,7 @@ function investigateIngredientAmount(ctx: ShisoToolContext, lineRef: string): Sh
     food_authority: row.food_authority,
     mass_source: row.mass_source,
     resolved_grams: row.resolved_grams ?? null,
+    mass_basis_issue: row.mass_basis_issue ?? null,
   };
 
   // Why is it unresolved, according to the deterministic engine itself?
@@ -1353,6 +1357,24 @@ function investigateIngredientAmount(ctx: ShisoToolContext, lineRef: string): Sh
           match_class: c.match_class,
           record_digest: c.record_digest,
         })),
+      },
+    );
+  }
+
+  // needs_amount caused by a purchased-versus-edible basis mismatch: the food
+  // and the authored mass are known, but the selected record is an edible
+  // fraction. The ONLY resolutions are a justified edible yield or a compatible
+  // whole-form source; a source portion cannot repair this.
+  if (row.mass_basis_issue !== undefined) {
+    return ok(
+      'investigate_ingredient_amount',
+      `${row.original_text.slice(0, 60)} — edible yield required`,
+      {
+        ...base,
+        diagnosis: 'edible_basis_required',
+        actionable:
+          'Supply a justified edible-yield percentage and rationale through select_usda_nutrition_source, ' +
+          'or choose a compatible whole-form source. The authored quantity must not change.',
       },
     );
   }
@@ -3722,6 +3744,8 @@ async function selectUsdaNutritionSource(
   lineRef: string,
   fdcId: number,
   portionIndex: number | undefined,
+  edibleYieldPercent?: number,
+  edibleYieldRationale?: string,
 ): Promise<ShisoObservation> {
   const failSelection = (code: ShisoObservationFailureCode, message: string): ShisoObservation =>
     fail('select_usda_nutrition_source', code, message);
@@ -3736,6 +3760,20 @@ async function selectUsdaNutritionSource(
   }
   if (portionIndex !== undefined && (!Number.isSafeInteger(portionIndex) || portionIndex < 0)) {
     return failSelection('invalid_request', 'The USDA portion selection is invalid.');
+  }
+  if (edibleYieldPercent !== undefined) {
+    if (
+      typeof edibleYieldPercent !== 'number' ||
+      !Number.isFinite(edibleYieldPercent) ||
+      edibleYieldPercent <= 0 ||
+      edibleYieldPercent >= 100
+    ) {
+      return failSelection('invalid_request', 'The edible-yield percentage must be greater than 0 and less than 100.');
+    }
+    const rationale = typeof edibleYieldRationale === 'string' ? edibleYieldRationale.trim() : '';
+    if (rationale.length === 0 || rationale.length > SHISO_LIMITS.maxEdibleYieldRationaleChars) {
+      return failSelection('invalid_request', 'A short reason for the edible-yield assumption is required (240 characters or fewer).');
+    }
   }
   const row = ctx.nutrition.reviewRows?.find((candidate) => candidate.line_ref === lineRef);
   const ingredient = ctx.recipe.ingredients.find((candidate) => candidate.line_ref === lineRef);
@@ -3782,11 +3820,14 @@ async function selectUsdaNutritionSource(
     fdcId,
     ...(portionIndex !== undefined ? { portionIndex } : {}),
     selectionOrigin,
+    ...(edibleYieldPercent !== undefined
+      ? { edibleYieldPercent, edibleYieldRationale: edibleYieldRationale!.trim() }
+      : {}),
   });
   if (!outcome.ok) {
     const code = outcome.code === 'invalid_request' || outcome.code === 'invalid_selection' ||
       outcome.code === 'stale_recipe' || outcome.code === 'no_nutrition_review' ||
-      outcome.code === 'explicit_choice_required'
+      outcome.code === 'explicit_choice_required' || outcome.code === 'edible_basis_required'
       ? outcome.code
       : outcome.code === 'no_active_review'
         ? 'no_nutrition_review'
@@ -3800,6 +3841,7 @@ async function selectUsdaNutritionSource(
     ...(outcome.portion ? { portion: outcome.portion } : {}),
     ...(outcome.resolved_grams !== undefined ? { resolved_grams: outcome.resolved_grams } : {}),
     changed: outcome.changed === true,
+    ...(outcome.edible_yield !== undefined ? { edible_yield: outcome.edible_yield } : {}),
     recalculation: outcome.recalculation,
     working_unsaved: outcome.working_unsaved,
   });
@@ -4103,7 +4145,7 @@ export function executeShisoTool(
       case 'inspect_usda_food':
         return inspectUsdaFood(ctx, args.fdc_id);
       case 'select_usda_nutrition_source':
-        return selectUsdaNutritionSource(ctx, args.line_ref, args.fdc_id, args.portion_index);
+        return selectUsdaNutritionSource(ctx, args.line_ref, args.fdc_id, args.portion_index, args.edible_yield_percent, args.edible_yield_rationale);
       case 'investigate_ingredient_amount':
         return investigateIngredientAmount(ctx, args.line_ref);
       case 'investigate_unresolved_ingredients':

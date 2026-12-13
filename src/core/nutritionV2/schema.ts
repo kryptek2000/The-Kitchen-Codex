@@ -65,6 +65,14 @@ export const CODEX_NUTRITION_SCHEMA_V5 = 5;
  * contribution) when a source-backed recipe has no unresolved lines.
  */
 export const CODEX_NUTRITION_SCHEMA_V6 = 6;
+/**
+ * Schema v7 adds ONE disclosed edible-yield assumption over an authored
+ * purchased direct mass. It preserves every v6 meaning; the assumption records
+ * the purchased grams, the applied percentage, the edible grams, its basis and
+ * the bounded rationale. It is SHISO judgment (or an authenticated source
+ * fraction), never USDA nutrient evidence.
+ */
+export const CODEX_NUTRITION_SCHEMA_V7 = 7;
 export const CODEX_NUTRITION_BASIS_TOTAL = 'total';
 export const CODEX_NUTRITION_FRONTMATTER_KEY = 'codex_nutrition';
 
@@ -317,6 +325,21 @@ export interface IngredientEvidenceV6 extends IngredientEvidenceV4 {
    */
   readonly source_nutrients?: NutrientId[];
 }
+export interface EdibleYieldEvidencePersisted {
+  readonly purchased_grams: number;
+  readonly yield_percent: number;
+  readonly edible_grams: number;
+  readonly basis: 'shiso_estimate' | 'authenticated_source';
+  readonly rationale: string;
+}
+export interface IngredientEvidenceV7 extends IngredientEvidenceV6 {
+  /** Disclosed edible-yield assumption; only on a resolved direct-mass line. */
+  readonly edible_yield?: EdibleYieldEvidencePersisted;
+}
+export interface CodexNutritionV7 extends Omit<CodexNutritionV6, 'schema' | 'ingredients'> {
+  schema: 7;
+  ingredients: IngredientEvidenceV7[];
+}
 export interface CodexNutritionV6 extends Omit<CodexNutritionV4, 'schema' | 'ingredients'> {
   schema: 6;
   ingredients: IngredientEvidenceV6[];
@@ -346,6 +369,7 @@ export type AdvancedNutritionBlock =
   | CodexNutritionV4
   | CodexNutritionV5
   | CodexNutritionV6
+  | CodexNutritionV7
   | OpaqueCodexNutrition;
 
 export const MAX_SERVINGS = 1000;

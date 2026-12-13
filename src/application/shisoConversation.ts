@@ -413,6 +413,7 @@ async function tryCulinaryIdentityProgress(
   let selected = 0;
   const selectedSources: string[] = [];
   const selectedLineRefs: string[] = [];
+  const basisFailures: Array<{ readonly lineRef: string; readonly message: string }> = [];
   for (const action of actions.slice(0, 8)) {
     if (action['kind'] !== 'select_source') continue;
     const lineRef = action['line_ref'];
@@ -440,13 +441,32 @@ async function tryCulinaryIdentityProgress(
       const roundedGrams = grams === null ? null : Math.round(grams * 100) / 100;
       if (description !== null) selectedSources.push(`${description}${roundedGrams !== null ? ` (${roundedGrams} g)` : ''}`);
       selectedLineRefs.push(lineRef);
+    } else {
+      const failure = selection as Extract<ShisoObservation, { ok: false }>;
+      if (failure.code === 'edible_basis_required') {
+        // A deterministic selection cannot repair a purchased-versus-edible
+        // basis mismatch by itself. Keep the actionable problem for the final
+        // report and block automatic Apply/Save until the owner/SHISO supplies a
+        // justified yield or a compatible source.
+        basisFailures.push({ lineRef, message: failure.message });
+      }
     }
   }
-  const pending = Array.isArray(data['pending_user_choices'])
-    ? data['pending_user_choices'].filter((entry): entry is Record<string, unknown> =>
-        entry !== null && typeof entry === 'object' && !Array.isArray(entry))
-    : [];
-  const question = typeof data['consolidated_question'] === 'string' ? data['consolidated_question'] : null;
+  const pending = [
+    ...(Array.isArray(data['pending_user_choices'])
+      ? data['pending_user_choices'].filter((entry): entry is Record<string, unknown> =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+      : []),
+    ...basisFailures.map((failure) => Object.freeze({
+      kind: 'measurement',
+      line_ref: failure.lineRef,
+      reason: 'edible_basis_required',
+      note: failure.message,
+    })),
+  ];
+  const question = typeof data['consolidated_question'] === 'string'
+    ? data['consolidated_question']
+    : basisFailures[0]?.message ?? null;
   return { tools, pending, question, selected, selectedSources, selectedLineRefs, investigation, error: null };
 }
 
@@ -1272,6 +1292,27 @@ export async function runShisoConversationTurn(
     } catch {
       result = { ok: false, tool: 'complete_nutrition', code: 'unsupported', message: 'Nutrition completion could not be run.' };
     }
+    // A published review context can exist while its active analysis owner is
+    // not yet able to accept the prepared contributions (the mounted card can
+    // still be publishing its review under parallel load). Retry only on an
+    // ownership failure, after refreshing through the real owner; a real
+    // calculation/rejection result is never retried.
+    let ownerRefreshUsed = false;
+    if (
+      result.ok === false &&
+      (result.code === 'no_nutrition_review' || result.code === 'analysis_unavailable') &&
+      deps.toolContext.runAnalysis !== undefined
+    ) {
+      try {
+        const refreshed = await deps.toolContext.runAnalysis(deps.signal);
+        if (refreshed.ok) {
+          ownerRefreshUsed = true;
+          result = await executeShisoTool({ tool: 'complete_nutrition' }, deps.toolContext, deps.signal);
+        }
+      } catch {
+        // Preserve the original bounded failure.
+      }
+    }
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     const summary = result.ok ? result.summary : (result as { readonly message: string }).message;
     const data = result.ok ? result.data : {};
@@ -1340,7 +1381,13 @@ export async function runShisoConversationTurn(
       : culinaryProgress.selected > 0
         ? `${selectedProgress}The prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.`
         : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
-    const shortcutTools = [...culinaryProgress.tools, 'complete_nutrition'];
+    const shortcutTools = [
+      ...culinaryProgress.tools,
+      ...(ownerRefreshUsed && !culinaryProgress.tools.includes('run_nutrition_analysis')
+        ? ['run_nutrition_analysis']
+        : []),
+      'complete_nutrition',
+    ];
     let shortcutState = working;
     const saveIntent = classifySaveIntent(trimmed);
     const explicitSave = saveIntent.authorized;
@@ -1558,18 +1605,21 @@ export async function runShisoConversationTurn(
    * result. A second identical failure now ends the turn immediately with a
    * truthful, actionable account instead of burning the remaining budget.
    */
-  const noteFailure = (signature: string, next: ShisoObservation): ShisoTurnOutcome | null => {
+  const noteFailure = (tool: string, signature: string, next: ShisoObservation): ShisoTurnOutcome | null => {
     if (next.ok) return null;
     const count = (failureCounts.get(signature) ?? 0) + 1;
     failureCounts.set(signature, count);
     if (count < 2) return null;
+    const editing = EDITING_TOOLS.has(tool);
     return {
       ok: true,
       state: working,
-      message:
-        'I stopped instead of repeating the same failing step, so nothing was changed.\n\n' +
-        'If you meant to change an ingredient, tell me the exact change in one line — for example: ' +
-        '"change 2 cups of flour to 3 cups".',
+      message: editing
+        ? 'I stopped instead of repeating the same failing step, so nothing was changed.\n\n' +
+          'If you meant to change an ingredient, tell me the exact change in one line — for example: ' +
+          '"change 2 cups of flour to 3 cups".'
+        : `I stopped instead of repeating the same failing ${humanShisoToolLabel(tool)} step. ` +
+          'No verified result was produced and nothing was changed. Try a narrower request or a different source, and I will take a different approach.',
       status: null,
       toolsUsed,
     };
@@ -1773,7 +1823,9 @@ export async function runShisoConversationTurn(
           ? unresolvedFailures.length === 0
             ? 'The applied changes exist only in the UNSAVED working copy; the refused changes were not applied and nothing is confirmed as persisted.'
             : 'No successful Apply or Vault-save observation was recorded; no recipe change is confirmed by this turn.'
-          : 'No write operation was attempted successfully in this turn.';
+          // Read-only work (research, search, inspection) has no write state to
+          // report. Saying "no write operation" here was irrelevant noise.
+          : null;
     const successes = successfulEditing.length > 0
       ? `Successful editing observations:\n${successfulEditing.map((entry, index) => {
           const noOp = entry.tool === 'save_working_recipe' && entry.data['saved'] !== true;
@@ -1787,11 +1839,13 @@ export async function runShisoConversationTurn(
     const failures = `Failed or outstanding observations:\n${failureEntries.slice(0, 6).map((entry, index) => `${index + 1}. ${entry}`).join('\n')}`;
     const sections = [
       unresolvedFailures.length > 0
-        ? 'I could not confirm the full requested operation. I will not report it as complete, applied, or saved.'
+        ? attemptedEditing
+          ? 'I could not confirm the full requested operation. I will not report it as complete, applied, or saved.'
+          : 'I could not complete the requested step. Nothing was changed.'
         : 'I could not apply every requested ingredient change. The refused changes were not applied and are still outstanding.',
       failures,
       ...(successes !== null ? [successes] : []),
-      stateLine,
+      ...(stateLine !== null ? [stateLine] : []),
     ];
     return sections.join('\n\n');
   };
@@ -2097,7 +2151,7 @@ export async function runShisoConversationTurn(
           observation = cached;
           continue;
         }
-        const terminal = noteFailure(signature, cached);
+        const terminal = noteFailure(turn.tool, signature, cached);
         if (terminal !== null) return terminal;
         retain(cached);
         observation = cached;
@@ -2277,7 +2331,7 @@ export async function runShisoConversationTurn(
       // H-2S: a repeated EQUIVALENT failure ends the turn with a truthful
       // account instead of consuming the rest of the budget.
       {
-        const terminal = noteFailure(signature, executed);
+        const terminal = noteFailure(turn.tool, signature, executed);
         if (terminal !== null) return terminal;
       }
       // A failure is recorded as a bounded finding so the model knows why the

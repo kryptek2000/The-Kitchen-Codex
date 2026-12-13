@@ -161,6 +161,7 @@ import { requestNutritionWebResearch } from '../application/nutritionWebResearch
 import { requestCulinaryResearch } from '../application/culinaryResearch';
 import type { ShisoKitchenCapability } from '../application/shisoKitchen';
 
+import { describeImageWorkflowStatus } from '../core/shiso/imageWorkflowStatus';
 import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
 import { useShisoDictation, useShisoHeartVoice } from '../application-ui/useShisoVoice';
@@ -2090,6 +2091,10 @@ export function ShisoModal({
     return { coverage, usableAdded, message: `${nutritionCoverageSummary(coverage)} ${detail}` };
   }, []);
 
+  // The mounted card owns the unsaved working revision; the independent review
+  // owns the canonical revision. Choosing by revision, not by whichever
+  // snapshot happened to publish last, removes the parallel-load race.
+  const workingCopyUnsaved = shiso.workingRecipe !== null && shiso.workingRecipe.unsaved;
   const toolContext = useMemo<ShisoToolContext>(
     () => ({
       vault: vaultCapabilities,
@@ -2176,7 +2181,17 @@ export function ShisoModal({
       runAnalysis: async (signal) => {
         if (draftForTools !== null) return draftCapabilities.analyze(signal);
         const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
-        if (!correctionOwnsReview && shisoRef.current.canRunAnalysis && nutritionSession !== null) {
+        // A registered card is not necessarily the ACTIVE review. The card
+        // owns the visible nutrition surface and any unsaved working revision;
+        // canonical recipe/global/create chat uses the independent review,
+        // whose state is synchronous within the turn.
+        const cardOwnsRevision = shiso.source === 'nutrition' || workingCopyUnsaved;
+        if (
+          !correctionOwnsReview &&
+          shisoRef.current.canRunAnalysis &&
+          nutritionSession !== null &&
+          cardOwnsRevision
+        ) {
           activateIndependentReview(false);
           return shisoRef.current.runAnalysis();
         }
@@ -2224,17 +2239,28 @@ export function ShisoModal({
         if (options?.apply !== false) {
           const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
           const independentReview = getIndependentNutritionSnapshot?.();
-          const accepted = draftForTools !== null
-            ? draftCapabilities.accept(checked.contributions)
-            : correctionOwnsReview
-              ? independentReview !== null && independentReview !== undefined
-                ? acceptIndependentNutrition?.(checked.contributions) ?? false
-                : false
-              : shisoRef.current.canAcceptAiNutrition
+          const independentReviewAvailable = independentReview !== null && independentReview !== undefined;
+          let accepted = false;
+          if (draftForTools !== null) {
+            accepted = draftCapabilities.accept(checked.contributions);
+          } else if (correctionOwnsReview) {
+            accepted = independentReviewAvailable
+              ? acceptIndependentNutrition?.(checked.contributions) ?? false
+              : false;
+          } else {
+            // The owner that the current turn actually initialized decides.
+            // Otherwise try the registered card, then the independent review.
+            if (independentReviewActiveRef.current && independentReviewAvailable) {
+              accepted = acceptIndependentNutrition?.(checked.contributions) ?? false;
+            } else {
+              accepted = shisoRef.current.canAcceptAiNutrition
                 ? shisoRef.current.acceptAiNutrition(checked.contributions)
-                : independentReview !== null && independentReview !== undefined
-                  ? acceptIndependentNutrition?.(checked.contributions) ?? false
-                  : false;
+                : false;
+              if (!accepted && independentReviewAvailable) {
+                accepted = acceptIndependentNutrition?.(checked.contributions) ?? false;
+              }
+            }
+          }
           if (!accepted) return { ok: false, message: 'The application-owned nutrition review is not available for this recipe; the estimate was not applied.' };
         }
         return { ok: true, contributions: checked.contributions, totals: sumAiNutrientContributions(checked.contributions) };
@@ -2283,13 +2309,19 @@ export function ShisoModal({
         // the card remains registered. Prefer the independent owner when it is
         // active, or when a pending correction already owns the revision.
         if (independentReviewActiveRef.current || correctionOwnsReview) {
-          return independentReview !== null && independentReview !== undefined
+          const independentAccepted = independentReview !== null && independentReview !== undefined
             ? acceptIndependentNutrition?.(contributions, supplements) ?? false
             : false;
+          if (independentAccepted) return true;
+          if (correctionOwnsReview) return false;
         }
-        if (shisoRef.current.canAcceptAiNutrition) {
-          return shisoRef.current.acceptAiNutrition(contributions, supplements);
-        }
+        // Try the active card review first; an applier whose dialog has closed
+        // may return false without mutating anything. The independent review
+        // created by this conversation is the fallback.
+        const cardAccepted = shisoRef.current.canAcceptAiNutrition
+          ? shisoRef.current.acceptAiNutrition(contributions, supplements)
+          : false;
+        if (cardAccepted) return true;
         return independentReview !== null && independentReview !== undefined
           ? acceptIndependentNutrition?.(contributions, supplements) ?? false
           : false;
@@ -2336,7 +2368,13 @@ export function ShisoModal({
         // was initialized through the independent Chat owner, that owner must
         // also receive every selection; otherwise the next turn reads a review
         // that never saw them and coverage silently regresses.
-        const preferIndependent = independentReviewActiveRef.current && independent !== null;
+        // The Advanced Nutrition surface is the only entry point whose visible
+        // owner is the mounted card. Recipe/global/create chat must use the
+        // independent review, whose state is synchronous within the turn, so a
+        // later tool in the SAME turn never reads a stale published snapshot.
+        const preferIndependent = !workingCopyUnsaved
+          && (independentReviewActiveRef.current || shiso.source !== 'nutrition')
+          && independent !== null;
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionSourceSelection === undefined) return undefined;
         return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionSourceSelection']>>[0]) => {
           let result;
@@ -2390,10 +2428,17 @@ export function ShisoModal({
         return async (): Promise<ShisoNutritionReviewApplyResult> => {
           // A correction owns a freshly recalculated independent review. The
           // mounted card may still hold the pre-correction saved review; using it
-          // here was the stale-review registration failure.
+          // here was the stale-review registration failure. The same owner rule
+          // applies to recipe/global chat, where the Advanced Nutrition dialog
+          // is not the visible review even though its card remains mounted.
           const correctionOwnsReview = hasPendingNutritionCorrection?.() === true
             && applyIndependentNutritionReview !== undefined;
-          let result: ShisoNutritionReviewApplyResult = correctionOwnsReview
+          const independentReview = getIndependentNutritionSnapshot?.() ?? null;
+          const preferIndependent = !workingCopyUnsaved
+            && shiso.source !== 'nutrition'
+            && independentReview !== null
+            && applyIndependentNutritionReview !== undefined;
+          let result: ShisoNutritionReviewApplyResult = correctionOwnsReview || preferIndependent
             ? await applyIndependentNutritionReview!()
             : cardOwnerAvailable
               ? await shisoRef.current.applyNutritionReview()
@@ -2534,39 +2579,17 @@ export function ShisoModal({
           grant.consumed = true;
           await controller.generate(target);
           const state = controller.getState();
-          const quote = state.quote;
-          if (state.phase === 'confirming') {
-            return {
-              ok: true as const,
-              status: 'confirmation_required' as const,
-              message: `${quote?.costLabel ?? 'This image model requires confirmation.'} Confirm the image generation in the preview panel; nothing is saved automatically.`,
-              ...(quote?.provider.id ? { provider: quote.provider.id } : {}),
-              ...(quote?.model ? { model: quote.model } : {}),
-              ...(quote?.costLabel ? { costLabel: quote.costLabel } : {}),
-              requiresConfirmation: true as const,
-            };
-          }
-          if (state.phase === 'preview') {
-            return {
-              ok: true as const,
-              status: 'preview' as const,
-              message: 'The image preview is ready. Nothing has been saved; use Save Image or Cancel in the SHISO image panel.',
-              ...(state.preview?.provider ? { provider: state.preview.provider } : {}),
-              ...(state.preview?.model ? { model: state.preview.model } : {}),
-              requiresConfirmation: false as const,
-            };
-          }
-          if (state.phase === 'saved') {
-            return { ok: true as const, status: 'saved' as const, message: state.message ?? 'The image was saved to the Vault.' };
-          }
-          if (state.phase === 'idle' && state.message) {
-            return { ok: false as const, status: 'error' as const, message: state.message };
-          }
-          return {
-            ok: true as const,
-            status: 'generating' as const,
-            message: state.message ?? 'Image generation is in progress. Use the SHISO image panel to confirm, save, or cancel.',
-          };
+          return describeImageWorkflowStatus({
+            phase: state.phase,
+            ...(state.message !== undefined ? { message: state.message } : {}),
+            ...(state.quote?.costLabel !== undefined ? { costLabel: state.quote.costLabel } : {}),
+            ...(state.preview?.provider ?? state.quote?.provider.id
+              ? { provider: state.preview?.provider ?? state.quote?.provider.id }
+              : {}),
+            ...(state.preview?.model ?? state.quote?.model
+              ? { model: state.preview?.model ?? state.quote?.model }
+              : {}),
+          });
         };
       },
       get saveWorkingRecipe() {
@@ -2599,7 +2622,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, runIndependentNutritionAnalysis, vaultCapabilities, workingCopyUnsaved],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI

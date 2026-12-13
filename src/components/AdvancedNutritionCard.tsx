@@ -21,6 +21,7 @@ import {
   deriveDisplayNutrients,
   deriveEnergyDisplay,
   formatAmount,
+  hasDirectRecipeMass,
   hydrateWorkingReview,
   phase4Failure,
   phase4Reducer,
@@ -43,7 +44,7 @@ import { previewNutritionApplyEligibility, previewNutritionApplyEligibilityResul
 import {
   activeAiEstimatesForPreview,
 } from '../core/nutritionV2/phase4/aiEstimateApplyGate';
-import type { CodexNutritionV1, CodexNutritionV2, CodexNutritionV3, CodexNutritionV4, CodexNutritionV5, CodexNutritionV6 } from '../core/nutritionV2/schema';
+import type { CodexNutritionV1, CodexNutritionV2, CodexNutritionV3, CodexNutritionV4, CodexNutritionV5, CodexNutritionV6, CodexNutritionV7 } from '../core/nutritionV2/schema';
 import { buildShisoNutrientCoverage } from '../core/shiso/nutritionCoverage';
 import { brandedReviewIdentity } from '../core/nutritionV2/brandedEvidenceTrust';
 import {
@@ -90,6 +91,7 @@ import {
 import { MAX_RESEARCH_TARGETS, type ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { AiEstimateSelectionEvidence } from '../core/nutritionV2/phase4/aiEstimateSelection';
 import { useShiso, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
+import { selectAuthenticatedNutritionSource } from '../core/nutritionV2/phase4/sourceSelection';
 import type { ShisoAnalysisOutcome, ShisoNutritionCorrectionsOutcome } from '../core/shiso/protocol';
 import type { ShisoNutritionSourceSelectionOutcome } from '../core/shiso/protocol';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
@@ -205,7 +207,7 @@ interface AdvancedNutritionCardProps {
    * nutrition section. The saved report renders from this alone; no USDA
    * session is required. Absent for recipes without a recognized saved result.
    */
-  savedAdvancedBlock?: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6;
+  savedAdvancedBlock?: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
   /**
    * Optional AI-assisted USDA resolution port, injected by the shell (the shell
    * owns the network + application layer; the UI never imports the application
@@ -823,6 +825,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // AI-assisted USDA resolution (advisory only; never authority).
   const [aiRunning, setAiRunning] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [aiRowMessages, setAiRowMessages] = useState<Record<string, string>>({});
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, AdvancedNutritionAiSuggestion>>({});
   /**
    * AI-FIRST `needs_review` / `no_match` explanations. EPHEMERAL working state:
@@ -1309,8 +1312,8 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         amount: entry.amount?.value,
         source_nutrients: (entry as { source_nutrients?: readonly string[] }).source_nutrients,
       })),
-      supplements: savedBlock.schema === 6 ? (savedBlock.nutrient_supplements ?? []) : [],
-      source_amounts: savedBlock.schema === 6 ? savedBlock.source_amounts : undefined,
+      supplements: (savedBlock.schema === 6 || savedBlock.schema === 7) ? (savedBlock.nutrient_supplements ?? []) : [],
+      source_amounts: (savedBlock.schema === 6 || savedBlock.schema === 7) ? savedBlock.source_amounts : undefined,
     });
     const key = `${phase4SessionIdentity(session.metadata())}|${savedBlock.ingredient_digest}|${evidenceKey}`;
     if (hydratedKeyRef.current === key) return;
@@ -1342,6 +1345,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       countPortions: hydrated.countPortions,
       userMasses: hydrated.userMasses,
       householdPortions: hydrated.householdPortions,
+      edibleYields: hydrated.edibleYields,
       aiNutrition: hydrated.aiNutrition,
     });
     setHydratedFromSaved(true);
@@ -1369,7 +1373,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     [savedBlock, recipe]
   );
   const savedPresentation = useMemo(() => resolveRecipeNutritionPresentation(recipe), [recipe]);
-  const savedSupplementCount = savedBlock?.schema === 6 ? (savedBlock.nutrient_supplements?.length ?? 0) : 0;
+  const savedSupplementCount = (savedBlock?.schema === 6 || savedBlock?.schema === 7) ? (savedBlock.nutrient_supplements?.length ?? 0) : 0;
   const savedSupplementVerification: 'verified' | 'required' | 'partial' | undefined =
     savedSupplementCount === 0
       ? undefined
@@ -1406,7 +1410,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   const liveMatchesSaved = useMemo(
     () =>
       preview !== null &&
-      (stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6')) &&
+      (stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6' || stored.kind === 'v7')) &&
       typeof stored.ingredientDigest === 'string' &&
       stored.ingredientDigest === preview.ingredient_digest,
     [preview, stored.kind, stored.ingredientDigest]
@@ -1452,7 +1456,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   const acceptedEstimates = activeAiEstimatesForPreview(state);
 
   const applyMode: 'create' | 'replace' | null =
-    stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6')
+    stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6' || stored.kind === 'v7')
       ? 'replace'
       : stored.kind === 'none'
         ? 'create'
@@ -1942,6 +1946,12 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         }
 
         // VERIFIED: dispatch the SAME state that was verified, atomically.
+        // Accepted AI nutrient contributions remain part of the review.
+        const correctedPreview = next.aiNutrition &&
+          next.aiNutrition.recipe_key === next.recipeKey &&
+          next.aiNutrition.servings === next.baseServings
+          ? combineAiContributionsWithPreview(calculated.preview, next.aiNutrition.contributions, next.aiNutrition.supplements)
+          : calculated.preview;
         workingDispatch({
           type: 'apply_analysis',
           matches: next.matches,
@@ -1950,7 +1960,8 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           householdPortions: next.householdPortions,
           userMasses: next.userMasses,
           aiEstimates: next.aiEstimates,
-          preview: calculated.preview,
+          edibleYields: next.edibleYields,
+          preview: correctedPreview,
         });
 
         const stillUnresolved = afterSummary.needs_amount + afterSummary.needs_match + afterSummary.review_suggested;
@@ -1992,7 +2003,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // grams or digests and verifies the resulting preview before dispatching.
   const shisoRegisterSourceSelection = shiso.registerNutritionSourceSelectionApplier;
   useEffect(() => {
-    return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex, selectionOrigin }): Promise<ShisoNutritionSourceSelectionOutcome> => {
+    return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex, selectionOrigin, edibleYieldPercent, edibleYieldRationale }): Promise<ShisoNutritionSourceSelectionOutcome> => {
       const currentState = phase4StateRef.current;
       const fail = (code: string, summary: string): ShisoNutritionSourceSelectionOutcome => ({
         ok: false,
@@ -2003,63 +2014,23 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         code,
       });
       if (!session || !adaptation.ok) return fail('no_nutrition_review', 'Advanced Nutrition is not available for this source selection.');
-      const row = currentState.rows.find((candidate) => candidate.line_ref === lineRef);
-      const entry = adapted.find((candidate) => candidate.line_ref === lineRef);
-
-      const selectionFingerprint = (value: Phase4State): string => JSON.stringify({
-        match: value.matches[lineRef] ?? null,
-        portion: value.portions[lineRef] ?? null,
-        count: value.countPortions[lineRef] ?? null,
-        userMass: value.userMasses[lineRef] ?? null,
-        household: value.householdPortions[lineRef] ?? null,
-        grams: value.preview?.ingredients.find((candidate) => candidate.line_ref === lineRef)?.resolved_grams ?? null,
-      });
-      const beforeSelection = selectionFingerprint(currentState);
-      if (!row || !entry || currentState.recipeKey !== adaptation.recipe.recipe_key || currentState.sessionIdentity === null) {
+      if (currentState.recipeKey !== adaptation.recipe.recipe_key || currentState.sessionIdentity === null) {
         return fail('stale_recipe', 'That ingredient line is no longer part of the current authenticated review.');
       }
-      if (!Number.isSafeInteger(fdcId) || fdcId <= 0 || !Number.isSafeInteger(portionIndex) || portionIndex < 0) {
-        return fail('invalid_request', 'The USDA food or portion selection is invalid.');
-      }
-      const exact = session.searchFoods(String(fdcId), 5);
-      const hit = exact.ok ? exact.results.find((result) => result.fdc_id === fdcId && result.exact_fdc_id) : undefined;
-      if (!hit) return fail('invalid_selection', 'That USDA record is not available in the authenticated catalog.');
-      const match: MatchChoice = Object.freeze({
-        kind: 'manual',
-        fdc_id: fdcId,
-        review_digest: row.review_digest ?? '',
-        record_digest: hit.record_digest,
-        catalog_digest: session.metadata().catalog_digest,
-        selectionOrigin: selectionOrigin ?? 'shiso_user_directed',
-        description: hit.description,
-      });
-      const portion = buildPortionChoice(session, {
+      // ONE shared implementation with the independent SHISO nutrition owner:
+      // identity-only selection for direct-mass lines, count portions, and the
+      // same authenticated preview verification.
+      const outcome = selectAuthenticatedNutritionSource(session, adapted, currentState, {
         lineRef,
-        ingredient: entry.ingredient,
-        review: row.review,
-        selection: selectionFromMatchChoice(match, lineRef),
         fdcId,
-        portionIndex,
+        ...(portionIndex !== undefined ? { portionIndex } : {}),
+        ...(selectionOrigin !== undefined ? { selectionOrigin } : {}),
+        ...(edibleYieldPercent !== undefined
+          ? { edibleYieldPercent, edibleYieldRationale: edibleYieldRationale ?? '' }
+          : {}),
       });
-      if (!portion.ok) return fail('invalid_selection', 'That USDA portion could not be authenticated for this ingredient.');
-      let next = phase4Reducer(currentState, { type: 'select_match', lineRef, choice: match });
-      next = phase4Reducer(next, { type: 'select_portion', lineRef, choice: portion.choice });
-      const calculated = session.calculate(buildCalculationRequest(adapted, next));
-      if (!calculated.ok) return fail('invalid_selection', 'The authenticated nutrition review rejected that source selection.');
-      const selected = calculated.preview.ingredients.find((candidate) => candidate.line_ref === lineRef);
-      if (!selected || selected.fdc_id !== fdcId || selected.resolved_grams === undefined) {
-        return fail('invalid_selection', 'The selected USDA source did not produce a verified ingredient amount.');
-      }
-      next = phase4Reducer(next, {
-        type: 'apply_analysis',
-        matches: next.matches,
-        portions: next.portions,
-        countPortions: next.countPortions,
-        householdPortions: next.householdPortions,
-        userMasses: next.userMasses,
-        aiEstimates: next.aiEstimates,
-        preview: calculated.preview,
-      });
+      if (outcome.ok !== true) return fail((outcome as { code?: string }).code ?? 'selection_rejected', outcome.summary);
+      const next = outcome.state;
       // React dispatch is asynchronous. Publish the exact verified state to
       // the synchronous capability owner before dispatching it, so an Apply
       // requested by the next tool in this same SHISO turn cannot consume the
@@ -2077,22 +2048,20 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: next.householdPortions,
         userMasses: next.userMasses,
         aiEstimates: next.aiEstimates,
-        preview: calculated.preview,
+        edibleYields: next.edibleYields,
+        preview: next.preview!,
       });
-      const portionReview = session.reviewPortions(fdcId);
-      const portionCandidate = portionReview.ok
-        ? portionReview.review.candidates.find((candidate) => candidate.index === portionIndex)
-        : undefined;
       return {
         ok: true,
         line_ref: lineRef,
         fdc_id: fdcId,
-        description: hit.description,
-        resolved_grams: selected.resolved_grams,
-        ...(portionCandidate ? { portion: portionCandidate.display_label } : {}),
-        changed: selectionFingerprint(next) !== beforeSelection,
-        summary: `Verified ${hit.description}: ${portionCandidate?.display_label ?? 'authenticated USDA portion'} → ${selected.resolved_grams} g. The working nutrition review was recalculated; nothing was saved.`,
-        recalculation: calculated.preview.status === 'complete' ? 'complete' : 'partial',
+        description: outcome.description,
+        resolved_grams: outcome.resolved_grams,
+        ...(outcome.portion !== undefined ? { portion: outcome.portion } : {}),
+        ...(outcome.edible_yield !== undefined ? { edible_yield: outcome.edible_yield } : {}),
+        changed: outcome.changed,
+        summary: outcome.summary,
+        recalculation: outcome.recalculation,
         working_unsaved: true,
       };
     });
@@ -2304,6 +2273,9 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       countPortions,
       householdPortions,
       userMasses,
+      // Re-analysis is not a reset of an existing disclosed yield. The
+      // calculator still verifies the yield against the current source.
+      edibleYields: state.edibleYields,
       preview,
     });
     // Visible transition/feedback: the analyzer run is observable even when the
@@ -2476,6 +2448,14 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       } as Phase4State;
       const calculated = session.calculate(buildCalculationRequest(adapted, merged));
       if (calculated.ok) {
+        // Accepted AI nutrient contributions are part of the review, not a
+        // separate display state. Recombine them into the new preview so a
+        // match/portion change never silently drops them from the totals.
+        const preview = merged.aiNutrition &&
+          merged.aiNutrition.recipe_key === merged.recipeKey &&
+          merged.aiNutrition.servings === merged.baseServings
+          ? combineAiContributionsWithPreview(calculated.preview, merged.aiNutrition.contributions, merged.aiNutrition.supplements)
+          : calculated.preview;
         setWorkingTouched(true);
         dispatch({
           type: 'apply_analysis',
@@ -2485,19 +2465,20 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           householdPortions: merged.householdPortions,
           userMasses: merged.userMasses,
           aiEstimates: merged.aiEstimates,
-          preview: calculated.preview,
+          edibleYields: merged.edibleYields,
+          preview,
         });
         return {
           ok: true,
           state: {
             ...merged,
             status: 'preview_current',
-            preview: calculated.preview,
+            preview,
             previewKey: merged.recipeKey,
             failure: null,
             operationSeq: base.operationSeq + 1,
           } as Phase4State,
-          preview: calculated.preview,
+          preview,
         };
       }
       if (next.fallback) {
@@ -2552,6 +2533,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       if (!resolvePort) {
         const message = 'AI assistance is unavailable. You can continue with USDA search manually.';
         setAiMessage(message);
+        setAiRowMessages(Object.fromEntries((lineRefs ?? []).map((ref) => [ref, message])));
         return {
           ok: false,
           resolvedAutomatically: 0,
@@ -2571,6 +2553,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       if (targets.length === 0) {
         const message = 'No remaining ingredients need AI assistance.';
         setAiMessage(message);
+        setAiRowMessages(Object.fromEntries((lineRefs ?? []).map((ref) => [ref, message])));
         return {
           ok: true,
           resolvedAutomatically: 0,
@@ -2587,12 +2570,14 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       // SYNCHRONOUS RE-ENTRY GUARD: a rapid double-click must create exactly ONE
       // request (the server rate limiter is only a backstop).
       if (aiRunningRef.current) {
+        const message = 'AI assistance is already running.';
+        setAiRowMessages(Object.fromEntries((lineRefs ?? []).map((ref) => [ref, message])));
         return {
           ok: false,
           resolvedAutomatically: 0,
           stillNeedReview: summarizeLiveRows(liveRowsRef.current).actionable,
           interpretedCount: 0,
-          message: 'AI assistance is already running.',
+          message,
         };
       }
       aiRunningRef.current = true;
@@ -2625,6 +2610,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       setAiRunning(true);
       setAiMessage(null);
       setAiReviews({});
+      setAiRowMessages({});
       const stillCurrent = (): boolean => {
         if (aiRequestSeq.current !== seq) return false;
         if (aiGeneration.current !== capturedGeneration) return false;
@@ -2763,6 +2749,22 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         setAiSuggestions(suggestions);
         setAiReviews(reviews);
         setAiAmountOffers(amountOffers);
+        const rowMessages: Record<string, string> = {};
+        for (const target of targets) {
+          const ref = target.line_ref;
+          if (conflictedRefs.has(ref)) {
+            rowMessages[ref] = 'Your newer choice for this line was kept; the AI result was discarded.';
+          } else if (suggestions[ref] !== undefined) {
+            rowMessages[ref] = 'AI found a suggested match below. Review it before using.';
+          } else if ((amountOffers[ref]?.length ?? 0) > 0) {
+            rowMessages[ref] = 'AI interpreted the amount. Choose an authenticated portion below.';
+          } else if (reviews[ref] !== undefined) {
+            rowMessages[ref] = `AI review: ${reviews[ref]!.justification}`;
+          } else {
+            rowMessages[ref] = 'AI found no additional authenticated match for this line. Search USDA below or enter a weight.';
+          }
+        }
+        setAiRowMessages(rowMessages);
         const applied = applyWorkingSelections({
           matches,
           portions,
@@ -3090,6 +3092,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: latest.householdPortions,
         userMasses: latest.userMasses,
         aiEstimates: latest.aiEstimates,
+        edibleYields: latest.edibleYields,
         preview: combined,
       });
       phase4StateRef.current = next;
@@ -3108,6 +3111,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         householdPortions: latest.householdPortions,
         userMasses: latest.userMasses,
         aiEstimates: latest.aiEstimates,
+        edibleYields: latest.edibleYields,
         preview: combined,
       });
       const accepted = incoming.filter((entry) => contributions.some((candidate) => candidate === entry)).length;
@@ -3374,6 +3378,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
               householdPortions: publishedState.householdPortions,
               userMasses: publishedState.userMasses,
               aiEstimates: publishedState.aiEstimates,
+              edibleYields: publishedState.edibleYields,
               preview: publishedPreview,
             });
             phase4StateRef.current = publishedState;
@@ -3385,6 +3390,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
               householdPortions: publishedState.householdPortions,
               userMasses: publishedState.userMasses,
               aiEstimates: publishedState.aiEstimates,
+              edibleYields: publishedState.edibleYields,
               preview: publishedPreview,
             });
             await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -4130,8 +4136,36 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     // The EXISTING Phase-4 selection action. AI-3 does not invent a parallel
     // mutation path: the reducer remains the single authority for what enters
     // working state, including its own refusals.
+    const next = phase4Reducer(state, { type: 'select_ai_estimate', lineRef, choice: accepted.choice });
+    if (next === state) {
+      setAiEstimateMessage('That estimate was not used because a stronger mass source is already recorded for this ingredient.');
+      setAiEstimateOffers((prev) => {
+        const copy = { ...prev };
+        delete copy[lineRef];
+        return copy;
+      });
+      return;
+    }
     dispatch({ type: 'select_ai_estimate', lineRef, choice: accepted.choice });
     setWorkingTouched(true);
+    // Recalculate the SAME preview from the post-acceptance state so the
+    // ingredient list, unresolved count and energy can never keep describing
+    // the review as it was before the estimate was accepted.
+    if (session && adaptation.ok && next.recipeKey !== null) {
+      const calculated = session.calculate(buildCalculationRequest(adapted, next));
+      if (calculated.ok) {
+        const ai = next.aiNutrition;
+        const preview = ai && ai.recipe_key === next.recipeKey && ai.servings === next.baseServings
+          ? combineAiContributionsWithPreview(calculated.preview, ai.contributions, ai.supplements)
+          : calculated.preview;
+        dispatch({
+          type: 'preview_succeeded',
+          seq: next.operationSeq,
+          recipeKey: next.recipeKey,
+          preview,
+        });
+      }
+    }
     setAiEstimateOffers((prev) => {
       const next = { ...prev };
       delete next[lineRef];
@@ -4321,6 +4355,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           ...(aiOnRetry !== undefined ? { onRetry: aiOnRetry } : {}),
           running: aiRunning,
           message: aiMessage,
+          rowMessages: aiRowMessages,
           suggestions: aiSuggestions,
           reviews: aiReviews,
           onClearReview: (lineRef: string) => {
@@ -4411,11 +4446,11 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           // contributions and schema-4 accepted quantity estimates. No nutrient
           // numbers are inspected and no new status authority is introduced.
           const hasAiEstimate =
-            ((savedBlock?.schema === 5 || savedBlock?.schema === 6) &&
+            ((savedBlock?.schema === 5 || savedBlock?.schema === 6 || savedBlock?.schema === 7) &&
               (savedBlock.ai_contributions ?? []).some(
                 (entry) => entry.classification === 'ai_estimate' && entry.disposition !== 'excluded'
               )) ||
-            (savedBlock?.schema === 6 && (savedBlock.nutrient_supplements?.length ?? 0) > 0) ||
+            ((savedBlock?.schema === 6 || savedBlock?.schema === 7) && (savedBlock.nutrient_supplements?.length ?? 0) > 0) ||
             (savedBlock?.schema === 4 &&
               savedBlock.ingredients.some((entry) => entry.quantity_estimate !== undefined));
           const isPartial =
@@ -4500,7 +4535,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           {bundleStatus === 'loading' ||
           bundleStatus === 'failed' ||
           bundleStatus === 'unsupported' ||
-          (stored.kind !== 'v1' && stored.kind !== 'v2' && (stored.kind !== 'v3' && stored.kind !== 'v4' && stored.kind !== 'v5' && stored.kind !== 'v6')) ? (
+          (stored.kind !== 'v1' && stored.kind !== 'v2' && (stored.kind !== 'v3' && stored.kind !== 'v4' && stored.kind !== 'v5' && stored.kind !== 'v6' && stored.kind !== 'v7')) ? (
             <p className="text-[14px] text-[var(--text-secondary,#9CA3AF)]" role="status" aria-live="polite">
               {bundleStatus === 'loading'
                 ? PHASE4_LOADING_MESSAGE
@@ -4514,7 +4549,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
             <div data-testid="advanced-saved-complete" role="status" aria-live="polite" className="space-y-0.5">
               <p className="text-[14px] font-semibold text-[var(--text-primary,#F3F4F6)]">Advanced Nutrition {nutritionUnsaved ? 'applied — not saved' : 'saved'}{savedDisplayComplete ? '' : ' · nutrient coverage partial'}</p>
               <p className="text-[13px] text-[var(--text-secondary,#9CA3AF)]">
-                {savedPresentation.advanced_stale ? 'Saved result needs review — recalculate before using these totals' : stored.kind === 'v5' || stored.kind === 'v6' ? 'Source-backed + AI-estimated contributions' : 'USDA reviewed'}
+                {savedPresentation.advanced_stale ? 'Saved result needs review — recalculate before using these totals' : stored.kind === 'v5' || stored.kind === 'v6' || stored.kind === 'v7' ? 'Source-backed + AI-estimated contributions' : 'USDA reviewed'}
                 {savedPresentation.advanced_ingredient_count ? ` · ${savedPresentation.advanced_ingredient_count} ingredient lines accounted for` : ''}
                 {savedPresentation.advanced_supplement_count ? ` · ${savedPresentation.advanced_supplement_count} supplemental AI estimate${savedPresentation.advanced_supplement_count === 1 ? '' : 's'}` : ''}
                 {savedPresentation.advanced_excluded_count ? ` · ${savedPresentation.advanced_excluded_count} cooking wrapper excluded` : ''}
@@ -4589,13 +4624,13 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
 
       {session && adaptation.ok && (
         <div className="space-y-3">
-          {(stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6')) && (
+          {(stored.kind === 'v1' || stored.kind === 'v2' || (stored.kind === 'v3' || stored.kind === 'v4' || stored.kind === 'v5' || stored.kind === 'v6' || stored.kind === 'v7')) && (
             <div className="p-3 rounded-xl bg-[var(--bg-elevated,#1E1E1E)] border border-[var(--border-subtle,rgba(255,255,255,0.08))]">
               {savedPresentation.advanced_unresolved_count === 0 ? (
                 <div data-testid="advanced-saved-complete" className="space-y-0.5">
                   <p className="text-[13px] font-semibold text-[var(--text-primary,#F3F4F6)]">Advanced Nutrition {nutritionUnsaved ? 'applied — not saved' : 'saved'}{savedDisplayComplete ? '' : ' · nutrient coverage partial'}</p>
                   <p className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
-                    {savedPresentation.advanced_stale ? 'Saved result needs review — recalculate before using these totals' : stored.kind === 'v5' || stored.kind === 'v6' ? 'Source-backed + AI-estimated contributions' : 'USDA reviewed'}
+                    {savedPresentation.advanced_stale ? 'Saved result needs review — recalculate before using these totals' : stored.kind === 'v5' || stored.kind === 'v6' || stored.kind === 'v7' ? 'Source-backed + AI-estimated contributions' : 'USDA reviewed'}
                     {savedPresentation.advanced_ingredient_count ? ` · ${savedPresentation.advanced_ingredient_count} ingredient lines accounted for` : ''}
                     {savedPresentation.advanced_supplement_count ? ` · ${savedPresentation.advanced_supplement_count} supplemental AI estimate${savedPresentation.advanced_supplement_count === 1 ? '' : 's'}` : ''}
                     {savedPresentation.advanced_excluded_count ? ` · ${savedPresentation.advanced_excluded_count} cooking wrapper excluded` : ''}

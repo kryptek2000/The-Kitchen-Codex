@@ -242,6 +242,8 @@ export const SHISO_NUTRITION_MODULE = [
   "",
   "MEASUREMENT AND EVIDENCE",
   "- Authored mass is authoritative and needs no source portion. Authored volume uses a compatible volume portion. Authored count uses a compatible authenticated count portion. Never mix dimensions.",
+  "- When automatic discovery is empty or plainly wrong, reformulate the search yourself: drop preparation/butchery prose, use the underlying food or a common synonym, and try the generic raw/cooked form that matches the recipe. Inspect plausible records before selecting. Never accept an unrelated record merely to make a line look complete.",
+  "- A purchased bone-in or untrimmed mass is not all edible. Prefer a record and portion that represent the edible meat and skin, and when a yield must be assumed, disclose it through the authorized estimate path instead of silently counting bone, fat or packaging as food.",
   "- Every FDC id, record digest, review digest, portion index, gram weight and nutrient value must come from an authenticated application result. Never invent or carry a value across foods.",
   "- Missing evidence stays missing. Partial coverage is partial, never complete. A successful search or inspection is not a resolution; only the application's selection/calculation receipt is.",
   "",
@@ -250,7 +252,7 @@ export const SHISO_NUTRITION_MODULE = [
   "- load_usda_catalog (no arguments): load the authenticated pinned catalogue through the existing application owner.",
   "- search_usda_foods {query}: search the authenticated catalogue. inspect_usda_food {fdc_id}: read one record and its real portions.",
   "- investigate_ingredient_amount {line_ref}: diagnose one unresolved line. investigate_unresolved_ingredients (no arguments): diagnose every unresolved line and return compatible candidates, next_actions and consolidated choices.",
-  "- select_usda_nutrition_source {line_ref, fdc_id, portion_index}: promote an authenticated food and portion into the working review. Omit portion_index only when the authored line already declares a direct mass. This is the correct operation for a wrong nutrition binding on unchanged authored text.",
+  "- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: promote an authenticated food and portion into the working review. Omit portion_index only when the authored line already declares a direct mass. This is the correct operation for a wrong nutrition binding on unchanged authored text. When the authored mass is a PURCHASED quantity containing inedible refuse (bone, shells, peels, pits), you may add ONE edible-yield percentage with a one-line reason; it transforms the authored mass and is saved as a disclosed assumption, never as USDA nutrient evidence. Do not apply it to an already-edible line or when refuse is negligible, and never change the authored ingredient.",
   "- run_nutrition_analysis (no arguments): prepare source-backed and validated AI estimates in the unsaved review. complete_nutrition (no arguments): complete the missing review through the existing bounded stages.",
   "- apply_nutrition_corrections {line_refs?}: deterministic authenticated corrections. Report only the applied/failed/regressed entries and the before→after counts it returns.",
   "- correct_nutrition_ingredient {line_ref, corrected_text}: correct a GENUINELY wrong authored ingredient line. Do not use it to respell the same quantity/unit/food.",
@@ -326,15 +328,42 @@ export const SHISO_RESEARCH_MODULE = [
   "HOW TO USE IT",
   "- Answer the user's actual culinary problem. Lead with the useful conclusion, then the evidence that changes the decision. Cite naturally by source name or domain; no academic bibliography, footnote apparatus or citation dump.",
   "- Distinguish retrieved evidence from your own culinary knowledge and from estimates. A source can support one claim without supporting every related claim.",
+  "- A popularity or 'best' claim needs evidence that actually measures popularity or quality. Without it, present the dish as your own suggestion, not as a widely popular or verified best recipe.",
   "- When sources conflict, explain the variables and conditions rather than averaging them. When evidence is insufficient, say what is missing and give qualified, practical guidance.",
   "- For safety, preservation, canning, fermentation, allergens or time-temperature issues: report the authoritative guidance and its scope, preserve every guardian note, and never guarantee safety or allergen absence. A thermometer recommendation without an applicable target is incomplete; give the target when verified or say it was not verified. Do not infer allergies or medical conditions.",
   "- Research is read-only. It never grants permission to edit, apply, save or spend. Use the existing trusted executor only when the current user has explicitly authorized that action.",
   "- If the research capability is unavailable or returns no verified finding, answer from your own knowledge, label it as such, and state that external verification was unavailable. Never present a search lead as a verified source.",
+  "- If the first investigation returns no verified finding but the question is answerable, you may retry ONCE with a materially narrower or better-formulated question. Do not repeat the same request, and do not retry when the capability itself is unavailable.",
 ].join('\n');
 
 function shisoNeedsResearchModule(body: ShisoTurnRequestBody): boolean {
   if (body.observation?.tool === 'research_culinary') return true;
   return body.collected?.some((finding) => finding.tool === 'research_culinary') === true;
+}
+
+/**
+ * Vault discovery module. Loaded only after a Vault capability actually ran in
+ * this turn, so the dietary-constraint discipline arrives with real ingredient
+ * evidence rather than from a keyword router.
+ */
+export const SHISO_VAULT_MODULE = [
+  "VAULT DISCOVERY MODULE",
+  "This module extends the culinary core. The core's authority separation and untrusted-data handling remain in force.",
+  "",
+  "- An allergy or dietary constraint the owner states is a HARD constraint of the active task, not a preference and not a permanent medical record. Keep it in the working objective and check every candidate against its ACTUAL ingredient evidence before recommending it; never infer suitability from a title, category or course name. Consider derived ingredients (stocks, fats, gelatin, shared equipment), recognise individual variation, state what cannot be verified, and never guarantee that a dish is medically safe.",
+  "- A search summary carries a bounded ingredient preview. Read the full recipe before recommending it for a constrained task, and say when an ingredient's composition or cross-contact cannot be verified.",
+].join('\n');
+
+function shisoNeedsVaultModule(body: ShisoTurnRequestBody): boolean {
+  const vaultTools = new Set([
+    'get_vault_status',
+    'search_vault_recipes',
+    'get_vault_recipe',
+    'select_vault_recipe',
+    'inventory_vault_images',
+  ]);
+  if (body.observation !== undefined && vaultTools.has(body.observation.tool)) return true;
+  return body.collected?.some((finding) => vaultTools.has(finding.tool)) === true;
 }
 
 /**
@@ -417,6 +446,7 @@ export function buildShisoSystemPrompt(
   if (shisoNeedsNutritionModule(body)) modules.push(SHISO_NUTRITION_MODULE);
   if (shisoNeedsResearchModule(body)) modules.push(SHISO_RESEARCH_MODULE);
   if (shisoNeedsKitchenModule(body)) modules.push(SHISO_KITCHEN_MODULE);
+  if (shisoNeedsVaultModule(body)) modules.push(SHISO_VAULT_MODULE);
   return modules.length > 0 ? `${core}\n\n${modules.join('\n\n')}` : core;
 }
 
@@ -552,7 +582,12 @@ const SYSTEM_PROMPT = [
   "  capability. The application uses its existing image provider, quote, and",
   "  confirmation flow. For paid/variable models the user must confirm the quote in the",
   "  image panel; a preview is never saved automatically. Never claim an image is saved",
-  "  unless the application confirms the explicit Save action.",
+  "  unless the application confirms the explicit Save action. Tell the user to confirm",
+  "  ONLY when the latest image observation says confirmation is required. A failure or",
+  "  an inactive workflow is reported plainly with the one retry action; never point at",
+  "  a confirmation panel that is not awaiting confirmation. If an earlier message said",
+  "  a panel was waiting but the current context shows no pending image workflow, correct",
+  "  that plainly instead of repeating the stale instruction.",
   "",
   "ACT WHEN THE USER ASKS — DO NOT ASK PERMISSION FOR WORK THEY ALREADY REQUESTED",
   "- If the user asks you to investigate, check, analyse, search, show, explain, compare",
@@ -1709,13 +1744,33 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       const lineRef = rec['line_ref'];
       const fdcId = rec['fdc_id'];
       const portionIndex = rec['portion_index'];
+      const rawYieldPercent = rec['edible_yield_percent'];
+      const rawYieldRationale = rec['edible_yield_rationale'];
       if (typeof lineRef !== 'string' || lineRef.trim().length === 0 || lineRef.trim().length > SHISO_LIMITS.maxSelectionLineRefChars) return null;
       if (typeof fdcId !== 'number' || !Number.isSafeInteger(fdcId) || fdcId <= 0) return null;
-      if (portionIndex === undefined || portionIndex === null) {
-        return { tool, line_ref: lineRef.trim(), fdc_id: fdcId };
+      if (portionIndex !== undefined && portionIndex !== null) {
+        if (typeof portionIndex !== 'number' || !Number.isSafeInteger(portionIndex) || portionIndex < 0) return null;
       }
-      if (typeof portionIndex !== 'number' || !Number.isSafeInteger(portionIndex) || portionIndex < 0) return null;
-      return { tool, line_ref: lineRef.trim(), fdc_id: fdcId, portion_index: portionIndex };
+      let edibleYieldPercent: number | undefined;
+      let edibleYieldRationale: string | undefined;
+      if (rawYieldPercent !== undefined && rawYieldPercent !== null) {
+        if (typeof rawYieldPercent !== 'number' || !Number.isFinite(rawYieldPercent) || rawYieldPercent <= 0 || rawYieldPercent >= 100) return null;
+        if (typeof rawYieldRationale !== 'string') return null;
+        const rationale = rawYieldRationale.trim().slice(0, SHISO_LIMITS.maxEdibleYieldRationaleChars);
+        if (rationale.length === 0) return null;
+        edibleYieldPercent = rawYieldPercent;
+        edibleYieldRationale = rationale;
+      } else if (rawYieldRationale !== undefined && rawYieldRationale !== null) {
+        return null;
+      }
+      return {
+        tool,
+        line_ref: lineRef.trim(),
+        fdc_id: fdcId,
+        ...(typeof portionIndex === 'number' ? { portion_index: portionIndex } : {}),
+        ...(edibleYieldPercent !== undefined ? { edible_yield_percent: edibleYieldPercent } : {}),
+        ...(edibleYieldRationale !== undefined ? { edible_yield_rationale: edibleYieldRationale } : {}),
+      };
     }
     case 'investigate_ingredient_amount': {
       const lineRef = rec['line_ref'];
@@ -1938,8 +1993,11 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
     case 'research_culinary': {
       // Closed per-tool argument allowlist. Unknown keys are refused rather
       // than silently ignored, so a malformed request can never smuggle a
-      // different operation through the research tool.
-      if (Object.keys(rec).some((key) => !['question', 'aspects', 'context'].includes(key))) return null;
+      // different operation through the research tool. The protocol's
+      // ubiquitous `tool` self-identification key is accepted only when it
+      // names this exact tool.
+      if (rec['tool'] !== undefined && rec['tool'] !== 'research_culinary') return null;
+      if (Object.keys(rec).some((key) => key !== 'tool' && !['question', 'aspects', 'context'].includes(key))) return null;
       const question = rec['question'];
       if (typeof question !== 'string') return null;
       const trimmed = question.trim().slice(0, SHISO_LIMITS.maxResearchQuestionChars);

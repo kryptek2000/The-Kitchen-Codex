@@ -129,6 +129,11 @@ function sameValue(a: unknown, b: unknown): boolean {
   return stableKey(a) === stableKey(b);
 }
 
+/** Order-insensitive equality for a typed nutrition block (or `null`). */
+export function sameNutritionValue(a: unknown, b: unknown): boolean {
+  return sameValue(a, b);
+}
+
 /** Returns a copy with both nutrition representations removed. */
 export function recipeWithoutNutrition(recipe: ObsidianRecipe): ObsidianRecipe {
   const copy: ObsidianRecipe = { ...recipe };
