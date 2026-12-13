@@ -1201,16 +1201,37 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     }, 60000);
   }
 
-  it('a simple greeting answers locally with no provider call or nutrition tool', async () => {
-    // If the provider were consulted, this scripted failure would win.
-    prov.script = [{ throws: { name: 'ProviderOperationError', status: 503, code: 'UNAVAILABLE', message: 'high demand' } }];
+  it('a simple greeting is answered by the selected model, not a canned local intercept', async () => {
+    prov.script = [{ kind: 'reply', text: 'Good morning. What are we cooking today?' }];
+    const { body } = await postOnce('good morning');
+    expect(body['ok']).toBe(true);
+    expect(body['kind']).toBe('reply');
+    expect(String(body['text'])).toMatch(/Good morning/i);
+    expect(body['model_invocations_used']).toBe(1);
+    expect(body['tool_calls_used']).toBe(0);
+  });
+
+  it('retries one transient same-provider failure once, without switching providers', async () => {
+    prov.script = [
+      { throws: { name: 'ProviderOperationError', status: 503, code: 'UNAVAILABLE', message: 'high demand' } },
+      { kind: 'reply', text: 'Recovered after a transient provider failure.' },
+    ];
     const { body } = await postOnce('hello');
     expect(body['ok']).toBe(true);
     expect(body['kind']).toBe('reply');
-    expect(String(body['text'])).toMatch(/Hello\. I'm Shiso/i);
-    expect(body['model_invocations_used']).toBe(0);
-    expect(body['tool_calls_used']).toBe(0);
-    expect(JSON.stringify(body)).not.toMatch(/provider|503|UNAVAILABLE/i);
+    expect(String(body['text'])).toMatch(/Recovered after a transient/i);
+    expect(prov.calls).toBe(2);
+  });
+
+  it('does not retry an authentication failure', async () => {
+    prov.script = [
+      { throws: { name: 'ProviderOperationError', status: 401, code: 'AUTH', message: 'API key not valid' } },
+      { kind: 'reply', text: 'must not be used' },
+    ];
+    const { body } = await postOnce('hello');
+    expect(body['ok']).toBe(false);
+    expect(body['code']).toBe('credentials_missing');
+    expect(prov.calls).toBe(1);
   });
 
   it('findings gathered BEFORE a provider failure are preserved, not erased', async () => {

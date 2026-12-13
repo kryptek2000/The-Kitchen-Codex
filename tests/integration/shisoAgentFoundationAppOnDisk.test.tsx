@@ -676,7 +676,7 @@ describe('SHISO agent foundation real App save closure', () => {
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: 'SHISO, resolve the remaining nutrition for this recipe.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/which did you actually use|what measured amount|consolidated choice/i), { timeout: 20000 });
+    await waitFor(() => expect(document.body.textContent).toMatch(/which did you actually use|authored amount is already stated|validated estimate|what gram weight|consolidated choice/i), { timeout: 20000 });
     expect(document.body.textContent).toMatch(/I selected .*(?:authenticated source| g\))/i);
 
     expect(captured.turns).toHaveLength(0);
@@ -887,8 +887,8 @@ describe('SHISO agent foundation real App save closure', () => {
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: "SHISO, investigate the unresolved nutrition for my Breakfast Burritos recipe. Use your available tools to identify the correct ingredients, find authenticated USDA sources, and resolve everything you can confidently resolve. Reject inappropriate food matches. Don't guess which ingredient alternatives I used. If you need information from me, ask one consolidated question covering all outstanding choices. Show me exactly what you've accomplished and what remains unresolved. Do not Apply or Save anything yet." } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/Selected .*authenticated source.*\(.*g\)/i), { timeout: 25000 });
-    await waitFor(() => expect(document.body.textContent).toMatch(/consolidated choice|which did you actually use|what measured amount/i), { timeout: 15000 });
+    await waitFor(() => expect(document.body.textContent).toMatch(/I selected .*authenticated source.*\(.*g\)|I selected .*\(.*g\).*before completing/i), { timeout: 25000 });
+    await waitFor(() => expect(document.body.textContent).toMatch(/consolidated choice|which did you actually use|authored amount is already stated|validated estimate|what gram weight/i), { timeout: 15000 });
 
     expect(loader).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog', { name: 'Advanced Nutrition' })).toBeNull();
@@ -964,7 +964,7 @@ describe('SHISO agent foundation real App save closure', () => {
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: BREAKFAST_INITIAL } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/authenticated source.*\(.*g\)/i), { timeout: 25000 });
+    await waitFor(() => expect(document.body.textContent).toMatch(/I selected .*\(.*g\)|authenticated source.*\(.*g\)/i), { timeout: 25000 });
     return { composer, captured, root };
   }
 

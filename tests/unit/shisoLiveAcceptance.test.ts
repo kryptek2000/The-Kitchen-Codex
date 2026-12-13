@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { composeAdvancedNutritionSessionFromBundle } from '../../src/core/nutritionV2/runtime';
 import { USDA_BUNDLE_RELEASE_LOCK } from '../../src/core/nutritionV2/usda/releaseLock';
 import { createShisoNutritionReviewController } from '../../src/application/shisoNutritionReview';
+import { deriveNutritionCoverage } from '../../src/core/shiso/nutritionCoverage';
 import { initialShisoConversation, runShisoConversationTurn } from '../../src/application/shisoConversation';
 import { toShisoRecipeView } from '../../src/application-ui/useShisoRecipeContext';
 import { parseIngredient } from '../../src/core/nutritionV2/matching/parse';
@@ -114,16 +115,16 @@ describe('SHISO live acceptance — self-initialized real-catalogue investigatio
     expect(outcome.toolsUsed).toContain('select_usda_nutrition_source');
     expect(outcome.toolsUsed).not.toContain('apply_nutrition_review');
     expect(outcome.toolsUsed).not.toContain('save_working_recipe');
-    expect(outcome.message).toMatch(/initialized the unsaved nutrition review/i);
+    expect(outcome.message).toMatch(/completed a bounded source-first pass/i);
     // The 2 tsp butter portion now resolves automatically through the
     // material volume-portion tolerance, so only cheddar needs an explicit
     // source selection in this turn. Both rows are still asserted below.
-    expect(outcome.message).toMatch(/Selected 1 authenticated source\(s\).*Cheese, cheddar/i);
-    expect(outcome.message).toMatch(/consolidated choice set|which did you actually use|what measured amount/i);
+    expect(outcome.message).toMatch(/I selected .*Cheese, cheddar/i);
+    expect(outcome.message).toMatch(/consolidated choice set|which did you actually use|authored amount is already stated|validated estimate/i);
     expect(outcome.message).toMatch(/chopped vegetables/i);
     expect(outcome.message).toMatch(/breakfast sausage/i);
     expect(outcome.message).toMatch(/pinches salt/i);
-    expect(outcome.message).toMatch(/“8 burrito-size tortillas”.*what measured amount/i);
+    expect(outcome.message).toMatch(/“8 burrito-size tortillas”.*(authored amount is already stated|validated estimate|what gram weight)/i);
     expect(outcome.message).not.toMatch(/Open Advanced Nutrition/i);
 
     const rows = controller.getSnapshot()!.rows;
@@ -174,5 +175,54 @@ describe('SHISO live acceptance — self-initialized real-catalogue investigatio
     expect(rows.find((row) => row.original_text.includes('cheddar cheese'))).toMatchObject({ status: 'matched', selected_description: 'Cheese, cheddar' });
     expect(rows.find((row) => row.original_text.includes('breakfast sausage'))?.status).not.toBe('matched');
     expect(rows.find((row) => row.original_text.includes('burrito-size tortillas'))?.status).not.toBe('matched');
+  }, 180000);
+
+  it('hydrates a saved AI contribution into the independent SHISO review instead of starting from a blank review', () => {
+    const recipe = liveRecipe();
+    const { toolContext } = liveToolContext(recipe);
+    const session = (toolContext as unknown as { session: AdvancedNutritionSession | null }).session;
+    expect(session).not.toBeNull();
+    const base = createShisoNutritionReviewController(recipe, session!)!;
+    const salt = base.getSnapshot()!.rows.find((row) => row.original_text.includes('pinches salt'));
+    expect(salt).toBeTruthy();
+    const lineRef = salt!.line_ref;
+    const savedBlock = {
+      schema: 5,
+      basis: 'total',
+      servings: 4,
+      status: 'partial',
+      computed_at: '2026-12-13T00:00:00.000Z',
+      ingredient_digest: `sha256:${'0'.repeat(64)}`,
+      dv_standard: 'fda_adult_4plus_2020',
+      sources: ['ai_estimate'],
+      source_releases: {},
+      nutrient_scope: ['calories'],
+      nutrients: {},
+      ingredients: [],
+      unresolved: [],
+      ai_contributions: [{
+        line_ref: lineRef,
+        ingredient: salt!.original_text,
+        quantity_basis: 'Two pinches of table salt, estimated as 0.8 g total.',
+        weight_grams: 0.8,
+        disposition: 'edible',
+        exclusion_role: 'none',
+        exclusion_assumption: '',
+        classification: 'ai_estimate',
+        nutrients: { calories: { amount: 0, unit: 'kcal' } },
+        unknown_nutrients: [],
+        assumptions: ['Two pinches of table salt estimated at 0.4 g each.'],
+        confidence: 'medium',
+        sources: [],
+      }],
+    };
+    const hydrated = createShisoNutritionReviewController(recipe, session!, undefined, savedBlock as never);
+    expect(hydrated).not.toBeNull();
+    const snapshot = hydrated!.getSnapshot()!;
+    const coverage = deriveNutritionCoverage(snapshot.rows, snapshot.aiContributions);
+    const hydratedSalt = coverage.lines.find((line) => line.line_ref === lineRef);
+    expect(hydratedSalt?.contribution?.classification).toBe('ai_estimate');
+    expect(hydratedSalt?.resolved).toBe(true);
+    expect(snapshot.aiContributions).toHaveLength(1);
   }, 180000);
 });

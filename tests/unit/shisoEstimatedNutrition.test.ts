@@ -1,5 +1,5 @@
 import { hydrateAiSelections } from '../../src/application/aiSelection';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initialShisoConversation, runShisoConversationTurn } from '../../src/application/shisoConversation';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
@@ -8,6 +8,7 @@ import type { LiveRowState } from '../../src/core/nutritionV2/phase4/liveRow';
 import { deriveNutritionCoverage } from '../../src/core/shiso/nutritionCoverage';
 
 beforeAll(async () => { await hydrateAiSelections({ get: async () => null }); });
+beforeEach(() => { vi.clearAllMocks(); });
 
 const onionRef = 'guac:onion';
 const onionContribution: AiNutrientContribution = {
@@ -178,16 +179,23 @@ describe('SHISO AI-estimated nutrition resolution', () => {
     expect(network.post).toHaveBeenCalledTimes(2);
   });
 
-  it('routes an ingredient request to the read-only nutrition investigation', async () => {
+  it('lets the model handle a named ingredient resolution instead of a read-only local intercept', async () => {
     const tools = context();
-    const result = await runShisoConversationTurn({ network: noProviderNetwork, toolContext: tools,
+    const network = {
+      ...noProviderNetwork,
+      post: vi.fn(async () => ({ ok: true, status: 200, data: {
+        ok: true, kind: 'reply', text: 'I will inspect the live review and use a compatible portion or authorized estimate for the light brown sugar.',
+        proposals: [], model_invocations_used: 1, tool_calls_used: 0,
+      } })),
+    } as unknown as NetworkAdapter;
+    const result = await runShisoConversationTurn({ network, toolContext: tools,
       context: { recipe: { title: 'Oatmeal Bars', servings: 8, ingredientCount: 7, stepCount: 4 },
         nutrition: { available: true, summary: null, unresolvedCount: 1, needsAmountCount: 0, needsMatchCount: 1, unsavedWorkingReview: true },
         recipeKey: 'oatmeal-bars', sessionIdentity: 'session' },
     }, initialShisoConversation(), 'Resolve the light brown sugar.');
-    expect(result.toolsUsed).toEqual(['investigate_unresolved_ingredients']);
-    expect(result.message).toContain('I examined 1 unresolved ingredient line');
-    expect(result.message).toContain('1/2 white onion, finely diced');
+    expect(result.toolsUsed).toEqual([]);
+    expect(result.message).toContain('compatible portion or authorized estimate');
+    expect(network.post).toHaveBeenCalledTimes(1);
     expect(tools.runAnalysis).not.toHaveBeenCalled();
     expect(tools.runAiNutrition).not.toHaveBeenCalled();
     expect(tools.applyIngredientEdits).not.toHaveBeenCalled();
@@ -427,5 +435,87 @@ describe('SHISO AI-estimated nutrition resolution', () => {
     };
     const review = await executeShisoTool({ tool: 'get_nutrition_review', include_ingredients: true }, stale);
     expect(review).toMatchObject({ ok: false, code: 'stale_recipe' });
+  });
+});
+
+describe('SIR-01 post-completion nutrition decisions', () => {
+  it('does not let a pre-completion measurement question block an authorized AI estimate', async () => {
+    const lineRef = 'lime-juice';
+    const lineText = '2 tbsp fresh lime juice';
+    const row = {
+      line_ref: lineRef,
+      original_text: lineText,
+      status: 'needs_amount',
+      food_authority: 'manual',
+      selected_fdc_id: 1,
+      selected_description: 'Lime juice, raw',
+      resolved_grams: undefined,
+      mass_source: undefined,
+    } as unknown as LiveRowState;
+    const contribution: AiNutrientContribution = {
+      line_ref: lineRef,
+      ingredient: lineText,
+      quantity_basis: '2 US tablespoons of lime juice, about 30.5 g.',
+      weight_grams: 30.5,
+      disposition: 'edible',
+      exclusion_role: 'none',
+      exclusion_assumption: '',
+      classification: 'ai_estimate',
+      nutrients: { calories: { amount: 8, unit: 'kcal' } },
+      unknown_nutrients: [],
+      assumptions: ['Two tablespoons of fresh lime juice estimated at 30.5 g.'],
+      confidence: 'medium',
+      sources: [],
+    };
+    let accepted = false;
+    let applied = false;
+    let saved = false;
+    const session = {
+      reviewIngredient: () => ({
+        outcome: 'matched_exact',
+        selected_fdc_id: 1,
+        review_digest: 'review',
+        candidates: [{ fdc_id: 1, description: 'Lime juice, raw', record_digest: 'digest', match_class: 'exact' }],
+      }),
+      reviewPortions: () => ({ ok: true, review: { fdc_id: 1, record_digest: 'digest', candidates: [] } }),
+      reviewCountPortions: () => ({ ok: true, review: { applicable: false, candidates: [] } }),
+      searchFoods: () => ({ ok: true, results: [] }),
+      calculate: () => ({ ok: false }),
+    } as never;
+    const tools = {
+      session,
+      recipe: {
+        title: 'Lime Test', servings: 2,
+        ingredients: [{ text: lineText, name: 'lime juice', line_ref: lineRef, amount: 2, unit: 'tbsp' }],
+        instructions: [{ text: 'Stir the lime juice into the sauce.' }],
+      },
+      nutrition: { rows: [row], summary: null, unsaved: true, aiContributions: [] },
+      runAnalysis: vi.fn(async () => ({
+        ok: true, analyzed: true, summary: '1 line analyzed', matched: 0,
+        needs_amount: 1, needs_match: 0, total_lines: 1,
+        unresolved_line_refs: [lineRef], preview_state: 'partial' as const,
+      })),
+      runAiNutrition: vi.fn(async () => ({ ok: true, contributions: [contribution] })),
+      acceptNutritionContributions: vi.fn(() => { accepted = true; return true; }),
+      applyNutritionReview: vi.fn(async () => { applied = true; return { ok: true, applied: true, message: 'Applied to the working recipe.' }; }),
+      saveWorkingRecipe: vi.fn(async () => { saved = true; return { ok: true, saved: true, summary: 'Saved to Vault.' } as never; }),
+    } as unknown as ShisoToolContext;
+    const network = { ...noProviderNetwork } as unknown as NetworkAdapter;
+    const result = await runShisoConversationTurn({
+      network,
+      toolContext: tools,
+      nutritionAuthority: { enabled: true },
+      context: {
+        recipe: { title: 'Lime Test', servings: 2, ingredientCount: 1, stepCount: 1 },
+        nutrition: { available: true, summary: null, unresolvedCount: 1, needsAmountCount: 1, needsMatchCount: 0, unsavedWorkingReview: true },
+        recipeKey: 'lime-test', sessionIdentity: 'session',
+      },
+    }, initialShisoConversation(), 'Resolve the remaining ingredients.');
+    expect(result.ok).toBe(true);
+    expect(accepted).toBe(true);
+    expect(applied).toBe(true);
+    expect(saved).toBe(true);
+    expect(result.message).not.toMatch(/what measured amount/i);
+    expect(result.message).not.toMatch(/Nothing was applied or saved/i);
   });
 });

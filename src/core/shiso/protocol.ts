@@ -246,6 +246,12 @@ export interface ShisoConversationMessage {
  * prior assistant assertion is not proof that an action occurred.
  */
 export interface ShisoConversationContinuation {
+  /**
+   * The opening user statement of this conversation, bounded. It preserves a
+   * long-running objective when the recent window no longer contains it; the
+   * current user message always wins when the objective has changed.
+   */
+  readonly opening_objective?: string;
   /** Earlier user-authored messages, oldest retained first. */
   readonly earlier_user_messages: readonly string[];
   /** Earlier Shiso replies (model-generated, not verified facts). */
@@ -263,6 +269,8 @@ export interface ShisoConversationContinuation {
 export const SHISO_TOOL_NAMES = Object.freeze([
   'get_current_recipe',
   'get_vault_status',
+  // Read-only, complete collection projection for whole-Vault intelligence.
+  'get_vault_index',
   'search_vault_recipes',
   'get_vault_recipe',
   'select_vault_recipe',
@@ -345,6 +353,17 @@ export type ShisoToolArgs =
       readonly instruction_limit?: number;
     }
   | { readonly tool: 'get_vault_status' }
+  | {
+      /**
+       * Read-only, complete collection index. Returns compact recipe metadata
+       * plus whole-collection cuisine/category aggregates. Pagination is a
+       * response-size bound, never a silent truncation: `complete` says whether
+       * the returned page covers the entire collection.
+       */
+      readonly tool: 'get_vault_index';
+      readonly offset?: number;
+      readonly limit?: number;
+    }
   | {
       /** Bounded read-only search over the active application's Vault snapshot. */
       readonly tool: 'search_vault_recipes';
@@ -1472,6 +1491,12 @@ export interface ShisoTurnRequestBody {
   readonly history: readonly ShisoConversationMessage[];
   /** Bounded older-turn continuation context. */
   readonly continuation?: ShisoConversationContinuation;
+  /**
+   * Read-only capability availability supplied by the application surface.
+   * Informational only: the browser still enforces every capability. It lets
+   * the model choose from tools that are actually mounted instead of guessing.
+   */
+  readonly available_tools?: readonly ShisoToolName[];
   readonly context: ShisoConversationContext;
   /** Present only when answering a previous tool request. */
   readonly observation?: ShisoObservation;
