@@ -218,7 +218,7 @@ describe('SHISO culinary task completion', () => {
     expect(outcome.message).toContain('Cucumber Salad with Sesame and Rice Vinegar');
     expect(outcome.message).toContain('2 salmon fillets');
     expect(outcome.message).toContain('1 tbsp rice vinegar');
-    expect(outcome.message).toContain('To continue');
+    expect(outcome.message).toContain('These verified recipe facts remain available');
     expect(outcome.message).not.toBe('This conversation turn reached its reasoning budget. Please rephrase or start a new message.');
   });
 });

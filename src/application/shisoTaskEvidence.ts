@@ -356,9 +356,13 @@ function renderKitchen(kitchen: KitchenEvidence): string {
   return lines.join('\n');
 }
 
-export function renderShisoTaskEvidence(store: ShisoTaskEvidenceStore): string {
+export function renderShisoTaskEvidence(
+  store: ShisoTaskEvidenceStore,
+  options: { readonly includeKitchen?: boolean } = {},
+): string {
+  const includeKitchen = options.includeKitchen !== false;
   const blocks = [
-    ...(store.kitchen !== null ? [renderKitchen(store.kitchen)] : []),
+    ...(includeKitchen && store.kitchen !== null ? [renderKitchen(store.kitchen)] : []),
     ...[...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe),
   ];
   if (blocks.length === 0) return '';

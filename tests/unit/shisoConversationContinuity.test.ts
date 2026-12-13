@@ -142,6 +142,7 @@ describe('SHISO-C1 — bounded long-history continuation', () => {
     };
     const continuation = buildShisoContinuation(state, 'Unsaved working recipe: 1 change.');
     expect(continuation).toBeDefined();
+    expect(continuation!.opening_objective).toBe('Old goal: use less salt.');
     expect(continuation!.earlier_user_messages).toContain('Old goal: use less salt.');
     expect(continuation!.earlier_assistant_messages).toContain('Old model claim, not proof.');
     expect(continuation!.verified_findings[0]).toMatchObject({
@@ -411,7 +412,9 @@ describe('SHISO-C1 — local persistence and retry', () => {
     expect(bodies).toHaveLength(2);
     for (const body of bodies) {
       const history = body['history'] as Array<{ role: string }>;
-      expect(history.filter((message) => message.role === 'user')).toHaveLength(1);
+      // The current user message is carried by user_message, not duplicated in history.
+      expect(history.filter((message) => message.role === 'user')).toHaveLength(0);
+      expect(body['user_message']).toBe('Recoverable question.');
     }
   });
 });

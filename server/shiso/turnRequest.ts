@@ -40,6 +40,7 @@ const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "user_message",
   "history",
   "continuation",
+  "available_tools",
   "context",
   "observation",
   "collected",
@@ -108,6 +109,18 @@ function readContext(raw: unknown): ShisoConversationContext {
   };
 }
 
+function readAvailableTools(raw: unknown): ShisoToolName[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ShisoToolName[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.slice(0, 64)) {
+    if (!isShisoToolName(entry) || seen.has(entry)) continue;
+    seen.add(entry);
+    out.push(entry);
+  }
+  return out;
+}
+
 function readHistory(raw: unknown): ShisoConversationMessage[] {
   if (!Array.isArray(raw)) return [];
   const out: ShisoConversationMessage[] = [];
@@ -131,6 +144,10 @@ function readHistory(raw: unknown): ShisoConversationMessage[] {
  */
 function readContinuation(raw: unknown): ShisoConversationContinuation | undefined {
   if (!isPlainObject(raw)) return undefined;
+  const openingObjectiveRaw = raw["opening_objective"];
+  const openingObjective = typeof openingObjectiveRaw === "string"
+    ? openingObjectiveRaw.trim().slice(0, SHISO_LIMITS.maxContinuationMessageChars)
+    : "";
   const user = raw["earlier_user_messages"];
   const assistant = raw["earlier_assistant_messages"];
   const findings = raw["verified_findings"];
@@ -165,11 +182,13 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
     earlierUserMessages.length === 0 &&
     earlierAssistantMessages.length === 0 &&
     verifiedFindings.length === 0 &&
-    (boundedWorkingState === undefined || boundedWorkingState.length === 0)
+    (boundedWorkingState === undefined || boundedWorkingState.length === 0) &&
+    openingObjective.length === 0
   ) {
     return undefined;
   }
   return {
+    ...(openingObjective ? { opening_objective: openingObjective } : {}),
     earlier_user_messages: earlierUserMessages,
     earlier_assistant_messages: earlierAssistantMessages,
     verified_findings: verifiedFindings,
@@ -246,6 +265,7 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
   const observation = readObservation(raw["observation"]);
   const collected = readCollected(raw["collected"]);
   const continuation = readContinuation(raw["continuation"]);
+  const availableTools = readAvailableTools(raw["available_tools"]);
   const taskEvidence = typeof raw["task_evidence"] === "string"
     ? raw["task_evidence"].trim().slice(0, SHISO_LIMITS.maxTaskEvidenceChars)
     : "";
@@ -254,6 +274,7 @@ export function readShisoTurnRequest(raw: unknown): ShisoTurnRequestBody | null 
     user_message: trimmed,
     history: readHistory(raw["history"]),
     ...(continuation !== undefined ? { continuation } : {}),
+    ...(availableTools !== undefined ? { available_tools: availableTools } : {}),
     context: readContext(raw["context"]),
     ...(observation !== undefined ? { observation } : {}),
     ...(collected.length > 0 ? { collected } : {}),

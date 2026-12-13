@@ -28,6 +28,8 @@ import {
   type Phase4State,
 } from '../core/nutritionV2/phase4';
 import { combineAiContributionsWithPreview, type AiNutrientContribution, type AiNutrientSupplement } from '../core/nutritionV2/aiContribution';
+import { hydrateWorkingReview } from '../core/nutritionV2/phase4/hydrate';
+import type { AdvancedNutritionBlock } from '../core/nutritionV2/schema';
 import { buildShisoNutrientCoverage, deriveNutritionCoverage, nutritionCoverageSummary } from '../core/shiso/nutritionCoverage';
 import type { ShisoNutritionSnapshot } from '../application-ui/shisoEntryPoints';
 import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome } from '../core/shiso/protocol';
@@ -307,6 +309,7 @@ export function createShisoNutritionReviewController(
   recipe: ObsidianRecipe,
   session: AdvancedNutritionSession,
   seed?: ShisoNutritionReviewSeed,
+  savedBlock?: AdvancedNutritionBlock,
 ): ShisoNutritionReviewController | null {
   const adaptedResult = adaptRecipe(recipe);
   if (!adaptedResult.ok) return null;
@@ -381,6 +384,59 @@ export function createShisoNutritionReviewController(
       };
     });
   };
+
+  /**
+   * One Review: hydrate the saved canonical block through the SAME Phase 4
+   * contract the visible Advanced Nutrition card uses. This preserves valid
+   * source selections and accepted AI contributions when general SHISO opens a
+   * recipe that already has saved nutrition. An opaque/unknown block is never
+   * interpreted. A block for a different recipe revision simply fails to bind
+   * line-by-line, so no stale evidence is invented.
+   */
+  const hydratableBlock = savedBlock !== undefined
+    && !(typeof savedBlock === 'object' && savedBlock !== null && 'kind' in savedBlock && savedBlock.kind === 'opaque')
+    ? savedBlock as Exclude<AdvancedNutritionBlock, { readonly kind: 'opaque' }>
+    : undefined;
+  if (hydratableBlock !== undefined) {
+    const hydrated = hydrateWorkingReview({
+      session,
+      recipeKey,
+      baseServings: adaptedResult.recipe.base_servings,
+      adapted,
+      instructions: recipe.instructions.map((step) => step.text),
+      rows,
+      savedBlock: hydratableBlock,
+    });
+    if (hydrated !== undefined) {
+      state = phase4Reducer(state, {
+        type: 'hydrate',
+        aiEstimates: hydrated.aiEstimates,
+        matches: hydrated.matches,
+        portions: hydrated.portions,
+        countPortions: hydrated.countPortions,
+        userMasses: hydrated.userMasses,
+        householdPortions: hydrated.householdPortions,
+        edibleYields: hydrated.edibleYields,
+        ...(hydrated.aiNutrition !== undefined ? { aiNutrition: hydrated.aiNutrition } : {}),
+      });
+      if (recalculate()) {
+        analysis = analysisFromMergedState(
+          analysis,
+          getLiveRows(),
+          {
+            matches: hydrated.matches,
+            portions: hydrated.portions,
+            countPortions: hydrated.countPortions,
+            householdPortions: hydrated.householdPortions,
+            userMasses: hydrated.userMasses,
+            preservedExplicitDecision: hydrated.hydrated_count > 0,
+            preservedUserMass: Object.keys(hydrated.userMasses).length > 0,
+          },
+          state.preview ?? undefined,
+        );
+      }
+    }
+  }
 
   /**
    * Targeted correction seeding. A corrected ingredient line receives a new

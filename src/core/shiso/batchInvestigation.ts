@@ -296,7 +296,7 @@ export function classifyBatchLine(
     ...base,
     classification: 'needs_user_measurement',
     reason:
-      'The food identity is established, but no authenticated portion in any compatible record supplies a gram weight for this amount. Only a measurement you enter yourself can resolve it.',
+      'The food identity is established, but no authenticated USDA portion supplies a gram weight for this amount. A validated AI estimate may resolve the line when estimation is available and authorized; otherwise a measurement you enter yourself is required. Do not ask for an amount the authored ingredient already states.',
     alternatives: [],
     candidates: [],
     correction_available: false,

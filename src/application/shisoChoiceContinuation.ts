@@ -175,7 +175,7 @@ function resolveCompatiblePortion(
     }
     return { index: counts[0].index, label: counts[0].display_label };
   }
-  return 'The matching record has no authenticated per-item count portion; a measured weight is required.';
+  return 'The matching record has no authenticated per-item count portion; a validated estimate or a measured weight is required.';
 }
 
 /**
@@ -230,7 +230,7 @@ export async function tryCulinaryChoiceContinuation(
       continue;
     }
     if (projection.measurement_note !== null) {
-      blocker(`You named a food, but “${projection.unit ?? 'this measure'}” has no documented exact mass. A measured amount is still required; I did not invent one.`);
+      blocker(`You named a food, but “${projection.unit ?? 'this measure'}” has no documented exact mass. A validated estimate may resolve it when authorized; otherwise a measured weight is required. I did not invent one.`);
       continue;
     }
 

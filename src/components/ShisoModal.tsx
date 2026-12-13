@@ -3366,6 +3366,29 @@ export function ShisoModal({
             }
             return vaultCapabilities.searchRecipes(request, signal);
           },
+          ...(vaultCapabilities.indexRecipes !== undefined
+            ? {
+                indexRecipes: (
+                  request: Parameters<NonNullable<ShisoVaultCapability['indexRecipes']>>[0],
+                  signal?: AbortSignal,
+                ) => {
+                  if (!noteTurnVaultUse()) {
+                    return {
+                      total_recipes: 0,
+                      offset: request?.offset ?? 0,
+                      limit: request?.limit ?? 0,
+                      entries: [],
+                      has_more: false,
+                      complete: false,
+                      cuisines: [],
+                      categories: [],
+                      unknown_cuisine_count: 0,
+                    };
+                  }
+                  return vaultCapabilities.indexRecipes!(request, signal);
+                },
+              }
+            : {}),
           getRecipe: (recipeId: string) => {
             if (!noteTurnVaultUse()) return null;
             return vaultCapabilities.getRecipe(recipeId);

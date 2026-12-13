@@ -89,6 +89,50 @@ export interface ShisoVaultSearchResult {
   readonly truncated: boolean;
 }
 
+/** One compact, read-only row of the complete Vault collection index. */
+export interface ShisoVaultIndexEntry {
+  readonly id: string;
+  readonly title: string;
+  /** Null when the recipe has no authored cuisine; `General` is treated as unknown. */
+  readonly cuisine: string | null;
+  readonly cuisine_known: boolean;
+  readonly category: string | null;
+  readonly tags: readonly string[];
+  readonly servings: number | null;
+  readonly prep_time: string | null;
+  readonly cook_time: string | null;
+  readonly total_time: string | null;
+}
+
+export interface ShisoVaultAggregate {
+  readonly value: string | null;
+  readonly known: boolean;
+  readonly count: number;
+}
+
+/**
+ * Complete collection projection. Aggregates always cover the ENTIRE live
+ * collection; `entries` is one bounded page. `complete` is true only when the
+ * page covers every recipe, so the model can distinguish a full survey from a
+ * partial sample.
+ */
+export interface ShisoVaultIndexResult {
+  readonly total_recipes: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly entries: readonly ShisoVaultIndexEntry[];
+  readonly has_more: boolean;
+  readonly complete: boolean;
+  readonly cuisines: readonly ShisoVaultAggregate[];
+  readonly categories: readonly ShisoVaultAggregate[];
+  readonly unknown_cuisine_count: number;
+}
+
+export interface ShisoVaultIndexRequest {
+  readonly offset?: number;
+  readonly limit?: number;
+}
+
 export interface ShisoVaultSelection {
   readonly vault_id: string;
   readonly recipe_id: string;
@@ -125,6 +169,8 @@ export interface ShisoVaultImageInventoryResult {
 export interface ShisoVaultCapability {
   readonly getStatus: () => ShisoVaultStatus;
   readonly searchRecipes: (request: ShisoVaultSearchRequest, signal?: AbortSignal) => ShisoVaultSearchResult;
+  /** Read-only, complete collection projection with whole-collection aggregates. */
+  readonly indexRecipes?: (request?: ShisoVaultIndexRequest, signal?: AbortSignal) => ShisoVaultIndexResult;
   readonly getRecipe: (recipeId: string) => ShisoVaultRecipeDetail | null;
   readonly selectRecipe: (recipeId: string) => ShisoVaultSelection | null;
   readonly getSelectedRecipe: () => ShisoVaultRecipeDetail | null;
@@ -156,6 +202,8 @@ export interface ShisoVaultCapabilitySource {
 
 const MAX_SEARCH_QUERY_CHARS = 160;
 const MAX_RESULTS = 20;
+const DEFAULT_INDEX_RESULTS = 120;
+const MAX_INDEX_RESULTS = 200;
 const MAX_INGREDIENTS = 80;
 const MAX_INSTRUCTIONS = 60;
 const MAX_TEXT_CHARS = 400;
@@ -202,6 +250,52 @@ function summaryOf(recipe: ObsidianRecipe, matchedFields: readonly string[] = []
         .filter(Boolean)
     ),
   });
+}
+
+/**
+ * The parser defaults a missing cuisine to `General`. That is an absence of
+ * authored cuisine metadata, not a classification, so the index reports it as
+ * unknown rather than inventing a cuisine.
+ */
+function authoredCuisineOf(recipe: ObsidianRecipe): string | null {
+  const value = boundedText(recipe.cuisine, MAX_METADATA_CHARS);
+  if (!value || /^general$/i.test(value)) return null;
+  return value;
+}
+
+function indexEntryOf(recipe: ObsidianRecipe): ShisoVaultIndexEntry {
+  const cuisine = authoredCuisineOf(recipe);
+  const category = boundedText(recipe.category, MAX_METADATA_CHARS);
+  return Object.freeze({
+    id: boundedText(recipe.id, 240),
+    title: boundedText(recipe.title, 200),
+    cuisine,
+    cuisine_known: cuisine !== null,
+    category: category || null,
+    tags: Object.freeze(recipe.tags.slice(0, 20).map((tag) => boundedText(tag, 60)).filter(Boolean)),
+    servings: parseServings(recipe.servings),
+    prep_time: boundedText(recipe.prepTime, 60) || null,
+    cook_time: boundedText(recipe.cookTime, 60) || null,
+    total_time: boundedText(recipe.totalTime, 60) || null,
+  });
+}
+
+function aggregateValues(
+  entries: ReadonlyArray<ShisoVaultIndexEntry>,
+  select: (entry: ShisoVaultIndexEntry) => string | null,
+): ReadonlyArray<ShisoVaultAggregate> {
+  const counts = new Map<string | null, number>();
+  for (const entry of entries) {
+    const value = select(entry);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return Object.freeze([...counts.entries()]
+    .sort((left, right) => {
+      if (left[0] === null) return 1;
+      if (right[0] === null) return -1;
+      return right[1] - left[1] || left[0].localeCompare(right[0], undefined, { sensitivity: 'base' });
+    })
+    .map(([value, count]) => Object.freeze({ value, known: value !== null, count })));
 }
 
 function lineRefsOf(recipe: ObsidianRecipe): readonly string[] {
@@ -336,6 +430,44 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
         results: Object.freeze(results.slice(0, limit)),
         total_matches: results.length,
         truncated: results.length > limit,
+      });
+    },
+    indexRecipes: (request: ShisoVaultIndexRequest = {}, signal?: AbortSignal): ShisoVaultIndexResult => {
+      const allRecipes = currentRecipes();
+      const allEntries = allRecipes.map(indexEntryOf);
+      const offset = typeof request.offset === 'number' && Number.isFinite(request.offset)
+        ? Math.max(0, Math.min(100000, Math.floor(request.offset)))
+        : 0;
+      const limit = typeof request.limit === 'number' && Number.isFinite(request.limit)
+        ? Math.max(1, Math.min(MAX_INDEX_RESULTS, Math.floor(request.limit)))
+        : DEFAULT_INDEX_RESULTS;
+      if (signal?.aborted) {
+        return Object.freeze({
+          total_recipes: allEntries.length,
+          offset,
+          limit,
+          entries: Object.freeze([]),
+          has_more: false,
+          complete: false,
+          cuisines: Object.freeze([]),
+          categories: Object.freeze([]),
+          unknown_cuisine_count: 0,
+        });
+      }
+      const page = allEntries.slice(offset, offset + limit);
+      const hasMore = offset + page.length < allEntries.length;
+      const cuisines = aggregateValues(allEntries, (entry) => entry.cuisine_known ? entry.cuisine : null);
+      const categories = aggregateValues(allEntries, (entry) => entry.category);
+      return Object.freeze({
+        total_recipes: allEntries.length,
+        offset,
+        limit,
+        entries: Object.freeze(page),
+        has_more: hasMore,
+        complete: offset === 0 && !hasMore,
+        cuisines,
+        categories,
+        unknown_cuisine_count: allEntries.filter((entry) => !entry.cuisine_known).length,
       });
     },
     getRecipe: (recipeId: string): ShisoVaultRecipeDetail | null => {

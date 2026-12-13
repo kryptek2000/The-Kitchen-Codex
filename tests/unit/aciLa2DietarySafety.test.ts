@@ -170,8 +170,10 @@ describe('ACI-LA2-A dietary safety', () => {
     // The constraint remains the owner's words in the active task.
     expect(String(calls[0]!['user_message'])).toContain('alpha gal');
     const final = calls.at(-1)!;
-    const history = JSON.stringify(final['history'] ?? []);
-    expect(history).toContain('alpha gal');
+    // The current turn carries the owner's words in user_message; later turns
+    // preserve the opening objective in bounded continuation memory. Neither is
+    // duplicated into history.
+    expect(String(final['user_message'])).toContain('alpha gal');
 
     // Search results carry authored ingredient lines, not only a title.
     const searchData = (calls[1]!['observation'] as Record<string, unknown>)['data'] as Record<string, unknown>;

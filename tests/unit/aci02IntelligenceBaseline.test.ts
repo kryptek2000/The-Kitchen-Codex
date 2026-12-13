@@ -77,8 +77,8 @@ describe('ACI-02A intelligence baseline', () => {
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('tool/schema narration');
     expect(SHISO_KITCHEN_MODULE).toContain('explicit Vault-scoped kitchen autonomy grant');
     expect(SHISO_KITCHEN_MODULE).toContain('You never grant or widen authority');
-    expect(buildShisoSystemPrompt(turnBody())).toBe(SHISO_CRAFT_CORE_PROMPT);
-    expect(buildShisoSystemPrompt(turnBody(), 'compact')).toBe(SHISO_CORE_PROMPT);
+    expect(buildShisoSystemPrompt(turnBody()).startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
+    expect(buildShisoSystemPrompt(turnBody(), 'compact').startsWith(SHISO_CORE_PROMPT)).toBe(true);
     expect(buildShisoSystemPrompt(turnBody(), 'legacy')).toBe(SHISO_SYSTEM_PROMPT);
   });
 

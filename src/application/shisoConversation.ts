@@ -161,6 +161,7 @@ function exactCorrectionIntents(
 function requestsEstimatedNutrition(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
   return (
+    /\b(?:investigate|resolve|complete|finish|fix)\b.{0,80}\b(?:unresolved|remaining|missing)\b.{0,40}\b(?:nutrition|ingredients?|lines?)\b/.test(text) ||
     /\bfix\b.{0,50}\bmissing ingredients?\b/.test(text) ||
     /\b(fix|resolve|finish|complete)\b.{0,90}\b(?:last|remaining|unresolved|missing)\b.{0,35}\b(?:ingredients?|ings?)\b/.test(text) ||
     /\b(?:estimate|guess|calculate|find)\b.{0,60}\b(?:weight|amount)\b/.test(text) ||
@@ -177,31 +178,8 @@ function requestsEstimatedNutrition(message: string): boolean {
   );
 }
 
-/** Short nutrition-resolution language is routed to the live nutrition review,
- * never to recipe-edit intent classification. */
-function requestsNutritionInvestigation(message: string): boolean {
-  const text = message.toLowerCase().replace(/[’']/g, '');
-  return /^\s*(?:please\s+)?(?:resolve|find|match|investigate|look up)\s+(?:(?:the|this|that)\s+)?[\p{L}\p{N}][\p{L}\p{N}\s,'-]{0,80}[\p{L}\p{N}]\s*[.!]?$/u.test(text) ||
-    /\b(?:resolve|find|match|investigate|look up)\b.{0,70}\b(?:ingredient|food|usda|nutrition|match)\b/.test(text) ||
-    /\b(?:use|choose|select)\b.{0,45}\bthis\s+(?:usda\s+)?(?:food|match|record)\b/.test(text);
-}
-
 function requestsManualUsdaChoice(message: string): boolean {
   return /\b(?:use|choose|select)\b.{0,45}\bthis\s+(?:usda\s+)?(?:food|match|record)\b/i.test(message);
-}
-
-/**
- * Self-initializing a review is a write to the unsaved working state, so it is
- * narrower than the read-only investigation of an OPEN review. A generic
- * "find a recipe" request must never start a nutrition analysis. Explicit
- * repair commands ("resolve/match/investigate ...") may, as may any request
- * that names nutrition, an ingredient, USDA evidence, or food.
- */
-function requestsNutritionSelfInitialization(message: string): boolean {
-  if (!requestsNutritionInvestigation(message)) return false;
-  const text = message.toLowerCase().replace(/[’']/g, '');
-  if (/\b(?:nutrition|nutrient|calories?|ingredients?|usda|foods?)\b/.test(text)) return true;
-  return /^\s*(?:please\s+)?(?:resolve|match|investigate)\b/.test(text);
 }
 
 function normalizedFoodTokens(text: string): ReadonlySet<string> {
@@ -293,15 +271,40 @@ function requestsAffirmativeNutritionApply(message: string): boolean {
 
 function conversationAwaitsNutritionChoices(state: ShisoConversationState): boolean {
   const lastAssistant = [...state.messages].reverse().find((message) => message.role === 'assistant')?.text ?? '';
-  return /consolidated choice|which did you actually use|what measured amount|still unresolved/i.test(lastAssistant);
+  return /consolidated choice|which did you actually use|what measured amount|the authored amount is already stated|validated estimate|what gram weight|still unresolved/i.test(lastAssistant);
+}
+
+/**
+ * Formats only the choices that are still genuinely open AFTER completion.
+ * Pre-completion measurement prompts must never survive a validated AI estimate
+ * for the same line.
+ */
+function nutritionPendingQuestion(
+  pending: readonly Record<string, unknown>[],
+): string | null {
+  if (pending.length === 0) return null;
+  const parts = pending.slice(0, 6).map((choice, index) => {
+    const label = typeof choice['label'] === 'string' ? choice['label'] : 'an ingredient';
+    const options = Array.isArray(choice['options'])
+      ? choice['options'].filter((option): option is string => typeof option === 'string')
+      : [];
+    if (choice['kind'] === 'measurement') {
+      return `${index + 1}) For “${label}”, the authored amount is already stated. May I use a validated estimate, or what gram weight did you measure?`;
+    }
+    if (choice['kind'] === 'composition') {
+      return `${index + 1}) For “${label}”, which vegetables and roughly what proportions were used${options.length > 0 ? ` (for example ${options.slice(0, 4).join(', ')})` : ''}?`;
+    }
+    return `${index + 1}) For “${label}”, which did you actually use${options.length > 0 ? `: ${options.join(' or ')}` : ''}?`;
+  });
+  return `I can finish the nutrition after one consolidated choice set: ${parts.join(' ')}`;
 }
 
 function requestsVaultCount(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
-  return (
-    /\bhow many\b.{0,40}\brecipes?\b/.test(text) && /\b(?:vault|saved|my)\b/.test(text) ||
-    /\b(?:recipe|recipes)\b.{0,20}\bcount\b/.test(text) && /\b(?:vault|saved|my)\b/.test(text)
-  );
+  // Exact count questions only. A broader "how many ... recipes" phrase must not
+  // hijack a filtered question such as "how many Italian recipes ...".
+  return /^\s*how many recipes\s+(?:are\s+)?(?:in|do i have in)\s+(?:my|the|this)\s+vault\s*[?.!]?\s*$/i.test(text) ||
+    /^\s*(?:what is|what's)\s+(?:the\s+)?(?:recipe|recipes)\s+count\s+(?:in|for)\s+(?:my|the|this)\s+vault\s*[?.!]?\s*$/i.test(text);
 }
 
 
@@ -589,15 +592,24 @@ export function buildShisoContinuation(
     .map((message) => message.text.slice(0, SHISO_LIMITS.maxContinuationMessageChars));
   const verifiedFindings = state.findings.slice(-SHISO_LIMITS.maxContinuationFindings);
   const workingState = workingStateNote?.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars);
+  const firstUserIndex = state.messages.findIndex((message) => message.role === 'user' && message.text.trim().length > 0);
+  // The opening objective is useful only when it is genuinely older than the
+  // current turn. On the first turn the current user message is already sent
+  // separately; do not duplicate it into continuation memory.
+  const openingObjective = firstUserIndex >= 0 && firstUserIndex < state.messages.length - 1
+    ? state.messages[firstUserIndex]!.text.trim().slice(0, SHISO_LIMITS.maxContinuationMessageChars)
+    : undefined;
   if (
     earlierUserMessages.length === 0 &&
     earlierAssistantMessages.length === 0 &&
     verifiedFindings.length === 0 &&
-    !workingState
+    !workingState &&
+    !openingObjective
   ) {
     return undefined;
   }
   return Object.freeze({
+    ...(openingObjective ? { opening_objective: openingObjective } : {}),
     earlier_user_messages: Object.freeze(earlierUserMessages),
     earlier_assistant_messages: Object.freeze(earlierAssistantMessages),
     verified_findings: Object.freeze(verifiedFindings.map((finding) => Object.freeze({
@@ -1030,6 +1042,7 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
   propose_kitchen_task: 'kitchen task',
   get_current_recipe: 'recipe read',
   get_vault_status: 'Vault check',
+  get_vault_index: 'Vault index',
   search_vault_recipes: 'Vault search',
   get_vault_recipe: 'recipe read',
   select_vault_recipe: 'recipe selection',
@@ -1061,6 +1074,58 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
 
 function humanShisoToolLabel(tool: string): string {
   return SHISO_HUMAN_TOOL_LABELS[tool] ?? 'kitchen action';
+}
+
+/**
+ * Read-only availability information for the model. The browser remains the
+ * authority: a tool listed here is still validated and may fail closed. The
+ * point is to stop the model from guessing about ports that are not mounted on
+ * this surface.
+ */
+function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
+  const tools = new Set<ShisoToolName>(['get_capability_status']);
+  // Do not call a Vault capability here: availability inspection must not bind
+  // or consume the turn's live Vault authority. The recipe context is enough.
+  if (ctx.recipe !== null) tools.add('get_current_recipe');
+  if (ctx.vault !== undefined) {
+    tools.add('get_vault_status');
+    if (ctx.vault.indexRecipes !== undefined) tools.add('get_vault_index');
+    tools.add('search_vault_recipes');
+    tools.add('get_vault_recipe');
+    tools.add('select_vault_recipe');
+    if (ctx.vault.inventoryImages !== undefined) tools.add('inventory_vault_images');
+  }
+  if (ctx.kitchen !== undefined) {
+    tools.add('get_kitchen_context');
+    tools.add('propose_kitchen_task');
+    tools.add('update_meal_plan');
+    tools.add('prepare_shopping_list');
+    tools.add('start_cooking_mode');
+    tools.add('manage_timer');
+  }
+  if (ctx.generateRecipeImage !== undefined) tools.add('generate_recipe_image');
+  if (ctx.loadBundle !== undefined) tools.add('load_usda_catalog');
+  if (ctx.session !== null) {
+    tools.add('search_usda_foods');
+    tools.add('inspect_usda_food');
+  }
+  if (ctx.nutrition !== null) {
+    tools.add('get_nutrition_review');
+    tools.add('get_branded_evidence');
+    tools.add('investigate_ingredient_amount');
+    tools.add('investigate_unresolved_ingredients');
+  }
+  if (ctx.applyNutritionSourceSelection !== undefined) tools.add('select_usda_nutrition_source');
+  if (ctx.runAnalysis !== undefined) tools.add('run_nutrition_analysis');
+  if (ctx.runAiNutrition !== undefined && ctx.acceptNutritionContributions !== undefined) tools.add('complete_nutrition');
+  if (ctx.researchCulinary !== undefined) tools.add('research_culinary');
+  if (ctx.applyIngredientEdits !== undefined) tools.add('apply_ingredient_edits');
+  if (ctx.scaleRecipe !== undefined) tools.add('scale_recipe');
+  if (ctx.correctNutritionIngredient !== undefined) tools.add('correct_nutrition_ingredient');
+  if (ctx.applyNutritionCorrections !== undefined) tools.add('apply_nutrition_corrections');
+  if (ctx.applyNutritionReview !== undefined) tools.add('apply_nutrition_review');
+  if (ctx.saveWorkingRecipe !== undefined) tools.add('save_working_recipe');
+  return Object.freeze([...tools]);
 }
 
 /** The model may retain revisions/action keys; user-facing recovery prose may not. */
@@ -1164,6 +1229,7 @@ export async function runShisoConversationTurn(
     'investigate_ingredient_amount',
     'investigate_unresolved_ingredients',
     'get_vault_status',
+    'get_vault_index',
     'get_vault_recipe',
     'select_vault_recipe',
     'inventory_vault_images',
@@ -1196,6 +1262,7 @@ export async function runShisoConversationTurn(
     'investigate_ingredient_amount',
     'investigate_unresolved_ingredients',
     'get_vault_status',
+    'get_vault_index',
     'search_vault_recipes',
     'get_vault_recipe',
     'get_capability_status',
@@ -1209,6 +1276,8 @@ export async function runShisoConversationTurn(
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
   let block: ShisoBlock | null = null;
+  /** Informational capability availability for the model; the browser still enforces. */
+  const availableTools = availableShisoTools(deps.toolContext);
 
   // A direct answer to the consolidated culinary question is a deterministic
   // continuation, not a new open-ended chat turn. Process the supported
@@ -1273,7 +1342,14 @@ export async function runShisoConversationTurn(
   // and initialize the review instead of failing with "no nutrition review".
   if (
     requestsEstimatedNutrition(trimmed) &&
-    deps.toolContext.nutrition !== null &&
+    deps.context.draft === undefined &&
+    (
+      deps.toolContext.nutrition !== null ||
+      // An explicit completion request for the active recipe may initialize the
+      // same application-owned review. It still cannot select a different
+      // recipe or bypass the existing prerequisites.
+      (deps.toolContext.recipe !== null && deps.toolContext.runAnalysis !== undefined)
+    ) &&
     // Explicit authored-text preservation is a hard user instruction. Let the
     // normal (guarded) tool path handle any model correction request so it can
     // be refused and reported, rather than silently bypassing the request.
@@ -1286,6 +1362,25 @@ export async function runShisoConversationTurn(
     // lines to an AI estimate (or to nothing) despite valid USDA evidence.
     const culinaryProgress = await tryCulinaryIdentityProgress(deps.toolContext, deps.signal);
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+    // If the only open blockers are genuine authored choices (equal alternatives
+    // or a composition), no estimation pass can decide them. Ask the one
+    // consolidated question instead of spending a completion pass and then
+    // asking the same question anyway.
+    const onlyUserChoices = culinaryProgress.pending.length > 0
+      && culinaryProgress.pending.every((choice) => choice['kind'] !== 'measurement');
+    if (onlyUserChoices) {
+      const investigation = culinaryProgress.investigation;
+      const data = investigation?.ok ? investigation.data : {};
+      const examined = typeof data['examined'] === 'number' ? data['examined'] : culinaryProgress.pending.length;
+      const selectedProgress = culinaryProgress.selectedSources.length > 0
+        ? ` Selected ${culinaryProgress.selectedSources.length} authenticated source(s): ${culinaryProgress.selectedSources.slice(0, 6).join('; ')}${culinaryProgress.selectedSources.length > 6 ? `; and ${culinaryProgress.selectedSources.length - 6} more` : ''}.`
+        : '';
+      const question = nutritionPendingQuestion(culinaryProgress.pending);
+      const message = `I examined ${examined} unresolved ingredient line(s).${selectedProgress} ${question ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`;
+      let next = appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 });
+      if (investigation?.ok) next = recordFinding(next, { tool: investigation.tool, ok: true, summary: investigation.summary });
+      return { ok: true, state: next, message, status: null, toolsUsed: Object.freeze([...culinaryProgress.tools]) as readonly string[] };
+    }
     let result: ShisoObservation;
     try {
       result = await executeShisoTool({ tool: 'complete_nutrition' }, deps.toolContext, deps.signal);
@@ -1361,11 +1456,38 @@ export async function runShisoConversationTurn(
       typeof nutrientCoverage === 'object' &&
       !Array.isArray(nutrientCoverage) &&
       typeof (nutrientCoverage as Record<string, unknown>)['gap_lines_examined'] === 'number';
+    const remainingRefs = new Set<string>();
+    if (Array.isArray(data['remaining_line_refs'])) {
+      for (const ref of data['remaining_line_refs']) {
+        if (typeof ref === 'string' && ref.length > 0) remainingRefs.add(ref);
+      }
+    }
+    if (Array.isArray(data['remaining_lines'])) {
+      for (const line of data['remaining_lines']) {
+        if (line !== null && typeof line === 'object' && !Array.isArray(line) && typeof (line as Record<string, unknown>)['line_ref'] === 'string') {
+          remainingRefs.add((line as Record<string, unknown>)['line_ref'] as string);
+        }
+      }
+    }
+    // Completion decisions come from the CURRENT post-completion review. A
+    // measurement question captured before complete_nutrition ran must not
+    // survive a validated AI estimate, and it must not block Apply/Save.
+    const postCompletionPending = result.ok
+      ? (remainingRefs.size > 0
+          ? culinaryProgress.pending.filter((choice) => {
+              const ref = choice['line_ref'];
+              return typeof ref !== 'string' || remainingRefs.has(ref);
+            })
+          : remaining === 0
+            ? []
+            : culinaryProgress.pending)
+      : culinaryProgress.pending;
+    const pendingQuestion = nutritionPendingQuestion(postCompletionPending);
     const requiresAlternativeChoice = (Array.isArray(data['alternative_scenarios']) &&
       data['alternative_scenarios'].some((scenario) =>
         scenario !== null && typeof scenario === 'object' && !Array.isArray(scenario) &&
         (scenario as Record<string, unknown>)['definitive_choice_required'] === true
-      )) || culinaryProgress.pending.length > 0;
+      )) || postCompletionPending.length > 0;
     // `complete_nutrition` is deliberately honest about its own unsaved stage,
     // but that sentence must not survive into a final response after a later
     // Apply/Save transaction succeeds. The transaction outcome below is the
@@ -1377,7 +1499,7 @@ export async function runShisoConversationTurn(
         ? `I selected ${culinaryProgress.selected} authenticated source${culinaryProgress.selected === 1 ? '' : 's'} before completing the review. `
         : '';
     let persistenceMessage = requiresAlternativeChoice
-      ? `${selectedProgress}${culinaryProgress.question ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`
+      ? `${selectedProgress}${pendingQuestion ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`
       : culinaryProgress.selected > 0
         ? `${selectedProgress}The prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.`
         : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
@@ -1456,80 +1578,6 @@ export async function runShisoConversationTurn(
       status: null,
       toolsUsed: [],
     };
-  }
-
-  // “Resolve [ingredient]” is nutrition work, not an ingredient text edit.
-  // Investigation is read-only and uses the current authenticated review; it
-  // returns the real alternatives and leaves any choice to the established UI.
-  if (
-    requestsNutritionInvestigation(trimmed) &&
-    (
-      deps.toolContext.nutrition !== null ||
-      (deps.toolContext.runAnalysis !== undefined && requestsNutritionSelfInitialization(trimmed))
-    ) &&
-    !requestsManualUsdaChoice(trimmed) &&
-    !classifySaveIntent(trimmed).authorized
-  ) {
-    if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-    const progress = await tryCulinaryIdentityProgress(deps.toolContext, deps.signal);
-    if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-    const result = progress.investigation;
-    if (result === null) {
-      const message = `${progress.error ?? 'The relevant nutrition review could not be initialized or investigated.'} Nothing was applied or saved.`;
-      return {
-        ok: true,
-        state: appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 }),
-        message,
-        status: null,
-        toolsUsed: Object.freeze([...progress.tools]) as readonly string[],
-      };
-    }
-    const selectedSet = new Set(progress.selectedLineRefs);
-    const pendingSet = new Set(progress.pending.flatMap((choice) =>
-      typeof choice['line_ref'] === 'string' ? [choice['line_ref']] : []));
-    const data = result.ok ? result.data : {};
-    const lineNotes = result.ok && Array.isArray(data['lines'])
-      ? data['lines'].slice(0, 12).flatMap((rawLine) => {
-          if (rawLine === null || typeof rawLine !== 'object' || Array.isArray(rawLine)) return [];
-          const line = rawLine as Record<string, unknown>;
-          if (typeof line['label'] !== 'string') return [];
-          const lineRef = typeof line['line_ref'] === 'string' ? line['line_ref'] : null;
-          if (lineRef !== null && (selectedSet.has(lineRef) || pendingSet.has(lineRef))) return [];
-          const label = line['label'].slice(0, 200);
-          const culinary = line['culinary'] !== null && typeof line['culinary'] === 'object' && !Array.isArray(line['culinary'])
-            ? line['culinary'] as Record<string, unknown>
-            : {};
-          const nextAction = culinary['next_action'] !== null && typeof culinary['next_action'] === 'object' && !Array.isArray(culinary['next_action'])
-            ? culinary['next_action'] as Record<string, unknown>
-            : {};
-          const note = typeof nextAction['note'] === 'string'
-            ? nextAction['note'].slice(0, 220)
-            : typeof line['reason'] === 'string'
-              ? line['reason'].slice(0, 220)
-              : null;
-          return [note === null ? label : `${label} — ${note}`];
-        }).join('\n')
-      : '';
-    const initialized = progress.tools.includes('run_nutrition_analysis');
-    const examined = typeof data['examined'] === 'number' ? data['examined'] : progress.selectedLineRefs.length;
-    const leader = `I ${initialized ? 'initialized the unsaved nutrition review and ' : ''}examined ${examined} unresolved ingredient line(s).`;
-    const selectedProgress = progress.selectedSources.length > 0
-      ? ` Selected ${progress.selectedSources.length} authenticated source(s): ${progress.selectedSources.slice(0, 6).join('; ')}${progress.selectedSources.length > 6 ? `; and ${progress.selectedSources.length - 6} more` : ''}.`
-      : ' No authenticated source could be selected without guessing.';
-    const remainingNotes = lineNotes.length > 0
-      ? ` Still unresolved:\n${lineNotes}`
-      : '';
-    const question = progress.question !== null
-      ? ` ${progress.question}`
-      : data['remaining']
-        ? ' The remaining lines need a specific food or a measured amount that I cannot infer.'
-        : '';
-    const message = result.ok
-      ? `${leader}${selectedProgress}${remainingNotes}${question} Nothing was applied or saved.`
-      : `${(result as { message: string }).message} Nothing was applied or saved.`;
-    let next = appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 });
-    if (result.ok) next = recordFinding(next, { tool: result.tool, ok: true, summary: result.summary });
-    return { ok: true, state: next, message, status: null, toolsUsed: Object.freeze([...progress.tools]) as readonly string[] };
   }
 
   /**
@@ -1683,12 +1731,12 @@ export async function runShisoConversationTurn(
       collected.length === 0
         ? 'I did not gather any results before this stopped.'
         : collected.map((f, i) => `${i + 1}. **${humanShisoToolLabel(f.tool)}** — ${f.summary}`).join('\n');
-    const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence));
+    const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence, { includeKitchen: false }));
     const factsBlock = facts.length > 0
       ? `\n\n**Verified recipe facts already retrieved (untrusted source data):**\n${facts}`
       : '';
     const continuation = facts.length > 0
-      ? '\n\nTo continue, ask me to finish the pairing, cooking sequence and combined ingredient list from these verified recipes.'
+      ? '\n\nThese verified recipe facts remain available. Use only the parts relevant to the current request; do not assume a pairing, planning or kitchen task.'
       : '';
     const editAttempted = toolsUsed.some((tool) => EDITING_TOOLS.has(tool));
     const editSucceeded = collected.some((f) => f.ok && EDITING_TOOLS.has(f.tool));
@@ -1981,8 +2029,11 @@ export async function runShisoConversationTurn(
     const body: ShisoTurnRequestBody = {
       turn_version: SHISO_TURN_CONTRACT_VERSION,
       user_message: trimmed,
-      history: working.messages.slice(-SHISO_LIMITS.maxHistoryMessages),
+      // The current user message is appended separately below. Excluding it
+      // here avoids duplicating the same instruction in the model context.
+      history: working.messages.slice(0, -1).slice(-SHISO_LIMITS.maxHistoryMessages),
       ...(continuation !== undefined ? { continuation } : {}),
+      available_tools: availableTools,
       context: boundContext(deps.context),
       ...(observation !== undefined ? { observation } : {}),
       ...(collected.length > 0 ? { collected: Object.freeze([...collected]) } : {}),

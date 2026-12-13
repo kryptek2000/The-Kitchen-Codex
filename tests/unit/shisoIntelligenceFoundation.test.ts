@@ -44,12 +44,13 @@ function turnBody(overrides: Partial<ShisoTurnRequestBody> = {}): ShisoTurnReque
 describe('SHISO intelligence foundation — prompt selection', () => {
   it('uses the richer culinary craft core by default when there is no nutrition context', () => {
     const prompt = buildShisoSystemPrompt(turnBody());
-    expect(prompt).toBe(SHISO_CRAFT_CORE_PROMPT);
+    expect(prompt.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
+    expect(prompt).toContain('CAPABILITY CONTRACTS');
     expect(prompt).not.toContain('CANONICAL NUTRITION TOTALS');
-    expect(prompt.length).toBeLessThan(SHISO_SYSTEM_PROMPT.length / 2);
+    expect(prompt.length).toBeLessThan(SHISO_SYSTEM_PROMPT.length);
     expect(prompt).toContain('Culinary knowledge, judgment and ordinary cooking advice');
     expect(prompt).toContain('CAPABILITY INDEX');
-    expect(prompt).toContain('STOP DISCOVERING');
+    expect(prompt).toContain('stop adding redundant searches');
     expect(prompt).toContain('final permitted model call is reserved for synthesis');
     expect(prompt).toContain('CULINARY CRAFT');
     expect(prompt).toContain('Cook by cues as well as clocks');
@@ -58,8 +59,8 @@ describe('SHISO intelligence foundation — prompt selection', () => {
 
   it('keeps the compact core available for controlled comparison', () => {
     const compact = buildShisoSystemPrompt(turnBody(), 'compact');
-    expect(compact).toBe(SHISO_CORE_PROMPT);
-    expect(compact.length).toBeLessThan(SHISO_CRAFT_CORE_PROMPT.length);
+    expect(compact.startsWith(SHISO_CORE_PROMPT)).toBe(true);
+    expect(compact).toContain('CAPABILITY CONTRACTS');
     expect(compact).not.toContain('CULINARY CRAFT');
   });
 
@@ -98,8 +99,18 @@ describe('SHISO intelligence foundation — prompt selection', () => {
     const returning = buildShisoSystemPrompt(turnBody({
       user_message: 'Now tell me how to keep the chicken moist.',
     }));
-    expect(returning).toBe(SHISO_CRAFT_CORE_PROMPT);
+    expect(returning.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
     expect(returning).not.toContain('NUTRITION CAPABILITY MODULE');
+  });
+
+  it('publishes the actual per-turn capability availability before first use', () => {
+    const prompt = buildShisoSystemPrompt(turnBody({
+      available_tools: ['get_vault_index', 'get_vault_status', 'get_current_recipe'],
+    }));
+    expect(prompt).toContain('CAPABILITY CONTRACTS');
+    expect(prompt).toContain('get_vault_index {offset?, limit?}');
+    expect(prompt).toContain('Available now: get_vault_index, get_vault_status, get_current_recipe.');
+    expect(prompt).toContain('Not mounted now:');
   });
 
   it('loads the nutrition capability module when the application context is nutrition', () => {
@@ -109,10 +120,10 @@ describe('SHISO intelligence foundation — prompt selection', () => {
         nutrition: {
           available: true,
           summary: 'review open',
-          unresolvedCount: 0,
-          needsAmountCount: 0,
+          unresolvedCount: 1,
+          needsAmountCount: 1,
           needsMatchCount: 0,
-          unsavedWorkingReview: false,
+          unsavedWorkingReview: true,
         },
         recipeKey: 'k',
         sessionIdentity: 's',

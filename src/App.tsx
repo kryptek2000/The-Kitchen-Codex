@@ -1005,7 +1005,7 @@ export default function App({
       if (existing !== null && sameCanonicalRecipeIdentity(existing.recipe, selectedOwner)) {
         return existing.analyze(signal);
       }
-      const controller = createShisoNutritionReviewController(selectedOwner, session);
+      const controller = createShisoNutritionReviewController(selectedOwner, session, undefined, selectedOwner.codexNutrition);
       if (controller !== null) {
         shisoNutritionReviewRef.current = controller;
         return controller.analyze(signal);

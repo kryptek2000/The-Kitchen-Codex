@@ -461,6 +461,21 @@ function getVaultStatus(ctx: ShisoToolContext): ShisoObservation {
   );
 }
 
+function getVaultIndex(ctx: ShisoToolContext, offset: number, limit: number, signal?: AbortSignal): ShisoObservation {
+  if (ctx.vault === undefined || ctx.vault.indexRecipes === undefined) {
+    return fail('get_vault_index', 'vault_unavailable', 'The active Vault capability does not expose a collection index.');
+  }
+  const result = ctx.vault.indexRecipes({ offset, limit }, signal);
+  const unknown = result.unknown_cuisine_count;
+  return ok(
+    'get_vault_index',
+    `Vault index: ${result.entries.length} of ${result.total_recipes} recipes shown` +
+      `${result.complete ? ' (complete collection)' : ''}` +
+      `${unknown > 0 ? `; ${unknown} recipe(s) have no authored cuisine` : ''}.`,
+    result as unknown as Record<string, unknown>,
+  );
+}
+
 function searchVaultRecipes(
   ctx: ShisoToolContext,
   query: string,
@@ -1667,13 +1682,13 @@ function culinaryLineInvestigation(
       kind: 'choose_candidate',
       line_ref: row.line_ref,
       candidates: primaryCandidates.slice(0, 3),
-      note: 'Compatible candidates exist, but none has an authenticated portion that matches the authored measurement without guessing. Ask for the measured weight actually used; do not substitute a package, slice, or different preparation.',
+      note: 'Compatible candidates exist, but none has an authenticated portion that matches the authored measurement without guessing. A validated AI estimate may resolve the line when authorized; otherwise ask for the measured weight actually used. Do not substitute a package, slice, or different preparation, and do not ask for an amount already authored.',
     };
     pendingChoice = {
       kind: 'measurement',
       line_ref: row.line_ref,
       label: original.slice(0, 160),
-      note: 'A compatible authenticated record exists, but its portions do not match the authored measurement. Only a measured weight from the user can resolve it.',
+      note: 'A compatible authenticated record exists, but its portions do not match the authored measurement. A validated AI estimate may resolve it when authorized; otherwise only a measured weight from the user can resolve it. Do not ask for an amount already authored.',
     };
   } else {
     nextAction = {
@@ -1818,7 +1833,7 @@ function investigateUnresolvedIngredients(
       ? choice['options'].filter((option): option is string => typeof option === 'string')
       : [];
     if (choice['kind'] === 'measurement') {
-      return `${index + 1}) For “${label}”, what measured amount was used?`;
+      return `${index + 1}) For “${label}”, the authored amount is already stated. May I use a validated estimate, or what gram weight did you measure?`;
     }
     if (choice['kind'] === 'composition') {
       return `${index + 1}) For “${label}”, which vegetables and roughly what proportions were used${options.length > 0 ? ` (for example ${options.slice(0, 4).join(', ')})` : ''}?`;
@@ -4118,6 +4133,8 @@ export function executeShisoTool(
         return getCurrentRecipe(ctx, args.instruction_offset ?? 0, args.instruction_limit ?? 12);
       case 'get_vault_status':
         return getVaultStatus(ctx);
+      case 'get_vault_index':
+        return getVaultIndex(ctx, args.offset ?? 0, args.limit ?? 120, signal);
       case 'search_vault_recipes':
         return searchVaultRecipes(ctx, args.query, args.field ?? 'all', args.limit ?? SHISO_LIMITS.maxVaultSearchResults, signal);
       case 'get_vault_recipe':
