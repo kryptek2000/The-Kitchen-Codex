@@ -139,6 +139,7 @@ function createChatGptPlanBridge({ service, logger = () => {} }) {
           connected: false,
           planEnabled: false,
           activeAccountKey: null,
+          persistence: 'unknown',
           models: [],
         });
         return;
@@ -150,6 +151,7 @@ function createChatGptPlanBridge({ service, logger = () => {} }) {
           connected: false,
           planEnabled: false,
           activeAccountKey: active?.accountKey || null,
+          persistence: status.persistence === 'encrypted_desktop' ? 'encrypted_desktop' : status.persistence === 'session_memory' ? 'session_memory' : 'unavailable',
           models: [],
         });
         return;
@@ -163,6 +165,7 @@ function createChatGptPlanBridge({ service, logger = () => {} }) {
           connected: true,
           planEnabled: true,
           activeAccountKey: status.activeAccount.accountKey,
+          persistence: status.persistence === 'encrypted_desktop' ? 'encrypted_desktop' : status.persistence === 'session_memory' ? 'session_memory' : 'unavailable',
           models: sanitizeModelRows(models),
         });
       } catch (error) {
@@ -173,6 +176,7 @@ function createChatGptPlanBridge({ service, logger = () => {} }) {
           connected: false,
           planEnabled: false,
           activeAccountKey: status.activeAccount.accountKey,
+          persistence: status.persistence === 'encrypted_desktop' ? 'encrypted_desktop' : status.persistence === 'session_memory' ? 'session_memory' : 'unavailable',
           models: [],
           error: publicError(error),
         });

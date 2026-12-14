@@ -179,7 +179,7 @@ describe('SHISO universal provider dispatch', () => {
         accountKey: 'acct_0123456789abcdef0123456789abcdef',
       },
     });
-    expect(response).toMatchObject({ ok: false, code: 'provider_unavailable', aiAttempted: false });
+    expect(response).toMatchObject({ ok: false, code: 'credentials_missing', aiAttempted: false });
     expect(response.ok === false && response.message).toMatch(/Reconnect the account.*ChatGPT plan/i);
     expect(response.ok === false && response.message).toMatch(/did not switch providers/i);
   });
@@ -215,7 +215,7 @@ describe('SHISO universal provider dispatch', () => {
 
   it.each([
     ['authentication', Object.assign(new Error('rejected'), { code: 'AUTH', status: 401 }), 'credentials_missing'],
-    ['permission', Object.assign(new Error('permission denied'), { code: 'AUTH', status: 403 }), 'provider_error'],
+    ['permission', Object.assign(new Error('permission denied'), { code: 'AUTH', status: 403 }), 'no_capability_available'],
     ['quota', Object.assign(new Error('limit reached'), { code: 'QUOTA', status: 429 }), 'quota_exhausted'],
     ['model compatibility', Object.assign(new Error('unknown model'), { code: 'PROVIDER_ERROR', status: 404 }), 'no_capability_available'],
     ['network', Object.assign(new TypeError('fetch failed'), { code: 'UNAVAILABLE' }), 'provider_network_error'],

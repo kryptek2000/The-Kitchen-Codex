@@ -34,7 +34,9 @@ import {
   CAPABILITY_KEYS,
   capabilityLabel,
   createRequestSequencer,
+  credentialPersistenceLabel,
   fetchProviderStatus,
+  readinessStateLabel,
   storageScopeLabel,
   type ProviderStatusView,
 } from './providerStatus';
@@ -492,6 +494,23 @@ function ProviderCard({ status }: { status: ProviderStatusView }) {
           Secret source:{' '}
           <span className="text-[var(--text-secondary,#9CA3AF)]">{storageScopeLabel(status.storageScope)}</span>
         </div>
+        {status.credentialPersistence ? (
+          <div>
+            Credential protection:{' '}
+            <span className="text-[var(--text-secondary,#9CA3AF)]">
+              {credentialPersistenceLabel(status.credentialPersistence)}
+            </span>
+          </div>
+        ) : null}
+        {status.readiness ? (
+          <div>
+            Readiness:{' '}
+            <span className="text-[var(--text-secondary,#9CA3AF)]">
+              {readinessStateLabel(status.readiness.state)}
+              {status.readiness.detail ? ` — ${status.readiness.detail}` : ''}
+            </span>
+          </div>
+        ) : null}
         <div>
           Managed by: <span className="text-[var(--text-secondary,#9CA3AF)]">server operator</span>
         </div>

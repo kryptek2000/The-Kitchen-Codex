@@ -208,7 +208,7 @@ describe('Recipe Grabber — verified-dynamic single-attempt policy', () => {
     }
   });
 
-  it('curated baseline retains TWO attempts on invalid output (no regression)', async () => {
+  it('curated baseline makes ONE attempt on invalid output (ASA-02 terminal policy)', async () => {
     const { server, baseUrl } = await startApp({ OPENROUTER_API_KEY: SENTINEL });
     const stub = stubOpenRouter(async () => malformedRuntimeResponse());
     try {
@@ -218,10 +218,13 @@ describe('Recipe Grabber — verified-dynamic single-attempt policy', () => {
         { rawText: SAMPLE_TEXT },
         selectionHeader('openai/gpt-4o-mini', 'budget')
       );
+      // ASA-02: an invalid provider response is terminal; it is never retried,
+      // and the deterministic fallback must still return a usable local result.
       expect(res.status).toBe(200);
       expect(res.json.recipe.title).toBeTruthy();
-      // Baseline curated retry behavior: same curated model attempted twice.
-      expect(stub.runtimeCalls()).toHaveLength(2);
+      expect(Array.isArray(res.json.recipe.ingredients)).toBe(true);
+      expect(res.json.recipe.ingredients.length).toBeGreaterThan(0);
+      expect(stub.runtimeCalls()).toHaveLength(1);
     } finally {
       stub.restore();
       await new Promise<void>((r) => server.close(() => r()));

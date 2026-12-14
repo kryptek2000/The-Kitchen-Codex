@@ -56,7 +56,16 @@ describe("provider fallback policy (v0.7 1A)", () => {
       requiredCapabilities: ["structuredOutput"],
       registry: regs({ provider: a }, { provider: b }),
       run: async (c) => {
-        if (c.provider.id === "a") throw new ProviderOperationError(code as any, msg, { providerId: "a", model: "m1" });
+        if (c.provider.id === "a") {
+          throw code === "TIMEOUT"
+            ? new ProviderOperationError(code as any, msg, {
+                providerId: "a",
+                model: "m1",
+                submitted: false,
+                completion: "not_started",
+              })
+            : new ProviderOperationError(code as any, msg, { providerId: "a", model: "m1" });
+        }
         return `ok:${c.model}`;
       },
     });
@@ -64,6 +73,30 @@ describe("provider fallback policy (v0.7 1A)", () => {
     expect(r.providerId).toBe("b");
     expect(r.diagnostics).toHaveLength(1);
     expect(r.diagnostics[0].code).toBe(code);
+  });
+
+  it("stops the entire operation on an uncertain submission before any later candidate", async () => {
+    const a = fakeProvider("a");
+    const b = fakeProvider("b");
+    const run = vi.fn(async (c: AiCandidate) => {
+      if (c.provider.id === "a") {
+        throw new ProviderOperationError("TIMEOUT", "timed out", {
+          providerId: "a",
+          model: "m1",
+          submitted: true,
+          completion: "uncertain",
+        });
+      }
+      return `ok:${c.model}`;
+    });
+    await expect(runWithAiFallback({
+      candidates: [{ provider: a, model: "m1" }, { provider: b, model: "m2" }],
+      requiredCapabilities: ["structuredOutput"],
+      registry: regs({ provider: a }, { provider: b }),
+      retry: { maxAttemptsPerCandidate: 2, backoffMs: 1, retryableCodes: ["TIMEOUT"], sleep: async () => {} },
+      run,
+    })).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("AUTH falls back only when a DIFFERENT provider remains and allowAuthFallback is set", async () => {

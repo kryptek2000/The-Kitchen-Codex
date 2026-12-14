@@ -31,6 +31,7 @@ const {
   mapOAuthError,
   mapSubscriptionCode,
   mapTransportError,
+  parseRetryAfter,
 } = require('./errors.cjs');
 
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
@@ -1015,7 +1016,7 @@ class ChatGptOAuthClient {
     if (signal?.aborted) throw errorFor('CANCELLED');
     if (!response.ok) {
       const payload = await this.readErrorPayload(response);
-      throw mapSubscriptionCode(payload.code, response.status);
+      throw mapSubscriptionCode(payload.code, response.status, parseRetryAfter(response.headers));
     }
     const doc = await readJson(response);
     const rows = Array.isArray(doc?.models) ? doc.models : Array.isArray(doc?.data) ? doc.data : [];
@@ -1098,7 +1099,7 @@ class ChatGptOAuthClient {
     }
     if (!response.ok) {
       const payload = await this.readErrorPayload(response);
-      throw mapSubscriptionCode(payload.code, response.status);
+      throw mapSubscriptionCode(payload.code, response.status, parseRetryAfter(response.headers));
     }
     if (signal?.aborted) throw errorFor('CANCELLED');
     const media = mediaTypeClass(response);

@@ -20,6 +20,12 @@
 import type { NetworkAdapter, NetworkResponse } from '../application/adapters/NetworkAdapter';
 import { isOpenRouterProfile, type OpenRouterProfile } from '../core/ai/openRouterProfile';
 import type { SecretStorageScope } from '../application/adapters/SecretAdapter';
+import {
+  normalizeCredentialPersistence,
+  normalizeProviderReadiness,
+  type CredentialPersistenceView,
+  type ProviderReadinessView,
+} from './providerStatus';
 import type { AiCapabilities } from '../core/ai/types';
 import {
   GENERATED_IMAGE_MIME_ALLOWLIST,
@@ -117,6 +123,10 @@ export interface ProviderCatalogTextProviderView {
   enabled: boolean;
   available: boolean;
   storageScope: SecretStorageScope;
+  /** ASA-02: actual credential/session protection (distinct from storageScope). */
+  credentialPersistence?: CredentialPersistenceView;
+  /** ASA-02: discovery/account/capability readiness with a truthful next action. */
+  readiness?: ProviderReadinessView;
   supportsSecretWrites: boolean;
   /** The server connection-test surface for this provider. */
   connectionTest: ConnectionTestKindView;
@@ -427,6 +437,12 @@ function normalizeTextProvider(raw: unknown): ProviderCatalogTextProviderView | 
     enabled: row['enabled'],
     available: row['available'],
     storageScope,
+    ...(normalizeCredentialPersistence(row['credentialPersistence'])
+      ? { credentialPersistence: normalizeCredentialPersistence(row['credentialPersistence'])! }
+      : {}),
+    ...(normalizeProviderReadiness(row['readiness'])
+      ? { readiness: normalizeProviderReadiness(row['readiness'])! }
+      : {}),
     supportsSecretWrites: row['supportsSecretWrites'],
     connectionTest,
     selectable: row['selectable'],

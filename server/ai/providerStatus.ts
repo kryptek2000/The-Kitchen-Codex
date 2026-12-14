@@ -26,7 +26,8 @@
 import type { AiCapabilities, AiCapability } from "./types.js";
 import type { RegisteredProvider } from "./providerRegistry.js";
 import { getRegisteredProviders } from "./providerRegistry.js";
-import { CHATGPT_PLAN_PROVIDER_ID, isChatGptPlanBridgeConfigured } from "./chatGptPlanBridge.js";
+import { CHATGPT_PLAN_PROVIDER_ID, getChatGptPlanConnectionSnapshot, isChatGptPlanBridgeConfigured } from "./chatGptPlanBridge.js";
+import { summarizeProviderReadiness, type CredentialPersistence, type ProviderReadinessSummary } from "./providerReadiness.js";
 import {
   getServerSecretSync,
   providerSecretIdForProvider,
@@ -76,6 +77,14 @@ export interface ProviderStatus {
   available: boolean;
   /** Truthful storage scope of the provider's operator secret. */
   storageScope: SecretStorageScope;
+  /**
+   * ASA-02: how the desktop session is actually protected. `session_only`
+   * storageScope means only that the server holds no credential; it must not be
+   * read as "the desktop does not persist the session".
+   */
+  credentialPersistence: CredentialPersistence;
+  /** ASA-02: condition-specific readiness (discovery ≠ disconnection). */
+  readiness: ProviderReadinessSummary;
   /** Whether provider secrets can be written through the secret boundary. */
   supportsSecretWrites: boolean;
   /** Registry-owned capability truth (never user-editable). */
@@ -95,14 +104,35 @@ export function getAiProviderStatus(): ProviderStatus[] {
       : secretId
       ? Boolean(getServerSecretSync(secretId))
       : false;
+    const enabled = registered.enabled !== false;
+    const available = registered.provider.isAvailable();
+    const snapshot = isChatGptPlan ? getChatGptPlanConnectionSnapshot() : null;
+    const credentialPersistence: CredentialPersistence = snapshot
+      ? snapshot.persistence === "encrypted_desktop"
+        ? "encrypted_desktop"
+        : snapshot.persistence === "session_memory"
+          ? "session_memory"
+          : snapshot.persistence === "unavailable"
+            ? "unavailable"
+            : "unknown"
+      : "server_environment";
     return {
       providerId: registered.provider.id,
       name: registered.provider.name,
       configured,
-      enabled: registered.enabled !== false,
-      available: registered.provider.isAvailable(),
-      // The ChatGPT plan session lives in trusted Electron main-process memory.
+      enabled,
+      available,
+      // The ChatGPT plan OAuth session lives in the trusted Electron main
+      // process. Its PERSISTENCE is reported separately so a session-only
+      // server scope is not misread as a session-only desktop account.
       storageScope: isChatGptPlan ? "session_only" : "server_environment",
+      credentialPersistence,
+      readiness: summarizeProviderReadiness({
+        providerId: registered.provider.id,
+        configured,
+        enabled,
+        available,
+      }),
       supportsSecretWrites: false,
       capabilities: providerCapabilityUnion(registered),
     };

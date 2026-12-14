@@ -1531,6 +1531,12 @@ export interface ShisoTurnRequestBody {
   readonly tool_calls_used: number;
   /** Every research tool request granted this turn, including failed attempts. */
   readonly research_calls_used?: number;
+  /**
+   * ASA-02-F1: server-minted objective-turn execution lease. Sent back on each
+   * subsequent decision so cumulative physical attempts and the absolute
+   * deadline cannot reset between decisions.
+   */
+  readonly execution_turn_id?: string;
 }
 
 /**
@@ -1594,6 +1600,11 @@ export type ShisoTurnResponse =
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
       readonly research_calls_used?: number;
+      /** ASA-02: physical provider invocations for this decision (diagnostic only). */
+      readonly aiAttempts?: number;
+      readonly execution_turn_id?: string;
+      readonly execution_attempts_remaining?: number;
+      readonly execution_deadline_at?: number;
     }
   | {
       readonly ok: true;
@@ -1603,6 +1614,10 @@ export type ShisoTurnResponse =
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
       readonly research_calls_used?: number;
+      readonly aiAttempts?: number;
+      readonly execution_turn_id?: string;
+      readonly execution_attempts_remaining?: number;
+      readonly execution_deadline_at?: number;
     }
   | {
       readonly ok: false;
@@ -1610,4 +1625,9 @@ export type ShisoTurnResponse =
       readonly message: string;
       /** True when a provider request was actually attempted. */
       readonly aiAttempted: boolean;
+      /** ASA-02: physical provider invocations (diagnostic only). */
+      readonly aiAttempts?: number;
+      readonly execution_turn_id?: string;
+      readonly execution_attempts_remaining?: number;
+      readonly execution_deadline_at?: number;
     };
