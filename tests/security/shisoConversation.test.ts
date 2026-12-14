@@ -192,7 +192,9 @@ describe('SHISO — closed vocabulary and argument validation', () => {
 
   it('encodes multi-recipe completion discipline in the system prompt', () => {
     expect(SHISO_SYSTEM_PROMPT).toContain('MULTI-RECIPE CULINARY RESEARCH/PLANNING');
-    expect(SHISO_SYSTEM_PROMPT).toContain('STOP DISCOVERING');
+    expect(SHISO_SYSTEM_PROMPT).toContain('use bounded discovery');
+    expect(SHISO_SYSTEM_PROMPT).toContain('materially different');
+    expect(SHISO_SYSTEM_PROMPT).not.toContain('STOP DISCOVERING');
     expect(SHISO_SYSTEM_PROMPT).toContain('final call is reserved');
   });
 

@@ -5,9 +5,11 @@
  * shape. Synthetic replies do not prove live-model culinary quality.
  */
 
+import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readShisoTurnRequest } from '../../server/shiso/turnRequest';
 import {
+  buildShisoPrompt,
   buildShisoPromptParts,
   buildShisoSystemPrompt,
   SHISO_TEXT_DECISION_CONTRACT,
@@ -19,7 +21,11 @@ import {
 import { createShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
 import { ChatGptPlanProvider } from '../../server/ai/chatGptPlanProvider';
 import { hydrateAiSelections } from '../../src/application/aiSelection';
+import { CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS } from '../../server/ai/chatGptPlanBridge';
 import { SHISO_LIMITS } from '../../src/core/shiso/protocol';
+
+const require = createRequire(import.meta.url);
+const { validateRequest } = require('../../desktop/chatgpt/service.cjs');
 
 function body(message: string, extra: Record<string, unknown> = {}) {
   const parsed = readShisoTurnRequest({
@@ -35,7 +41,7 @@ function body(message: string, extra: Record<string, unknown> = {}) {
   return parsed;
 }
 
-function recipe(id: string, title: string, ingredient: string) {
+function recipe(id: string, title: string, ingredient: string, instruction = 'Cook until done.') {
   return {
     id,
     title,
@@ -48,7 +54,7 @@ function recipe(id: string, title: string, ingredient: string) {
     cookTime: '30 min',
     totalTime: '45 min',
     ingredients: [{ name: ingredient, original: `2 lb ${ingredient}` }],
-    instructions: [{ text: 'Cook until done.', step_ref: 'step:0' }],
+    instructions: [{ text: instruction, step_ref: 'step:0' }],
   } as never;
 }
 
@@ -93,13 +99,15 @@ describe('ASA-03 context engineering', () => {
     }));
     expect(nutrition.instructions).toContain('NUTRITION CAPABILITY MODULE');
     expect(nutrition.instructions).not.toContain(SHISO_TEXT_DECISION_CONTRACT);
-    expect(nutrition.instructions.length + SHISO_TEXT_DECISION_CONTRACT.length).toBeLessThan(22_000);
+    expect(nutrition.instructions.length + SHISO_TEXT_DECISION_CONTRACT.length)
+      .toBeLessThan(CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS - 400);
 
     const kitchen = buildShisoPromptParts(body('plan it', {
       observation: { ok: true, tool: 'get_kitchen_context', summary: 'kitchen', data: {} },
     }));
     expect(kitchen.instructions).toContain('AGENTIC KITCHEN MODULE');
-    expect(kitchen.instructions.length + SHISO_TEXT_DECISION_CONTRACT.length).toBeLessThan(22_000);
+    expect(kitchen.instructions.length + SHISO_TEXT_DECISION_CONTRACT.length)
+      .toBeLessThan(CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS - 400);
   });
 
   it('D — carries the quantified-objective completion policy without domain special cases', () => {
@@ -195,14 +203,19 @@ describe('ASA-03 provider-native serialization', () => {
     expect(captured[0]['input']).toEqual([...parts.messages]);
     const firstInput = (captured[0]['input'] as Array<{ content: string }>)[0];
     expect(firstInput.content).toBe('Earlier question.');
+    validateRequest({
+      model: 'gpt-5.1',
+      input: captured[0]['input'] as Array<{ role: 'user' | 'assistant'; content: string }>,
+      instructions: captured[0]['instructions'] as string,
+    });
   });
 });
 
 describe('ASA-03 objective completion orchestration', () => {
   it('H — can recover from a narrow search via the complete Vault index', async () => {
-    const chickenOne = recipe('chicken-1', 'Roast Chicken', 'chicken breast');
-    const chickenTwo = recipe('chicken-2', 'Chicken Marsala', 'chicken breast');
-    const coqAuVin = recipe('coq-au-vin', 'Coq au Vin', 'chicken');
+    const chickenOne = recipe('chicken-1', 'Roast Chicken', 'chicken breast', 'Roast until the skin is crisp and the juices run clear.');
+    const chickenTwo = recipe('chicken-2', 'Chicken Marsala', 'chicken breast', 'Sear the cutlets, then deglaze with Marsala and finish with butter.');
+    const coqAuVin = recipe('coq-au-vin', 'Coq au Vin', 'chicken', 'Braise the chicken slowly in wine until tender.');
     const vault = createShisoVaultCapability({
       getRecipes: () => [chickenOne, chickenTwo, coqAuVin],
       getNoteCount: () => 3,
@@ -216,10 +229,14 @@ describe('ASA-03 objective completion orchestration', () => {
       { ok: true, kind: 'tool_request', tool: 'get_vault_recipe', args: { tool: 'get_vault_recipe', recipe_id: 'coq-au-vin' }, model_invocations_used: 5, tool_calls_used: 5 },
       { ok: true, kind: 'reply', text: 'I recommend the Coq au Vin for its braise and depth, after comparing all three.', proposals: [], model_invocations_used: 6, tool_calls_used: 5 },
     ];
+    const sent: Array<Record<string, unknown>> = [];
     const network = {
       request: async () => ({ status: 200, ok: true, data: {} }),
       get: async () => ({ status: 200, ok: true, data: {} }),
-      post: async () => ({ status: 200, ok: true, data: responses.shift() }),
+      post: async (_path: string, body?: unknown) => {
+        sent.push(JSON.parse(JSON.stringify(body ?? {})) as Record<string, unknown>);
+        return { status: 200, ok: true, data: responses.shift() };
+      },
     } as never;
     const outcome = await runShisoConversationTurn(
       {
@@ -244,6 +261,31 @@ describe('ASA-03 objective completion orchestration', () => {
       'get_vault_recipe',
     ]);
     expect(outcome.message).toContain('Coq au Vin');
+    expect(sent).toHaveLength(6);
+
+    // Decision five runs with Lemon and Sage verified and Merlot still unread.
+    const beforeThird = readShisoTurnRequest(sent[4]!);
+    expect(beforeThird).not.toBeNull();
+    const beforeThirdPrompt = buildShisoPrompt(beforeThird!);
+    expect(beforeThirdPrompt).not.toContain('do not request the same capability again');
+    expect(beforeThirdPrompt).toContain('Do not repeat an identical call');
+    expect(beforeThirdPrompt).toContain('different arguments');
+    expect(beforeThirdPrompt).toContain('Find three chicken recipes');
+    expect(String(beforeThird?.collected?.map((finding) => finding.summary).join(' '))).toContain('Roast Chicken');
+
+    const finalBody = readShisoTurnRequest(sent[5]!);
+    expect(finalBody).not.toBeNull();
+    expect(finalBody?.user_message).toContain('Find three chicken recipes');
+    const evidence = String(finalBody?.task_evidence ?? '');
+    expect(evidence).toContain('chicken-1');
+    expect(evidence).toContain('chicken-2');
+    expect(evidence).toContain('coq-au-vin');
+    expect(evidence).toContain('Roast Chicken');
+    expect(evidence).toContain('Chicken Marsala');
+    expect(evidence).toContain('Coq au Vin');
+    expect(evidence).toContain('Roast until the skin is crisp');
+    expect(evidence).toContain('deglaze with Marsala');
+    expect(evidence).toContain('Braise the chicken slowly');
   });
 
   it('I — does not treat a greeting as a tool workflow', async () => {

@@ -33,6 +33,14 @@ export const CHATGPT_PLAN_BRIDGE_TOKEN_ENV = "TKC_CHATGPT_PLAN_BRIDGE_TOKEN";
 /** The exact provider id exposed in the server catalog. */
 export const CHATGPT_PLAN_PROVIDER_ID = "chatgpt-plan";
 
+/**
+ * Mirrors `MAX_INSTRUCTIONS_CHARS` in `desktop/chatgpt/service.cjs`. The
+ * parity and boundary are tested against the actual desktop validator. The
+ * server preflights the native instruction field so an unexpected overflow is
+ * a controlled no-dispatch failure instead of a rejected bridge request.
+ */
+export const CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS = 20_000;
+
 const MAX_MODELS = 64;
 const MAX_MODEL_ID_CHARS = 128;
 const MAX_BRIDGE_RESPONSE_BYTES = 512 * 1024;
@@ -714,6 +722,24 @@ export async function inferWithChatGptPlan(options: {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<string> {
+  if (
+    typeof options.instructions === "string"
+    && options.instructions.length > CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS
+  ) {
+    throw new ProviderOperationError(
+      "PROVIDER_ERROR",
+      "The SHISO instructions exceed the native ChatGPT transport limit. Nothing was sent.",
+      {
+        providerId: CHATGPT_PLAN_PROVIDER_ID,
+        stage: "preflight",
+        domainCode: "REQUEST_INVALID",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+        terminal: true,
+      },
+    );
+  }
   if (options.signal?.aborted) {
     throw new ProviderOperationError("CANCELLED", "The ChatGPT plan request was cancelled.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,

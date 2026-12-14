@@ -21,6 +21,7 @@ import type {
   AiStructuredOptions,
 } from "./types.js";
 import {
+  CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS,
   CHATGPT_PLAN_PROVIDER_ID,
   inferWithChatGptPlan,
   isChatGptPlanAvailable,
@@ -94,6 +95,22 @@ export class ChatGptPlanProvider implements AiProvider {
         "AUTH",
         "ChatGPT plan is not connected or its plan usage is unavailable. Reconnect it in AI Studio.",
         { providerId: this.id, model: options.model },
+      );
+    }
+    if (request.instructions.length > CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS) {
+      throw new ProviderOperationError(
+        "PROVIDER_ERROR",
+        "The SHISO instructions exceed the native ChatGPT transport limit. Nothing was sent.",
+        {
+          providerId: this.id,
+          model: options.model,
+          stage: "preflight",
+          domainCode: "REQUEST_INVALID",
+          retryable: false,
+          submitted: false,
+          completion: "not_started",
+          terminal: true,
+        },
       );
     }
     return this.inferFn({
