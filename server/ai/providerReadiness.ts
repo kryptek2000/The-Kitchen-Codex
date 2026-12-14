@@ -31,6 +31,7 @@ import {
 import { isNativePlanNutritionSelection } from "./nativePlanNutrition.js";
 import { createChatGptPlanProvider } from "./chatGptPlanProvider.js";
 import { validateUserTextSelection } from "./effectiveSelection.js";
+import { roleModelsForProvider } from "./roleModels.js";
 import { getTextSelection } from "./providerSelection.js";
 import type { AiOperation } from "./operations.js";
 import { AI_OPERATIONS, operationRequiredCapabilities } from "./operations.js";
@@ -328,6 +329,10 @@ export function resolveProviderReadiness(
   let persistence: CredentialPersistence = "unknown";
   let configured = false;
   let authorization: CredentialAuthorization = "unknown";
+  // The credential section describes the EFFECTIVE execution authority. A
+  // superseded user preference must not be reported as the credential in use.
+  const effectiveCredentialSource: CredentialSource =
+    context.source === "server_managed" ? "server_environment" : requestedCredentialSource;
 
   if (isNative) {
     persistence = credentialPersistenceForNative(nativeSnapshot);
@@ -339,7 +344,7 @@ export function resolveProviderReadiness(
         : !nativeSnapshot.planEnabled
           ? "restricted"
           : "authorized";
-  } else if (requestedCredentialSource === "session_only") {
+  } else if (effectiveCredentialSource === "session_only") {
     persistence = "session_memory";
     const lease = resolveCredential(
       effectiveProviderId ?? metadata?.providerId ?? "",
@@ -347,10 +352,10 @@ export function resolveProviderReadiness(
     );
     configured = lease.ok;
     authorization = lease.ok ? "authorized" : "missing";
-  } else if (requestedCredentialSource === "server_environment") {
+  } else if (effectiveCredentialSource === "server_environment") {
     persistence = "server_environment";
     const lease = resolveCredential(
-      effectiveProviderId ?? metadata?.providerId ?? "",
+      resolvedCandidate?.provider.id ?? effectiveProviderId ?? metadata?.providerId ?? "",
       "server_environment",
     );
     configured = lease.ok;
@@ -407,12 +412,52 @@ export function resolveProviderReadiness(
         completion: "not_started",
       });
     } else if (context.source === "server_managed") {
-      readinessFailure = failure("selection", "POLICY_CONFLICT", "UNSUPPORTED_CAPABILITY", {
-        providerId: pinned.selectedProviderId,
-        model: pinned.selectedModelId,
-        submitted: false,
-        completion: "not_started",
-      });
+      const managedProviderId = pinned.selectedProviderId;
+      const managed = managedProviderId
+        ? regs.find((entry) => entry.provider.id === managedProviderId)
+        : undefined;
+      if (!pinned.valid || !managedProviderId || !managed || managed.enabled === false) {
+        readinessFailure = failure("selection", "POLICY_CONFLICT", "UNSUPPORTED_CAPABILITY", {
+          providerId: managedProviderId,
+          model: pinned.selectedModelId,
+          submitted: false,
+          completion: "not_started",
+        });
+      } else {
+        const managedCredential = resolveCredential(managedProviderId, "server_environment");
+        if (!managedCredential.ok) {
+          readinessFailure = failure("credential", "CREDENTIAL_MISSING", "AUTH", {
+            providerId: managedProviderId,
+            model: pinned.selectedModelId,
+            submitted: false,
+            completion: "not_started",
+          });
+        } else {
+          const managedModel = pinned.selectedModelId ?? roleModelsForProvider(managedProviderId, operation)[0];
+          const managedCaps = managedModel
+            ? effectiveCapabilities(managed, managedModel)
+            : undefined;
+          const managedMissing = managedCaps
+            ? required.filter((key) => managedCaps[key] !== true)
+            : required.slice();
+          if (managedModel && managedMissing.length === 0) {
+            readinessFailure = failure("dispatch", "TEMPORARY_UNAVAILABLE", "UNAVAILABLE", {
+              providerId: managedProviderId,
+              model: managedModel,
+              retryable: false,
+              submitted: false,
+              completion: "not_started",
+            });
+          } else {
+            readinessFailure = failure("selection", "MODEL_UNSUPPORTED", "UNSUPPORTED_CAPABILITY", {
+              providerId: managedProviderId,
+              model: managedModel,
+              submitted: false,
+              completion: "not_started",
+            });
+          }
+        }
+      }
     } else if (context.pricingBlocked) {
       readinessFailure = failure("selection", "POLICY_CONFLICT", "PROVIDER_ERROR", {
         providerId: metadata?.providerId,
@@ -478,7 +523,7 @@ export function resolveProviderReadiness(
       conflict,
     },
     credential: {
-      source: requestedCredentialSource,
+      source: effectiveCredentialSource,
       persistence,
       configured,
       authorization,

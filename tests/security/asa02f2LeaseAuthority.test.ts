@@ -163,7 +163,7 @@ describe('ASA-02-F2 A — objective lease binds effective authority', () => {
       execution_turn_id: leaseId,
     }));
     expect(continuation.status).toBe(503);
-    expect(continuation.body['code']).toBe('no_capability_available');
+    expect(continuation.body['code']).toBe('credentials_missing');
     expect(fetchCalls).toBe(1);
   });
 

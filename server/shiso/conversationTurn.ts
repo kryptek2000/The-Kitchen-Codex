@@ -23,7 +23,9 @@
 
 import { coerceSelectionInput, resolveTextCandidateContext, textSelectionPricingBlock, validateUserTextSelection } from "../ai/effectiveSelection.js";
 import { refreshChatGptPlanCatalog, CHATGPT_PLAN_CATALOG_AUTHORITY_MAX_AGE_MS, getChatGptPlanConnectionSnapshot } from "../ai/chatGptPlanBridge.js";
-import { effectiveCapabilities, getRegisteredProviders, runWithAiFallback, selectCandidates, type RegisteredProvider } from "../ai/providerRegistry.js";
+import { effectiveCapabilities, getRegisteredProviders, hasAllCapabilities, runWithAiFallback, selectCandidates, type RegisteredProvider } from "../ai/providerRegistry.js";
+import { operationRequiredCapabilities } from "../ai/operations.js";
+import { selectableTextModels } from "../ai/roleModels.js";
 import { resolveCredential } from "../ai/credentialResolver.js";
 import { getCredentialGeneration } from "../ai/capabilityVerificationStore.js";
 import { getSessionSecretStatus } from "../ai/sessionSecrets.js";
@@ -2734,8 +2736,7 @@ export async function runShisoTurn(
     const nativeEffective = context.source === 'user_selected' && nativePlanSelected;
 
     if (nativeEffective && readinessFailure) {
-      switch (readinessFailure.domainCode) {
-        case 'ACCOUNT_MISSING':
+      switch (readinessFailure.domainCode) {        case 'ACCOUNT_MISSING':
           return {
             ok: false,
             code: 'credentials_missing',
@@ -2790,6 +2791,15 @@ export async function runShisoTurn(
         default:
           break;
       }
+    }
+
+    if (context.source === 'server_managed' && readinessFailure) {
+      return {
+        ok: false,
+        code: readinessFailure.domainCode === 'CREDENTIAL_MISSING' ? 'credentials_missing' : 'no_capability_available',
+        message: readinessFailure.message,
+        aiAttempted: false,
+      };
     }
 
     if (
@@ -2968,10 +2978,10 @@ export async function runShisoTurn(
         });
       }
     }
-    if (admittedCredentialSource === 'server_environment' && selection.metadata?.providerId) {
-      const lease = resolveCredential(selection.metadata.providerId, 'server_environment');
+    if (context.source === 'server_managed' && admittedCredentialSource === 'server_environment') {
+      const lease = resolveCredential(admittedProviderId, 'server_environment');
       if (!lease.ok) {
-        throw new ProviderOperationError('AUTH', 'The selected provider credential is no longer configured.', {
+        throw new ProviderOperationError('AUTH', 'The effective managed provider credential is not configured.', {
           stage: 'preflight',
           domainCode: 'CREDENTIAL_MISSING',
           retryable: false,
@@ -2981,7 +2991,7 @@ export async function runShisoTurn(
         });
       }
     }
-    if (selection.metadata?.providerId) {
+    if (context.source === 'user_selected' && selection.metadata?.providerId) {
       const validated = validateUserTextSelection(selection.metadata, registry, context.credentialSource);
       if (
         !validated ||
@@ -2989,6 +2999,25 @@ export async function runShisoTurn(
         (validated.modelId !== undefined && validated.modelId !== admittedModel)
       ) {
         throw new ProviderOperationError('UNSUPPORTED_CAPABILITY', 'The selected provider or model is no longer valid for this operation.', {
+          stage: 'preflight',
+          domainCode: 'MODEL_UNSUPPORTED',
+          retryable: false,
+          submitted: false,
+          completion: 'not_started',
+          terminal: true,
+        });
+      }
+    } else {
+      // Managed/default effective authority: validate the provider and model
+      // that ACTUALLY govern execution, never a superseded user preference.
+      const registered = registry.find((entry) => entry.provider.id === admittedProviderId);
+      if (
+        !registered ||
+        registered.enabled === false ||
+        !selectableTextModels(admittedProviderId).includes(admittedModel) ||
+        !hasAllCapabilities(effectiveCapabilities(registered, admittedModel), operationRequiredCapabilities('shisoConversation'))
+      ) {
+        throw new ProviderOperationError('UNSUPPORTED_CAPABILITY', 'The effective managed provider or model is no longer valid for this operation.', {
           stage: 'preflight',
           domainCode: 'MODEL_UNSUPPORTED',
           retryable: false,
