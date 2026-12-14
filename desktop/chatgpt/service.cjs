@@ -1012,6 +1012,7 @@ class ChatGptSubscriptionService {
 
 module.exports = {
   ChatGptSubscriptionService,
+  MAX_INSTRUCTIONS_CHARS,
   MODEL_CACHE_MS,
   PLAN_SCOPES,
   REQUESTED_SCOPES,

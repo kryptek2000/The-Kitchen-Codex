@@ -33,6 +33,14 @@ export const CHATGPT_PLAN_BRIDGE_TOKEN_ENV = "TKC_CHATGPT_PLAN_BRIDGE_TOKEN";
 /** The exact provider id exposed in the server catalog. */
 export const CHATGPT_PLAN_PROVIDER_ID = "chatgpt-plan";
 
+/**
+ * Mirrors `MAX_INSTRUCTIONS_CHARS` in `desktop/chatgpt/service.cjs`. The
+ * parity and boundary are tested against the actual desktop validator. The
+ * server preflights the native instruction field so an unexpected overflow is
+ * a controlled no-dispatch failure instead of a rejected bridge request.
+ */
+export const CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS = 20_000;
+
 const MAX_MODELS = 64;
 const MAX_MODEL_ID_CHARS = 128;
 const MAX_BRIDGE_RESPONSE_BYTES = 512 * 1024;
@@ -705,10 +713,33 @@ export function isChatGptPlanAvailable(accountKey?: string): boolean {
 export async function inferWithChatGptPlan(options: {
   readonly accountKey?: string;
   readonly model: string;
-  readonly prompt: string;
+  /** Flattened compatibility prompt. Ignored when `input` is supplied. */
+  readonly prompt?: string;
+  /** Trusted application instructions, sent through the native instruction channel. */
+  readonly instructions?: string;
+  /** Native user/assistant history, with the current user content last. */
+  readonly input?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<string> {
+  if (
+    typeof options.instructions === "string"
+    && options.instructions.length > CHATGPT_PLAN_MAX_INSTRUCTIONS_CHARS
+  ) {
+    throw new ProviderOperationError(
+      "PROVIDER_ERROR",
+      "The SHISO instructions exceed the native ChatGPT transport limit. Nothing was sent.",
+      {
+        providerId: CHATGPT_PLAN_PROVIDER_ID,
+        stage: "preflight",
+        domainCode: "REQUEST_INVALID",
+        retryable: false,
+        submitted: false,
+        completion: "not_started",
+        terminal: true,
+      },
+    );
+  }
   if (options.signal?.aborted) {
     throw new ProviderOperationError("CANCELLED", "The ChatGPT plan request was cancelled.", {
       providerId: CHATGPT_PLAN_PROVIDER_ID,
@@ -727,7 +758,12 @@ export async function inferWithChatGptPlan(options: {
     body: {
       ...(options.accountKey ? { accountKey: options.accountKey } : {}),
       model: options.model,
-      input: [{ role: "user", content: options.prompt }],
+      ...(typeof options.instructions === "string" && options.instructions.trim()
+        ? { instructions: options.instructions }
+        : {}),
+      input: options.input && options.input.length > 0
+        ? options.input
+        : [{ role: "user", content: options.prompt ?? "" }],
     },
   });
   const value = payload.value as { text?: unknown } | undefined;

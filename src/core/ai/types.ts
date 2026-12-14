@@ -168,6 +168,23 @@ export interface AiResearchOptions {
  * call with no key (degrading to `isAvailable() === false` and throwing on
  * generate when unavailable) — never hanging or leaking credentials.
  */
+/** A native user/assistant history message for a conversation-aware adapter. */
+export interface AiConversationMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
+ * Provider-neutral conversation request. Trusted instructions stay separate
+ * from user/assistant content; adapters that support native instruction
+ * hierarchies can preserve that boundary, while flattened adapters must use a
+ * deliberate compatibility representation.
+ */
+export interface AiConversationRequest {
+  instructions: string;
+  messages: AiConversationMessage[];
+}
+
 export interface AiProvider {
   readonly id: string;
   readonly name: string;
@@ -181,6 +198,13 @@ export interface AiProvider {
 
   /** Plain text generation. Throws when unavailable. */
   generate(prompt: string, options?: AiGenerateOptions): Promise<string>;
+
+  /**
+   * Optional conversation-aware plain-text generation. Adapters that support a
+   * native instruction channel and user/assistant history implement this; others
+   * keep using `generate` with a flattened request.
+   */
+  generateConversation?(request: AiConversationRequest, options?: AiGenerateOptions): Promise<string>;
 
   /**
    * Structured generation constrained by `schema`. Returns the parsed provider
