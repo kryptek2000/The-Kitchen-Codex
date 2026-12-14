@@ -2063,13 +2063,16 @@ export async function runShisoConversationTurn(
     // Only a real outbound provider call is reported here. There is no token
     // stream and this is deliberately not presented as one.
     deps.onProgress?.({ kind: 'provider', step: modelInvocations + 1 });
-    // F2-A: freeze the client selection for this objective. The server lease is
-    // still authoritative; this prevents an accidental mid-turn change.
-    if (!frozenSelectionOptions) {
-      frozenSelectionOptions = await buildAiSelectionRequestOptions();
-    }
     let response: NetworkResponse<ShisoTurnResponse>;
     try {
+      // F2-A: freeze the client selection for this objective. The server lease is
+      // still authoritative; this prevents an accidental mid-turn change. The
+      // existing transport guard covers a selection-read failure exactly as it
+      // covers a network failure, so loading/unavailable preferences remain a
+      // bounded outcome and never proceed to inference.
+      if (!frozenSelectionOptions) {
+        frozenSelectionOptions = await buildAiSelectionRequestOptions();
+      }
       response = await deps.network.post<ShisoTurnResponse>(
         SHISO_ENDPOINT,
         body as unknown as Record<string, unknown>,
