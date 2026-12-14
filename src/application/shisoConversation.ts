@@ -38,7 +38,7 @@ import {
   type ShisoTurnResponse,
 } from '../core/shiso/protocol';
 
-import type { NetworkAdapter, NetworkResponse } from './adapters/NetworkAdapter';
+import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
 import { executeKitchenTask } from './shisoKitchenTask';
@@ -1274,6 +1274,7 @@ export async function runShisoConversationTurn(
   let researchCalls = 0;
   let executionTurnId: string | undefined;
   let executionAttemptsRemaining: number | undefined;
+  let frozenSelectionOptions: NetworkRequestOptions | undefined;
   let observation: ShisoObservation | undefined;
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
@@ -2062,12 +2063,17 @@ export async function runShisoConversationTurn(
     // Only a real outbound provider call is reported here. There is no token
     // stream and this is deliberately not presented as one.
     deps.onProgress?.({ kind: 'provider', step: modelInvocations + 1 });
+    // F2-A: freeze the client selection for this objective. The server lease is
+    // still authoritative; this prevents an accidental mid-turn change.
+    if (!frozenSelectionOptions) {
+      frozenSelectionOptions = await buildAiSelectionRequestOptions();
+    }
     let response: NetworkResponse<ShisoTurnResponse>;
     try {
       response = await deps.network.post<ShisoTurnResponse>(
         SHISO_ENDPOINT,
         body as unknown as Record<string, unknown>,
-        { ...(await buildAiSelectionRequestOptions()), ...(deps.signal ? { signal: deps.signal } : {}) },
+        { ...frozenSelectionOptions, ...(deps.signal ? { signal: deps.signal } : {}) },
       );
     } catch {
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);

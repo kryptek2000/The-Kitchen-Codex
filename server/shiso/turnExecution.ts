@@ -24,6 +24,36 @@ export const SHISO_EXECUTION_DEADLINE_MS = 135_000;
 export const SHISO_MAX_PHYSICAL_ATTEMPTS = SHISO_LIMITS.maxModelInvocationsPerTurn * 2;
 const LEASE_IDLE_TTL_MS = 10 * 60_000;
 
+export interface ShisoExecutionAuthority {
+  readonly operation: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly credentialSource: string;
+  readonly credentialGeneration?: number;
+  readonly nativeAccountKey?: string;
+  readonly nativeEpoch?: number;
+  readonly policyMode: "server_default" | "server_managed";
+  readonly policyProviderId?: string;
+  readonly policyModelId?: string;
+  readonly selectedCostClass?: string;
+}
+
+function sameAuthority(left: ShisoExecutionAuthority, right: ShisoExecutionAuthority): boolean {
+  return (
+    left.operation === right.operation &&
+    left.providerId === right.providerId &&
+    left.model === right.model &&
+    left.credentialSource === right.credentialSource &&
+    left.credentialGeneration === right.credentialGeneration &&
+    left.nativeAccountKey === right.nativeAccountKey &&
+    left.nativeEpoch === right.nativeEpoch &&
+    left.policyMode === right.policyMode &&
+    left.policyProviderId === right.policyProviderId &&
+    left.policyModelId === right.policyModelId &&
+    left.selectedCostClass === right.selectedCostClass
+  );
+}
+
 export interface ShisoExecutionLease {
   readonly id: string;
   readonly deadlineAt: number;
@@ -35,6 +65,14 @@ export interface ShisoExecutionLease {
   recordAttempts(count: number): void;
   /** Atomically consumes one model-decision slot. */
   beginDecision(): boolean;
+  /**
+   * Binds the first admitted effective authority, or verifies that a
+   * continuation carries exactly the same authority. A mismatch never creates a
+   * replacement binding.
+   */
+  bindAuthority(authority: ShisoExecutionAuthority): "bound" | "matched" | "conflict";
+  /** The authority admitted for the objective, if bound. */
+  authority(): ShisoExecutionAuthority | undefined;
   /** Releases the lease when the objective turn is finished or failed. */
   release(): void;
 }
@@ -46,6 +84,7 @@ interface LeaseState {
   physicalUsed: number;
   decisionsUsed: number;
   lastUsedAt: number;
+  authority?: ShisoExecutionAuthority;
 }
 
 const leases = new Map<string, LeaseState>();
@@ -88,6 +127,16 @@ function wrap(state: LeaseState | null): ShisoExecutionLease | null {
       state.decisionsUsed += 1;
       return true;
     },
+    bindAuthority: (authority) => {
+      if (!state.authority) {
+        state.authority = Object.freeze({ ...authority });
+        state.lastUsedAt = Date.now();
+        return "bound";
+      }
+      state.lastUsedAt = Date.now();
+      return sameAuthority(state.authority, authority) ? "matched" : "conflict";
+    },
+    authority: () => (state.authority ? { ...state.authority } : undefined),
     release: () => {
       if (leases.get(state.id) === state) leases.delete(state.id);
     },

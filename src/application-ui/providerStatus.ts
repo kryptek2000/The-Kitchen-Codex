@@ -15,7 +15,7 @@
  *   - `capabilities`: registry-owned truth — read-only, never user-editable.
  */
 
-import type { NetworkAdapter, NetworkResponse } from '../application/adapters/NetworkAdapter';
+import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from '../application/adapters/NetworkAdapter';
 import type { SecretStorageScope } from '../application/adapters/SecretAdapter';
 import type { AiCapabilities, AiCapability } from '../core/ai/types';
 
@@ -448,9 +448,10 @@ export function normalizeOperationReadiness(raw: unknown): ProviderOperationRead
 export async function fetchProviderStatusSnapshot(
   network: NetworkAdapter,
   operation = 'shisoConversation',
+  options?: NetworkRequestOptions,
 ): Promise<ProviderStatusSnapshot> {
   const path = `${PROVIDER_STATUS_API_PATH}?operation=${encodeURIComponent(operation)}`;
-  const res: NetworkResponse<ProviderStatusResponse> = await network.get<ProviderStatusResponse>(path);
+  const res: NetworkResponse<ProviderStatusResponse> = await network.get<ProviderStatusResponse>(path, options);
   if (!res.ok) {
     throw new Error(`Provider status request failed (HTTP ${res.status}).`);
   }

@@ -29,7 +29,7 @@ import { getCredentialGeneration } from "../ai/capabilityVerificationStore.js";
 import { getSessionSecretStatus } from "../ai/sessionSecrets.js";
 import { getTextSelection } from "../ai/providerSelection.js";
 import { ProviderOperationError } from "../ai/providerErrors.js";
-import { createShisoExecutionLease, type ShisoExecutionLease } from "./turnExecution.js";
+import { createShisoExecutionLease, type ShisoExecutionAuthority, type ShisoExecutionLease } from "./turnExecution.js";
 import { parseTextSelectionHeader } from "../ai/parseSelectionMetadata.js";
 import { resolveThinkingProviderOptions } from "../ai/thinkingPolicy.js";
 import { resolveProviderReadiness } from "../ai/providerReadiness.js";
@@ -2846,6 +2846,19 @@ export async function runShisoTurn(
   }
   const structured = effectiveCapabilities(registration, candidate.model).structuredOutput;
   const cancellationSignal = options.signal;
+  // F2-B: combine caller cancellation with the remaining absolute objective
+  // deadline and propagate the combined signal through active inference.
+  const deadlineController = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => deadlineController.abort(new DOMException('Shiso objective deadline exceeded', 'TimeoutError')),
+    Math.max(1, execution.deadlineAt - Date.now()),
+  );
+  (deadlineTimer as unknown as { unref?: () => void }).unref?.();
+  const inferenceSignal = cancellationSignal
+    ? (typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([cancellationSignal, deadlineController.signal])
+        : cancellationSignal)
+    : deadlineController.signal;
   // ASA-02-F1: capture the exact authority admitted for this decision and
   // revalidate it immediately before every physical dispatch.
   const admittedPolicy = getTextSelection();
@@ -2861,6 +2874,38 @@ export async function runShisoTurn(
   const admittedNativeEpoch = admittedCredentialSource === 'native_plan'
     ? getChatGptPlanConnectionSnapshot().epoch
     : undefined;
+  const admittedAuthority: ShisoExecutionAuthority = {
+    operation: 'shisoConversation',
+    providerId: admittedProviderId,
+    model: admittedModel,
+    credentialSource: admittedCredentialSource,
+    ...(admittedCredentialGeneration !== undefined ? { credentialGeneration: admittedCredentialGeneration } : {}),
+    ...(selection.metadata?.accountKey ? { nativeAccountKey: selection.metadata.accountKey } : {}),
+    ...(admittedNativeEpoch !== undefined ? { nativeEpoch: admittedNativeEpoch } : {}),
+    policyMode: admittedPolicy.selectionMode,
+    ...(admittedPolicy.selectedProviderId ? { policyProviderId: admittedPolicy.selectedProviderId } : {}),
+    ...(admittedPolicy.selectedModelId ? { policyModelId: admittedPolicy.selectedModelId } : {}),
+    ...(selection.metadata?.selectedCostClass ? { selectedCostClass: selection.metadata.selectedCostClass } : {}),
+  };
+  if (execution.bindAuthority(admittedAuthority) === 'conflict') {
+    clearTimeout(deadlineTimer);
+    const bound = execution.authority();
+    const credentialConflict = Boolean(bound) && (
+      bound!.credentialSource !== admittedAuthority.credentialSource ||
+      bound!.credentialGeneration !== admittedAuthority.credentialGeneration ||
+      bound!.nativeAccountKey !== admittedAuthority.nativeAccountKey ||
+      bound!.nativeEpoch !== admittedAuthority.nativeEpoch
+    );
+    return {
+      ok: false,
+      code: credentialConflict ? 'credentials_missing' : 'no_capability_available',
+      message: credentialConflict
+        ? 'This turn was authorized for a different credential or account. Start a new message to authorize the replacement.'
+        : 'This turn was authorized for a different provider or model. Start a new message to change the assignment.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
+  }
   const revalidateAuthority = (): void => {
     if (Date.now() >= execution.deadlineAt) {
       throw new ProviderOperationError('TIMEOUT', 'The Shiso objective deadline expired before dispatch.', {
@@ -2964,6 +3009,34 @@ export async function runShisoTurn(
         terminal: true,
       });
     }
+    const currentNative = admittedCredentialSource === 'native_plan'
+      ? getChatGptPlanConnectionSnapshot()
+      : undefined;
+    const currentAuthority: ShisoExecutionAuthority = {
+      operation: 'shisoConversation',
+      providerId: admittedProviderId,
+      model: admittedModel,
+      credentialSource: admittedCredentialSource,
+      ...(admittedSessionProviderId
+        ? { credentialGeneration: getCredentialGeneration(admittedSessionProviderId) }
+        : {}),
+      ...(selection.metadata?.accountKey ? { nativeAccountKey: selection.metadata.accountKey } : {}),
+      ...(currentNative ? { nativeEpoch: currentNative.epoch } : {}),
+      policyMode: currentPolicy.selectionMode,
+      ...(currentPolicy.selectedProviderId ? { policyProviderId: currentPolicy.selectedProviderId } : {}),
+      ...(currentPolicy.selectedModelId ? { policyModelId: currentPolicy.selectedModelId } : {}),
+      ...(selection.metadata?.selectedCostClass ? { selectedCostClass: selection.metadata.selectedCostClass } : {}),
+    };
+    if (execution.bindAuthority(currentAuthority) === 'conflict') {
+      throw new ProviderOperationError('AUTH', 'The execution authority bound to this turn changed.', {
+        stage: 'preflight',
+        domainCode: 'POLICY_CONFLICT',
+        retryable: false,
+        submitted: false,
+        completion: 'not_started',
+        terminal: true,
+      });
+    }
   };
   const trace = startExecutionTrace({
     operation: 'shisoConversation',
@@ -2991,7 +3064,7 @@ export async function runShisoTurn(
       candidates: [candidate],
       requiredCapabilities: [],
       registry,
-      ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+      signal: inferenceSignal,
       deadlineAt: execution.deadlineAt,
       maxPhysicalAttempts: execution.remainingAttempts(),
       preDispatch: () => revalidateAuthority(),
@@ -3037,7 +3110,7 @@ export async function runShisoTurn(
         const options = {
           model: selected.model,
           temperature: 0,
-          ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+          signal: inferenceSignal,
           providerOptions: resolveThinkingProviderOptions(selected.provider.id, selected.model),
         };
         if (structured) {
@@ -3088,6 +3161,26 @@ export async function runShisoTurn(
       trace.settle({ outcome: 'cancelled', verifiedCompletionStage: 'uncertain' });
       return { ok: false, code: 'cancelled', message: 'This Shiso turn was cancelled.', aiAttempted: physicalAttempts > 0, aiAttempts: physicalAttempts };
     }
+    if (Date.now() >= execution.deadlineAt) {
+      const failure = {
+        stage: 'transport' as const,
+        domainCode: 'TIMEOUT' as const,
+        code: 'TIMEOUT' as const,
+        retryable: false,
+        submitted: physicalAttempts > 0,
+        completion: physicalAttempts > 0 ? 'uncertain' as const : 'not_started' as const,
+        guidance: 'check_service' as const,
+        message: 'The Shiso objective deadline expired during active inference.',
+      };
+      trace.settle({ outcome: 'failure', failure, verifiedCompletionStage: physicalAttempts > 0 ? 'uncertain' : 'not_completed' });
+      return {
+        ok: false,
+        code: 'provider_timeout',
+        message: 'This conversation turn reached its execution deadline during inference. Active work was stopped locally; the provider result was not accepted. Start a new message.',
+        aiAttempted: physicalAttempts > 0,
+        aiAttempts: physicalAttempts,
+      };
+    }
     // Audit H-1: distinct causes must not collapse into one string. ASA-02 uses
     // the typed failure contract so discovery, authorization, model, request,
     // transport and quota failures produce different remedies.
@@ -3132,6 +3225,8 @@ export async function runShisoTurn(
       aiAttempted: physicalAttempts > 0,
       aiAttempts: physicalAttempts,
     };
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 
   const decision = parseShisoDecision(raw);
@@ -3160,7 +3255,31 @@ export async function runShisoTurn(
       aiAttempts: physicalAttempts,
     };
   }
-  // Only a parsed, schema-valid Shiso decision may settle the trace as success.
+  // Only a parsed, schema-valid Shiso decision may settle the trace as success,
+  // and only if validation completed inside the absolute objective deadline.
+  if (Date.now() >= execution.deadlineAt) {
+    trace.settle({
+      outcome: 'failure',
+      failure: {
+        stage: 'response',
+        domainCode: 'TIMEOUT',
+        code: 'TIMEOUT',
+        retryable: false,
+        submitted: physicalAttempts > 0,
+        completion: physicalAttempts > 0 ? 'uncertain' : 'not_started',
+        guidance: 'check_service',
+        message: 'The Shiso objective deadline expired before decision validation completed.',
+      },
+      verifiedCompletionStage: 'not_completed',
+    });
+    return {
+      ok: false,
+      code: 'provider_timeout',
+      message: 'This conversation turn reached its execution deadline before the decision was accepted. Start a new message.',
+      aiAttempted: physicalAttempts > 0,
+      aiAttempts: physicalAttempts,
+    };
+  }
   trace.markStage('validated');
   trace.settle({ outcome: 'success', verifiedCompletionStage: 'validated' });
 

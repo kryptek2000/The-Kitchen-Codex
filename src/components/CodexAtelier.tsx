@@ -11,6 +11,7 @@ import { SettingsAdapter } from '../application/adapters/SettingsAdapter';
 import { ProviderSettings, ProviderStatusPanel, ProviderStatusLoading, ProviderStatusError } from '../application-ui/ProviderSettings';
 import { getCachedAiSelections, hydrateAiSelections, type SavedSelection } from '../application/aiSelection';
 import { fetchProviderStatusSnapshot, readinessStateLabel, credentialPersistenceLabel, type ProviderOperationReadinessView } from '../application-ui/providerStatus';
+import { buildAiSelectionRequestOptions } from '../application/aiSelection';
 import { fetchProviderCatalog } from '../application-ui/providerCatalog';
 import LivingLibrary from './LivingLibrary';
 import { ChatGptSubscriptionPanel } from './ChatGptSubscriptionPanel';
@@ -216,8 +217,9 @@ function AtelierOverview({
   const load = useCallback(async () => {
     setState('loading');
     try {
+      const selectionOptions = await buildAiSelectionRequestOptions();
       const [snapshot, cat] = await Promise.all([
-        fetchProviderStatusSnapshot(network, 'shisoConversation'),
+        fetchProviderStatusSnapshot(network, 'shisoConversation', selectionOptions),
         fetchProviderCatalog(network),
       ]);
       setStatuses(snapshot.providers);
