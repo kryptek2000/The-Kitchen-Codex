@@ -185,7 +185,7 @@ describe('ACI-05-F2-R2 — kitchen task proposal boundary', () => {
     const prompt = buildShisoSystemPrompt(withKitchen, 'craft');
     expect(prompt).toContain('AGENTIC KITCHEN MODULE');
     expect(prompt).toContain('propose_kitchen_task');
-    expect(prompt).toContain('explicit Vault-scoped kitchen autonomy grant');
+    expect(prompt).toContain('active grant or asks for one exact approval');
     expect(prompt).toContain('one exact approval');
   });
 });

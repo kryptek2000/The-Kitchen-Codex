@@ -705,7 +705,12 @@ export function isChatGptPlanAvailable(accountKey?: string): boolean {
 export async function inferWithChatGptPlan(options: {
   readonly accountKey?: string;
   readonly model: string;
-  readonly prompt: string;
+  /** Flattened compatibility prompt. Ignored when `input` is supplied. */
+  readonly prompt?: string;
+  /** Trusted application instructions, sent through the native instruction channel. */
+  readonly instructions?: string;
+  /** Native user/assistant history, with the current user content last. */
+  readonly input?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }): Promise<string> {
@@ -727,7 +732,12 @@ export async function inferWithChatGptPlan(options: {
     body: {
       ...(options.accountKey ? { accountKey: options.accountKey } : {}),
       model: options.model,
-      input: [{ role: "user", content: options.prompt }],
+      ...(typeof options.instructions === "string" && options.instructions.trim()
+        ? { instructions: options.instructions }
+        : {}),
+      input: options.input && options.input.length > 0
+        ? options.input
+        : [{ role: "user", content: options.prompt ?? "" }],
     },
   });
   const value = payload.value as { text?: unknown } | undefined;

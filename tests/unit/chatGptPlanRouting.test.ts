@@ -93,7 +93,7 @@ beforeAll(async () => {
       req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
       req.on('end', () => {
         lastInfer = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
-        const body = lastInfer as { model?: string; input?: Array<{ content?: string }> };
+        const body = lastInfer as { model?: string; instructions?: string; input?: Array<{ content?: string }> };
         if (body.model !== MODEL) {
           json(res, 200, {
             ok: false,
@@ -102,11 +102,12 @@ beforeAll(async () => {
           return;
         }
         const prompt = body.input?.[0]?.content || '';
-        const text = prompt.includes('REQUEST_RESEARCH')
+        const source = `${body.instructions || ''}\n${prompt}`;
+        const text = source.includes('REQUEST_RESEARCH')
           ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { question: 'test research' } })
-          : prompt.includes('REQUEST_MALFORMED_RESEARCH')
+          : source.includes('REQUEST_MALFORMED_RESEARCH')
             ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { aspects: ['x'] } })
-            : prompt.includes('Return exactly one JSON object')
+            : source.includes('Return exactly one JSON object')
             ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
             : `reply:${prompt}`;
         json(res, 200, {
@@ -272,9 +273,10 @@ describe('ChatGPT plan selection', () => {
     });
     expect(response).toMatchObject({ ok: true, kind: 'reply', text: 'Native Shiso reply' });
     expect(lastInfer).toMatchObject({ accountKey: ACCOUNT, model: MODEL });
-    expect(String((lastInfer?.input as Array<{ content?: string }>)?.[0]?.content)).toContain(
+    expect(String((lastInfer as { instructions?: string } | null)?.instructions)).toContain(
       'You are SHISO, the Master Culinary Companion'
     );
+    expect(String((lastInfer?.input as Array<{ content?: string }>)?.[0]?.content)).toContain('User:');
   });
 
   it('reserves and caps research attempts independently of collected findings', async () => {

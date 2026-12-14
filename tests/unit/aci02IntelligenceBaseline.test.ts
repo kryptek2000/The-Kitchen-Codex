@@ -75,10 +75,10 @@ describe('ACI-02A intelligence baseline', () => {
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('Never infer allergies');
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('Avoid help-desk phrasing');
     expect(SHISO_CRAFT_CORE_PROMPT).toContain('tool/schema narration');
-    expect(SHISO_KITCHEN_MODULE).toContain('explicit Vault-scoped kitchen autonomy grant');
-    expect(SHISO_KITCHEN_MODULE).toContain('You never grant or widen authority');
-    expect(buildShisoSystemPrompt(turnBody()).startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
-    expect(buildShisoSystemPrompt(turnBody(), 'compact').startsWith(SHISO_CORE_PROMPT)).toBe(true);
+    expect(SHISO_KITCHEN_MODULE).toContain('active grant');
+    expect(SHISO_KITCHEN_MODULE).toContain('Never claim a grant exists');
+    expect(buildShisoSystemPrompt(turnBody())).toContain('You are SHISO, the Master Culinary Companion');
+    expect(buildShisoSystemPrompt(turnBody(), 'compact')).toContain('You are SHISO, the Master Culinary Companion');
     expect(buildShisoSystemPrompt(turnBody(), 'legacy')).toBe(SHISO_SYSTEM_PROMPT);
   });
 
@@ -97,8 +97,16 @@ describe('ACI-02A intelligence baseline', () => {
       },
     } as ShisoTurnRequestBody;
     const prompt = buildShisoSystemPrompt(nutritionBody);
-    expect(prompt.startsWith(SHISO_CRAFT_CORE_PROMPT)).toBe(true);
-    expect(prompt).toContain(SHISO_NUTRITION_MODULE);
-    expect(prompt).toContain('CANONICAL NUTRITION TOTALS');
+    expect(prompt).toContain('You are SHISO, the Master Culinary Companion');
+    // ASA-03: a nutrition-shaped context alone does not inject the module.
+    expect(prompt).not.toContain(SHISO_NUTRITION_MODULE);
+    expect(prompt).toContain('get_nutrition_review');
+
+    const observed = buildShisoSystemPrompt({
+      ...nutritionBody,
+      observation: { ok: true, tool: 'get_nutrition_review', summary: 'review', data: {} } as never,
+    });
+    expect(observed).toContain(SHISO_NUTRITION_MODULE);
+    expect(observed).toContain('CANONICAL NUTRITION TOTALS');
   });
 });

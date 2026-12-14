@@ -12,6 +12,7 @@
 import { ProviderOperationError } from "./providerErrors.js";
 import type {
   AiCapabilities,
+  AiConversationRequest,
   AiGenerateOptions,
   AiJsonSchema,
   AiProvider,
@@ -56,7 +57,9 @@ export interface ChatGptPlanProviderOptions {
   readonly inferFn?: (options: {
     accountKey?: string;
     model: string;
-    prompt: string;
+    prompt?: string;
+    instructions?: string;
+    input?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
     signal?: AbortSignal;
     timeoutMs?: number;
   }) => Promise<string>;
@@ -83,6 +86,24 @@ export class ChatGptPlanProvider implements AiProvider {
 
   async testConnection(): Promise<boolean> {
     return this.isAvailable();
+  }
+
+  async generateConversation(request: AiConversationRequest, options: AiGenerateOptions = { model: "" }): Promise<string> {
+    if (!this.isAvailable()) {
+      throw new ProviderOperationError(
+        "AUTH",
+        "ChatGPT plan is not connected or its plan usage is unavailable. Reconnect it in AI Studio.",
+        { providerId: this.id, model: options.model },
+      );
+    }
+    return this.inferFn({
+      ...(this.accountKey ? { accountKey: this.accountKey } : {}),
+      model: options.model,
+      instructions: request.instructions,
+      input: request.messages,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    });
   }
 
   async generate(prompt: string, options: AiGenerateOptions = { model: "" }): Promise<string> {
