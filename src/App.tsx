@@ -114,6 +114,7 @@ import {
 } from './platform/desktop';
 import { saveGeneratedRecipeImageToVault, hashCanonicalMarkdown, type GeneratedImageSaveResult } from './application/recipeImageSave';
 import { localizeRecipeImageToVault } from './application/recipeImageLocalization';
+import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE, hasConditionalMarkdownWrite } from './application/recipeImagePersistence';
 import { shisoDraftVaultScopeFor } from './application/shisoDraftVaultScope';
 import {
   readKitchenAuthoritySessionDenials,
@@ -1106,11 +1107,30 @@ export default function App({
     if (!folderHandle || vaultStatus.accessType !== 'filesystem_api' || !vaultSessionId) return undefined;
     const asset = createBrowserAssetAdapter(folderHandle);
     const vault = createBrowserVaultAdapter(folderHandle);
+    const supportsAuthoritativeImagePersistence = hasConditionalMarkdownWrite(vault);
     return {
       vaultSessionId,
       asset,
       computeContentHash: (recipe) => hashCanonicalMarkdown(recipe.rawMarkdown || ''),
       resolveCurrentRecipe: (recipe) => recipesRef.current.find((candidate) => candidate.id === recipe.id) ?? null,
+      readCanonicalRecipeMarkdown: async (recipePath) => {
+        const active = activeVaultRef.current;
+        if (
+          active.session.kind !== 'filesystem' ||
+          !active.adapter ||
+          active.handle !== folderHandle ||
+          !vaultAuthority.isCurrent(active.session)
+        ) {
+          throw new Error('The active Vault changed before the recipe could be verified.');
+        }
+        return await active.adapter.readText(recipePath);
+      },
+      supportsAuthoritativeImagePersistence,
+      ...(supportsAuthoritativeImagePersistence
+        ? {}
+        : {
+            imagePersistenceUnavailableReason: AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE,
+          }),
       getVaultLifecycle: () => {
         const active = activeVaultRef.current;
         const transition = vaultAuthority.pendingTransition();
@@ -1219,7 +1239,9 @@ export default function App({
   }, [vaultStatus.folderHandle, vaultStatus.accessType, vaultSessionId, networkAdapter, vaultAuthority]);
 
   const imageRecoveryUnavailableReason = recipeImageRecoverySupport
-    ? undefined
+    ? recipeImageRecoverySupport.supportsAuthoritativeImagePersistence === false
+      ? recipeImageRecoverySupport.imagePersistenceUnavailableReason
+      : undefined
     : vaultStatus.isConnected && vaultStatus.accessType === 'filesystem_api'
       ? 'Image recovery needs a writable vault connection.'
       : 'Image recovery is available in the browser app with a writable connected vault.';

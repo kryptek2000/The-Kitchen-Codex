@@ -480,7 +480,9 @@ export function VaultIntelligenceModal({
     };
   }, [selectedRecipe, imageRecovery]);
 
-  const canGenerateImage = isImageRecoverySupported(imageRecovery);
+  const canGenerateImage =
+    isImageRecoverySupported(imageRecovery) &&
+    imageRecovery.supportsAuthoritativeImagePersistence !== false;
   const handleImageGenerate = useCallback(() => {
     if (selectedRecipe && imageControllerRef.current) void imageControllerRef.current.generate(selectedRecipe);
   }, [selectedRecipe]);

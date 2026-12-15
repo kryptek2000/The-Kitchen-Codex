@@ -456,58 +456,211 @@ function isNodeRuntime(): boolean {
     && Boolean((process as unknown as { versions?: { node?: unknown } }).versions?.node);
 }
 
-async function decodeRasterInNode(bytes: Uint8Array, declared: GeneratedImageMime): Promise<{ valid: boolean; error?: string }> {
-  let moduleName = 'sharp';
-  let sharpModule: unknown;
+interface NodeRasterDecoderSpec {
+  readonly packageName: string;
+  readonly wasmRelativePath: string;
+  readonly emscriptenModule: boolean;
+}
+
+const NODE_RASTER_DECODER_SPECS: Record<GeneratedImageMime, NodeRasterDecoderSpec> = {
+  'image/png': {
+    packageName: '@jsquash/png',
+    wasmRelativePath: 'codec/pkg/squoosh_png_bg.wasm',
+    emscriptenModule: false,
+  },
+  'image/jpeg': {
+    packageName: '@jsquash/jpeg',
+    wasmRelativePath: 'codec/dec/mozjpeg_dec.wasm',
+    emscriptenModule: true,
+  },
+  'image/webp': {
+    packageName: '@jsquash/webp',
+    wasmRelativePath: 'codec/dec/webp_dec.wasm',
+    emscriptenModule: true,
+  },
+  'image/avif': {
+    packageName: '@jsquash/avif',
+    wasmRelativePath: 'codec/dec/avif_dec.wasm',
+    emscriptenModule: true,
+  },
+};
+
+interface DecodedRasterImageLike {
+  readonly width?: number;
+  readonly height?: number;
+  readonly data?: ArrayLike<number>;
+}
+
+interface NodeRasterDecoderRuntime {
+  decode(bytes: Uint8Array): Promise<DecodedRasterImageLike>;
+}
+
+const nodeRasterDecoderCache = new Map<GeneratedImageMime, Promise<NodeRasterDecoderRuntime | null>>();
+
+async function runtimeImport(specifier: string): Promise<any> {
+  return await import(/* @vite-ignore */ specifier);
+}
+
+function packagelessNodeRequireBases(pathApi: any): string[] {
+  const bases: string[] = [];
   try {
-    // Dynamic runtime import keeps the browser bundle free of the Node native
-    // decoder while reusing the dependency already present in the Node install.
-    sharpModule = await import(/* @vite-ignore */ moduleName);
+    bases.push(pathApi.join(process.cwd(), 'package.json'));
   } catch {
-    return { valid: false, error: 'No raster decoder is available in this runtime.' };
+    // cwd unavailable
   }
-  const moduleRecord = sharpModule as { default?: unknown } | null;
-  const sharpFactory = moduleRecord && typeof moduleRecord === 'object' && 'default' in moduleRecord
-    ? moduleRecord.default
-    : sharpModule;
-  if (typeof sharpFactory !== 'function') {
+  const argv1 = typeof process !== 'undefined' && Array.isArray(process.argv)
+    ? process.argv[1]
+    : '';
+  if (typeof argv1 === 'string' && argv1) bases.push(argv1);
+  // Available in the bundled CommonJS production server; safe if absent in ESM/browser.
+  const filename = typeof __filename === 'string' ? __filename : '';
+  if (filename) bases.push(filename);
+  // Packaged Electron desktop child: <bundle>/TheKitchenCodex -> <bundle>/resources/app.
+  try {
+    if (typeof process.execPath === 'string' && process.execPath) {
+      bases.push(pathApi.join(pathApi.dirname(process.execPath), 'resources', 'app', 'package.json'));
+    }
+  } catch {
+    // ignore
+  }
+  const resourcesPath = typeof process !== 'undefined'
+    ? (process as unknown as { resourcesPath?: unknown }).resourcesPath
+    : undefined;
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    try {
+      bases.push(pathApi.join(resourcesPath, 'app', 'package.json'));
+    } catch {
+      // ignore
+    }
+  }
+  return [...new Set(bases)];
+}
+
+async function loadNodeRasterDecoder(declared: GeneratedImageMime): Promise<NodeRasterDecoderRuntime | null> {
+  const spec = NODE_RASTER_DECODER_SPECS[declared];
+  if (!spec) return null;
+  let fsApi: any;
+  let pathApi: any;
+  let moduleApi: any;
+  let urlApi: any;
+  try {
+    [fsApi, pathApi, moduleApi, urlApi] = await Promise.all([
+      runtimeImport('node:fs'),
+      runtimeImport('node:path'),
+      runtimeImport('node:module'),
+      runtimeImport('node:url'),
+    ]);
+  } catch {
+    return null;
+  }
+  let appRequire: any = null;
+  for (const base of packagelessNodeRequireBases(pathApi)) {
+    try {
+      const candidate = moduleApi.createRequire(base);
+      candidate.resolve(spec.packageName);
+      appRequire = candidate;
+      break;
+    } catch {
+      // try next resolution base
+    }
+  }
+  if (!appRequire) return null;
+
+  let decodeFileUrl = '';
+  let wasmPath = '';
+  try {
+    const decodeFile = appRequire.resolve(`${spec.packageName}/decode.js`);
+    const packageRoot = pathApi.dirname(appRequire.resolve(spec.packageName));
+    decodeFileUrl = urlApi.pathToFileURL(decodeFile).href;
+    wasmPath = pathApi.join(packageRoot, spec.wasmRelativePath);
+  } catch {
+    return null;
+  }
+
+  let decoderModule: any;
+  let wasmBytes: Uint8Array;
+  try {
+    decoderModule = await runtimeImport(decodeFileUrl);
+    wasmBytes = new Uint8Array(fsApi.readFileSync(wasmPath));
+  } catch {
+    return null;
+  }
+  const decodeFn = typeof decoderModule?.default === 'function'
+    ? decoderModule.default
+    : typeof decoderModule?.decode === 'function'
+      ? decoderModule.decode
+      : null;
+  const initFn = typeof decoderModule?.init === 'function'
+    ? decoderModule.init
+    : typeof decoderModule?.default?.init === 'function'
+      ? decoderModule.default.init
+      : null;
+  if (typeof decodeFn !== 'function' || typeof initFn !== 'function') return null;
+
+  try {
+    const wasmBuffer = wasmBytes.buffer.slice(
+      wasmBytes.byteOffset,
+      wasmBytes.byteOffset + wasmBytes.byteLength
+    ) as ArrayBuffer;
+    if (spec.emscriptenModule) {
+      await initFn(new WebAssembly.Module(wasmBuffer));
+    } else {
+      await initFn(wasmBuffer);
+    }
+  } catch {
+    return null;
+  }
+
+  return {
+    decode: async (input: Uint8Array): Promise<DecodedRasterImageLike> => {
+      const copy = new Uint8Array(input);
+      const arrayBuffer = copy.buffer.slice(
+        copy.byteOffset,
+        copy.byteOffset + copy.byteLength
+      );
+      return await decodeFn(arrayBuffer);
+    },
+  };
+}
+
+async function getNodeRasterDecoder(declared: GeneratedImageMime): Promise<NodeRasterDecoderRuntime | null> {
+  let cached = nodeRasterDecoderCache.get(declared);
+  if (!cached) {
+    cached = loadNodeRasterDecoder(declared).catch(() => null);
+    nodeRasterDecoderCache.set(declared, cached);
+  }
+  return await cached;
+}
+
+async function decodeRasterInNode(bytes: Uint8Array, declared: GeneratedImageMime): Promise<{ valid: boolean; error?: string }> {
+  // Enforce container dimensions/pixel/axis bounds from the encoded header
+  // BEFORE the WASM decoder allocates any decoded RGBA buffer.
+  const expectedDimensions = readSupportedRasterDimensions(bytes, declared);
+  if (!expectedDimensions || !dimensionsWithinBounds(expectedDimensions)) {
+    return { valid: false, error: 'Generated image dimensions are out of bounds or could not be verified.' };
+  }
+  let runtime: NodeRasterDecoderRuntime | null;
+  try {
+    runtime = await getNodeRasterDecoder(declared);
+  } catch {
+    runtime = null;
+  }
+  if (!runtime) {
     return { valid: false, error: 'No raster decoder is available in this runtime.' };
   }
   try {
-    const sharp = sharpFactory as (input: Uint8Array, options?: Record<string, unknown>) => {
-      metadata(): Promise<{ format?: string; width?: number; height?: number }>;
-      raw(): { toBuffer(options: { resolveWithObject: true }): Promise<{ data: Uint8Array; info?: { width?: number; height?: number } }> };
-    };
-    const input = new Uint8Array(bytes);
-    const metadata = await sharp(input, {
-      limitInputPixels: MAX_GENERATED_IMAGE_PIXELS,
-      sequentialRead: true,
-      pages: 1,
-    }).metadata();
-    const width = Number(metadata.width ?? 0);
-    const height = Number(metadata.height ?? 0);
-    if (!dimensionsWithinBounds({ width, height })) {
-      return { valid: false, error: 'Generated image dimensions are out of bounds.' };
-    }
-    const expectedFormat = declared === 'image/jpeg' ? 'jpeg'
-      : declared === 'image/png' ? 'png'
-      : declared === 'image/webp' ? 'webp'
-      : 'heif';
-    if (metadata.format !== expectedFormat) {
-      return { valid: false, error: 'Generated image format does not match its declared type.' };
-    }
-    const decoded = await sharp(input, {
-      limitInputPixels: MAX_GENERATED_IMAGE_PIXELS,
-      sequentialRead: true,
-      failOn: 'error',
-      pages: 1,
-    }).raw().toBuffer({ resolveWithObject: true });
+    const decoded = await runtime.decode(bytes);
+    const width = Number(decoded?.width ?? 0);
+    const height = Number(decoded?.height ?? 0);
+    const dataLength = Number(decoded?.data?.length ?? 0);
     if (
-      !decoded ||
-      !decoded.data ||
-      decoded.data.length === 0 ||
-      Number(decoded.info?.width ?? 0) !== width ||
-      Number(decoded.info?.height ?? 0) !== height
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      !dimensionsWithinBounds({ width, height }) ||
+      width !== expectedDimensions.width ||
+      height !== expectedDimensions.height ||
+      dataLength <= 0 ||
+      dataLength !== width * height * 4
     ) {
       return { valid: false, error: 'Generated image bytes could not be decoded.' };
     }
@@ -582,7 +735,8 @@ async function decodeRasterInBrowser(bytes: Uint8Array, declared: GeneratedImage
  * - PNG/JPEG/WebP/AVIF only (SVG/GIF/unsupported remain rejected).
  * - Encoded bytes, per-axis dimensions and total decoded pixels are bounded.
  * - The bytes must actually decode, not merely carry a valid-looking header.
- * - Node runtimes reuse the already-installed Sharp decoder; browser runtimes
+ * - Node/Electron server runtimes use the packaged Apache-2.0 `@jsquash/*`
+ *   WebAssembly decoders (no native libvips/glib dependency); browser runtimes
  *   use the native `createImageBitmap` (or `Image`) decoder. Fail closed when
  *   no decoder is available.
  */

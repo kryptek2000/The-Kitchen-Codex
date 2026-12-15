@@ -45,7 +45,7 @@ import {
   isValidRecipeContentHash,
   isValidVaultSessionId,
 } from '../core/recipeImage';
-import { commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
+import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE, commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
 import { assessRecipeImageHealth } from '../core/recipeImage';
 import {
   parseObsidianRecipeMarkdown,
@@ -251,6 +251,14 @@ export async function saveGeneratedRecipeImageToVault(
   if (!input.recipePath || !input.recipeTitle || !input.token) {
     throw new RecipeImageSaveConflictError('PREVIEW_INVALID', 'Image save is missing its target recipe or preview.');
   }
+  // ASA-04-F2: reject unsupported persistence BEFORE fetching preview bytes or
+  // allocating any asset. Browser FSA and Obsidian are read/compare/write only.
+  if (!hasConditionalMarkdownWrite(vault)) {
+    throw new RecipeImageSaveConflictError(
+      'PERSISTENCE_FAILED',
+      `${AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was saved.`
+    );
+  }
 
   // (a) Verify the preview token is still valid (trusted resolution, no client bytes).
   const preview = await previewSource.resolvePreview(input.token);
@@ -329,7 +337,7 @@ export async function saveGeneratedRecipeImageToVault(
     if (!hasConditionalMarkdownWrite(vault)) {
       throw new RecipeImageSaveConflictError(
         'PERSISTENCE_FAILED',
-        'Conditional recipe writes are unavailable for this Vault. The image was not saved.'
+        `${AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was saved.`
       );
     }
 

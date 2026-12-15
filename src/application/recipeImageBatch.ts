@@ -32,7 +32,8 @@ import {
   type RecipeImageRecoveryState,
   type RecipeImageRecoverySupport,
 } from './recipeImageRecovery';
-import { verifyLiveImageTarget } from './recipeImageLiveTarget';
+import { checkLiveVaultAuthority, verifyLiveImageTarget } from './recipeImageLiveTarget';
+import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE } from './recipeImagePersistence';
 
 export interface RecipeImageBatchControllerDeps {
   network: NetworkAdapter;
@@ -131,6 +132,15 @@ export class RecipeImageBatchController {
     const support = this.deps.support;
     if (!isImageRecoverySupported(support) || task.targets.length < 2) return;
     const operation: 'generate' | 'replace' = task.operation === 'replace' ? 'replace' : 'generate';
+    if (support.supportsAuthoritativeImagePersistence === false) {
+      this.emit({
+        phase: 'idle',
+        operation,
+        message: `${support.imagePersistenceUnavailableReason ?? AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was generated.`,
+        messageKind: 'error',
+      });
+      return;
+    }
     const recipesById = new Map<string, ObsidianRecipe>();
     for (const target of task.targets) {
       const recipe = recipes.find((entry) => entry.id === target.recipeId);
@@ -437,10 +447,15 @@ export class RecipeImageBatchController {
         operation: batch.operation,
         expectedVaultId: this.vaultId,
         ...(this.vaultLifecycle !== undefined ? { expectedVaultLifecycle: this.vaultLifecycle } : {}),
+        signal: abort.signal,
       });
       if ('code' in verification) {
+        if (verification.code === 'cancelled') {
+          interrupted = true;
+          break;
+        }
         failedCount += 1;
-        const conflict: RecipeImageRecoveryConflict =
+        const conflict: RecipeImageRecoveryConflict | undefined =
           verification.code === 'vault_changed'
             ? 'VAULT_CHANGED'
             : verification.code === 'operation_ineligible' && batch.operation === 'generate'
@@ -451,9 +466,83 @@ export class RecipeImageBatchController {
           quote: undefined,
           message: verification.message,
           messageKind: 'error',
-          conflict,
+          ...(conflict ? { conflict } : {}),
         });
         continue;
+      }
+      if (!this.session.isCurrent(epoch) || this.closed || abort.signal.aborted) {
+        interrupted = true;
+        break;
+      }
+      let selectionAfter: string;
+      try {
+        selectionAfter = await currentImageSelectionFingerprint();
+      } catch {
+        failedCount += 1;
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: 'The image provider selection could not be verified before generation. No provider call was made.',
+          messageKind: 'error',
+          conflict: 'RECIPE_CHANGED',
+        });
+        continue;
+      }
+      if (selectionAfter !== this.selectionFingerprint) {
+        failedCount += 1;
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: 'The image provider or model assignment changed after the quote. No provider call was made; quote again.',
+          messageKind: 'error',
+          conflict: 'RECIPE_CHANGED',
+        });
+        continue;
+      }
+      const authorityAfter = checkLiveVaultAuthority({
+        support,
+        expectedVaultId: this.vaultId,
+        ...(this.vaultLifecycle !== undefined ? { expectedVaultLifecycle: this.vaultLifecycle } : {}),
+        signal: abort.signal,
+      });
+      if (authorityAfter) {
+        if (authorityAfter.code === 'cancelled') {
+          interrupted = true;
+          break;
+        }
+        failedCount += 1;
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: authorityAfter.message,
+          messageKind: 'error',
+          conflict: 'VAULT_CHANGED',
+        });
+        continue;
+      }
+      if (quote.requiresConfirmation === true) {
+        if (!quote.confirmationToken) {
+          failedCount += 1;
+          this.updateItem(target.recipeId, {
+            phase: 'failed',
+            quote: undefined,
+            message: 'The image confirmation token is unavailable. No provider call was made; quote again.',
+            messageKind: 'error',
+            conflict: 'PREVIEW_EXPIRED',
+          });
+          continue;
+        }
+        if (quote.confirmationExpiresAt !== undefined && quote.confirmationExpiresAt <= Date.now()) {
+          failedCount += 1;
+          this.updateItem(target.recipeId, {
+            phase: 'failed',
+            quote: undefined,
+            message: 'The image confirmation expired before generation. No provider call was made; quote again.',
+            messageKind: 'error',
+            conflict: 'PREVIEW_EXPIRED',
+          });
+          continue;
+        }
       }
       const liveRecipe = verification.recipe;
       const contentHash = verification.recipeRevision;
@@ -557,6 +646,14 @@ export class RecipeImageBatchController {
     if (!batch || !item || item.phase !== 'preview' || !item.preview) return;
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    if (support.supportsAuthoritativeImagePersistence === false) {
+      this.updateItem(recipeId, {
+        phase: 'preview',
+        message: `${support.imagePersistenceUnavailableReason ?? AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was saved.`,
+        messageKind: 'error',
+      });
+      return;
+    }
     this.setBusy(true);
     const epoch = this.session.begin();
     const recipe = this.itemRecipe(item);
@@ -636,6 +733,14 @@ export class RecipeImageBatchController {
     if (!batch || !batch.items.some((item) => item.phase === 'preview' && item.preview)) return;
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    if (support.supportsAuthoritativeImagePersistence === false) {
+      this.emit({
+        ...this.state,
+        message: `${support.imagePersistenceUnavailableReason ?? AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was saved.`,
+        messageKind: 'error',
+      });
+      return;
+    }
     this.setBusy(true);
     const epoch = this.session.begin();
     for (const target of this.task?.targets ?? []) {

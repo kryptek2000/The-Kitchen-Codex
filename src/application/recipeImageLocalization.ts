@@ -31,7 +31,7 @@ import {
   serializeRecipePreservingContent,
 } from '../utils/markdownParser';
 import { withGeneratedSaveLock } from './createForMe';
-import { commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
+import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE, commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
 import { validateRecipeAssetReferences } from '../utils/assetReferences';
 import {
   createCollisionSafeAsset,
@@ -168,7 +168,7 @@ export async function localizeRecipeImageToVault(
   if (!hasConditionalMarkdownWrite(deps.vault)) {
     throw new RecipeImageLocalizationConflictError(
       'PERSISTENCE_FAILED',
-      'Conditional recipe writes are unavailable for this Vault. Nothing was downloaded or changed.',
+      `${AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was downloaded or changed.`,
     );
   }
 

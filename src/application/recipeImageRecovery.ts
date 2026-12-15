@@ -34,10 +34,12 @@ import type { ShisoImageOperation } from '../core/shiso/imageTask';
 import { createCreateForMeSession, runGuarded } from './createForMeSession';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import {
+  checkLiveVaultAuthority,
   resolveLiveImageRecipe,
   snapshotOfRecipe,
   verifyLiveImageTarget,
 } from './recipeImageLiveTarget';
+import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE } from './recipeImagePersistence';
 
 /** The application-backed image-generation path (same as the server wiring). */
 export const GENERATE_RECIPE_IMAGE_PATH = '/api/recipes/image/generate';
@@ -161,6 +163,22 @@ export interface RecipeImageRecoverySupport {
   resolveCurrentRecipe?: (recipe: ObsidianRecipe) => Promise<ObsidianRecipe | null> | ObsidianRecipe | null;
   /** Live Vault lifecycle identity, when the shell exposes one. */
   getVaultLifecycle?: () => string | undefined;
+  /**
+   * ASA-04-F1/F2: direct read of the CURRENT canonical Markdown from the active
+   * Vault's storage boundary. Existing-recipe generation must verify this
+   * current storage state immediately before every chargeable dispatch; a Vault
+   * rescan is neither required nor sufficient. Production shells inject this.
+   */
+  readCanonicalRecipeMarkdown?: (recipePath: string) => Promise<string>;
+  /**
+   * ASA-04-F2: false when the shell's Vault cannot provide authoritative
+   * conditional writes for automatic existing-recipe image Markdown mutations
+   * (regular browser FSA / Obsidian). Missing means an isolated test support
+   * fixture that models a supported storage boundary.
+   */
+  readonly supportsAuthoritativeImagePersistence?: boolean;
+  /** Truthful desktop-workflow requirement reason when persistence is unsupported. */
+  readonly imagePersistenceUnavailableReason?: string;
 }
 
 /** True only when EVERY required capability is present. */
@@ -694,6 +712,17 @@ export class RecipeImageRecoveryController {
     if (this.session.isBusy()) return; // duplicate Generate blocked (and Save/Generate cross-blocked)
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    const existingCanonicalRecipe = Boolean((recipe.filePath || '').trim());
+    if (support.supportsAuthoritativeImagePersistence === false && existingCanonicalRecipe) {
+      this.setState({
+        phase: 'idle',
+        operation: options?.operation ?? this.currentOperation,
+        message: `${support.imagePersistenceUnavailableReason ?? AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was generated.`,
+        messageKind: 'error',
+        conflict: undefined,
+      });
+      return;
+    }
     if (options !== undefined) {
       this.setOperation(options.operation ?? 'generate', options.visualDirection);
     }
@@ -902,15 +931,59 @@ export class RecipeImageRecoveryController {
         ...(authorization.vaultLifecycle !== undefined
           ? { expectedVaultLifecycle: authorization.vaultLifecycle }
           : {}),
+        signal: abort.signal,
       });
       if ('code' in verification) {
         const conflict: RecipeImageRecoveryConflict | undefined =
           verification.code === 'vault_changed'
             ? 'VAULT_CHANGED'
-            : verification.code === 'operation_ineligible' && authorization.operation === 'generate'
-              ? 'IMAGE_ALREADY_PRESENT'
-              : 'RECIPE_CHANGED';
+            : verification.code === 'cancelled'
+              ? undefined
+              : verification.code === 'operation_ineligible' && authorization.operation === 'generate'
+                ? 'IMAGE_ALREADY_PRESENT'
+                : 'RECIPE_CHANGED';
         throw new ImageLiveTargetAuthorizationError(verification.code, verification.message, conflict);
+      }
+      // Reconfirm effective provider/model assignment and Vault/cancellation
+      // authority after the asynchronous storage/health reads, immediately
+      // before the sole chargeable provider call.
+      const selectionAfter = await currentImageSelectionFingerprint();
+      if (selectionAfter !== authorization.selectionFingerprint) {
+        throw new ImageLiveTargetAuthorizationError(
+          'provider_assignment_changed',
+          'The image provider or model selection changed after the quote. No provider call was made; quote again.',
+        );
+      }
+      const authorityAfter = checkLiveVaultAuthority({
+        support,
+        expectedVaultId: authorization.vaultId,
+        ...(authorization.vaultLifecycle !== undefined
+          ? { expectedVaultLifecycle: authorization.vaultLifecycle }
+          : {}),
+        signal: abort.signal,
+      });
+      if (authorityAfter) {
+        throw new ImageLiveTargetAuthorizationError(
+          authorityAfter.code,
+          authorityAfter.message,
+          authorityAfter.code === 'vault_changed' ? 'VAULT_CHANGED' : undefined,
+        );
+      }
+      if (quote?.requiresConfirmation === true) {
+        if (!quote.confirmationToken) {
+          throw new ImageLiveTargetAuthorizationError(
+            'confirmation_missing',
+            'The image confirmation token is unavailable. No provider call was made; quote again.',
+            'PREVIEW_EXPIRED',
+          );
+        }
+        if (quote.confirmationExpiresAt !== undefined && quote.confirmationExpiresAt <= Date.now()) {
+          throw new ImageLiveTargetAuthorizationError(
+            'confirmation_expired',
+            'The image confirmation expired before generation. No provider call was made; quote again.',
+            'PREVIEW_EXPIRED',
+          );
+        }
       }
       const body = buildRecipeImageGenerateRequest(verification.recipe, {
         vaultSessionId: support.vaultSessionId,
@@ -963,6 +1036,14 @@ export class RecipeImageRecoveryController {
     if (!preview) return;
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    if (support.supportsAuthoritativeImagePersistence === false) {
+      this.setState({
+        phase: 'preview',
+        message: `${support.imagePersistenceUnavailableReason ?? AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was saved.`,
+        messageKind: 'error',
+      });
+      return;
+    }
     this.session.setBusy(true);
     this.setState({ phase: 'saving', message: undefined, conflict: undefined });
     await runGuarded(

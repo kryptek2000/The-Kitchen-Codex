@@ -13,6 +13,7 @@
 import type { ObsidianRecipe } from '../types';
 import { assessRecipeImageHealth } from '../core/recipeImage';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
+import { parseObsidianRecipeMarkdown } from '../utils/markdownParser';
 import {
   imageStatusEligibleForOperation,
   shisoImageStatusOfHealth,
@@ -30,6 +31,7 @@ export interface LiveImageTargetSnapshot {
 
 export type LiveImageTargetFailureCode =
   | 'vault_changed'
+  | 'cancelled'
   | 'recipe_unavailable'
   | 'target_changed'
   | 'revision_changed'
@@ -100,13 +102,38 @@ export interface VerifyLiveImageTargetInput {
   readonly operation: ShisoImageOperation;
   readonly expectedVaultId?: string;
   readonly expectedVaultLifecycle?: string;
+  readonly signal?: AbortSignal;
 }
 
-export async function verifyLiveImageTarget(
-  input: VerifyLiveImageTargetInput,
-): Promise<LiveImageTargetVerification> {
-  const { support, expected, operation } = input;
+export interface LiveVaultAuthorityCheckInput {
+  readonly support: RecipeImageRecoverySupport;
+  readonly expectedVaultId?: string;
+  readonly expectedVaultLifecycle?: string;
+  readonly signal?: AbortSignal;
+}
 
+export type LiveVaultAuthorityFailure = {
+  readonly ok: false;
+  readonly code: 'vault_changed' | 'cancelled';
+  readonly message: string;
+};
+
+/**
+ * Shared Vault identity/lifecycle + cancellation check. Called before and after
+ * every asynchronous read during pre-dispatch verification so a cancellation or
+ * Vault transition can never be followed by a chargeable provider call.
+ */
+export function checkLiveVaultAuthority(
+  input: LiveVaultAuthorityCheckInput,
+): LiveVaultAuthorityFailure | null {
+  if (input.signal?.aborted) {
+    return {
+      ok: false,
+      code: 'cancelled',
+      message: 'The image request was cancelled before provider dispatch. No provider call was made.',
+    };
+  }
+  const { support } = input;
   if (input.expectedVaultId !== undefined && support.vaultSessionId !== input.expectedVaultId) {
     return {
       ok: false,
@@ -129,17 +156,41 @@ export async function verifyLiveImageTarget(
       };
     }
   }
+  return null;
+}
+
+export async function verifyLiveImageTarget(
+  input: VerifyLiveImageTargetInput,
+): Promise<LiveImageTargetVerification> {
+  const { support, expected, operation } = input;
+  const authorityInput: LiveVaultAuthorityCheckInput = {
+    support,
+    ...(input.expectedVaultId !== undefined ? { expectedVaultId: input.expectedVaultId } : {}),
+    ...(input.expectedVaultLifecycle !== undefined ? { expectedVaultLifecycle: input.expectedVaultLifecycle } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  };
+  const authorityFailure = (): LiveImageTargetVerification | null => {
+    const failure = checkLiveVaultAuthority(authorityInput);
+    return failure ?? null;
+  };
+
+  const initialFailure = authorityFailure();
+  if (initialFailure) return initialFailure;
 
   let live: ObsidianRecipe | null;
   try {
     live = await resolveLiveImageRecipe(support, input.referenceRecipe);
   } catch {
+    const afterReadFailure = authorityFailure();
+    if (afterReadFailure) return afterReadFailure;
     return {
       ok: false,
       code: 'recipe_unavailable',
       message: 'The current recipe could not be resolved from the active Vault. No provider call was made.',
     };
   }
+  const afterResolveFailure = authorityFailure();
+  if (afterResolveFailure) return afterResolveFailure;
   if (live === null) {
     return {
       ok: false,
@@ -158,7 +209,51 @@ export async function verifyLiveImageTarget(
     };
   }
 
-  const liveImageRef = imageRefOfRecipe(live);
+  let canonicalRecipe = live;
+  // ASA-04-F2: existing-recipe generation must verify CURRENT canonical storage
+  // Markdown at the pre-spend boundary, not only already-loaded app memory.
+  // An unsaved recipe draft has no canonical file/path and keeps its existing
+  // draft identity without attempting a nonexistent storage read.
+  const hasCanonicalFilePath = Boolean(String(input.referenceRecipe.filePath ?? '').trim());
+  if (typeof support.readCanonicalRecipeMarkdown === 'function' && hasCanonicalFilePath) {
+    if (!expected.filePath) {
+      return {
+        ok: false,
+        code: 'recipe_unavailable',
+        message: 'The canonical recipe path is unavailable. No provider call was made.',
+      };
+    }
+    let markdown: string;
+    try {
+      markdown = await support.readCanonicalRecipeMarkdown(expected.filePath);
+      if (typeof markdown !== 'string') throw new Error('invalid markdown');
+    } catch {
+      const afterReadFailure = authorityFailure();
+      if (afterReadFailure) return afterReadFailure;
+      return {
+        ok: false,
+        code: 'recipe_unavailable',
+        message: 'The recipe Markdown could not be read from canonical storage. No provider call was made.',
+      };
+    }
+    const afterStorageReadFailure = authorityFailure();
+    if (afterStorageReadFailure) return afterStorageReadFailure;
+    const fileName = expected.filePath.split('/').pop() || expected.filePath;
+    const storedRecipe = parseObsidianRecipeMarkdown(markdown, fileName, expected.filePath);
+    if (
+      canonicalIdOfRecipe(storedRecipe) !== expected.recipeId ||
+      canonicalPathOfRecipe(storedRecipe) !== expected.filePath
+    ) {
+      return {
+        ok: false,
+        code: 'target_changed',
+        message: 'The canonical recipe identity in storage does not match the authorized target. No provider call was made; quote again.',
+      };
+    }
+    canonicalRecipe = storedRecipe;
+  }
+
+  const liveImageRef = imageRefOfRecipe(canonicalRecipe);
   if (liveImageRef !== expected.imageRef) {
     return {
       ok: false,
@@ -169,14 +264,18 @@ export async function verifyLiveImageTarget(
 
   let liveRevision: string;
   try {
-    liveRevision = String(await support.computeContentHash(live)).toLowerCase();
+    liveRevision = String(await support.computeContentHash(canonicalRecipe)).toLowerCase();
   } catch {
+    const afterHashFailure = authorityFailure();
+    if (afterHashFailure) return afterHashFailure;
     return {
       ok: false,
       code: 'revision_changed',
       message: 'The recipe revision could not be verified before generation. No provider call was made.',
     };
   }
+  const afterHashFailure = authorityFailure();
+  if (afterHashFailure) return afterHashFailure;
   if (liveRevision !== expected.recipeRevision.toLowerCase()) {
     return {
       ok: false,
@@ -185,18 +284,22 @@ export async function verifyLiveImageTarget(
     };
   }
 
-  const health = await assessRecipeImageHealth({ image: live.image }, { asset: support.asset });
+  const health = await assessRecipeImageHealth({ image: canonicalRecipe.image }, { asset: support.asset });
+  const afterHealthFailure = authorityFailure();
+  if (afterHealthFailure) return afterHealthFailure;
   const status = shisoImageStatusOfHealth(health);
   if (!imageStatusEligibleForOperation(operation, status)) {
     return {
       ok: false,
       code: 'operation_ineligible',
-      message: ineligibilityMessage(operation, status, boundedText(live.title, 120) || expected.recipeId),
+      message: ineligibilityMessage(operation, status, boundedText(canonicalRecipe.title, 120) || expected.recipeId),
     };
   }
+  const finalFailure = authorityFailure();
+  if (finalFailure) return finalFailure;
   return {
     ok: true,
-    recipe: live,
+    recipe: canonicalRecipe,
     recipeRevision: liveRevision,
     filePath: livePath,
     imageRef: liveImageRef,

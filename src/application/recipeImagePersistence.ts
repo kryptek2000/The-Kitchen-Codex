@@ -54,9 +54,20 @@ export type ImageMarkdownCommitOutcome =
       readonly currentMarkdown?: string;
     };
 
+/**
+ * ASA-04-F2: clear user-facing reason when a Vault lacks the authoritative
+ * conditional writes required by automatic Image Atelier mutations.
+ */
+export const AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE =
+  'Image changes require the Desktop Vault workflow, which provides authoritative conditional writes that protect newer recipe edits. Browser Vault and Obsidian image mutations are unavailable.';
+
 export function hasConditionalMarkdownWrite(vault: VaultAdapter): boolean {
   if (typeof vault.writeTextIfUnchanged !== 'function') return false;
-  const capability = (vault as VaultAdapter & { supportsConditionalWrite?: () => boolean }).supportsConditionalWrite;
+  const capability = (vault as VaultAdapter & {
+    supportsAuthoritativeConditionalWrite?: () => boolean;
+    supportsConditionalWrite?: () => boolean;
+  }).supportsAuthoritativeConditionalWrite
+    ?? (vault as VaultAdapter & { supportsConditionalWrite?: () => boolean }).supportsConditionalWrite;
   if (typeof capability === 'function') {
     try {
       return capability.call(vault) === true;
@@ -64,6 +75,8 @@ export function hasConditionalMarkdownWrite(vault: VaultAdapter): boolean {
       return false;
     }
   }
+  // Legacy/custom test adapters that predate the explicit capability method.
+  // All production adapters (native desktop, browser FSA, Obsidian) declare it.
   return true;
 }
 
@@ -72,11 +85,11 @@ export async function commitImageMarkdownTransaction(
   path: string,
   request: ImageMarkdownCommitRequest,
 ): Promise<ImageMarkdownCommitOutcome> {
-  if (typeof vault.writeTextIfUnchanged !== 'function') {
+  if (!hasConditionalMarkdownWrite(vault)) {
     return {
       ok: false,
       status: 'unavailable',
-      message: 'Conditional recipe writes are unavailable for this Vault. The image was not saved.',
+      message: `${AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE} Nothing was changed.`,
     };
   }
 

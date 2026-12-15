@@ -133,13 +133,22 @@ export class ObsidianVaultAdapter implements VaultAdapter {
   }
 
   /**
+   * ASA-04-F2: the Obsidian plugin API exposes no authoritative conditional
+   * commit primitive. Automatic Image Atelier image-reference mutations must
+   * reject this adapter before downloading or allocating assets. Generic
+   * recipe editing keeps its existing read/compare-then-write path below.
+   */
+  supportsAuthoritativeConditionalWrite(): boolean {
+    return false;
+  }
+
+  /**
    * LIMITATION (ASA-04-F1): the Obsidian plugin API exposes no atomic
    * compare-and-swap primitive, so this is a read/compare-then-write contract.
    * Another process can still commit between the read check and `vault.modify`.
    * This is not claimed as atomic CAS; the desktop native path is the only
-   * descriptor-relative native conditional write. Image persistence detects
-   * concurrent changes through conditional-write failure/readback and never
-   * overwrites newer owner content during rollback.
+   * descriptor-relative native conditional write. Image Atelier does not use
+   * this method; it fails closed before mutation.
    */
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
     const target = normalizeVaultRelativePath(path);

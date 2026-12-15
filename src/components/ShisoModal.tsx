@@ -2884,8 +2884,12 @@ export function ShisoModal({
       get imageGenerationUnavailableReason() {
         return imageRecoveryUnavailableReason;
       },
+      get imageLocalizationUnavailableReason() {
+        return imageRecoveryUnavailableReason;
+      },
       get generateRecipeImage() {
-        if (imageWorkflowRuntimeRef.current.imageRecovery === undefined) return undefined;
+        const recovery = imageWorkflowRuntimeRef.current.imageRecovery;
+        if (recovery === undefined || recovery.supportsAuthoritativeImagePersistence === false) return undefined;
         return async (rawArgs) => {
           const grant = imageGenerationGrantRef.current;
           const operation: 'generate' | 'replace' = rawArgs.operation === 'replace' ? 'replace' : 'generate';
@@ -3060,7 +3064,11 @@ export function ShisoModal({
       get localizeRecipeImages() {
         const currentRecovery = imageWorkflowRuntimeRef.current.imageRecovery;
         const localize = currentRecovery?.localizeImage;
-        if (currentRecovery === undefined || localize === undefined) return undefined;
+        if (
+          currentRecovery === undefined ||
+          localize === undefined ||
+          currentRecovery.supportsAuthoritativeImagePersistence === false
+        ) return undefined;
         return async (rawArgs) => {
           const grant = imageGenerationGrantRef.current;
           if (

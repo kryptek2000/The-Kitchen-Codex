@@ -352,8 +352,12 @@ export class DesktopDirectoryHandle {
    * Never emulates conditionality with a renderer-side read followed by a plain
    * write; a missing native capability fails closed.
    */
-  supportsConditionalWrite(): boolean {
+  supportsAuthoritativeConditionalWrite(): boolean {
     return typeof this.bridge.writeTextIfUnchanged === 'function';
+  }
+
+  supportsConditionalWrite(): boolean {
+    return this.supportsAuthoritativeConditionalWrite();
   }
 
   async writeTextIfUnchangedAt(relativePath: string, content: string, expected: string): Promise<void> {

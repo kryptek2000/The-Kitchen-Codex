@@ -50,17 +50,27 @@ export interface VaultAdapter {
   writeTextGuarded?(path: string, content: string, beforeCommit: () => void): Promise<void>;
   /**
    * Optional conditional write. Commits `content` only when the current file
-   * content exactly equals `expected`. Implementations that cannot provide a
-   * genuine conditional update must omit this method; callers must fail closed.
+   * content exactly equals `expected`. This is the general adapter contract;
+   * image persistence separately requires authoritative conditional authority
+   * (see `supportsAuthoritativeConditionalWrite`).
    *
-   * LIMITATION (ASA-04-F1): this contract is atomic for the desktop native
-   * descriptor-relative implementation only. Browser File System Access and
-   * Obsidian adapters provide read/compare-then-write behavior and cannot
-   * exclude a concurrent writer between the check and commit; image
-   * persistence therefore also verifies readback and conditions rollback on
-   * the exact transaction-written content.
+   * LIMITATION (ASA-04-F1/F2): only the desktop native descriptor-relative
+   * implementation provides authoritative conditional writes. Browser File
+   * System Access and Obsidian adapters provide read/compare-then-write
+   * behavior and cannot exclude a concurrent writer between the check and
+   * commit. Automatic Image Atelier mutations reject those paths before any
+   * download or asset allocation.
    */
   writeTextIfUnchanged?(path: string, content: string, expected: string): Promise<void>;
+  /**
+   * ASA-04-F2: true ONLY when this adapter has an authoritative conditional
+   * write that can safely guard automatic image-reference mutations to existing
+   * recipe Markdown. Browser FSA and Obsidian report false. Adapters that omit
+   * this method are legacy/custom contracts; `hasConditionalMarkdownWrite`
+   * treats legacy test adapters with `writeTextIfUnchanged` as authoritative
+   * while all production adapters declare their capability explicitly.
+   */
+  supportsAuthoritativeConditionalWrite?(): boolean;
   /** Deletes a vault file by path. */
   delete(path: string): Promise<void>;
   /** Returns whether a vault file exists at the given path. */

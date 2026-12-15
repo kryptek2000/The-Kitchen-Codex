@@ -377,6 +377,8 @@ export interface ShisoToolContext {
   }) => Promise<ShisoImageGenerationOutcome>) | undefined;
   /** Truthful reason image generation is unavailable on this surface. */
   readonly imageGenerationUnavailableReason?: string | undefined;
+  /** ASA-04-F2: truthful reason image localization is unavailable on this surface. */
+  readonly imageLocalizationUnavailableReason?: string | undefined;
   /**
    * ASA-04B: localizes exact externally linked recipe images after one explicit
    * application-resolved approval. Absent means unavailable on this surface.
@@ -4278,7 +4280,7 @@ async function generateRecipeImage(
       'generate_recipe_image',
       'unsupported',
       ctx.imageGenerationUnavailableReason
-        ? `Image generation is not available: ${ctx.imageGenerationUnavailableReason}`
+        ? `Image generation is not available: ${ctx.imageGenerationUnavailableReason} Nothing was generated.`
         : 'Image generation is not available on this SHISO surface. Open a connected, writable Vault recipe.',
     );
   }
@@ -4320,7 +4322,9 @@ async function localizeRecipeImages(
     return fail(
       'localize_recipe_images',
       'image_localization_unavailable',
-      'Image localization is not available on this SHISO surface. Nothing was downloaded or changed.',
+      ctx.imageLocalizationUnavailableReason
+        ? `Image localization is not available: ${ctx.imageLocalizationUnavailableReason} Nothing was downloaded or changed.`
+        : 'Image localization is not available on this SHISO surface. Nothing was downloaded or changed.',
     );
   }
   const result = await ctx.localizeRecipeImages({
