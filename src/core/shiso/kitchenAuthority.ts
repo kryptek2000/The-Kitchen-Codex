@@ -271,8 +271,8 @@ export function describeKitchenAuthorityPersistenceFailure(
 
 
 /**
- * ASA-03-R1-F1/F2: operation-specific current-turn instruction authority for
- * kitchen mutations.
+ * ASA-03-R1-F1/F2/F3: operation-specific current-turn instruction authority
+ * for kitchen mutations.
  *
  * A persisted standing grant is permission, not a mandate. It can never
  * override a more restrictive current user instruction or authorize an
@@ -283,19 +283,25 @@ export function describeKitchenAuthorityPersistenceFailure(
  *     be bypassed by confirmation;
  *   - standing authority requires the proposed task's every material operation
  *     group to be explicitly authorized by the current instruction and to
- *     satisfy any explicit day/recipe/servings/shopping/timer constraints;
- *   - quoted, translated, hypothetical, advice or otherwise unestablished
- *     instructions authorize nothing and require the existing one-task owner
- *     confirmation.
+ *     satisfy explicit day, meal-slot, recipe/servings/shopping/timer
+ *     constraints using conservative normalized equality (never permissive
+ *     substring matching or another interpretation layer);
+ *   - quoted recipe names remain targets in genuine mutation instructions,
+ *     while quoted/translated/discussed instructions authorize nothing;
+ *   - an unresolved material target requires the existing one-task owner
+ *     confirmation instead of acting as a wildcard.
  * It never revokes or changes any standing grant.
  */
 export type ShisoKitchenTurnMutationMode = 'explicit_mutation' | 'read_only' | 'unclear';
 
 export interface ShisoKitchenTurnTargets {
   readonly days: readonly string[];
+  readonly meals: readonly string[];
   readonly servings: number | null;
   readonly recipe: string | null;
+  readonly recipeTargetUnresolved: boolean;
   readonly shoppingItems: readonly string[];
+  readonly shoppingItemsUnresolved: boolean;
   readonly cookingRecipe: string | null;
   readonly timerActions: readonly string[];
   readonly timerMinutes: number | null;
@@ -317,9 +323,12 @@ export interface ShisoKitchenTurnMutationAuthority {
 
 const EMPTY_TURN_TARGETS: ShisoKitchenTurnTargets = Object.freeze({
   days: Object.freeze([]),
+  meals: Object.freeze([]),
   servings: null,
   recipe: null,
+  recipeTargetUnresolved: false,
   shoppingItems: Object.freeze([]),
+  shoppingItemsUnresolved: false,
   cookingRecipe: null,
   timerActions: Object.freeze([]),
   timerMinutes: null,
@@ -368,6 +377,7 @@ const KITCHEN_COOKING_ACTION = /\b(?:cook|cooking\s+mode|open\s+(?:the\s+)?recip
 const KITCHEN_TIMER_ACTION = /\b(?:start|set|begin|run|create|add|pause|resume|cancel|stop|clear|remove|reset|change|adjust)\b[^.!?;]{0,100}?\b(?:timers?|countdown)\b/i;
 
 const DAY_NAMES = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
+const MEAL_NAMES = ['breakfast', 'lunch', 'dinner'] as const;
 const NUMBER_WORDS: Readonly<Record<string, number>> = Object.freeze({
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
   ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60,
@@ -375,6 +385,22 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = Object.freeze({
 
 function normalizeKitchenTarget(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Shopping targets use conservative normalized equality, not substring or
+ * semantic matching. Case, Unicode compatibility forms, whitespace and
+ * punctuation are normalized, while words, quantities, unit spellings and
+ * number tokens remain material and must match exactly.
+ */
+function normalizeShoppingTarget(value: string): string {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/[^\p{L}\p{N}\s./']+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function stripQuotedInstructions(text: string): string {
@@ -391,28 +417,127 @@ function parseNumberToken(raw: string): number | null {
   return NUMBER_WORDS[normalized] ?? null;
 }
 
-function extractPlanTargets(residual: string): Pick<ShisoKitchenTurnTargets, 'days' | 'servings' | 'recipe'> {
-  const days = [...new Set(DAY_NAMES.filter((day) => new RegExp(`\\b${day}\\b`, 'i').test(residual)))];
-  const servingsMatch = residual.match(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/i);
-  const servings = servingsMatch ? parseNumberToken(servingsMatch[1]!) : null;
-  const candidatePatterns = [
-    /\b(?:plan|schedule|swap|replace|change|set|put|move)\s+(?:to\s+)?(.+?)(?=\s+(?:for|on|at)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|breakfast|lunch|dinner|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|[.!?;]|$)/i,
-    /\b(?:swap|change|move|replace|set|put)\s+[^.!?;]+?\b(?:to|with)\s+([^.!?;,]+)/i,
-  ];
-  const generic = /\b(?:dinner|lunch|breakfast|meal|meals|dinners|recipe|recipes|something|anything|monday|tuesday|wednesday|thursday|friday|saturday|sunday|one|two|three|four|five|six|seven|eight|nine|ten)\b/i;
-  let recipe: string | null = null;
-  for (const pattern of candidatePatterns) {
-    const match = residual.match(pattern);
-    if (!match) continue;
-    const captured = match[1]!.trim().replace(/^[,;:\s]+|[,;:\s]+$/g, '');
-    if (captured.length < 2 || generic.test(captured)) continue;
-    recipe = normalizeKitchenTarget(captured);
-    break;
+const PLAN_RECIPE_ACTION = 'plan|schedule|swap|replace|change|set|put|move';
+const PLAN_NEXT_ACTION = 'prepare|refresh|update|add|start|pause|resume|cancel|stop|leave|keep|do';
+const PLAN_PREPOSITION_TARGETS = 'monday|tuesday|wednesday|thursday|friday|saturday|sunday|breakfasts?|lunches?|dinners?|\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty';
+const VAGUE_PLAN_RECIPE_TARGET = /\b(?:something|anything|whatever|recipe|recipes|meal|meals|dinner|lunch|breakfast|food)\b/i;
+
+// A quoted span is treated as a recipe target only in the target position of
+// a genuine plan mutation request. Translation/discussion framing is rejected
+// before target extraction, so quoted instructions remain inert.
+const QUOTED_SPAN_PATTERN = /\u201c([^\u201d]{1,200})\u201d|"([^"]{1,200})"|`([^`]{1,200})`|\u00ab([^\u00bb]{1,200})\u00bb|'([^']{1,200})'/g;
+const PLAN_TARGET_POSITION_PREFIX = new RegExp(
+  `\\b(?:${PLAN_RECIPE_ACTION})\\b[^.!?;]{0,80}?(?:\\b(?:to|with)\\s+|\\s+)$`,
+  'i',
+);
+const PLAN_RECIPE_CANDIDATE_PATTERNS = [
+  new RegExp(`\\b(?:${PLAN_RECIPE_ACTION})\\s+(?:to\\s+)?(.+?)(?=\\s+(?:for|on|at)\\s+(?:${PLAN_PREPOSITION_TARGETS})\\b|\\s+and\\s+(?:${PLAN_NEXT_ACTION})\\b|[.!?;]|$)`, 'i'),
+  new RegExp(`\\b(?:swap|change|move|replace|set|put)\\b[^.!?;]{0,160}?\\b(?:to|with)\\s+([^.!?;,]+?)(?=\\s+(?:for|on|at)\\b|\\s+and\\s+(?:${PLAN_NEXT_ACTION})\\b|[.!?;,]|$)`, 'i'),
+];
+
+function stripPlanSlotPrefix(capture: string): string {
+  let value = capture.replace(/^[\s,;:]+/, '').trim();
+  let changed = true;
+  while (changed && value.length > 0) {
+    changed = false;
+    const day = value.match(/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b[\s,]*/i);
+    if (day) {
+      value = value.slice(day[0].length);
+      changed = true;
+      continue;
+    }
+    const filler = value.match(/^(?:for|on|at|to|with|back|into|the|a|an|my|our|this|that|next|some|new)\b[\s,]*/i);
+    if (filler) {
+      value = value.slice(filler[0].length);
+      changed = true;
+      continue;
+    }
+    const quantity = value.match(/^(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|\d{1,3})\b[\s,]*/i);
+    if (quantity) {
+      value = value.slice(quantity[0].length);
+      changed = true;
+      continue;
+    }
+    const meal = value.match(/^(?:breakfasts?|lunches?|dinners?|meals?)\b([\s,]*)/i);
+    if (meal) {
+      const separator = meal[1] ?? '';
+      const rest = value.slice(meal[0].length);
+      if (
+        separator.includes(',')
+        || rest.length === 0
+        || /^(?:with|to|for|on|at|back)\b/i.test(rest)
+        || new RegExp(`^and\\s+(?:${PLAN_NEXT_ACTION})\\b`, 'i').test(rest)
+      ) {
+        value = rest.replace(/^[\s,;:]+/, '');
+        changed = true;
+        continue;
+      }
+    }
   }
-  return { days, servings, recipe };
+  return value.replace(/^[\s,;:]+|[\s,;:]+$/g, '').trim();
 }
 
-function extractShoppingTargets(residual: string): readonly string[] {
+function extractPlanTargets(
+  residual: string,
+  rawText: string,
+): Pick<ShisoKitchenTurnTargets, 'days' | 'meals' | 'servings' | 'recipe' | 'recipeTargetUnresolved'> {
+  const days = [...new Set(DAY_NAMES.filter((day) => new RegExp(`\\b${day}\\b`, 'i').test(residual)))];
+  const meals = MEAL_NAMES.filter((meal) => new RegExp(`\\b${meal}s?\\b`, 'i').test(residual));
+  const servingsMatch = residual.match(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/i);
+  const servings = servingsMatch ? parseNumberToken(servingsMatch[1]!) : null;
+
+  const quotedCandidates: string[] = [];
+  let quotedTargetPresent = false;
+  let quotedUnresolved = false;
+  QUOTED_SPAN_PATTERN.lastIndex = 0;
+  for (const match of rawText.matchAll(QUOTED_SPAN_PATTERN)) {
+    const start = match.index ?? 0;
+    let sentenceBoundary = -1;
+    for (const separator of ['.', '!', '?', ';']) {
+      sentenceBoundary = Math.max(sentenceBoundary, rawText.lastIndexOf(separator, start - 1));
+    }
+    const prefix = rawText.slice(sentenceBoundary + 1, start);
+    if (!PLAN_TARGET_POSITION_PREFIX.test(prefix)) continue;
+    quotedTargetPresent = true;
+    const content = match.slice(1).find((group) => group !== undefined) ?? '';
+    const normalized = normalizeKitchenTarget(content);
+    if (normalized.length < 2 || VAGUE_PLAN_RECIPE_TARGET.test(normalized)) {
+      quotedUnresolved = true;
+      continue;
+    }
+    if (!quotedCandidates.includes(normalized)) quotedCandidates.push(normalized);
+  }
+  const candidates: string[] = [];
+  let unresolved = false;
+  if (quotedTargetPresent) {
+    if (quotedUnresolved) unresolved = true;
+    for (const candidate of quotedCandidates) {
+      if (!candidates.includes(candidate)) candidates.push(candidate);
+    }
+  }
+  for (const pattern of PLAN_RECIPE_CANDIDATE_PATTERNS) {
+    const match = residual.match(pattern);
+    if (!match) continue;
+    const stripped = stripPlanSlotPrefix(match[1]!);
+    if (stripped.length === 0) continue;
+    const normalized = normalizeKitchenTarget(stripped);
+    if (normalized.length < 2 || VAGUE_PLAN_RECIPE_TARGET.test(normalized)) {
+      unresolved = true;
+      continue;
+    }
+    if (!candidates.includes(normalized)) candidates.push(normalized);
+  }
+  if (candidates.length > 1) unresolved = true;
+  return {
+    days,
+    meals,
+    servings,
+    recipe: unresolved ? null : candidates[0] ?? null,
+    recipeTargetUnresolved: unresolved,
+  };
+}
+
+function extractShoppingTargets(residual: string): { readonly items: readonly string[]; readonly unresolved: boolean } {
   const captures: string[] = [];
   const full = residual.match(/\badd\s+([^.!?;,]+?)\s+to\s+(?:my|the|our)\s+shopping\s*list\b/i);
   if (full) captures.push(full[1]!);
@@ -421,11 +546,14 @@ function extractShoppingTargets(residual: string): readonly string[] {
   const items: string[] = [];
   for (const capture of captures) {
     for (const part of capture.split(/\s+and\s+|,/i)) {
-      const normalized = normalizeKitchenTarget(part.replace(/\b(?:to|into)\s+(?:my|the|our)\s+shopping\s*list\b/i, ''));
+      const normalized = normalizeShoppingTarget(part.replace(/\b(?:to|into)\s+(?:my|the|our)\s+shopping\s*list\b/i, ''));
       if (normalized.length > 0 && !items.includes(normalized)) items.push(normalized);
     }
   }
-  return items;
+  return {
+    items,
+    unresolved: items.length === 0 && /\b(?:add|put|include)\b/i.test(residual),
+  };
 }
 
 function extractCookingTarget(residual: string): string | null {
@@ -485,30 +613,40 @@ export function turnAuthorizesKitchenTask(
   )) return false;
 
   if (required.plan) {
+    if (authority.targets.recipeTargetUnresolved) return false;
     for (const edit of task.plan_edits) {
       if (authority.targets.days.length > 0 && !authority.targets.days.includes(edit.day.toLowerCase())) return false;
+      if (authority.targets.meals.length > 0 && !authority.targets.meals.includes(edit.meal.toLowerCase())) return false;
       if (authority.targets.servings !== null && edit.servings !== authority.targets.servings) return false;
       if (authority.targets.recipe !== null) {
         const title = normalizeKitchenTarget(edit.recipe_title ?? '');
         const id = normalizeKitchenTarget(edit.recipe_id ?? '');
         const target = authority.targets.recipe;
-        if (!title.includes(target) && !id.includes(target) && !target.includes(title)) return false;
+        if (title !== target && id !== target) return false;
       }
     }
   }
 
   if (required.shopping) {
+    if (authority.targets.shoppingItemsUnresolved) return false;
     const extras = task.shopping?.extra_items ?? [];
     const alreadyHave = task.shopping?.already_have ?? [];
     if (authority.targets.shoppingItems.length > 0) {
       if (extras.length === 0) return false;
-      const matched = extras.every((item) => {
-        const proposed = normalizeKitchenTarget(item.text);
-        return authority.targets.shoppingItems.some((requested) =>
-          proposed.includes(requested) || requested.includes(proposed)
-        );
-      });
-      if (!matched) return false;
+      const remaining = new Map<string, number>();
+      for (const requested of authority.targets.shoppingItems) {
+        const key = normalizeShoppingTarget(requested);
+        if (key.length === 0) return false;
+        remaining.set(key, (remaining.get(key) ?? 0) + 1);
+      }
+      for (const item of extras) {
+        const proposed = normalizeShoppingTarget(item.text);
+        const count = remaining.get(proposed) ?? 0;
+        if (proposed.length === 0 || count === 0) return false;
+        if (count === 1) remaining.delete(proposed);
+        else remaining.set(proposed, count - 1);
+      }
+      if (remaining.size > 0) return false;
     } else if (extras.length > 0) {
       return false;
     }
@@ -519,7 +657,7 @@ export function turnAuthorizesKitchenTask(
     const target = authority.targets.cookingRecipe;
     const title = normalizeKitchenTarget(task.cooking.recipe_title);
     const id = normalizeKitchenTarget(task.cooking.recipe_id);
-    if (!title.includes(target) && !id.includes(target) && !target.includes(title)) return false;
+    if (title !== target && id !== target) return false;
   }
 
   if (required.timers) {
@@ -613,11 +751,16 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
   }
 
   const hasUnresolvedRestriction = KITCHEN_LEFTOVER_RESTRICTION.test(residual);
+  const planTargets = authorized.plan
+    ? extractPlanTargets(residual, text)
+    : { days: [], meals: [], servings: null, recipe: null, recipeTargetUnresolved: false };
+  const shoppingTargets = authorized.shopping
+    ? extractShoppingTargets(residual)
+    : { items: [], unresolved: false };
   const targets: ShisoKitchenTurnTargets = Object.freeze({
-    ...(authorized.plan
-      ? extractPlanTargets(residual)
-      : { days: [], servings: null, recipe: null }),
-    shoppingItems: authorized.shopping ? Object.freeze(extractShoppingTargets(residual)) : Object.freeze([]),
+    ...planTargets,
+    shoppingItems: Object.freeze([...shoppingTargets.items]),
+    shoppingItemsUnresolved: shoppingTargets.unresolved,
     cookingRecipe: authorized.cooking ? extractCookingTarget(residual) : null,
     ...(authorized.timers
       ? extractTimerTargets(residual)
