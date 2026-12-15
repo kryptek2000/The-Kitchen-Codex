@@ -333,7 +333,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
   const authorizerFor = (scopes: ShisoKitchenAuthorityScopes) => (task: ShisoKitchenTask) =>
     kitchenScopesCoverTask(true, scopes, task);
 
-  it('executes a covered compound task once without another confirmation', async () => {
+  it('requires one consolidated confirmation for a multi-meal compound task and executes the approved task', async () => {
     const kitchen = makeKitchen();
     let confirmations = 0;
     const result = await run(
@@ -355,7 +355,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
       },
     );
     expect(result.ok).toBe(true);
-    expect(confirmations).toBe(0);
+    expect(confirmations).toBe(1);
     expect(result.toolsUsed).toContain('propose_kitchen_task');
     expect(kitchen.plan.filter((day) => day.dinner?.recipeTitle).length).toBe(5);
     expect(kitchen.shopping.some((group) => group.items.some((item) => item.text.includes('chicken')))).toBe(true);

@@ -271,7 +271,7 @@ export function describeKitchenAuthorityPersistenceFailure(
 
 
 /**
- * ASA-03-R1-F1/F2/F3: operation-specific current-turn instruction authority
+ * ASA-03-R1-F1/F2/F3/F4: operation-specific current-turn instruction authority
  * for kitchen mutations.
  *
  * A persisted standing grant is permission, not a mandate. It can never
@@ -289,7 +289,13 @@ export function describeKitchenAuthorityPersistenceFailure(
  *   - quoted recipe names remain targets in genuine mutation instructions,
  *     while quoted/translated/discussed instructions authorize nothing;
  *   - an unresolved material target requires the existing one-task owner
- *     confirmation instead of acting as a wildcard.
+ *     confirmation instead of acting as a wildcard;
+ *   - automatic plan authority requires a positively established, unambiguous
+ *     single-meal assignment (one day, one meal slot and one proposed plan edit,
+ *     with any explicit recipe/servings target associated with that edit).
+ *     Multiple meal assignments, multiple material targets or unresolved
+ *     associations fall back to one consolidated exact-task confirmation rather
+ *     than trying to infer complex associations from independent target sets.
  * It never revokes or changes any standing grant.
  */
 export type ShisoKitchenTurnMutationMode = 'explicit_mutation' | 'read_only' | 'unclear';
@@ -300,6 +306,7 @@ export interface ShisoKitchenTurnTargets {
   readonly servings: number | null;
   readonly recipe: string | null;
   readonly recipeTargetUnresolved: boolean;
+  readonly planSingleMealEligible: boolean;
   readonly shoppingItems: readonly string[];
   readonly shoppingItemsUnresolved: boolean;
   readonly cookingRecipe: string | null;
@@ -327,6 +334,7 @@ const EMPTY_TURN_TARGETS: ShisoKitchenTurnTargets = Object.freeze({
   servings: null,
   recipe: null,
   recipeTargetUnresolved: false,
+  planSingleMealEligible: false,
   shoppingItems: Object.freeze([]),
   shoppingItemsUnresolved: false,
   cookingRecipe: null,
@@ -480,11 +488,28 @@ function stripPlanSlotPrefix(capture: string): string {
 function extractPlanTargets(
   residual: string,
   rawText: string,
-): Pick<ShisoKitchenTurnTargets, 'days' | 'meals' | 'servings' | 'recipe' | 'recipeTargetUnresolved'> {
+): Pick<ShisoKitchenTurnTargets, 'days' | 'meals' | 'servings' | 'recipe' | 'recipeTargetUnresolved' | 'planSingleMealEligible'> {
   const days = [...new Set(DAY_NAMES.filter((day) => new RegExp(`\\b${day}\\b`, 'i').test(residual)))];
-  const meals = MEAL_NAMES.filter((meal) => new RegExp(`\\b${meal}s?\\b`, 'i').test(residual));
-  const servingsMatch = residual.match(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/i);
+  const meals = MEAL_NAMES.filter((meal) => new RegExp(
+    `\\b(?:${meal === 'breakfast' ? 'breakfasts?' : meal === 'lunch' ? 'lunch(?:es)?' : 'dinners?'})\\b`,
+    'i',
+  ).test(residual));
+  const dayMentions = DAY_NAMES.reduce(
+    (total, day) => total + (residual.match(new RegExp(`\\b${day}\\b`, 'gi'))?.length ?? 0),
+    0,
+  );
+  const mealWords = residual.match(/\b(?:breakfasts?|lunch(?:es)?|dinners?)\b/gi) ?? [];
+  const pluralMealWord = mealWords.some((word) => /s$/i.test(word));
+  const servingsMatches = [...residual.matchAll(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/gi)];
+  const servingsValues = new Set(servingsMatches.map((match) => parseNumberToken(match[1]!)).filter((value): value is number => value !== null));
+  const servingsMatch = servingsMatches[0] ?? null;
   const servings = servingsMatch ? parseNumberToken(servingsMatch[1]!) : null;
+  const planSingleMealEligible = days.length === 1
+    && meals.length === 1
+    && dayMentions === 1
+    && mealWords.length === 1
+    && !pluralMealWord
+    && servingsValues.size <= 1;
 
   const quotedCandidates: string[] = [];
   let quotedTargetPresent = false;
@@ -534,6 +559,7 @@ function extractPlanTargets(
     servings,
     recipe: unresolved ? null : candidates[0] ?? null,
     recipeTargetUnresolved: unresolved,
+    planSingleMealEligible,
   };
 }
 
@@ -613,6 +639,8 @@ export function turnAuthorizesKitchenTask(
   )) return false;
 
   if (required.plan) {
+    if (!authority.targets.planSingleMealEligible) return false;
+    if (task.plan_edits.length !== 1) return false;
     if (authority.targets.recipeTargetUnresolved) return false;
     for (const edit of task.plan_edits) {
       if (authority.targets.days.length > 0 && !authority.targets.days.includes(edit.day.toLowerCase())) return false;
@@ -753,7 +781,7 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
   const hasUnresolvedRestriction = KITCHEN_LEFTOVER_RESTRICTION.test(residual);
   const planTargets = authorized.plan
     ? extractPlanTargets(residual, text)
-    : { days: [], meals: [], servings: null, recipe: null, recipeTargetUnresolved: false };
+    : { days: [], meals: [], servings: null, recipe: null, recipeTargetUnresolved: false, planSingleMealEligible: false };
   const shoppingTargets = authorized.shopping
     ? extractShoppingTargets(residual)
     : { items: [], unresolved: false };
