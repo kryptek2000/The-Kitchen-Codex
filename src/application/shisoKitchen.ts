@@ -82,15 +82,21 @@ function timerViews(timers: readonly ActiveTimer[], now: number): ShisoTimerView
   return timers.slice(0, SHISO_LIMITS.maxKitchenTimers).map((timer) => timerView(timer, now));
 }
 
-function shoppingViews(groups: readonly ShoppingCategoryGroup[]): ShisoKitchenShoppingItemView[] {
+function shoppingViews(groups: readonly ShoppingCategoryGroup[]): {
+  readonly items: ShisoKitchenShoppingItemView[];
+  readonly total: number;
+} {
   const out: ShisoKitchenShoppingItemView[] = [];
+  let total = 0;
   for (const group of groups) {
     for (const item of group.items) {
-      if (out.length >= SHISO_LIMITS.maxKitchenShoppingItems) return out;
-      out.push({ category: group.category, text: item.text, checked: item.isChecked === true });
+      total += 1;
+      if (out.length < SHISO_LIMITS.maxKitchenShoppingItems) {
+        out.push({ category: group.category, text: item.text, checked: item.isChecked === true });
+      }
     }
   }
-  return out;
+  return { items: out, total };
 }
 
 function persistenceOf(
@@ -137,6 +143,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
       const recipes = host.getRecipes();
       const mealPlan = host.getMealPlan();
       const shopping = host.getShopping();
+      const shoppingProjection = shoppingViews(shopping);
       const cooking = host.getCookingRecipe();
       const recipeViews: ShisoKitchenRecipeView[] = [...recipes]
         .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }))
@@ -154,7 +161,10 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         meal_plan: readMealPlanView(mealPlan, recipes),
         recipes: recipeViews,
         recipe_count: recipes.length,
-        shopping: shoppingViews(shopping),
+        shopping: shoppingProjection.items,
+        shopping_total: shoppingProjection.total,
+        shopping_returned: shoppingProjection.items.length,
+        shopping_truncated: shoppingProjection.total > shoppingProjection.items.length,
         cooking: cooking
           ? { recipe_id: cooking.recipe.id, recipe_title: cooking.recipe.title, servings: cooking.servings }
           : null,
@@ -333,6 +343,7 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         || host.getCookingRecipe() !== cookingBeforeSave;
       const cancelledDuringSave = signal?.aborted === true;
       const persistence = persistenceOf(persisted, vault);
+      const shoppingProjection = shoppingViews(aggregation.categories);
       const addedCount = aggregation.added.length;
       const combinedCount = aggregation.combined.length;
       return {
@@ -343,7 +354,10 @@ export function createShisoKitchenCapability(host: ShisoKitchenHost): ShisoKitch
         preserved_categories: aggregation.preservedCategories,
         skipped: aggregation.skipped,
         ambiguous: aggregation.ambiguous,
-        shopping: shoppingViews(aggregation.categories),
+        shopping: shoppingProjection.items,
+        shopping_total: shoppingProjection.total,
+        shopping_returned: shoppingProjection.items.length,
+        shopping_truncated: shoppingProjection.total > shoppingProjection.items.length,
         shopping_revision: nextShoppingRevision,
         plan_revision: planRevision,
         partial: aggregation.skipped.length > 0 || aggregation.ambiguous.length > 0 || !persisted.persisted || superseded || cancelledDuringSave,

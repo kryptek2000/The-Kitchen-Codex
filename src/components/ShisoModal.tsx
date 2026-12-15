@@ -172,6 +172,7 @@ import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
   KITCHEN_AUTHORITY_SCOPE_KEYS,
   autonomousScopesForTask,
+  classifyKitchenTurnAuthority,
   describeKitchenAuthorityPersistenceFailure,
   describeKitchenAuthorityScopes,
   kitchenScopesCoverTask,
@@ -2843,6 +2844,10 @@ export function ShisoModal({
     const retry = options?.retry === true;
     const message = (requestedMessage ?? draft).trim();
     if (message.length === 0 || conversationLoading) return;
+    // R1-2 defense in depth: the current objective's explicit restrictions
+    // narrow standing kitchen authority at the UI grant lookup too. The core
+    // conversation boundary independently enforces the same rule.
+    const turnKitchenAuthority = classifyKitchenTurnAuthority(message);
     // ACI-02C — one conversation. Recipe creation/refinement reuses the
     // existing validated creation engine even when the user is in the ordinary
     // Chat surface. The legacy explicit create surface remains available for
@@ -3490,6 +3495,7 @@ export function ShisoModal({
         signal: controller.signal,
         retry,
         authorizeKitchenTask: (task) => {
+          if (!turnKitchenAuthority.permitsStandingAuthority || turnKitchenAuthority.forbidsMutation) return false;
           const control = kitchenAuthorityRef.current;
           const current = control.read?.() ?? { active: control.active, scopes: control.scopes };
           return kitchenScopesCoverTask(current.active, current.scopes, task);

@@ -939,6 +939,18 @@ function authenticatedAlternativeScenarios(ctx: ShisoToolContext): readonly Reco
   return Object.freeze(scenarios.slice(0, 8));
 }
 
+function provenanceForContext(
+  coverage: ReturnType<typeof deriveNutritionCoverage> | null,
+  saved: ShisoNutritionObservation | null,
+  working: ShisoNutritionObservation | null,
+  active: ShisoNutritionObservation | null,
+): ShisoNutritionObservation['coverage'] | null {
+  if (coverage !== null) return null;
+  if (active?.coverage) return active.coverage;
+  if (working?.coverage) return working.coverage;
+  return saved?.coverage ?? null;
+}
+
 function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean): ShisoObservation {
   const n = ctx.nutrition;
   const nutrition = activeNutritionForContext(ctx);
@@ -980,6 +992,9 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
   const contributions = liveReviewCurrent && n !== null ? n.aiContributions ?? [] : [];
   const coverage = liveReviewCurrent && n !== null ? deriveNutritionCoverage(n.rows, contributions) : null;
   const savedCoverage = saved?.coverage;
+  const workingCoverage = working?.coverage ?? null;
+  const revisionCoverage = active?.coverage ?? null;
+  const fallbackCoverage = provenanceForContext(coverage, saved, working, active);
   const linesByRef = new Map(coverage?.lines.map((line) => [line.line_ref, line]) ?? []);
   // Canonical saved/working observations keep EXACT internal precision so
   // save/reopen, Apply and the change log remain byte-consistent. A separate
@@ -1006,13 +1021,24 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
     unsaved_working_review: (n?.unsaved ?? false) && !workingMatchesSaved,
     working_copy_applied: n?.workingCopyApplied === true,
     total_ingredient_lines: coverage?.total ?? savedCoverage?.total ?? null,
-    resolved: coverage?.resolved ?? savedCoverage?.resolved ?? null,
-    unresolved_count: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
-    source_backed: coverage?.source_backed ?? null,
-    ai_estimated: coverage?.ai_estimated ?? null,
+    provenance_source: coverage !== null
+      ? 'live_review'
+      : active?.state === 'saved' || active?.state === 'saved_stale'
+        ? 'saved'
+        : active?.state?.startsWith('working')
+          ? 'working'
+          : saved !== null
+            ? 'saved'
+            : working !== null
+              ? 'working'
+              : active?.state === 'legacy' ? 'legacy' : 'none',
+    resolved: coverage?.resolved ?? revisionCoverage?.resolved ?? savedCoverage?.resolved ?? workingCoverage?.resolved ?? null,
+    unresolved_count: coverage?.unresolved ?? revisionCoverage?.unresolved ?? savedCoverage?.unresolved ?? workingCoverage?.unresolved ?? null,
+    source_backed: coverage?.source_backed ?? fallbackCoverage?.source_backed ?? null,
+    ai_estimated: coverage?.ai_estimated ?? fallbackCoverage?.ai_estimated ?? null,
     source_backed_contributions: coverage?.source_backed_contributions ?? null,
-    excluded: coverage?.excluded ?? savedCoverage?.excluded ?? null,
-    partial_known: coverage?.partial_known ?? savedCoverage?.partial_known ?? null,
+    excluded: coverage?.excluded ?? revisionCoverage?.excluded ?? savedCoverage?.excluded ?? workingCoverage?.excluded ?? null,
+    partial_known: coverage?.partial_known ?? revisionCoverage?.partial_known ?? savedCoverage?.partial_known ?? workingCoverage?.partial_known ?? null,
     needs_attention: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
     needs_amount: coverage?.needs_amount ?? null,
     needs_match: coverage?.needs_match ?? null,
@@ -2635,9 +2661,18 @@ function getKitchenContext(ctx: ShisoToolContext): ShisoObservation {
   } catch {
     return fail('get_kitchen_context', 'kitchen_unavailable', 'The live kitchen state could not be read. Nothing was changed.');
   }
+  const shoppingTotal = typeof context.shopping_total === 'number' && Number.isFinite(context.shopping_total)
+    ? Math.max(context.shopping.length, context.shopping_total)
+    : context.shopping.length;
+  const shoppingReturned = typeof context.shopping_returned === 'number' && Number.isFinite(context.shopping_returned)
+    ? Math.max(0, Math.min(shoppingTotal, context.shopping_returned))
+    : context.shopping.length;
+  const shoppingSummary = shoppingTotal > shoppingReturned
+    ? `${shoppingTotal} shopping item${shoppingTotal === 1 ? '' : 's'} (${shoppingReturned} returned by bounded read; ${shoppingTotal - shoppingReturned} not retrieved)`
+    : `${shoppingTotal} shopping item${shoppingTotal === 1 ? '' : 's'}`;
   return ok(
     'get_kitchen_context',
-    `Read the live kitchen state: ${context.meal_plan.length} planned meal${context.meal_plan.length === 1 ? '' : 's'}, ${context.shopping.length} shopping item${context.shopping.length === 1 ? '' : 's'}, ${context.timers.length} active timer${context.timers.length === 1 ? '' : 's'}${context.cooking ? `, cooking "${context.cooking.recipe_title}"` : ''}.`,
+    `Read the live kitchen state: ${context.meal_plan.length} planned meal${context.meal_plan.length === 1 ? '' : 's'}, ${shoppingSummary}, ${context.timers.length} active timer${context.timers.length === 1 ? '' : 's'}${context.cooking ? `, cooking "${context.cooking.recipe_title}"` : ''}.`,
     context as unknown as Record<string, unknown>,
   );
 }
@@ -2708,6 +2743,9 @@ async function prepareShoppingList(
     skipped: result.skipped,
     ambiguous: result.ambiguous,
     shopping: result.shopping,
+    ...(result.shopping_total !== undefined ? { shopping_total: result.shopping_total } : {}),
+    ...(result.shopping_returned !== undefined ? { shopping_returned: result.shopping_returned } : {}),
+    ...(result.shopping_truncated !== undefined ? { shopping_truncated: result.shopping_truncated } : {}),
     shopping_revision: result.shopping_revision,
     plan_revision: result.plan_revision,
     partial: result.partial,

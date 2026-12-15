@@ -42,12 +42,13 @@ import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './a
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
 import { executeKitchenTask } from './shisoKitchenTask';
-import { autonomousScopesForTask } from '../core/shiso/kitchenAuthority';
+import { autonomousScopesForTask, classifyKitchenTurnAuthority } from '../core/shiso/kitchenAuthority';
 import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import {
   captureShisoTaskEvidence,
   createShisoTaskEvidenceStore,
   renderShisoTaskEvidence,
+  serializeShisoTaskEvidence,
 } from './shisoTaskEvidence';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
@@ -1166,6 +1167,12 @@ export async function runShisoConversationTurn(
     };
   }
 
+  /**
+   * R1-2: current explicit user restrictions narrow any standing kitchen grant
+   * for the entire objective (all decisions and retries). Derived from the raw
+   * user message before model execution; the model cannot alter it.
+   */
+  const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
   let working: ShisoConversationState = deps.retry === true
     ? state
     : appendShisoMessage(state, { role: 'user', text: trimmed });
@@ -1739,7 +1746,7 @@ export async function runShisoConversationTurn(
       collected.length === 0
         ? 'I did not gather any results before this stopped.'
         : collected.map((f, i) => `${i + 1}. **${humanShisoToolLabel(f.tool)}** — ${f.summary}`).join('\n');
-    const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence, { includeKitchen: false }));
+    const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence, { includeKitchen: true }));
     const factsBlock = facts.length > 0
       ? `\n\n**Verified application facts already retrieved (untrusted source data):**\n${facts}`
       : '';
@@ -2044,7 +2051,7 @@ export async function runShisoConversationTurn(
     if (sendFinalize) finalizeSent = true;
 
     const continuation = buildShisoContinuation(working, deps.workingStateNote);
-    const taskFacts = renderShisoTaskEvidence(taskEvidence);
+    const taskFacts = serializeShisoTaskEvidence(taskEvidence);
     const body: ShisoTurnRequestBody = {
       turn_version: SHISO_TURN_CONTRACT_VERSION,
       user_message: trimmed,
@@ -2289,87 +2296,105 @@ export async function runShisoConversationTurn(
       if (turn.tool === 'propose_kitchen_task' && executed.ok) {
         const proposed = executed.data['kitchen_task'] as import('../core/shiso/protocol').ShisoKitchenTask | undefined;
         if (proposed !== undefined) {
-          // The standing-grant decision is application-owned and bound to the
-          // exact normalized task. It never comes from the model or research.
-          // A destructive task remains review-only even if a caller's policy
-          // callback is accidentally too broad.
-          const standingAuthorized = autonomousScopesForTask(proposed) !== null
-            && deps.authorizeKitchenTask?.(proposed) === true;
-          let approved = standingAuthorized;
-          if (!approved) {
-            try {
-              approved = deps.confirmKitchenTask !== undefined
-                ? await deps.confirmKitchenTask(proposed) === true
-                : false;
-            } catch {
-              approved = false;
-            }
-          }
-          if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-          if (!approved) {
+          if (kitchenTurnAuthority.forbidsMutation) {
+            // Explicitly read-only objectives cannot be bypassed by standing
+            // authority, a synthetic model proposal or an approval fallback.
             executed = {
               ok: false,
               tool: 'propose_kitchen_task',
-              code: 'kitchen_approval_required',
-              message: 'The kitchen task was prepared but the owner did not approve it. Nothing was changed.',
-            };
-          } else if (deps.toolContext.kitchen === undefined) {
-            executed = {
-              ok: false,
-              tool: 'propose_kitchen_task',
-              code: 'kitchen_unavailable',
-              message: 'The kitchen owners are not mounted on this surface. Nothing was changed.',
+              code: 'invalid_request',
+              message: 'This message explicitly restricts kitchen changes, so the proposed kitchen task was not sent for approval or execution. Nothing was changed.',
             };
           } else {
-            const result = await executeKitchenTask(
-              deps.toolContext.kitchen,
-              proposed,
-              deps.signal,
-              standingAuthorized
-                ? () => deps.authorizeKitchenTask?.(proposed) === true
-                : undefined,
-            );
-            if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-            if (result.receipts.length > 0) {
+            // The standing-grant decision is application-owned and bound to the
+            // exact normalized task. It never comes from the model or research.
+            // A destructive task remains review-only even if a caller's policy
+            // callback is accidentally too broad. Standing authority is eligible
+            // only for an explicitly mutating current objective; ambiguous ones
+            // require the owner's one-task confirmation.
+            const standingAuthorized = kitchenTurnAuthority.permitsStandingAuthority
+              && autonomousScopesForTask(proposed) !== null
+              && deps.authorizeKitchenTask?.(proposed) === true;
+            let approved = standingAuthorized;
+            if (!approved) {
               try {
-                deps.onKitchenTaskReceipt?.({
-                  ok: result.ok,
-                  authorization: standingAuthorized ? 'standing_kitchen_authority' : 'owner_approval',
-                  summary: result.summary,
-                  receipts: result.receipts.map((entry) => ({
-                    tool: entry.tool,
-                    operation: entry.data['operation'] === 'meal_plan'
-                      || entry.data['operation'] === 'shopping'
-                      || entry.data['operation'] === 'cooking'
-                      || entry.data['operation'] === 'timer'
-                      ? entry.data['operation']
-                      : 'other',
-                    ...(typeof entry.data['persisted'] === 'boolean' ? { persisted: entry.data['persisted'] } : {}),
-                    ...(entry.data['partial'] === true ? { partial: true } : {}),
-                    summary: entry.summary,
-                  })),
-                });
+                // Confirmation is the explicit authorization boundary for an
+                // unclear/ambiguous objective. A denial ends here; it never
+                // falls through to standing authority.
+                approved = deps.confirmKitchenTask !== undefined
+                  ? await deps.confirmKitchenTask(proposed) === true
+                  : false;
               } catch {
-                // Presentation cannot change the executed receipt.
+                approved = false;
               }
             }
-            executed = result.ok
-              ? {
-                  ok: true,
-                  tool: 'propose_kitchen_task',
-                  summary: result.summary,
-                  data: Object.freeze({
-                    approved: true,
+            if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+            if (!approved) {
+              executed = {
+                ok: false,
+                tool: 'propose_kitchen_task',
+                code: 'kitchen_approval_required',
+                message: 'The kitchen task was prepared but the owner did not approve it. Nothing was changed.',
+              };
+            } else if (deps.toolContext.kitchen === undefined) {
+              executed = {
+                ok: false,
+                tool: 'propose_kitchen_task',
+                code: 'kitchen_unavailable',
+                message: 'The kitchen owners are not mounted on this surface. Nothing was changed.',
+              };
+            } else {
+              const result = await executeKitchenTask(
+                deps.toolContext.kitchen,
+                proposed,
+                deps.signal,
+                standingAuthorized
+                  ? () => deps.authorizeKitchenTask?.(proposed) === true
+                  : undefined,
+                () => !kitchenTurnAuthority.forbidsMutation,
+              );
+              if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+              if (result.receipts.length > 0) {
+                try {
+                  deps.onKitchenTaskReceipt?.({
+                    ok: result.ok,
                     authorization: standingAuthorized ? 'standing_kitchen_authority' : 'owner_approval',
-                    receipts: result.receipts,
-                  }),
+                    summary: result.summary,
+                    receipts: result.receipts.map((entry) => ({
+                      tool: entry.tool,
+                      operation: entry.data['operation'] === 'meal_plan'
+                        || entry.data['operation'] === 'shopping'
+                        || entry.data['operation'] === 'cooking'
+                        || entry.data['operation'] === 'timer'
+                        ? entry.data['operation']
+                        : 'other',
+                      ...(typeof entry.data['persisted'] === 'boolean' ? { persisted: entry.data['persisted'] } : {}),
+                      ...(entry.data['partial'] === true ? { partial: true } : {}),
+                      summary: entry.summary,
+                    })),
+                  });
+                } catch {
+                  // Presentation cannot change the executed receipt.
                 }
-              : {
-                  ok: false,
-                  tool: 'propose_kitchen_task',
-                  code: 'kitchen_task_failed',
-                  message: result.summary,
-                };
+              }
+              executed = result.ok
+                ? {
+                    ok: true,
+                    tool: 'propose_kitchen_task',
+                    summary: result.summary,
+                    data: Object.freeze({
+                      approved: true,
+                      authorization: standingAuthorized ? 'standing_kitchen_authority' : 'owner_approval',
+                      receipts: result.receipts,
+                    }),
+                  }
+                : {
+                    ok: false,
+                    tool: 'propose_kitchen_task',
+                    code: 'kitchen_task_failed',
+                    message: result.summary,
+                  };
+            }
           }
         }
       }

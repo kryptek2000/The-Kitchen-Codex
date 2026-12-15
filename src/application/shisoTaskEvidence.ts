@@ -11,9 +11,20 @@
  */
 
 import { SHISO_LIMITS, type ShisoObservation } from '../core/shiso/protocol';
+import {
+  encodeShisoEvidenceLedger,
+  fitShisoEvidenceLedgerForWire,
+  renderShisoEvidenceLedger,
+  type ShisoEvidenceLedger,
+  type ShisoLedgerKitchen,
+  type ShisoLedgerNutrition,
+  type ShisoLedgerRecipe,
+  type ShisoLedgerSearch,
+  type ShisoLedgerVault,
+  type ShisoLedgerVaultRow,
+} from '../core/shiso/evidenceLedger';
 
 const MAX_RECIPES = 4;
-const MAX_RECIPE_CHARS = 2200;
 const MAX_INGREDIENTS = 40;
 const MAX_INSTRUCTIONS = 24;
 const MAX_STEP_CHARS = 360;
@@ -59,6 +70,8 @@ interface KitchenEvidence {
     sample: string[];
   };
   shoppingEntries?: KitchenShoppingEntry[];
+  shoppingTotal?: number;
+  shoppingRetrieved?: number;
   cooking?: { title: string; servings: number };
   timers: Array<{ id?: string; label: string; remainingSeconds: number; running: boolean }>;
 }
@@ -107,8 +120,11 @@ interface NutritionEvidence {
   partialKnown: number | null;
   savedState: string;
   workingState: string;
+  provenanceSource: string;
+  savedCoverage: readonly [number | null, number | null, number | null, number | null, number | null] | null;
+  workingCoverage: readonly [number | null, number | null, number | null, number | null, number | null] | null;
   totals: string;
-  unresolvedLines: string;
+  unresolvedLines: string[];
 }
 
 export interface ShisoTaskEvidenceStore {
@@ -323,25 +339,67 @@ function captureVaultSearch(store: ShisoTaskEvidenceStore, data: Record<string, 
   store.searches = [...store.searches.filter((entry) => !(entry.query === search.query && entry.field === search.field)), search].slice(-4);
 }
 
+function coverageNumbers(value: unknown): readonly [number | null, number | null, number | null, number | null, number | null] | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  return Object.freeze([
+    numberValue(row['resolved']),
+    numberValue(row['source_backed']),
+    numberValue(row['ai_estimated']),
+    numberValue(row['unresolved']),
+    numberValue(row['partial_known']),
+  ]);
+}
+
+function pickCoverageNumber(
+  primary: number | null,
+  nested: readonly [number | null, number | null, number | null, number | null, number | null] | null,
+  index: 0 | 1 | 2 | 3 | 4,
+): number | null {
+  return primary ?? nested?.[index] ?? null;
+}
+
 function captureNutritionEvidence(store: ShisoTaskEvidenceStore, data: Record<string, unknown>): void {
   const saved = asRecord(data['saved_nutrition']);
   const working = asRecord(data['working_review']);
+  const savedCoverage = coverageNumbers(saved?.['coverage']);
+  const workingCoverage = coverageNumbers(working?.['coverage']);
+  const state = text(data['nutrition_state'], 40) || 'unknown';
+  const provenanceSource = text(data['provenance_source'], 40)
+    || (state === 'saved' || state === 'saved_stale' ? 'saved'
+      : state.startsWith('working') ? 'working'
+        : state === 'legacy' ? 'legacy'
+          : state === 'none' ? 'none' : 'live_review');
+  const activeCoverage = provenanceSource === 'working'
+    ? workingCoverage ?? savedCoverage
+    : provenanceSource === 'live_review'
+      ? workingCoverage ?? savedCoverage
+      : provenanceSource === 'saved'
+        ? savedCoverage ?? workingCoverage
+        : savedCoverage ?? workingCoverage;
   const totals = data['display_totals'] ?? data['canonical_totals'] ?? null;
+  const encodedTotals = totals === null ? '' : JSON.stringify(totals);
+  const boundedTotals = encodedTotals.length <= 1600
+    ? encodedTotals
+    : '[totals detail omitted: exceeded evidence bound]';
   store.nutrition = {
-    state: text(data['nutrition_state'], 40) || 'unknown',
+    state,
     summary: text(data['summary'], 800),
     coverage: text(data['coverage_summary'], 800),
     reviewOpen: data['review_open'] === true,
     reviewCurrent: data['review_current'] === true,
     unsavedWorkingReview: data['unsaved_working_review'] === true,
-    resolved: numberValue(data['resolved']),
-    unresolved: numberValue(data['unresolved_count']),
-    sourceBacked: numberValue(data['source_backed']),
-    aiEstimated: numberValue(data['ai_estimated']),
-    partialKnown: numberValue(data['partial_known']),
+    resolved: pickCoverageNumber(numberValue(data['resolved']), activeCoverage, 0),
+    unresolved: pickCoverageNumber(numberValue(data['unresolved_count']), activeCoverage, 3),
+    sourceBacked: pickCoverageNumber(numberValue(data['source_backed']), activeCoverage, 1),
+    aiEstimated: pickCoverageNumber(numberValue(data['ai_estimated']), activeCoverage, 2),
+    partialKnown: pickCoverageNumber(numberValue(data['partial_known']), activeCoverage, 4),
     savedState: saved ? text(saved['state'], 40) || 'saved' : 'none',
     workingState: working ? text(working['state'], 40) || 'working' : 'none',
-    totals: totals === null ? '' : JSON.stringify(totals).slice(0, 1200),
+    provenanceSource,
+    savedCoverage,
+    workingCoverage,
+    totals: boundedTotals,
     unresolvedLines: Array.isArray(data['unresolved_lines'])
       ? data['unresolved_lines'].slice(0, 20).flatMap((entry) => {
           const row = asRecord(entry);
@@ -349,14 +407,14 @@ function captureNutritionEvidence(store: ShisoTaskEvidenceStore, data: Record<st
           const label = text(row['label'], 160) || 'authored ingredient line';
           const reason = text(row['reason'], 80) || 'unresolved';
           return [`- ${label} (${reason})`];
-        }).join('\n')
-      : '',
+        })
+      : [],
   };
 }
 
 function kitchenShoppingEntries(data: Record<string, unknown>): KitchenShoppingEntry[] | undefined {
   if (!Array.isArray(data['shopping'])) return undefined;
-  return data['shopping'].slice(0, 80).flatMap((entry) => {
+  return data['shopping'].slice(0, SHISO_LIMITS.maxKitchenShoppingItems).flatMap((entry) => {
     const row = asRecord(entry);
     if (!row) return [];
     const item = text(row['text'], 300);
@@ -413,7 +471,12 @@ export function captureShisoTaskEvidence(
       if (Array.isArray(data['meal_plan'])) kitchen.slots = slots;
       if (observation.tool === 'get_kitchen_context') {
         const entries = kitchenShoppingEntries(data);
-        if (entries !== undefined) kitchen.shoppingEntries = entries;
+        if (entries !== undefined) {
+          kitchen.shoppingEntries = entries;
+          const rawShopping = Array.isArray(data['shopping']) ? data['shopping'] : [];
+          kitchen.shoppingTotal = numberValue(data['shopping_total']) ?? rawShopping.length;
+          kitchen.shoppingRetrieved = numberValue(data['shopping_returned']) ?? entries.length;
+        }
       }
       if (observation.tool === 'update_meal_plan') {
         const applied = Array.isArray(data['applied']) ? data['applied'].length : 0;
@@ -440,7 +503,12 @@ export function captureShisoTaskEvidence(
         }).filter(Boolean),
       };
       const entries = kitchenShoppingEntries(data);
-      if (entries !== undefined) kitchen.shoppingEntries = entries;
+      if (entries !== undefined) {
+        kitchen.shoppingEntries = entries;
+        const rawShopping = Array.isArray(data['shopping']) ? data['shopping'] : [];
+        kitchen.shoppingTotal = numberValue(data['shopping_total']) ?? rawShopping.length;
+        kitchen.shoppingRetrieved = numberValue(data['shopping_returned']) ?? entries.length;
+      }
       kitchenAction(store, `Shopping list: ${added.length} added, ${combined.length} combined, ${skipped.length} skipped, ${ambiguous.length} ambiguous, persistence=${text(data['persistence'], 40)}${data['superseded'] === true ? ', superseded=true' : ''}`);
     }
     if (observation.tool === 'start_cooking_mode') {
@@ -530,146 +598,185 @@ export function captureShisoTaskEvidence(
   });
 }
 
-function renderRecipe(recipe: RecipeEvidence): string {
-  const sortedSteps = [...recipe.instructions.entries()].sort(([a], [b]) => a - b);
-  const stepText = sortedSteps.map(([index, step]) => `${index + 1}. ${step}`).join(' ');
-  const ingredients = recipe.ingredients.join('; ');
-  const ingredientNote = recipe.ingredientsTruncated ? `, TRUNCATED to first ${recipe.ingredients.length}` : '';
-  const instructionNote = recipe.instructionsTruncated ? `, shown ${sortedSteps.length}` : '';
-  const body = [
-    `RECIPE: ${recipe.title}`,
-    `provenance: ${recipe.provenance}`,
-    `servings: ${recipe.servings}`,
-    `timing: ${recipe.timing}`,
-    `ingredients (${recipe.ingredientTotal} total${ingredientNote}): ${ingredients}`,
-    `instructions (${recipe.instructionTotal} total${instructionNote}): ${stepText || 'not provided'}`,
-  ].join('\n');
-  return body.length <= MAX_RECIPE_CHARS ? body : `${body.slice(0, MAX_RECIPE_CHARS - 1)}…`;
-}
-
-/**
- * Renders the bounded evidence sent on every model step. The caller owns the
- * final total cap; this function only guarantees each recipe is bounded.
- */
-function renderKitchen(kitchen: KitchenEvidence): string {
-  const lines = [
-    'KITCHEN STATE (application receipts)',
-    `plan_revision: ${kitchen.planRevision || 'unknown'}`,
-    `shopping_revision: ${kitchen.shoppingRevision || 'unknown'}`,
-  ];
-  if (kitchen.slots.length > 0) {
-    lines.push('Meal plan:');
-    for (const slot of kitchen.slots.slice(0, 21)) {
-      lines.push(`- ${slot.day} ${slot.meal}: ${slot.title}${slot.servings !== undefined ? ` (${slot.servings} servings)` : ''}${slot.resolved ? '' : ' [unresolved recipe]'}`);
-    }
-  }
-  if (kitchen.actions.length > 0) {
-    lines.push('Recent kitchen receipts:');
-    for (const action of kitchen.actions.slice(-6)) lines.push(`- ${action}`);
-  }
-  if (kitchen.shopping) {
-    lines.push(`Shopping: ${kitchen.shopping.added} added, ${kitchen.shopping.combined} combined, ${kitchen.shopping.preserved} preserved categories, ${kitchen.shopping.skipped} skipped, ${kitchen.shopping.ambiguous} ambiguous`);
-    if (kitchen.shopping.sample.length > 0) lines.push(`Sample items: ${kitchen.shopping.sample.join('; ')}`);
-  }
-  if (kitchen.shoppingEntries !== undefined && kitchen.shoppingEntries.length > 0) {
-    lines.push(`Current shopping list (${kitchen.shoppingEntries.length} item${kitchen.shoppingEntries.length === 1 ? '' : 's'}):`);
-    for (const entry of kitchen.shoppingEntries) {
-      lines.push(`- ${entry.checked ? '[x]' : '[ ]'} ${entry.category}: ${entry.text}`);
-    }
-  }
-  if (kitchen.cooking) lines.push(`Cooking Mode: ${kitchen.cooking.title} at ${kitchen.cooking.servings} servings`);
-  if (kitchen.timers.length > 0) {
-    lines.push(`Timers: ${kitchen.timers.map((timer) => `${timer.label} (${timer.remainingSeconds}s, ${timer.running ? 'running' : 'paused'})`).join('; ')}`);
-  }
-  return lines.join('\n');
-}
-
-const MAX_VAULT_EVIDENCE_CHARS = 9000;
-
-function renderVaultSearches(searches: readonly VaultSearchEvidence[]): string {
-  const lines = ['VAULT SEARCH LEADS (application search results; verified metadata only)'];
-  for (const search of searches.slice(-3)) {
-    lines.push(`- query "${search.query}" (${search.field}) -> ${search.totalMatches} match${search.totalMatches === 1 ? '' : 'es'}`);
-    for (const entry of search.results.slice(0, 20)) {
-      lines.push(`  - ${entry.id} | ${entry.title} | ${entry.cuisine ?? 'unknown'} | ${entry.category ?? 'uncategorized'}`);
-    }
-  }
-  return lines.join('\n').slice(0, 3000);
-}
-
-function renderVaultIndex(vault: VaultIndexEvidence): string {
-  const header = [
-    'VAULT COLLECTION EVIDENCE (application index; verified metadata only)',
-    `total_recipes: ${vault.totalRecipes}`,
-    `unique_rows_accumulated: ${vault.entries.size}; page_requests: ${vault.pageRequests}; unique_pages: ${vault.pageOffsets.size}; complete: ${vault.complete ? 'yes' : 'no'}`,
-    `last_page: offset=${vault.lastOffset ?? 'unknown'} limit=${vault.lastLimit ?? 'unknown'} next_offset=${vault.nextOffset ?? 'none'}`,
-    `unknown_cuisine_count: ${vault.unknownCuisineCount}`,
-    `cuisines: ${vault.cuisines || 'not supplied'}`,
-    `categories: ${vault.categories || 'not supplied'}`,
-  ];
-  const rows = [...vault.entries.values()];
-  const titleText = (entry: VaultIndexEntryEvidence, limit: number) =>
-    entry.title.length > limit ? `${entry.title.slice(0, Math.max(0, limit - 1))}…` : entry.title;
-  const detailed = rows.map((entry) => `- ${entry.id} | ${entry.title} | ${entry.cuisine ?? 'unknown'} | ${entry.category ?? 'uncategorized'}`);
-  const compact = rows.map((entry) => `- ${titleText(entry, 100)} | ${entry.cuisine ?? 'unknown'}`);
-  const titlesOnly = rows.map((entry) => `- ${titleText(entry, 80)}`);
-  const build = (lines: string[], label: string) => {
-    let out = header.join('\n');
-    if (lines.length > 0) out += `\nrows (${label}):`;
-    let shown = 0;
-    for (const line of lines) {
-      if (out.length + line.length + 1 > MAX_VAULT_EVIDENCE_CHARS) break;
-      out += `\n${line}`;
-      shown += 1;
-    }
-    return { out, shown };
+function buildLedgerKitchen(kitchen: KitchenEvidence): ShisoLedgerKitchen {
+  const entries = kitchen.shoppingEntries ?? [];
+  const total = kitchen.shoppingTotal ?? entries.length;
+  const retrieved = kitchen.shoppingRetrieved ?? entries.length;
+  const heading = total === retrieved && total === entries.length
+    ? `Current shopping list (${total} item${total === 1 ? '' : 's'}):`
+    : `Current shopping list: ${total} total entries; ${retrieved} retrieved; ${entries.length} accumulated.`;
+  return {
+    p: kitchen.planRevision,
+    s: kitchen.shoppingRevision,
+    ...(kitchen.slots.length > 0
+      ? {
+          mp: kitchen.slots.slice(0, 21).map((slot) => [
+            slot.day,
+            slot.meal,
+            slot.title,
+            slot.servings ?? null,
+            slot.resolved ? 1 : 0,
+          ] as const),
+        }
+      : {}),
+    ...(kitchen.actions.length > 0 ? { a: [...kitchen.actions] } : {}),
+    ...(kitchen.shopping
+      ? {
+          sh: [
+            kitchen.shopping.added,
+            kitchen.shopping.combined,
+            kitchen.shopping.preserved,
+            kitchen.shopping.skipped,
+            kitchen.shopping.ambiguous,
+            [...kitchen.shopping.sample],
+          ] as const,
+        }
+      : {}),
+    ...(kitchen.shoppingEntries !== undefined
+      ? {
+          st: {
+            total,
+            retrieved,
+            accumulated: entries.length,
+            entries: entries.map((entry) => [entry.category, entry.text, entry.checked ? 1 : 0] as const),
+          },
+          h: heading,
+        }
+      : {}),
+    ...(kitchen.cooking ? { ck: [kitchen.cooking.title, kitchen.cooking.servings] as const } : {}),
+    ...(kitchen.timers.length > 0
+      ? {
+          tm: kitchen.timers.slice(0, 8).map((timer) => [
+            timer.id ?? '',
+            timer.label,
+            timer.remainingSeconds,
+            timer.running ? 1 : 0,
+          ] as const),
+        }
+      : {}),
   };
-  let selected = build(detailed, 'id | title | cuisine | category');
-  for (const [lines, label] of [
-    [compact, 'title | cuisine; use the current index page or a title search for the exact id'],
-    [titlesOnly, 'title; exact ids omitted from this compact coverage row—use the current index page or a title search'],
-  ] as const) {
-    if (selected.shown >= rows.length) break;
-    const fallback = build(lines, label);
-    if (fallback.shown > selected.shown) selected = fallback;
-  }
-  let out = selected.out;
-  const omitted = rows.length - selected.shown;
-  if (omitted > 0) {
-    out += `\n- ... ${omitted} accumulated row(s) not shown in this bounded ledger; use get_vault_index with the next offset or a narrower page.`;
-  }
-  if (!vault.complete && vault.totalRecipes > vault.entries.size) {
-    out += `\n- coverage is incomplete: ${vault.entries.size} of ${vault.totalRecipes} recipes accumulated.`;
-  }
-  return out;
 }
 
-function renderNutritionEvidence(nutrition: NutritionEvidence): string {
-  return [
-    'NUTRITION READ EVIDENCE (application result; read-only)',
-    `state: ${nutrition.state}; review_open: ${nutrition.reviewOpen ? 'yes' : 'no'}; review_current: ${nutrition.reviewCurrent ? 'yes' : 'no'}; unsaved_working_review: ${nutrition.unsavedWorkingReview ? 'yes' : 'no'}`,
-    `saved_state: ${nutrition.savedState}; working_state: ${nutrition.workingState}`,
-    `summary: ${nutrition.summary || 'not supplied'}`,
-    `coverage: ${nutrition.coverage || 'not supplied'}`,
-    `resolved: ${nutrition.resolved ?? 'unknown'}; unresolved: ${nutrition.unresolved ?? 'unknown'}; source_backed: ${nutrition.sourceBacked ?? 'unknown'}; ai_estimated: ${nutrition.aiEstimated ?? 'unknown'}; partial_known: ${nutrition.partialKnown ?? 'unknown'}`,
-    ...(nutrition.unresolvedLines ? [`unresolved lines:
-${nutrition.unresolvedLines}`] : []),
-    ...(nutrition.totals ? [`totals: ${nutrition.totals}`] : []),
-  ].join('\n');
+function buildLedgerVault(vault: VaultIndexEvidence): ShisoLedgerVault {
+  const rows: ShisoLedgerVaultRow[] = [...vault.entries.values()].map((entry) => [
+    entry.id,
+    entry.title,
+    entry.cuisine,
+    entry.category,
+  ]);
+  return {
+    t: vault.totalRecipes,
+    c: vault.complete ? 1 : 0,
+    u: vault.unknownCuisineCount,
+    cu: vault.cuisines,
+    ca: vault.categories,
+    p: vault.pageRequests,
+    up: vault.pageOffsets.size,
+    lo: vault.lastOffset,
+    ll: vault.lastLimit,
+    no: vault.nextOffset,
+    a: rows.length,
+    m: 'd',
+    r: rows,
+    h: `total_recipes: ${vault.totalRecipes}; unique_rows_accumulated: ${rows.length}; complete: ${vault.complete ? 'yes' : 'no'}`,
+  };
 }
 
-export function renderShisoTaskEvidence(
+function buildLedgerSearch(search: VaultSearchEvidence): ShisoLedgerSearch {
+  return {
+    q: search.query,
+    f: search.field,
+    tm: search.totalMatches,
+    r: search.results.map((entry) => [entry.id, entry.title, entry.cuisine, entry.category] as const),
+  };
+}
+
+function buildLedgerNutrition(nutrition: NutritionEvidence): ShisoLedgerNutrition {
+  return {
+    state: nutrition.state,
+    summary: nutrition.summary,
+    coverage: nutrition.coverage,
+    reviewOpen: nutrition.reviewOpen ? 1 : 0,
+    reviewCurrent: nutrition.reviewCurrent ? 1 : 0,
+    unsavedWorkingReview: nutrition.unsavedWorkingReview ? 1 : 0,
+    resolved: nutrition.resolved,
+    unresolved: nutrition.unresolved,
+    sourceBacked: nutrition.sourceBacked,
+    aiEstimated: nutrition.aiEstimated,
+    partialKnown: nutrition.partialKnown,
+    savedState: nutrition.savedState,
+    workingState: nutrition.workingState,
+    provenanceSource: nutrition.provenanceSource,
+    ...(nutrition.savedCoverage ? { savedCoverage: nutrition.savedCoverage } : {}),
+    ...(nutrition.workingCoverage ? { workingCoverage: nutrition.workingCoverage } : {}),
+    totals: nutrition.totals,
+    unresolvedLines: nutrition.unresolvedLines,
+  };
+}
+
+function buildLedgerRecipe(recipe: RecipeEvidence): ShisoLedgerRecipe {
+  const steps = [...recipe.instructions.entries()].sort(([a], [b]) => a - b);
+  const noteParts: string[] = [];
+  if (recipe.ingredientsTruncated) noteParts.push(`ingredients truncated to ${recipe.ingredients.length} captured of ${recipe.ingredientTotal}`);
+  if (recipe.instructionsTruncated) noteParts.push(`instructions truncated to ${steps.length} captured of ${recipe.instructionTotal}`);
+  return {
+    t: recipe.title,
+    ...(recipe.provenance ? { p: recipe.provenance } : {}),
+    s: recipe.servings,
+    ti: recipe.timing,
+    gi: [...recipe.ingredients],
+    it: steps.map(([index, step]) => [index, step] as const),
+    gt: recipe.ingredientTotal,
+    nt: recipe.instructionTotal,
+    ...(recipe.ingredientsTruncated ? { gtr: 1 as const } : {}),
+    ...(recipe.instructionsTruncated ? { itr: 1 as const } : {}),
+    ...(noteParts.length > 0 ? { note: noteParts.join('; ') } : {}),
+  };
+}
+
+export function buildShisoEvidenceLedger(store: ShisoTaskEvidenceStore): ShisoEvidenceLedger {
+  const hasIndex = store.vaultIndex !== null;
+  const recipes = [...store.recipes.values()].slice(0, MAX_RECIPES).map(buildLedgerRecipe);
+  return {
+    v: 2,
+    ...(store.kitchen !== null ? { k: buildLedgerKitchen(store.kitchen) } : {}),
+    ...(store.vaultIndex !== null ? { i: buildLedgerVault(store.vaultIndex) } : {}),
+    ...(!hasIndex && store.searches.length > 0
+      ? { s: store.searches.slice(-4).map(buildLedgerSearch) }
+      : {}),
+    ...(store.nutrition !== null ? { n: buildLedgerNutrition(store.nutrition) } : {}),
+    ...(recipes.length > 0 ? { r: recipes } : {}),
+  };
+}
+
+/** Bounded structured evidence sent over the turn wire (<= 10,000 chars). */
+export function serializeShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
   options: { readonly includeKitchen?: boolean } = {},
 ): string {
   const includeKitchen = options.includeKitchen !== false;
-  const blocks = [
-    ...(includeKitchen && store.kitchen !== null ? [renderKitchen(store.kitchen)] : []),
-    ...(store.vaultIndex === null && store.searches.length > 0 ? [renderVaultSearches(store.searches)] : []),
-    ...(store.vaultIndex !== null ? [renderVaultIndex(store.vaultIndex)] : []),
-    ...(store.nutrition !== null ? [renderNutritionEvidence(store.nutrition)] : []),
-    ...[...store.recipes.values()].slice(0, MAX_RECIPES).map(renderRecipe),
-  ];
-  if (blocks.length === 0) return '';
-  return blocks.join('\n\n').slice(0, SHISO_LIMITS.maxTaskEvidenceChars);
+  const ledger = buildShisoEvidenceLedger(store);
+  if (Object.keys(ledger).length <= 1) return '';
+  const fitted = fitShisoEvidenceLedgerForWire(
+    includeKitchen ? ledger : { ...ledger, k: undefined },
+    SHISO_LIMITS.maxTaskEvidenceChars,
+  );
+  const encoded = encodeShisoEvidenceLedger(fitted);
+  return encoded.length <= SHISO_LIMITS.maxTaskEvidenceChars ? encoded : '';
+}
+
+/**
+ * Renders the bounded evidence for deterministic fallbacks and tests. The
+ * structured ledger is allocated as complete records; reductions are explicit.
+ */
+export function renderShisoTaskEvidence(
+  store: ShisoTaskEvidenceStore,
+  options: { readonly includeKitchen?: boolean; readonly maxChars?: number } = {},
+): string {
+  const ledger = buildShisoEvidenceLedger(store);
+  if (Object.keys(ledger).length <= 1) return '';
+  return renderShisoEvidenceLedger(ledger, {
+    maxChars: options.maxChars ?? SHISO_LIMITS.maxTaskEvidenceChars,
+    includeKitchen: options.includeKitchen !== false,
+  });
 }

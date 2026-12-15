@@ -279,6 +279,12 @@ export async function executeKitchenTask(
    * or reduced grant stops the remainder; completed receipts stay truthful.
    */
   authorizationStillCurrent?: () => boolean,
+  /**
+   * ASA-03-R1-F1: final turn-authority boundary. Even an approved or standing
+   * task may not cross into a mutation adapter when the current objective has
+   * narrowed mutation authority (for example an explicit read-only request).
+   */
+  turnAllowsMutation?: () => boolean,
 ): Promise<KitchenTaskExecution> {
   const receipts: ShisoObservationOk[] = [];
   const failure = (message: string): KitchenTaskExecution => ({
@@ -292,6 +298,17 @@ export async function executeKitchenTask(
     receipts.push({ ok: true, tool: 'propose_kitchen_task', summary, data: Object.freeze(data) });
   };
   const authorizationFailure = (step: string): KitchenTaskExecution | null => {
+    if (turnAllowsMutation !== undefined) {
+      let permitted = false;
+      try {
+        permitted = turnAllowsMutation() === true;
+      } catch {
+        permitted = false;
+      }
+      if (!permitted) {
+        return failure(`The current user instruction restricts kitchen changes before the ${step} step. Nothing further was executed.`);
+      }
+    }
     if (authorizationStillCurrent === undefined || authorizationStillCurrent()) return null;
     return failure(`The kitchen grant changed before the ${step} step. Nothing further was executed.`);
   };

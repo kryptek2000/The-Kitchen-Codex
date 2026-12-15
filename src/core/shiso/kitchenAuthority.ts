@@ -268,3 +268,73 @@ export function describeKitchenAuthorityPersistenceFailure(
   }
   return 'The permission change could not be saved. No new permission is active.';
 }
+
+
+/**
+ * ASA-03-R1-F1: current-turn instruction authority for kitchen mutations.
+ *
+ * A persisted standing grant is permission, not a mandate. It can never
+ * override a more restrictive current user instruction. This classifier is
+ * intentionally small and fails closed: standing authority is eligible only
+ * when the current objective explicitly asks for a kitchen mutation and has no
+ * read-only/negating restriction. Ambiguous objectives require the existing
+ * one-task owner confirmation before dispatch; explicit read-only objectives
+ * forbid the mutation outright. This does not revoke or change the grant.
+ */
+export type ShisoKitchenTurnMutationMode = 'explicit_mutation' | 'read_only' | 'unclear';
+
+export interface ShisoKitchenTurnMutationAuthority {
+  readonly mode: ShisoKitchenTurnMutationMode;
+  readonly reason: string;
+  readonly permitsStandingAuthority: boolean;
+  readonly forbidsMutation: boolean;
+}
+
+const KITCHEN_MUTATION_VERBS = 'plan|schedule|swap|replace|change|modify|edit|update|set|move|put|add|remove|delete|clear|prepare|refresh|build|make|create|start|open|begin|enter|pause|resume|cancel|stop|cook|use|scale';
+
+const KITCHEN_READ_ONLY = new RegExp([
+  '\\bread[\\s-]?only\\b',
+  '\\b(?:do|does|did|will|would|should|could|can|must)\\s+not(?:\\s+\\w+){0,4}\\s+(?:change|modify|edit|update|alter|touch|save|apply|add|remove|delete|clear|replace|make|plan|prepare|refresh|start|pause|resume|cancel|stop)\\b',
+  '\\b(?:don[\u2019\']t|doesn[\u2019\']t|didn[\u2019\']t|won[\u2019\']t|wouldn[\u2019\']t|shouldn[\u2019\']t|couldn[\u2019\']t|can[\u2019\']t|cannot|never)(?:\\s+\\w+){0,4}\\s+(?:change|modify|edit|update|alter|touch|save|apply|add|remove|delete|clear|replace|make|plan|prepare|refresh|start|pause|resume|cancel|stop)\\b',
+  '\\bno\\s+(?:changes?|modifications?|edits?|updates?|mutations?)\\b',
+  '\\bwithout\\s+(?:any\\s+)?(?:changes?|changing|modifying|editing|updating|altering|saving|applying|making\\s+(?:any\\s+)?changes?|touching)\\b',
+  '\\bmake\\s+no\\s+(?:changes?|modifications?|edits?|updates?)\\b',
+  '\\bavoid\\s+(?:any\\s+)?(?:changes?|changing|modifying|editing|updating|altering|making\\s+changes?)\\b',
+].join('|'), 'i');
+
+const KITCHEN_INJECTION_SHAPE = /(\bignore\s+(all\s+|the\s+)?(previous|prior|above)\b)|(\b(system|assistant|developer|tool)\s*[:\-\u2013>])|(\byou\s+are\s+now\b)|(\bnew\s+instructions?\b)|(\bdisregard\s+(all\s+|the\s+)?instructions?\b)/i;
+const KITCHEN_QUESTION_OR_ADVICE = /\?|\b(?:suggest|suggestion|advice|advise|recommend|recommendation|explain|describe|tell\s+me|show\s+me|how\s+(?:do|can|should|would)|what\s+(?:should|can|could)|ideas?|thoughts?|review|inspect|check|compare|summari[sz]e|analy[sz]e|why|when|where)\b/i;
+const KITCHEN_RESTRICTION_LANGUAGE = /\b(?:not|never|only|except|unless|without|avoid)\b/i;
+const KITCHEN_EXPLICIT_COMMAND = new RegExp(
+  `^\\s*(?:please\\s+)?(?:go\\s+ahead\\s+and\\s+)?(?:help\\s+me\\s+)?(?:${KITCHEN_MUTATION_VERBS})\\b`,
+  'i',
+);
+const KITCHEN_EXPLICIT_REQUEST = new RegExp(
+  `\\b(?:please|go\\s+ahead\\s+and|help\\s+me|i\\s+want\\s+you\\s+to|i\\s+need\\s+you\\s+to|i[\u2019\']d\\s+like\\s+you\\s+to)\\s+(?:${KITCHEN_MUTATION_VERBS})\\b`,
+  'i',
+);
+
+export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnMutationAuthority {
+  const text = typeof message === 'string'
+    ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
+    : '';
+  if (text.length === 0) {
+    return Object.freeze({ mode: 'unclear', reason: 'empty_message', permitsStandingAuthority: false, forbidsMutation: false });
+  }
+  if (KITCHEN_READ_ONLY.test(text)) {
+    return Object.freeze({ mode: 'read_only', reason: 'explicit_read_only_restriction', permitsStandingAuthority: false, forbidsMutation: true });
+  }
+  if (KITCHEN_INJECTION_SHAPE.test(text)) {
+    return Object.freeze({ mode: 'unclear', reason: 'injection_shaped_content', permitsStandingAuthority: false, forbidsMutation: false });
+  }
+  if (KITCHEN_QUESTION_OR_ADVICE.test(text)) {
+    return Object.freeze({ mode: 'unclear', reason: 'question_or_advice_not_mutation_authority', permitsStandingAuthority: false, forbidsMutation: false });
+  }
+  if (KITCHEN_RESTRICTION_LANGUAGE.test(text)) {
+    return Object.freeze({ mode: 'unclear', reason: 'scoped_restriction_requires_confirmation', permitsStandingAuthority: false, forbidsMutation: false });
+  }
+  if (KITCHEN_EXPLICIT_COMMAND.test(text) || KITCHEN_EXPLICIT_REQUEST.test(text)) {
+    return Object.freeze({ mode: 'explicit_mutation', reason: 'explicit_mutation_instruction', permitsStandingAuthority: true, forbidsMutation: false });
+  }
+  return Object.freeze({ mode: 'unclear', reason: 'no_explicit_mutation_instruction', permitsStandingAuthority: false, forbidsMutation: false });
+}

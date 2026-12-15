@@ -1024,6 +1024,12 @@ export interface ShisoKitchenContextOutcome {
   readonly recipes: readonly ShisoKitchenRecipeView[];
   readonly recipe_count: number;
   readonly shopping: readonly ShisoKitchenShoppingItemView[];
+  /** Actual total shopping-list entries in the live owner (may exceed the bounded read). */
+  readonly shopping_total?: number;
+  /** Entries returned by this bounded kitchen-context read. */
+  readonly shopping_returned?: number;
+  /** True when shopping_total exceeds the bounded read / returned entries. */
+  readonly shopping_truncated?: boolean;
   readonly cooking: { readonly recipe_id: string; readonly recipe_title: string; readonly servings: number } | null;
   readonly timers: readonly ShisoTimerView[];
   readonly vault: { readonly connected: boolean; readonly writable: boolean };
@@ -1075,6 +1081,9 @@ export interface ShisoShoppingSuccess {
   readonly skipped: readonly { readonly text: string; readonly reason: string }[];
   readonly ambiguous: readonly { readonly ingredient: string; readonly reason: string }[];
   readonly shopping: readonly ShisoKitchenShoppingItemView[];
+  readonly shopping_total?: number;
+  readonly shopping_returned?: number;
+  readonly shopping_truncated?: boolean;
   readonly shopping_revision: string;
   readonly plan_revision: string;
   readonly partial: boolean;

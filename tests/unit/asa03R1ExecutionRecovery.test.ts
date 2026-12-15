@@ -264,10 +264,12 @@ describe('ASA-03-R1 execution capacity and evidence', () => {
     );
     expect(outcome.ok).toBe(true);
     expect(outcome.toolsUsed).toEqual(['get_kitchen_context', 'get_vault_recipe']);
-    const evidence = String(calls[2]?.['task_evidence'] ?? '');
-    expect(evidence).toContain('Friday dinner: Fried Chicken (4 servings)');
-    expect(evidence).toContain('Current shopping list (2 items):');
-    expect(evidence).toContain('- [ ] Meat & Seafood: 4 chicken breasts');
-    expect(evidence).toContain('- [x] Dairy & Eggs: 2 large eggs');
+    const finalBody = readShisoTurnRequest(calls[2]!);
+    expect(finalBody).not.toBeNull();
+    const block = buildUserBlock(finalBody!);
+    expect(block).toContain('Friday dinner: Fried Chicken (4 servings)');
+    expect(block).toContain('Current shopping list (2 items):');
+    expect(block).toContain('- [ ] Meat & Seafood: 4 chicken breasts');
+    expect(block).toContain('- [x] Dairy & Eggs: 2 large eggs');
   });
 });
