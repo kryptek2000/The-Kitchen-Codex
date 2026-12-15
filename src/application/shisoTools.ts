@@ -2684,7 +2684,11 @@ function nutritionCompletionAlreadyCurrent(
   );
 }
 
-function proposeKitchenTask(ctx: ShisoToolContext, args: Extract<ShisoToolArgs, { tool: 'propose_kitchen_task' }>): ShisoObservation {
+function proposeKitchenTask(
+  ctx: ShisoToolContext,
+  args: Extract<ShisoToolArgs, { tool: 'propose_kitchen_task' }>,
+  currentInstruction?: string,
+): ShisoObservation {
   if (ctx.kitchen === undefined) {
     return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners are not mounted on this surface. Nothing was proposed.');
   }
@@ -2694,7 +2698,7 @@ function proposeKitchenTask(ctx: ShisoToolContext, args: Extract<ShisoToolArgs, 
   } catch {
     return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners could not be read. Nothing was proposed.');
   }
-  const built = buildKitchenTask(context, args);
+  const built = buildKitchenTask(context, args, currentInstruction);
   if (built.ok !== true) return fail('propose_kitchen_task', built.code, built.message);
   return ok('propose_kitchen_task', `Prepared a kitchen task for owner approval:\n${built.summary}`, {
     approval_required: true,
@@ -4226,6 +4230,7 @@ export function executeShisoTool(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
   signal?: AbortSignal,
+  currentInstruction?: string,
 ): ShisoObservation | Promise<ShisoObservation> {
   try {
     switch (args.tool) {
@@ -4289,7 +4294,7 @@ export function executeShisoTool(
       case 'get_kitchen_context':
         return getKitchenContext(ctx);
       case 'propose_kitchen_task':
-        return proposeKitchenTask(ctx, args);
+        return proposeKitchenTask(ctx, args, currentInstruction);
       case 'update_meal_plan':
         return fail('update_meal_plan', 'kitchen_approval_required', 'Material kitchen changes require one owner-approved task. Call propose_kitchen_task with the exact intended operations; nothing was changed.');
       case 'prepare_shopping_list':

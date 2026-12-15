@@ -2281,7 +2281,7 @@ export async function runShisoConversationTurn(
         } else {
           deps.toolContext.trustedCorrectionGrantId = correctionGrantId;
           try {
-            executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
+            executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal, trimmed);
           } catch {
             executed = { ok: false, tool: turn.tool, code: 'unsupported', message: 'That capability could not be completed.' };
           } finally {
@@ -2289,7 +2289,7 @@ export async function runShisoConversationTurn(
           }
         }
       } else try {
-        executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal);
+        executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal, trimmed);
       } catch {
         executed = {
           ok: false,

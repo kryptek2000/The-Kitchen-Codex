@@ -977,7 +977,7 @@ export interface ShisoKitchenTask {
   readonly plan_revision: string;
   readonly shopping_revision: string;
   readonly plan_edits: readonly ShisoMealPlanEditArgs[];
-  /** Application-only marker: a resolved plan recipe title is not unique in the current Vault. */
+  /** Application-only marker: canonical plan recipe/command identity was positively verified as unique and matching the proposed ID for this instruction. */
   readonly plan_recipe_title_ambiguous?: boolean;
   readonly shopping?: {
     readonly already_have?: readonly string[];

@@ -572,9 +572,10 @@ const PLAN_RECIPE_QUOTE_WRAPPERS: readonly ((title: string) => string)[] = Objec
  * Narrow, non-lossy normalization for whole-command comparison: casing,
  * whitespace, supported quote forms (via generated alternatives) and terminal
  * punctuation only. Interior clauses, words, quantities and punctuation remain
- * material.
+ * material. This exported contract is shared with canonical recipe-uniqueness
+ * detection so ambiguity and authorization cannot diverge.
  */
-function normalizePlanCommandText(value: string): string {
+export function shisoNormalizePlanCommandText(value: string): string {
   return value
     .normalize('NFKC')
     .toLowerCase()
@@ -585,47 +586,71 @@ function normalizePlanCommandText(value: string): string {
     .trim();
 }
 
+export interface ShisoPlanCommandTarget {
+  readonly recipeTitle: string;
+  readonly day: string;
+  readonly meal: string;
+  readonly servings: number;
+}
+
 /**
  * The complete automatic meal-plan command contract is deliberately tiny:
  *   Plan <canonical title or supported quoted form> for <Day> <meal> for <count>.
  * where <count> is the exact proposed serving count as digits or supported
  * number word. Optional terminal punctuation and allowed casing/whitespace are
  * normalized; every other word, clause, sentence and quantity is material.
+ * This is the single shared generator used for both automatic authorization
+ * and canonical recipe-identity uniqueness checks.
  */
+export function shisoCanonicalPlanCommands(target: ShisoPlanCommandTarget): readonly string[] {
+  if (
+    typeof target.recipeTitle !== 'string'
+    || target.recipeTitle.trim().length === 0
+    || typeof target.day !== 'string'
+    || typeof target.meal !== 'string'
+    || !Number.isInteger(target.servings)
+    || target.servings < 1
+    || target.servings > 100
+  ) return [];
+  const day = target.day.toLowerCase();
+  const meal = target.meal.toLowerCase();
+  if (!(DAY_NAMES as readonly string[]).includes(day) || !(MEAL_NAMES as readonly string[]).includes(meal)) return [];
+  const servings = target.servings;
+  const servingTokens = [String(servings)];
+  const servingWord = NUMBER_WORD_BY_VALUE[servings];
+  if (servingWord !== undefined && servingWord !== servingTokens[0]) servingTokens.push(servingWord);
+  const title = target.recipeTitle.trim();
+  const commands = new Set<string>();
+  for (const wrap of PLAN_RECIPE_QUOTE_WRAPPERS) {
+    const wrappedTitle = wrap(title);
+    for (const token of servingTokens) {
+      commands.add(shisoNormalizePlanCommandText(`Plan ${wrappedTitle} for ${day} ${meal} for ${token}.`));
+    }
+  }
+  return Object.freeze([...commands]);
+}
+
 function canonicalPlanCommands(edit: ShisoKitchenTurnTaskPlanEdit): readonly string[] {
   if (
     edit.remove === true
     || typeof edit.recipe_id !== 'string'
     || edit.recipe_id.trim().length === 0
     || typeof edit.recipe_title !== 'string'
-    || edit.recipe_title.trim().length === 0
     || !Number.isInteger(edit.servings)
-    || (edit.servings as number) < 1
-    || (edit.servings as number) > 100
   ) return [];
-  const day = edit.day.toLowerCase();
-  const meal = edit.meal.toLowerCase();
-  if (!(DAY_NAMES as readonly string[]).includes(day) || !(MEAL_NAMES as readonly string[]).includes(meal)) return [];
-  const servings = edit.servings as number;
-  const servingTokens = [String(servings)];
-  const servingWord = NUMBER_WORD_BY_VALUE[servings];
-  if (servingWord !== undefined && servingWord !== servingTokens[0]) servingTokens.push(servingWord);
-  const title = edit.recipe_title.trim();
-  const commands = new Set<string>();
-  for (const wrap of PLAN_RECIPE_QUOTE_WRAPPERS) {
-    const wrappedTitle = wrap(title);
-    for (const token of servingTokens) {
-      commands.add(normalizePlanCommandText(`Plan ${wrappedTitle} for ${day} ${meal} for ${token}.`));
-    }
-  }
-  return Object.freeze([...commands]);
+  return shisoCanonicalPlanCommands({
+    recipeTitle: edit.recipe_title,
+    day: edit.day,
+    meal: edit.meal,
+    servings: edit.servings as number,
+  });
 }
 
 function planEditAuthorizedByWholeInstruction(
   authority: ShisoKitchenTurnMutationAuthority,
   edit: ShisoKitchenTurnTaskPlanEdit,
 ): boolean {
-  const instruction = normalizePlanCommandText(authority.normalizedInstruction);
+  const instruction = shisoNormalizePlanCommandText(authority.normalizedInstruction);
   if (instruction.length === 0) return false;
   return canonicalPlanCommands(edit).includes(instruction);
 }
@@ -707,7 +732,7 @@ export function turnAuthorizesKitchenTask(
 
   if (required.plan) {
     if (task.plan_edits.length !== 1) return false;
-    if (task.plan_recipe_title_ambiguous === true) return false;
+    if (task.plan_recipe_title_ambiguous !== false) return false;
     const edit = task.plan_edits[0]!;
     if (!planEditAuthorizedByWholeInstruction(authority, edit)) return false;
   }
