@@ -576,7 +576,8 @@ function ShisoKitchenAutonomyPanel({
             </span>
           </header>
           <p className="kc-shiso-autonomy-copy">
-            SHISO may perform only the delegated classes in this Vault without asking each time.
+            SHISO may perform only the delegated classes in this Vault without asking each time,
+            except meal-plan changes, which currently always require your approval.
             Everything else, including meal removals, still requires your approval.
           </p>
           {!authority.available && (
@@ -842,6 +843,7 @@ function ShisoKitchenApprovalCard({
           />
           <span>
             Allow <strong>{scopeLabel}</strong> in this Vault from now on. You can revoke this in Kitchen autonomy.
+            {requiredScopes.plan && ' Meal-plan changes currently still require your approval.'}
           </span>
         </label>
       ) : (

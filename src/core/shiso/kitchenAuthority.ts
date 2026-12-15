@@ -30,7 +30,7 @@ export const KITCHEN_AUTHORITY_SCOPE_COPY: Readonly<Record<ShisoKitchenAuthority
 }>> = Object.freeze({
   plan: Object.freeze({
     label: 'Meal planning',
-    description: 'Set or revise planned meals and servings. Removing a planned meal always asks first.',
+    description: 'Set or revise planned meals and servings. Meal-plan changes currently always require your approval; removing a planned meal always asks first.',
   }),
   shopping: Object.freeze({
     label: 'Shopping preparation',
@@ -159,9 +159,11 @@ export function mergeKitchenAuthorityScopes(
 }
 
 /**
- * The scopes a task needs in order to run without another confirmation, or
- * null when the task must always be reviewed. A planned-meal removal is
- * destructive and is never delegated.
+ * The delegated scopes a task would need, or null when the task must always be
+ * reviewed (for example a planned-meal removal). ASA-03-R1-F7 additionally
+ * requires explicit consolidated approval for every task containing meal-plan
+ * mutations; `kitchenScopesCoverTask` and `turnAuthorizesKitchenTask` enforce
+ * that policy while the plan scope remains stored/presentable for compatibility.
  */
 export function autonomousScopesForTask(task: ShisoKitchenTask): ShisoKitchenAuthorityScopes | null {
   const needsPlan = task.plan_edits.length > 0;
@@ -185,6 +187,9 @@ export function kitchenScopesCoverTask(
   task: ShisoKitchenTask,
 ): boolean {
   if (!active) return false;
+  // ASA-03-R1-F7: a standing grant never covers a task containing meal-plan
+  // mutations; those always require consolidated exact-task approval.
+  if (task.plan_edits.length > 0) return false;
   const required = autonomousScopesForTask(task);
   if (required === null) return false;
   return KITCHEN_AUTHORITY_SCOPE_KEYS.every((key) => !required[key] || scopes[key] === true);
@@ -715,6 +720,15 @@ export function turnForbidsKitchenTask(
 }
 
 /**
+ * ASA-03-R1-F7 policy: SHISO-initiated tasks containing meal-plan mutations
+ * always require the existing consolidated exact-task owner approval. The F5/F6
+ * whole-command and canonical-identity implementation is retained below for a
+ * future policy reconsideration, but it cannot provide an automatic meal-plan
+ * dispatch path while this flag is false.
+ */
+const AUTOMATIC_MEAL_PLAN_AUTHORIZATION_ENABLED = false;
+
+/**
  * True only when the current user instruction explicitly authorizes EVERY
  * material operation group and target in the exact normalized task. Standing
  * grant/Vault checks remain a separate intersection performed by the caller.
@@ -731,6 +745,7 @@ export function turnAuthorizesKitchenTask(
   )) return false;
 
   if (required.plan) {
+    if (!AUTOMATIC_MEAL_PLAN_AUTHORIZATION_ENABLED) return false;
     if (task.plan_edits.length !== 1) return false;
     if (task.plan_recipe_title_ambiguous !== false) return false;
     const edit = task.plan_edits[0]!;

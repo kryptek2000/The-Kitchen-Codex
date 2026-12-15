@@ -397,18 +397,18 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
     expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Old Dinner');
   });
 
-  it('requires a fresh confirmation after the grant is revoked', async () => {
+  it('requires fresh consolidated confirmation for each plan proposal even with an active grant', async () => {
     const kitchen = makeKitchen();
     let active = true;
     let confirmations = 0;
     const authorize = (task: ShisoKitchenTask) => active && kitchenScopesCoverTask(true, allScopes, task);
-    const confirm = () => { confirmations += 1; return false; };
+    const confirm = () => { confirmations += 1; return confirmations === 1; };
 
     await run('Plan Pasta for Monday dinner for two.', [
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });
-    expect(confirmations).toBe(0);
+    expect(confirmations).toBe(1);
     expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
 
     active = false;
@@ -417,7 +417,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Roast', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });
-    expect(confirmations).toBe(1);
+    expect(confirmations).toBe(2);
     expect(JSON.stringify(kitchen.plan)).toBe(snapshot);
   });
 

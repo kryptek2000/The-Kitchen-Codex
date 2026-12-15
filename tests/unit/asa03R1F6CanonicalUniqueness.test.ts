@@ -255,27 +255,40 @@ describe('ASA-03-R1-F6 — canonical recipe uniqueness', () => {
     }
   });
 
-  it('keeps a unique canonical title positive control automatic, including final boundary', async () => {
-    const harness = kitchenHarness();
+  it('requires consolidated approval for a unique canonical title and preserves final boundary', async () => {
     const message = 'Plan Sage Skillet 001 for Tuesday dinner for four.';
-    const result = await runTurn(message, harness, 'dish-001', {
+    const declinedHarness = kitchenHarness();
+    const declined = await runTurn(message, declinedHarness, 'dish-001', {
       authorize: planAuthorizer,
-      confirm: () => { throw new Error('unique canonical identity must not ask confirmation'); },
+      confirm: () => false,
     });
-    expect(harness.dispatches.plan).toBe(1);
-    expect(result.confirmations).toHaveLength(0);
-    expect(result.authorizationChecks).toBe(2);
+    expect(declinedHarness.dispatches.plan).toBe(0);
+    expect(declined.confirmations).toHaveLength(1);
+    expect(declined.authorizationChecks).toBe(0);
 
-    const built = buildKitchenTask(harness.context, {
+    const approvedHarness = kitchenHarness();
+    const approved = await runTurn(message, approvedHarness, 'dish-001', {
+      authorize: planAuthorizer,
+      confirm: () => true,
+    });
+    expect(approvedHarness.dispatches.plan).toBe(1);
+    expect(approved.confirmations).toHaveLength(1);
+    expect(approved.authorizationChecks).toBe(0);
+    const dispatched = approvedHarness.calls[0] as { edits: Array<Record<string, unknown>> };
+    expect(dispatched.edits[0]).toMatchObject({
+      day: 'Tuesday', meal: 'dinner', recipe_id: 'dish-001', recipe_title: 'Sage Skillet 001', servings: 4,
+    });
+
+    const built = buildKitchenTask(declinedHarness.context, {
       tool: 'propose_kitchen_task',
-      expected_plan_revision: harness.context.plan_revision,
-      expected_shopping_revision: harness.context.shopping_revision,
+      expected_plan_revision: declinedHarness.context.plan_revision,
+      expected_shopping_revision: declinedHarness.context.shopping_revision,
       plan_edits: [{ day: 'Tuesday', meal: 'dinner', recipe_id: 'dish-001', servings: 4 }],
     }, message);
     expect(built.ok).toBe(true);
     if (!built.ok) return;
-    expect(built.task.plan_recipe_title_ambiguous).not.toBe(true);
-    expect(turnAuthorizesKitchenTask(classifyKitchenTurnAuthority(message), built.task)).toBe(true);
+    expect(built.task.plan_recipe_title_ambiguous).toBe(false);
+    expect(turnAuthorizesKitchenTask(classifyKitchenTurnAuthority(message), built.task)).toBe(false);
     const finalHarness = kitchenHarness();
     const executed = await executeKitchenTask(
       finalHarness.kitchen,
@@ -284,8 +297,8 @@ describe('ASA-03-R1-F6 — canonical recipe uniqueness', () => {
       undefined,
       () => turnAuthorizesKitchenTask(classifyKitchenTurnAuthority(message), built.task),
     );
-    expect(executed.ok).toBe(false); // Sink refuses persistence after accepting dispatch.
-    expect(finalHarness.dispatches.plan).toBe(1);
+    expect(executed.ok).toBe(false);
+    expect(finalHarness.dispatches.plan).toBe(0);
   });
 
   it('binds explicit approval of an ambiguous selection to the exact presented canonical task', async () => {

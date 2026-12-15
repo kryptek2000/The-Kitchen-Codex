@@ -2913,7 +2913,7 @@ type: shopping-list
   }, 120000);
 
 
-  it('delegates a later kitchen task after an explicit Vault-scoped plan grant', async () => {
+  it('still requires consolidated approval for a later kitchen task after an explicit Vault-scoped plan grant', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci06-autonomy-'));
     roots.push(rootPath);
@@ -3080,10 +3080,13 @@ type: shopping-list
 
     fireEvent.change(composer, { target: { value: 'Plan Rice for Monday dinner for two.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const grantCard = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 30000 });
+    expect(grantCard.textContent).toContain('Rice');
+    await approvePendingKitchenTask();
     await screen.findByText('Monday is Rice, under your kitchen grant.', {}, { timeout: 30000 });
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
     const receipt = await screen.findByTestId('shiso-kitchen-receipt');
-    expect(receipt.textContent).toContain('Under your Vault grant');
+    expect(receipt.textContent).toContain('You approved this');
     const plan = await readFile(join(rootPath, 'Meal Plan.md'), 'utf8');
     expect(plan).toContain('Rice');
 

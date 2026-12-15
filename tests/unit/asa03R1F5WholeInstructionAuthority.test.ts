@@ -348,7 +348,7 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
     }
   });
 
-  it('retains automatic execution only for complete canonical matching commands and rejects mismatches', async () => {
+  it('requires consolidated approval for complete canonical matching commands and rejects mismatches', async () => {
     const positiveCases: Array<{ name: string; message: string; edits: readonly PlanEditFixture[] }> = [
       { name: 'plain', message: canonicalMessage, edits: [canonicalEdit] },
       {
@@ -391,11 +391,12 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
         [toolRequest('get_kitchen_context'), proposalRequest(harness, planFields(entry.edits)), reply()],
         {
           authorize: (task) => kitchenAuthorityCoversTask(planGrant, scope, task),
-          confirm: () => { throw new Error('canonical match must not request confirmation'); },
+          confirm: () => true,
         },
       );
       expect(harness.dispatches.plan, entry.name).toBe(1);
-      expect(result.confirmations, entry.name).toHaveLength(0);
+      expect(result.confirmations, entry.name).toHaveLength(1);
+      expect(result.authorizationChecks, entry.name).toBe(0);
     }
 
     const mismatchCases: Array<{ name: string; message: string; edits: readonly PlanEditFixture[] }> = [
@@ -621,19 +622,19 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
     const revocationHarness = kitchenHarness();
     let liveChecks = 0;
     const revoked = await runTurn(
-      canonicalMessage,
+      'Add milk to my shopping list.',
       revocationHarness,
-      [toolRequest('get_kitchen_context'), proposalRequest(revocationHarness, planFields([canonicalEdit])), reply()],
+      [toolRequest('get_kitchen_context'), proposalRequest(revocationHarness, shoppingFields('milk')), reply()],
       {
         authorize: (task) => {
           liveChecks += 1;
-          return liveChecks === 1 && kitchenAuthorityCoversTask(planGrant, scope, task);
+          return liveChecks === 1 && kitchenAuthorityCoversTask(shoppingGrant, scope, task);
         },
         confirm: () => true,
       },
     );
     expect(revoked.authorizationChecks).toBe(2);
-    expect(revocationHarness.dispatches.plan).toBe(0);
+    expect(revocationHarness.dispatches.shopping).toBe(0);
     expect(revoked.confirmations).toHaveLength(0);
 
     const guardHarness = kitchenHarness();
@@ -646,7 +647,7 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
     } as never);
     expect(exact.ok).toBe(true);
     if (!exact.ok) return;
-    expect(turnAuthorizesKitchenTask(authority, exact.task)).toBe(true);
+    expect(turnAuthorizesKitchenTask(authority, exact.task)).toBe(false);
     const falseGuard = await executeKitchenTask(guardHarness.kitchen, exact.task, undefined, undefined, () => false);
     const throwGuard = await executeKitchenTask(guardHarness.kitchen, exact.task, undefined, undefined, () => {
       throw new Error('guard failure');
@@ -674,6 +675,7 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
     } as never);
     expect(matching.ok).toBe(true);
     if (!matching.ok) return;
+    expect(turnAuthorizesKitchenTask(authority, matching.task)).toBe(false);
     const executed = await executeKitchenTask(
       matchingHarness.kitchen,
       matching.task,
@@ -681,8 +683,8 @@ describe('ASA-03-R1-F5 — exact meal-plan authorization boundary', () => {
       undefined,
       () => turnAuthorizesKitchenTask(authority, matching.task),
     );
-    expect(executed.ok).toBe(false); // Recording sink refuses persistence.
-    expect(matchingHarness.dispatches.plan).toBe(1);
+    expect(executed.ok).toBe(false);
+    expect(matchingHarness.dispatches.plan).toBe(0);
 
     const inspectHarness = kitchenHarness();
     const inspected = await runTurn(

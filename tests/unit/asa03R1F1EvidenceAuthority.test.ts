@@ -298,19 +298,20 @@ describe('ASA-03-R1-F2 R1-2 — read-only turn authority', () => {
     }
   });
 
-  it('preserves explicit authorized standing mutation behavior', async () => {
+  it('requires consolidated approval for a matching plan mutation despite a standing grant', async () => {
     const recipes = vaultList('short', 7);
     const harness = kitchenHarness(recipes);
     const result = await runKitchenTurn(
       'Plan Lemon Roast 000 for Monday dinner for four.',
       [toolRequest('get_kitchen_context'), proposalFor(harness.context, 'Monday', 'dish-000'), reply()],
       harness,
-      { authorize: matchingAuthorizer, confirm: () => { throw new Error('standing grant should not ask confirmation'); } },
+      { authorize: matchingAuthorizer, confirm: () => true },
     );
     expect(result.outcome.ok).toBe(true);
     expect(result.outcome.toolsUsed).toEqual(['get_kitchen_context', 'propose_kitchen_task']);
     expect(harness.dispatches).toBe(1);
-    expect(result.confirmCalls).toBe(0);
+    expect(result.confirmCalls).toBe(1);
+    expect(result.authorizeCalls).toBe(0);
     expect(harness.plan.some((day) => day.dayName === 'Monday')).toBe(true);
   });
 
@@ -378,10 +379,11 @@ describe('ASA-03-R1-F2 R1-2 — read-only turn authority', () => {
       'Plan Lemon Roast 000 for Monday dinner for four.',
       [toolRequest('get_kitchen_context'), proposalFor(harness.context, 'Monday', 'dish-000'), reply()],
       harness,
-      { authorize: matchingAuthorizer, confirm: () => false },
+      { authorize: matchingAuthorizer, confirm: () => true },
     );
     expect(later.outcome.ok).toBe(true);
     expect(harness.dispatches).toBe(1);
+    expect(later.confirmCalls).toBe(1);
     expect(harness.plan.some((day) => day.dayName === 'Monday')).toBe(true);
   });
 

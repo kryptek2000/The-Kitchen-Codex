@@ -266,7 +266,7 @@ describe('ASA-03-R1-F3 — conservative kitchen mutation targets', () => {
     }
   });
 
-  it('keeps the matching plan, quoted plan, shopping and timer controls automatic without confirmation', async () => {
+  it('requires consolidated approval for matching plan controls while keeping shopping and timer controls automatic', async () => {
     for (const message of [
       'Plan Sage Skillet 001 for Tuesday dinner for four.',
       'Plan “Sage Skillet 001” for Tuesday dinner for four.',
@@ -282,11 +282,12 @@ describe('ASA-03-R1-F3 — conservative kitchen mutation targets', () => {
         ],
         {
           authorize: (task) => kitchenAuthorityCoversTask(planGrant, scope, task),
-          confirm: () => { throw new Error('standing match must not request confirmation'); },
+          confirm: () => true,
         },
       );
       expect(harness.dispatches.plan, message).toBe(1);
-      expect(result.confirmations, message).toHaveLength(0);
+      expect(result.confirmations, message).toHaveLength(1);
+      expect(result.authorizationChecks, message).toBe(0);
     }
 
     for (const item of ['milk', 'oat milk']) {
@@ -350,11 +351,12 @@ describe('ASA-03-R1-F3 — conservative kitchen mutation targets', () => {
       ],
       {
         authorize: (task) => kitchenAuthorityCoversTask(planGrant, scope, task),
-        confirm: () => { throw new Error('standing match must not request confirmation'); },
+        confirm: () => true,
       },
     );
     expect(lunchPositive.dispatches.plan).toBe(1);
-    expect(lunchResult.confirmations).toHaveLength(0);
+    expect(lunchResult.confirmations).toHaveLength(1);
+    expect(lunchResult.authorizationChecks).toBe(0);
 
     const translated = kitchenHarness();
     const translatedResult = await runTurn(
@@ -519,23 +521,23 @@ describe('ASA-03-R1-F3 — conservative kitchen mutation targets', () => {
     const revocationHarness = kitchenHarness();
     let liveChecks = 0;
     const revoked = await runTurn(
-      'Plan Sage Skillet 001 for Tuesday dinner for four.',
+      'Add milk to my shopping list.',
       revocationHarness,
       [
         toolRequest('get_kitchen_context'),
-        proposalRequest(revocationHarness, planFields('Tuesday', 'dinner', 'dish-001', 4)),
+        proposalRequest(revocationHarness, shoppingFields('milk')),
         reply(),
       ],
       {
         authorize: (task) => {
           liveChecks += 1;
-          return liveChecks === 1 && kitchenAuthorityCoversTask(planGrant, scope, task);
+          return liveChecks === 1 && kitchenAuthorityCoversTask(shoppingGrant, scope, task);
         },
         confirm: () => true,
       },
     );
     expect(revoked.authorizationChecks).toBe(2);
-    expect(revocationHarness.dispatches.plan).toBe(0);
+    expect(revocationHarness.dispatches.shopping).toBe(0);
     expect(revoked.confirmations).toHaveLength(0);
 
     const prohibitedHarness = kitchenHarness();

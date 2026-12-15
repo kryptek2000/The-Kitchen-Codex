@@ -233,17 +233,18 @@ describe('ASA-03-R1-F2 Repair A — operation-specific kitchen authority', () =>
     }
   });
 
-  it('preserves the positive matching instruction with the same standing grant', async () => {
+  it('requires consolidated approval for a positive matching plan instruction despite the standing grant', async () => {
     const harness = kitchenHarness(Array.from({ length: 7 }, (_, index) => recipe(index)));
     const result = await runAuthorityTurn(
       'Plan Sage Skillet 001 for Tuesday dinner for four.',
       harness,
       [toolRequest('get_kitchen_context'), planProposal(harness, 'Tuesday', 'dish-001', 4), reply()],
-      { authorize: planAuthorizer, confirm: () => { throw new Error('standing grant should not ask confirmation'); } },
+      { authorize: planAuthorizer, confirm: () => true },
     );
     expect(result.outcome.ok).toBe(true);
     expect(harness.dispatches.plan).toBe(1);
-    expect(result.confirmations).toBe(0);
+    expect(result.confirmations).toBe(1);
+    expect(result.authorizationChecks).toBe(0);
     expect(harness.plan.some((day) => day.dayName === 'Tuesday')).toBe(true);
   });
 
