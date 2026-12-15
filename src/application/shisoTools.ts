@@ -81,7 +81,11 @@ import {
 } from './shisoNutritionObservation';
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
-import type { ShisoVaultCapability } from './shisoVaultCapabilities';
+import {
+  shisoRecipeRevision,
+  shisoVaultScopeFingerprint,
+  type ShisoVaultCapability,
+} from './shisoVaultCapabilities';
 import type { ShisoKitchenCapability } from './shisoKitchen';
 
 export interface ShisoBrandedSearchOutcome {
@@ -389,6 +393,15 @@ function fail(
 
 // ---------------------------------------------------------------------------
 
+function vaultScopeForTool(ctx: ShisoToolContext): string {
+  if (ctx.vault === undefined) return '';
+  try {
+    return shisoVaultScopeFingerprint(ctx.vault.getStatus());
+  } catch {
+    return '';
+  }
+}
+
 function getCurrentRecipe(
   ctx: ShisoToolContext,
   instructionOffset = 0,
@@ -411,7 +424,29 @@ function getCurrentRecipe(
   const nextOffset = offset + returned;
   const instructionsComplete = nextOffset >= totalSteps;
   const nutrition = activeNutritionForContext(ctx);
+  const selectedVaultRecipe = ctx.vault?.getSelectedRecipe() ?? null;
+  const canonicalRecipeId = selectedVaultRecipe?.id
+    ?? (typeof ctx.recipe.identity === 'string' && ctx.recipe.identity.length > 0 ? ctx.recipe.identity : '');
+  const canonicalFilePath = selectedVaultRecipe?.file_path ?? '';
+  const canonicalRevision = selectedVaultRecipe?.recipe_revision ?? shisoRecipeRevision({
+    id: canonicalRecipeId,
+    title: recipe.title,
+    servings: ctx.recipe.servings,
+    ingredients: recipe.ingredients.map((entry) => ({
+      name: entry.name,
+      original: entry.text,
+      amount: typeof entry.amount === 'number' ? entry.amount : null,
+      unit: entry.unit,
+      preparation: entry.preparation,
+    })),
+    instructions: recipe.instructions.map((entry) => ({ text: entry.text })),
+  });
+  const canonicalVaultScope = vaultScopeForTool(ctx);
   return ok('get_current_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients, ${totalSteps} step(s)`, {
+    ...(canonicalRecipeId ? { recipe_id: canonicalRecipeId } : {}),
+    ...(canonicalFilePath ? { file_path: canonicalFilePath } : {}),
+    ...(canonicalVaultScope ? { vault_scope: canonicalVaultScope } : {}),
+    recipe_revision: canonicalRevision,
     title: recipe.title,
     ...(recipe.description !== undefined ? { description: recipe.description } : {}),
     servings: recipe.servings,
@@ -467,12 +502,14 @@ function getVaultIndex(ctx: ShisoToolContext, offset: number, limit: number, sig
   }
   const result = ctx.vault.indexRecipes({ offset, limit }, signal);
   const unknown = result.unknown_cuisine_count;
+  const nextOffset = result.has_more ? result.offset + result.entries.length : null;
   return ok(
     'get_vault_index',
     `Vault index: ${result.entries.length} of ${result.total_recipes} recipes shown` +
       `${result.complete ? ' (complete collection)' : ''}` +
+      `${nextOffset !== null ? `; next_offset=${nextOffset}` : ''}` +
       `${unknown > 0 ? `; ${unknown} recipe(s) have no authored cuisine` : ''}.`,
-    result as unknown as Record<string, unknown>,
+    { ...result, next_offset: nextOffset } as unknown as Record<string, unknown>,
   );
 }
 
@@ -485,15 +522,39 @@ function searchVaultRecipes(
 ): ShisoObservation {
   if (ctx.vault === undefined) return fail('search_vault_recipes', 'vault_unavailable', 'The active Vault capability is not available.');
   const result = ctx.vault.searchRecipes({ query, field, limit }, signal);
-  if (result.results.length === 0) return fail('search_vault_recipes', 'record_not_found', `No recipes matched “${query.slice(0, 120)}”.`);
-  return ok('search_vault_recipes', `${result.total_matches} recipe${result.total_matches === 1 ? '' : 's'} matched “${query.slice(0, 120)}”.`, result as unknown as Record<string, unknown>);
+  // A search that completes with zero matches is a successful observation, not
+  // a failed objective. The model may legitimately continue with another query
+  // or the complete collection index without treating this as an execution fault.
+  return ok(
+    'search_vault_recipes',
+    result.total_matches === 0
+      ? `No recipes matched “${query.slice(0, 120)}” in the active Vault.`
+      : `${result.total_matches} recipe${result.total_matches === 1 ? '' : 's'} matched “${query.slice(0, 120)}”.`,
+    result as unknown as Record<string, unknown>,
+  );
 }
 
 function getVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservation {
   if (ctx.vault === undefined) return fail('get_vault_recipe', 'vault_unavailable', 'The active Vault capability is not available.');
   const recipe = ctx.vault.getRecipe(recipeId);
   if (recipe === null) return fail('get_vault_recipe', 'vault_recipe_not_found', 'That recipe is not present in the active Vault.');
-  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, recipe as unknown as Record<string, unknown>);
+  const vaultScope = vaultScopeForTool(ctx);
+  const revision = typeof recipe.recipe_revision === 'string' && recipe.recipe_revision.length > 0
+    ? recipe.recipe_revision
+    : shisoRecipeRevision({
+        id: recipe.id,
+        fileName: recipe.file_name,
+        filePath: recipe.file_path,
+        title: recipe.title,
+        servings: recipe.servings,
+        ingredients: recipe.ingredients,
+        instructions: recipe.instructions,
+      });
+  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, {
+    ...recipe,
+    recipe_revision: revision,
+    ...(vaultScope ? { vault_scope: vaultScope } : {}),
+  });
 }
 
 function selectVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservation {
@@ -929,6 +990,18 @@ function authenticatedAlternativeScenarios(ctx: ShisoToolContext): readonly Reco
   return Object.freeze(scenarios.slice(0, 8));
 }
 
+function provenanceForContext(
+  coverage: ReturnType<typeof deriveNutritionCoverage> | null,
+  saved: ShisoNutritionObservation | null,
+  working: ShisoNutritionObservation | null,
+  active: ShisoNutritionObservation | null,
+): ShisoNutritionObservation['coverage'] | null {
+  if (coverage !== null) return null;
+  if (active?.coverage) return active.coverage;
+  if (working?.coverage) return working.coverage;
+  return saved?.coverage ?? null;
+}
+
 function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean): ShisoObservation {
   const n = ctx.nutrition;
   const nutrition = activeNutritionForContext(ctx);
@@ -970,6 +1043,9 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
   const contributions = liveReviewCurrent && n !== null ? n.aiContributions ?? [] : [];
   const coverage = liveReviewCurrent && n !== null ? deriveNutritionCoverage(n.rows, contributions) : null;
   const savedCoverage = saved?.coverage;
+  const workingCoverage = working?.coverage ?? null;
+  const revisionCoverage = active?.coverage ?? null;
+  const fallbackCoverage = provenanceForContext(coverage, saved, working, active);
   const linesByRef = new Map(coverage?.lines.map((line) => [line.line_ref, line]) ?? []);
   // Canonical saved/working observations keep EXACT internal precision so
   // save/reopen, Apply and the change log remain byte-consistent. A separate
@@ -996,13 +1072,24 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
     unsaved_working_review: (n?.unsaved ?? false) && !workingMatchesSaved,
     working_copy_applied: n?.workingCopyApplied === true,
     total_ingredient_lines: coverage?.total ?? savedCoverage?.total ?? null,
-    resolved: coverage?.resolved ?? savedCoverage?.resolved ?? null,
-    unresolved_count: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
-    source_backed: coverage?.source_backed ?? null,
-    ai_estimated: coverage?.ai_estimated ?? null,
+    provenance_source: coverage !== null
+      ? 'live_review'
+      : active?.state === 'saved' || active?.state === 'saved_stale'
+        ? 'saved'
+        : active?.state?.startsWith('working')
+          ? 'working'
+          : saved !== null
+            ? 'saved'
+            : working !== null
+              ? 'working'
+              : active?.state === 'legacy' ? 'legacy' : 'none',
+    resolved: coverage?.resolved ?? revisionCoverage?.resolved ?? savedCoverage?.resolved ?? workingCoverage?.resolved ?? null,
+    unresolved_count: coverage?.unresolved ?? revisionCoverage?.unresolved ?? savedCoverage?.unresolved ?? workingCoverage?.unresolved ?? null,
+    source_backed: coverage?.source_backed ?? fallbackCoverage?.source_backed ?? null,
+    ai_estimated: coverage?.ai_estimated ?? fallbackCoverage?.ai_estimated ?? null,
     source_backed_contributions: coverage?.source_backed_contributions ?? null,
-    excluded: coverage?.excluded ?? savedCoverage?.excluded ?? null,
-    partial_known: coverage?.partial_known ?? savedCoverage?.partial_known ?? null,
+    excluded: coverage?.excluded ?? revisionCoverage?.excluded ?? savedCoverage?.excluded ?? workingCoverage?.excluded ?? null,
+    partial_known: coverage?.partial_known ?? revisionCoverage?.partial_known ?? savedCoverage?.partial_known ?? workingCoverage?.partial_known ?? null,
     needs_attention: coverage?.unresolved ?? savedCoverage?.unresolved ?? null,
     needs_amount: coverage?.needs_amount ?? null,
     needs_match: coverage?.needs_match ?? null,
@@ -1014,6 +1101,7 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
         ? `Saved coverage: ${saved.coverage.resolved ?? 0}/${saved.coverage.total ?? 0} accounted for; ${saved.coverage.unresolved ?? 0} unresolved.`
         : null,
     alternative_scenarios: liveReviewCurrent ? authenticatedAlternativeScenarios(ctx) : [],
+    unresolved_lines: active?.unresolved_lines ?? saved?.unresolved_lines ?? working?.unresolved_lines ?? [],
   };
   if (includeIngredients && liveReviewCurrent && n !== null) {
     data['ingredients'] = n.rows.slice(0, 60).map((r) => {
@@ -2596,7 +2684,11 @@ function nutritionCompletionAlreadyCurrent(
   );
 }
 
-function proposeKitchenTask(ctx: ShisoToolContext, args: Extract<ShisoToolArgs, { tool: 'propose_kitchen_task' }>): ShisoObservation {
+function proposeKitchenTask(
+  ctx: ShisoToolContext,
+  args: Extract<ShisoToolArgs, { tool: 'propose_kitchen_task' }>,
+  currentInstruction?: string,
+): ShisoObservation {
   if (ctx.kitchen === undefined) {
     return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners are not mounted on this surface. Nothing was proposed.');
   }
@@ -2606,7 +2698,7 @@ function proposeKitchenTask(ctx: ShisoToolContext, args: Extract<ShisoToolArgs, 
   } catch {
     return fail('propose_kitchen_task', 'kitchen_unavailable', 'The kitchen owners could not be read. Nothing was proposed.');
   }
-  const built = buildKitchenTask(context, args);
+  const built = buildKitchenTask(context, args, currentInstruction);
   if (built.ok !== true) return fail('propose_kitchen_task', built.code, built.message);
   return ok('propose_kitchen_task', `Prepared a kitchen task for owner approval:\n${built.summary}`, {
     approval_required: true,
@@ -2624,9 +2716,18 @@ function getKitchenContext(ctx: ShisoToolContext): ShisoObservation {
   } catch {
     return fail('get_kitchen_context', 'kitchen_unavailable', 'The live kitchen state could not be read. Nothing was changed.');
   }
+  const shoppingTotal = typeof context.shopping_total === 'number' && Number.isFinite(context.shopping_total)
+    ? Math.max(context.shopping.length, context.shopping_total)
+    : context.shopping.length;
+  const shoppingReturned = typeof context.shopping_returned === 'number' && Number.isFinite(context.shopping_returned)
+    ? Math.max(0, Math.min(shoppingTotal, context.shopping_returned))
+    : context.shopping.length;
+  const shoppingSummary = shoppingTotal > shoppingReturned
+    ? `${shoppingTotal} shopping item${shoppingTotal === 1 ? '' : 's'} (${shoppingReturned} returned by bounded read; ${shoppingTotal - shoppingReturned} not retrieved)`
+    : `${shoppingTotal} shopping item${shoppingTotal === 1 ? '' : 's'}`;
   return ok(
     'get_kitchen_context',
-    `Read the live kitchen state: ${context.meal_plan.length} planned meal${context.meal_plan.length === 1 ? '' : 's'}, ${context.shopping.length} shopping item${context.shopping.length === 1 ? '' : 's'}, ${context.timers.length} active timer${context.timers.length === 1 ? '' : 's'}${context.cooking ? `, cooking "${context.cooking.recipe_title}"` : ''}.`,
+    `Read the live kitchen state: ${context.meal_plan.length} planned meal${context.meal_plan.length === 1 ? '' : 's'}, ${shoppingSummary}, ${context.timers.length} active timer${context.timers.length === 1 ? '' : 's'}${context.cooking ? `, cooking "${context.cooking.recipe_title}"` : ''}.`,
     context as unknown as Record<string, unknown>,
   );
 }
@@ -2697,6 +2798,9 @@ async function prepareShoppingList(
     skipped: result.skipped,
     ambiguous: result.ambiguous,
     shopping: result.shopping,
+    ...(result.shopping_total !== undefined ? { shopping_total: result.shopping_total } : {}),
+    ...(result.shopping_returned !== undefined ? { shopping_returned: result.shopping_returned } : {}),
+    ...(result.shopping_truncated !== undefined ? { shopping_truncated: result.shopping_truncated } : {}),
     shopping_revision: result.shopping_revision,
     plan_revision: result.plan_revision,
     partial: result.partial,
@@ -4126,6 +4230,7 @@ export function executeShisoTool(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
   signal?: AbortSignal,
+  currentInstruction?: string,
 ): ShisoObservation | Promise<ShisoObservation> {
   try {
     switch (args.tool) {
@@ -4189,7 +4294,7 @@ export function executeShisoTool(
       case 'get_kitchen_context':
         return getKitchenContext(ctx);
       case 'propose_kitchen_task':
-        return proposeKitchenTask(ctx, args);
+        return proposeKitchenTask(ctx, args, currentInstruction);
       case 'update_meal_plan':
         return fail('update_meal_plan', 'kitchen_approval_required', 'Material kitchen changes require one owner-approved task. Call propose_kitchen_task with the exact intended operations; nothing was changed.');
       case 'prepare_shopping_list':

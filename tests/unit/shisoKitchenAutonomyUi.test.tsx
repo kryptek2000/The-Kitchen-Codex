@@ -517,7 +517,7 @@ function HostInner({
 async function openAndSend() {
   fireEvent.click(screen.getByText('open shiso'));
   const composer = await screen.findByPlaceholderText('Ask Shiso…');
-  fireEvent.change(composer, { target: { value: 'Plan Monday dinner with Pasta for two.' } });
+  fireEvent.change(composer, { target: { value: 'Plan Pasta for Monday dinner for two.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 }
 
@@ -562,7 +562,7 @@ describe('ACI-06 — contextual kitchen approval', () => {
     expect(screen.getAllByText(/did not approve|Nothing was changed|prepared/i).length).toBeGreaterThan(0);
   });
 
-  it('runs a covered task without another approval when the grant is active', async () => {
+  it('still requires plan approval when the grant is active and executes only after approval', async () => {
     const settings = memorySettings();
     const kitchen = makeKitchen();
     const network = proposalNetwork();
@@ -573,9 +573,13 @@ describe('ACI-06 — contextual kitchen approval', () => {
     render(<Host settings={settings} network={network.adapter} kitchen={kitchen.capability} authority={authority} />);
 
     await openAndSend();
+    const card = await screen.findByTestId('shiso-kitchen-approval', {}, { timeout: 15000 });
+    expect(card.textContent).toContain('Review the meal plan.');
+    expect(kitchen.plan()).toEqual([]);
+    fireEvent.click(screen.getByTestId('shiso-kitchen-approval-approve'));
     await screen.findByText('Monday dinner is set to Pasta for two.', {}, { timeout: 15000 });
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();
-    expect(screen.getByTestId('shiso-kitchen-receipt').textContent).toContain('Under your Vault grant');
+    expect(screen.getByTestId('shiso-kitchen-receipt').textContent).toContain('You approved this');
     expect(kitchen.plan().find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
   });
 
@@ -605,6 +609,8 @@ describe('ACI-06 — contextual kitchen approval', () => {
     fireEvent.click(screen.getByText('open shiso'));
     const toggle = await screen.findByTestId('shiso-kitchen-autonomy-toggle');
     fireEvent.click(toggle);
+    expect((await screen.findByTestId('shiso-kitchen-autonomy-panel')).textContent)
+      .toContain('meal-plan changes, which currently always require your approval');
     const planSwitch = await screen.findByTestId('shiso-kitchen-autonomy-plan');
     expect(planSwitch.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(planSwitch);

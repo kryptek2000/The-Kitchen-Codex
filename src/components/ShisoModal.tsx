@@ -172,6 +172,8 @@ import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
   KITCHEN_AUTHORITY_SCOPE_KEYS,
   autonomousScopesForTask,
+  classifyKitchenTurnAuthority,
+  turnAuthorizesKitchenTask,
   describeKitchenAuthorityPersistenceFailure,
   describeKitchenAuthorityScopes,
   kitchenScopesCoverTask,
@@ -574,7 +576,8 @@ function ShisoKitchenAutonomyPanel({
             </span>
           </header>
           <p className="kc-shiso-autonomy-copy">
-            SHISO may perform only the delegated classes in this Vault without asking each time.
+            SHISO may perform only the delegated classes in this Vault without asking each time,
+            except meal-plan changes, which currently always require your approval.
             Everything else, including meal removals, still requires your approval.
           </p>
           {!authority.available && (
@@ -840,6 +843,7 @@ function ShisoKitchenApprovalCard({
           />
           <span>
             Allow <strong>{scopeLabel}</strong> in this Vault from now on. You can revoke this in Kitchen autonomy.
+            {requiredScopes.plan && ' Meal-plan changes currently still require your approval.'}
           </span>
         </label>
       ) : (
@@ -2843,6 +2847,10 @@ export function ShisoModal({
     const retry = options?.retry === true;
     const message = (requestedMessage ?? draft).trim();
     if (message.length === 0 || conversationLoading) return;
+    // R1-2 defense in depth: the current objective's explicit restrictions
+    // narrow standing kitchen authority at the UI grant lookup too. The core
+    // conversation boundary independently enforces the same rule.
+    const turnKitchenAuthority = classifyKitchenTurnAuthority(message);
     // ACI-02C — one conversation. Recipe creation/refinement reuses the
     // existing validated creation engine even when the user is in the ordinary
     // Chat surface. The legacy explicit create surface remains available for
@@ -3490,6 +3498,7 @@ export function ShisoModal({
         signal: controller.signal,
         retry,
         authorizeKitchenTask: (task) => {
+          if (!turnAuthorizesKitchenTask(turnKitchenAuthority, task)) return false;
           const control = kitchenAuthorityRef.current;
           const current = control.read?.() ?? { active: control.active, scopes: control.scopes };
           return kitchenScopesCoverTask(current.active, current.scopes, task);

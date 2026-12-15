@@ -121,6 +121,18 @@ const REDUNDANT_SEARCH = {
   args: { tool: 'search_vault_recipes', query: 'Cucumber Salad', limit: 10 },
 } as const;
 
+const SEARCH_EMPTY_A = {
+  ok: true,
+  kind: 'tool_request',
+  tool: 'search_vault_recipes',
+  args: { tool: 'search_vault_recipes', query: 'not-present-a', limit: 10 },
+} as const;
+const SEARCH_EMPTY_B = {
+  ok: true,
+  kind: 'tool_request',
+  tool: 'search_vault_recipes',
+  args: { tool: 'search_vault_recipes', query: 'not-present-b', limit: 10 },
+} as const;
 const FINAL_ANSWER = [
   'Pairing: Honey Glazed Salmon with Cucumber Salad.',
   'Cooking sequence: start the salmon glaze, roast the salmon, then toss the salad while it rests.',
@@ -168,7 +180,7 @@ beforeAll(async () => { await hydrateAiSelections({ get: async () => null }); })
 describe('SHISO culinary task completion', () => {
   it('reserves the final model call for synthesis and carries both recipe facts into it', async () => {
     const { network: adapter, calls } = network('reply', [
-      SEARCH_MAIN, SEARCH_SIDE, GET_SIDE, SEARCH_SALMON, GET_MAIN, REDUNDANT_SEARCH,
+      SEARCH_MAIN, SEARCH_SIDE, GET_SIDE, SEARCH_SALMON, GET_MAIN, REDUNDANT_SEARCH, SEARCH_EMPTY_A, SEARCH_EMPTY_B,
     ]);
     const outcome = await runShisoConversationTurn(
       { network: adapter, context: CONTEXT, toolContext: toolContext() },
@@ -182,12 +194,15 @@ describe('SHISO culinary task completion', () => {
       'get_vault_recipe',
       'search_vault_recipes',
       'get_vault_recipe',
+      'search_vault_recipes',
+      'search_vault_recipes',
+      'search_vault_recipes',
     ]);
     expect(outcome.toolsUsed).not.toContain('apply_nutrition_review');
     expect(outcome.toolsUsed).not.toContain('save_working_recipe');
     expect(outcome.message).toBe(FINAL_ANSWER);
-    expect(calls).toHaveLength(6);
-    const finalBody = calls[5]!;
+    expect(calls).toHaveLength(9);
+    const finalBody = calls[8]!;
     expect(finalBody['finalize']).toBe(true);
     expect(finalBody['model_invocations_used']).toBe(SHISO_LIMITS.maxModelInvocationsPerTurn - 1);
     const evidence = String(finalBody['task_evidence'] ?? '');
@@ -199,9 +214,9 @@ describe('SHISO culinary task completion', () => {
     expect(evidence).toContain('Salt the cucumbers');
   });
 
-  it('returns a verified partial deliverable when six tool requests exhaust the finalize budget', async () => {
+  it('returns a verified partial deliverable when eight tool requests exhaust the finalize budget', async () => {
     const { network: adapter, calls } = network('budget', [
-      SEARCH_MAIN, SEARCH_SIDE, GET_SIDE, SEARCH_SALMON, GET_MAIN, REDUNDANT_SEARCH,
+      SEARCH_MAIN, SEARCH_SIDE, GET_SIDE, SEARCH_SALMON, GET_MAIN, REDUNDANT_SEARCH, SEARCH_EMPTY_A, SEARCH_EMPTY_B,
     ]);
     const outcome = await runShisoConversationTurn(
       { network: adapter, context: CONTEXT, toolContext: toolContext() },
@@ -209,16 +224,16 @@ describe('SHISO culinary task completion', () => {
       REQUEST,
     );
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toHaveLength(5);
-    expect(calls).toHaveLength(6);
-    expect(calls[5]!['finalize']).toBe(true);
+    expect(outcome.toolsUsed).toHaveLength(8);
+    expect(calls).toHaveLength(9);
+    expect(calls[8]!['finalize']).toBe(true);
     expect(outcome.message).toContain('reasoning budget');
-    expect(outcome.message).toContain('Verified recipe facts already retrieved');
+    expect(outcome.message).toContain('Verified application facts already retrieved');
     expect(outcome.message).toContain('Honey Glazed Salmon');
     expect(outcome.message).toContain('Cucumber Salad with Sesame and Rice Vinegar');
     expect(outcome.message).toContain('2 salmon fillets');
     expect(outcome.message).toContain('1 tbsp rice vinegar');
-    expect(outcome.message).toContain('These verified recipe facts remain available');
+    expect(outcome.message).toContain('These verified application facts remain available');
     expect(outcome.message).not.toBe('This conversation turn reached its reasoning budget. Please rephrase or start a new message.');
   });
 });

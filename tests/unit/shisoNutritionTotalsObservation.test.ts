@@ -6,7 +6,7 @@
  * coverage/save but had no canonical nutrient totals to report.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
 import { buildSavedNutritionObservation } from '../../src/application/shisoNutritionObservation';
 import type { CodexNutritionV1 } from '../../src/core/nutritionV2/schema';
@@ -18,6 +18,9 @@ import {
   serializeRecipeToObsidianMarkdown,
 } from '../../src/utils/markdownParser';
 import type { ObsidianRecipe } from '../../src/types';
+import { initialShisoConversation, runShisoConversationTurn } from '../../src/application/shisoConversation';
+import { hydrateAiSelections } from '../../src/application/aiSelection';
+import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
 
 const DIGEST = `sha256:${'b'.repeat(64)}`;
 const LINES = [
@@ -32,6 +35,8 @@ const LINES = [
 const adapted = adaptRecipe({ ingredients: LINES.map((name) => ({ name })) });
 if (!adapted.ok) throw new Error('fixture did not adapt');
 const REFS = adapted.recipe.adapted.map((entry) => entry.line_ref);
+
+beforeAll(async () => { await hydrateAiSelections({ get: async () => null }); });
 
 function block(): CodexNutritionV1 {
   const nutrition = (amount: number, unit: 'kcal' | 'g' | 'mg') => ({
@@ -351,6 +356,11 @@ describe('NUT-INTEL-01-LA1 — SHISO canonical saved totals', () => {
     const protein = (nutrients['entire_recipe'] as Array<Record<string, unknown>>).find((entry) => entry['id'] === 'protein');
     expect(protein?.['coverage']).toBe('missing');
     expect((saved['coverage'] as Record<string, unknown>)['unresolved']).toBe(1);
+    expect((saved['unresolved_lines'] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      line_ref: REFS[6],
+      label: LINES[6],
+      reason: 'no_mass',
+    });
 
     recipe.servings = 2;
     const baseContext = context({ getSavedNutritionRecipe: () => recipe });
@@ -447,4 +457,66 @@ describe('NUT-INTEL-01-LA1 — SHISO canonical saved totals', () => {
     expect(saved?.['available']).not.toBe(true);
     expect(saved?.['totals']).toBeUndefined();
   });
+  it('advertises and reads saved nutrition without an open review or a mutation', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const network = {
+      request: async () => ({ status: 200, ok: true, data: {} }),
+      get: async () => ({ status: 200, ok: true, data: {} }),
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') return { status: 200, ok: true, data: {} };
+        calls.push(JSON.parse(JSON.stringify(body ?? {})) as Record<string, unknown>);
+        if (calls.length === 1) {
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'get_nutrition_review',
+              args: { tool: 'get_nutrition_review' },
+              model_invocations_used: 1,
+              tool_calls_used: 1,
+            },
+          };
+        }
+        return { status: 200, ok: true, data: { ok: true, kind: 'reply', text: 'The saved review is partial and has two unresolved lines.', proposals: [], model_invocations_used: 2, tool_calls_used: 1 } };
+      },
+    } as unknown as NetworkAdapter;
+    const recipe = savedRecipe();
+    const outcome = await runShisoConversationTurn(
+      {
+        network,
+        context: {
+          recipe: { title: recipe.title!, servings: 4, ingredientCount: LINES.length, stepCount: 1 },
+          nutrition: { available: false, summary: null, unresolvedCount: 0, needsAmountCount: 0, needsMatchCount: 0, unsavedWorkingReview: false },
+          recipeKey: recipeIdentityOf(recipe),
+          sessionIdentity: 'session-r1',
+        },
+        toolContext: context(),
+      },
+      initialShisoConversation(),
+      'Inspect the nutrition information for this recipe. Do not modify or save anything.',
+    );
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['get_nutrition_review']);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.['available_tools']).toContain('get_nutrition_review');
+    expect((calls[1]?.['observation'] as Record<string, unknown>)?.['tool']).toBe('get_nutrition_review');
+    const observation = calls[1]?.['observation'] as Record<string, unknown>;
+    expect((observation['data'] as Record<string, unknown>)['nutrition_state']).toBe('saved');
+  });
+
+  it('reports a missing saved nutrition report truthfully without creating one', async () => {
+    const missing = await executeShisoTool(
+      { tool: 'get_nutrition_review' },
+      context({ getSavedNutritionRecipe: () => null }),
+    );
+    expect(missing.ok).toBe(true);
+    if (!missing.ok) return;
+    expect(missing.data['nutrition_state']).toBe('none');
+    expect(missing.data['saved_nutrition']).toBeNull();
+    expect(missing.data['working_review']).toBeNull();
+  });
+
+
 });

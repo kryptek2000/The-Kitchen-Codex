@@ -10,6 +10,10 @@
 
 import type { ShisoKitchenCapability } from './shisoKitchen';
 import { resolveKitchenRecipe } from '../core/shiso/kitchen';
+import {
+  shisoCanonicalPlanCommands,
+  shisoNormalizePlanCommandText,
+} from '../core/shiso/kitchenAuthority';
 import { SHISO_LIMITS } from '../core/shiso/protocol';
 import type {
   ShisoKitchenContextOutcome,
@@ -118,9 +122,59 @@ function normalizeTimers(
   return { ok: true, timers: normalized };
 }
 
+function planRecipeIdentityIsAmbiguous(
+  context: ShisoKitchenContextOutcome,
+  edit: ShisoMealPlanEditArgs,
+  instruction: string | undefined,
+): boolean {
+  if (edit.remove === true) return false;
+  if (
+    typeof edit.recipe_id !== 'string'
+    || edit.recipe_id.trim().length === 0
+    || typeof edit.recipe_title !== 'string'
+    || edit.recipe_title.trim().length === 0
+    || !Number.isInteger(edit.servings)
+    || (edit.servings as number) < 1
+    || (edit.servings as number) > 100
+  ) return true;
+  // The bounded kitchen context includes every recipe only when its advertised
+  // count matches the returned inventory. If completeness cannot be verified,
+  // automatic identity uniqueness cannot be established safely.
+  if (
+    typeof context.recipe_count !== 'number'
+    || !Number.isFinite(context.recipe_count)
+    || context.recipe_count !== context.recipes.length
+  ) return true;
+  const commandsFor = (title: string) => shisoCanonicalPlanCommands({
+    recipeTitle: title,
+    day: edit.day,
+    meal: edit.meal,
+    servings: edit.servings as number,
+  });
+  const normalizedInstruction = instruction === undefined
+    ? null
+    : shisoNormalizePlanCommandText(instruction);
+  if (normalizedInstruction !== null && normalizedInstruction.length === 0) return true;
+  const proposedCommands = commandsFor(edit.recipe_title);
+  if (proposedCommands.length === 0) return true;
+  const matchingIds = new Set<string>();
+  for (const recipe of context.recipes) {
+    const commands = commandsFor(recipe.title);
+    if (commands.length === 0) continue;
+    const matchesInstruction = normalizedInstruction !== null
+      ? commands.includes(normalizedInstruction)
+      : commands.some((command) => proposedCommands.includes(command));
+    if (matchesInstruction) matchingIds.add(recipe.id);
+  }
+  // Unambiguous means the current instruction has exactly one canonical
+  // recipe-ID match, and that ID is the normalized proposed recipe identity.
+  return matchingIds.size !== 1 || !matchingIds.has(edit.recipe_id);
+}
+
 export function buildKitchenTask(
   context: ShisoKitchenContextOutcome,
   args: ProposeArgs,
+  instruction?: string,
 ): KitchenTaskBuildResult {
   if (args.expected_plan_revision !== context.plan_revision) {
     return { ok: false, code: 'stale_meal_plan', message: 'The meal plan changed before approval. Read the kitchen context again and propose the task once more.' };
@@ -131,6 +185,9 @@ export function buildKitchenTask(
 
   const plan = normalizePlanEdits(context, args.plan_edits ?? []);
   if (plan.ok !== true) return { ok: false, code: 'invalid_request', message: plan.message };
+  const planRecipeTitleAmbiguous = plan.edits.some((edit) =>
+    planRecipeIdentityIsAmbiguous(context, edit, instruction)
+  );
 
   let cooking: ShisoKitchenTask['cooking'];
   if (args.cooking !== undefined) {
@@ -185,6 +242,7 @@ export function buildKitchenTask(
     plan_revision: context.plan_revision,
     shopping_revision: context.shopping_revision,
     plan_edits: plan.edits.map((edit) => ({ ...edit })),
+    ...(plan.edits.length > 0 ? { plan_recipe_title_ambiguous: planRecipeTitleAmbiguous } : {}),
     ...(shopping !== undefined
       ? {
           shopping: {
@@ -279,6 +337,12 @@ export async function executeKitchenTask(
    * or reduced grant stops the remainder; completed receipts stay truthful.
    */
   authorizationStillCurrent?: () => boolean,
+  /**
+   * ASA-03-R1-F1: final turn-authority boundary. Even an approved or standing
+   * task may not cross into a mutation adapter when the current objective has
+   * narrowed mutation authority (for example an explicit read-only request).
+   */
+  turnAllowsMutation?: () => boolean,
 ): Promise<KitchenTaskExecution> {
   const receipts: ShisoObservationOk[] = [];
   const failure = (message: string): KitchenTaskExecution => ({
@@ -292,6 +356,17 @@ export async function executeKitchenTask(
     receipts.push({ ok: true, tool: 'propose_kitchen_task', summary, data: Object.freeze(data) });
   };
   const authorizationFailure = (step: string): KitchenTaskExecution | null => {
+    if (turnAllowsMutation !== undefined) {
+      let permitted = false;
+      try {
+        permitted = turnAllowsMutation() === true;
+      } catch {
+        permitted = false;
+      }
+      if (!permitted) {
+        return failure(`The current user instruction restricts kitchen changes before the ${step} step. Nothing further was executed.`);
+      }
+    }
     if (authorizationStillCurrent === undefined || authorizationStillCurrent()) return null;
     return failure(`The kitchen grant changed before the ${step} step. Nothing further was executed.`);
   };

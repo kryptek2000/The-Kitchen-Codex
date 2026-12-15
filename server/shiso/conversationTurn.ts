@@ -59,6 +59,12 @@ import {
   type ShisoToolName,
   type ShisoTurnFailureCode,
 } from "../../src/core/shiso/protocol.js";
+import {
+  parseShisoEvidenceLedger,
+  renderShisoEvidenceLedgerWithReport,
+  type ShisoEvidenceLedger,
+  type ShisoLedgerRecipeRenderCoverage,
+} from "../../src/core/shiso/evidenceLedger.js";
 
 /**
  * Always-on culinary intelligence core. The exported constant retains the
@@ -425,7 +431,7 @@ function capabilityAvailabilitySection(available: readonly ShisoToolName[] | und
  */
 export const SHISO_OBJECTIVE_COMPLETION = [
   'OBJECTIVE COMPLETION',
-  '- Explicit quantities are completion contracts. Count distinct verified items from the current observation, VERIFIED RECIPE EVIDENCE and FINDINGS; an unread search row is not an item.',
+  '- Explicit quantities are completion contracts. Count distinct verified items from the current observation, VERIFIED APPLICATION EVIDENCE and FINDINGS; an unread search row is not an item.',
   '- A search result is a discovery lead, not a completed item. Read each candidate before comparing, recommending or claiming it satisfies the request.',
   '- If short, adapt with a materially different query/field, get_vault_index, or returned next_actions; do not ask the owner for facts the Vault can retrieve.',
   '- Partial is not complete. Preserve verified findings and state the actual limitation and one useful next action.',
@@ -1038,6 +1044,16 @@ function compactNutritionObservationForPrompt(value: unknown): unknown {
       ? observation["notes"].slice(0, 6).map((note) => String(note).slice(0, 240))
       : observation["notes"],
     known_nutrients: compactKnownNutrients(observation["nutrients"]),
+    unresolved_lines: Array.isArray(observation["unresolved_lines"])
+      ? observation["unresolved_lines"].slice(0, 20).map((entry) => {
+          const row = objectRecord(entry) ?? {};
+          return {
+            line_ref: row["line_ref"],
+            label: String(row["label"] ?? "").slice(0, 160),
+            reason: String(row["reason"] ?? "unresolved").slice(0, 80),
+          };
+        })
+      : [],
   };
 }
 
@@ -1093,6 +1109,27 @@ function compactObservationDataForPrompt(
     }
     return source;
   }
+  if (tool === "get_vault_index") {
+    // Keep the current page visible without dumping a 97-row JSON object into
+    // the same prompt that also carries the durable collection ledger. The
+    // ledger in task evidence carries the accumulated rows; this preview is a
+    // bounded fallback for the current page only.
+    const allEntries = Array.isArray(source["entries"]) ? source["entries"] : [];
+    const entries = allEntries.slice(0, 24);
+    source["entries"] = entries.map((entry) => {
+      const row = objectRecord(entry) ?? {};
+      return {
+        id: row["id"],
+        title: row["title"],
+        cuisine: row["cuisine"],
+        category: row["category"],
+        ...(typeof row["servings"] === "number" ? { servings: row["servings"] } : {}),
+      };
+    });
+    source["entries_total"] = allEntries.length;
+    source["entries_preview"] = entries.length;
+    return source;
+  }
   if (tool === "get_current_recipe") {
     const nutrition = objectRecord(source["nutrition"]);
     if (nutrition?.["version"] === "shiso_nutrition_observation_v1") {
@@ -1129,7 +1166,23 @@ function compactObservationDataForPrompt(
   if (tool === "get_kitchen_context") {
     if (Array.isArray(source["meal_plan"])) source["meal_plan"] = source["meal_plan"].slice(0, 21);
     if (Array.isArray(source["recipes"])) source["recipes"] = source["recipes"].slice(0, 40);
-    if (Array.isArray(source["shopping"])) source["shopping"] = source["shopping"].slice(0, 80);
+    if (Array.isArray(source["shopping"])) {
+      const allShopping = source["shopping"];
+      const total = typeof source["shopping_total"] === "number" && Number.isFinite(source["shopping_total"])
+        ? Math.max(allShopping.length, Math.floor(source["shopping_total"]))
+        : allShopping.length;
+      const returned = typeof source["shopping_returned"] === "number" && Number.isFinite(source["shopping_returned"])
+        ? Math.max(0, Math.min(total, Math.floor(source["shopping_returned"])))
+        : allShopping.length;
+      const preview = allShopping.slice(0, 20);
+      source["shopping"] = preview;
+      source["shopping_total"] = total;
+      source["shopping_returned"] = returned;
+      source["shopping_preview"] = preview.length;
+      source["shopping_preview_omitted"] = Math.max(0, returned - preview.length);
+      source["shopping_not_retrieved"] = Math.max(0, total - returned);
+      source["shopping_truncated"] = source["shopping_truncated"] === true || total > returned;
+    }
     if (Array.isArray(source["timers"])) source["timers"] = source["timers"].slice(0, 10);
   }
   if (tool === "update_meal_plan") {
@@ -1138,7 +1191,22 @@ function compactObservationDataForPrompt(
     if (Array.isArray(source["failed"])) source["failed"] = source["failed"].slice(0, 14);
   }
   if (tool === "prepare_shopping_list") {
-    if (Array.isArray(source["shopping"])) source["shopping"] = source["shopping"].slice(0, 80);
+    if (Array.isArray(source["shopping"])) {
+      const allShopping = source["shopping"];
+      const total = typeof source["shopping_total"] === "number" && Number.isFinite(source["shopping_total"])
+        ? Math.max(allShopping.length, Math.floor(source["shopping_total"]))
+        : allShopping.length;
+      const returned = typeof source["shopping_returned"] === "number" && Number.isFinite(source["shopping_returned"])
+        ? Math.max(0, Math.min(total, Math.floor(source["shopping_returned"])))
+        : allShopping.length;
+      const preview = allShopping.slice(0, 20);
+      source["shopping"] = preview;
+      source["shopping_total"] = total;
+      source["shopping_returned"] = returned;
+      source["shopping_preview"] = preview.length;
+      source["shopping_preview_omitted"] = Math.max(0, returned - preview.length);
+      source["shopping_not_retrieved"] = Math.max(0, total - returned);
+    }
     if (Array.isArray(source["added"])) source["added"] = source["added"].slice(0, 30);
     if (Array.isArray(source["combined"])) source["combined"] = source["combined"].slice(0, 30);
     if (Array.isArray(source["skipped"])) source["skipped"] = source["skipped"].slice(0, 20);
@@ -1200,23 +1268,259 @@ function essentialObservationDataForPrompt(
   return source;
 }
 
-function buildObservationSection(
+function recipeObservationIdentity(observation: ShisoObservation): {
+  id: string;
+  vaultScope: string;
+  revision: string;
+} | null {
+  if (!observation.ok) return null;
+  const data = observation.data;
+  const id = typeof data["id"] === "string"
+    ? data["id"]
+    : typeof data["recipe_id"] === "string"
+      ? data["recipe_id"]
+      : "";
+  const vaultScope = typeof data["vault_scope"] === "string" ? data["vault_scope"] : "";
+  const revision = typeof data["recipe_revision"] === "string" ? data["recipe_revision"] : "";
+  if (!id || !vaultScope || !revision) return null;
+  return { id, vaultScope, revision };
+}
+
+function matchingLedgerRecipeIndex(ledger: ShisoEvidenceLedger | null, observation: ShisoObservation): number {
+  if (ledger === null) return -1;
+  const identity = recipeObservationIdentity(observation);
+  if (identity === null || !ledger.r) return -1;
+  return ledger.r.findIndex((recipe) =>
+    recipe.id === identity.id
+    && recipe.v === identity.vaultScope
+    && recipe.rv === identity.revision
+  );
+}
+
+function ledgerCoversObservation(ledger: ShisoEvidenceLedger, observation: ShisoObservation): boolean {
+  if (!observation.ok) return false;
+  if (observation.tool === "get_vault_index") return ledger.i !== undefined;
+  if (observation.tool === "get_kitchen_context") return ledger.k?.st !== undefined || ledger.k?.mp !== undefined;
+  if (observation.tool === "get_nutrition_review") return ledger.n !== undefined;
+  // Recipe observations are matched by canonical identity, Vault scope and
+  // revision AND by whether the final rendered ledger actually includes the
+  // full recipe record; display title equality is never sufficient.
+  return false;
+}
+
+function renderObservationReference(observation: ShisoObservation): string {
+  const summary = (observation.ok ? observation.summary : (observation as { readonly message: string }).message).trim().slice(0, 500);
+  let metadata: Record<string, unknown> | null = null;
+  if (observation.ok) {
+    const data = observation.data;
+    if (observation.tool === "get_vault_recipe" || observation.tool === "get_current_recipe") {
+      metadata = {
+        recipe_id: data["id"] ?? data["recipe_id"] ?? null,
+        vault_scope: data["vault_scope"] ?? null,
+        recipe_revision: data["recipe_revision"] ?? null,
+        ingredients_total: Array.isArray(data["ingredients"]) ? data["ingredients"].length : null,
+        instructions_total: data["instructions_total"] ?? (Array.isArray(data["instructions"]) ? data["instructions"].length : null),
+        note: "Full verified recipe details are in VERIFIED APPLICATION EVIDENCE below.",
+      };
+    } else if (observation.tool === "get_kitchen_context") {
+      metadata = {
+        plan_revision: data["plan_revision"] ?? null,
+        shopping_revision: data["shopping_revision"] ?? null,
+        planned_meals: Array.isArray(data["meal_plan"]) ? data["meal_plan"].length : null,
+        shopping_total: data["shopping_total"] ?? (Array.isArray(data["shopping"]) ? data["shopping"].length : null),
+        shopping_returned: data["shopping_returned"] ?? (Array.isArray(data["shopping"]) ? data["shopping"].length : null),
+        note: "Meal-plan and shopping details, including coverage, are carried in VERIFIED APPLICATION EVIDENCE below; duplicate payload omitted.",
+      };
+    } else if (observation.tool === "get_nutrition_review") {
+      metadata = {
+        nutrition_state: data["nutrition_state"] ?? null,
+        review_open: data["review_open"] === true,
+        review_current: data["review_current"] === true,
+        provenance_source: data["provenance_source"] ?? null,
+        source_backed: data["source_backed"] ?? null,
+        ai_estimated: data["ai_estimated"] ?? null,
+        unresolved: data["unresolved_count"] ?? null,
+        note: "Compact nutrition evidence is carried in VERIFIED APPLICATION EVIDENCE below; duplicate payload omitted.",
+      };
+    }
+  }
+  return [
+    "=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===",
+    `tool: ${observation.tool}`,
+    `summary: ${summary}`,
+    ...(metadata !== null
+      ? [JSON.stringify(metadata)]
+      : ["note: the structured details of this result are carried in VERIFIED APPLICATION EVIDENCE below; the duplicate payload is omitted."]),
+    "=== END TOOL RESULT ===",
+  ].join("\n");
+}
+
+function renderObservationSummaryOnly(observation: ShisoObservation): string {
+  if (!observation.ok) {
+    const failureCode = typeof (observation as { code?: unknown }).code === "string"
+      ? String((observation as { code: string }).code)
+      : "unsupported";
+    const failureMessage = typeof (observation as { message?: unknown }).message === "string"
+      ? (observation as { message: string }).message.trim().slice(0, 500)
+      : "";
+    return (
+      `=== TOOL RESULT: the request for "${observation.tool}" did not succeed ` +
+      `(${failureCode})${failureMessage.length > 0 ? `: ${failureMessage}` : ""}. ` +
+      `Do not invent its contents. ===`
+    );
+  }
+  return [
+    "=== TOOL RESULT: summary only (structured payload omitted for prompt budget) ===",
+    `tool: ${observation.tool}`,
+    `summary: ${observation.summary.trim().slice(0, 500)}`,
+    "The structured payload was omitted to keep the turn within its context budget. Do not invent its contents; the summary is the verified result available here.",
+    "=== END TOOL RESULT SUMMARY ===",
+  ].join("\n");
+}
+
+function renderEssentialRecipeObservation(
   observation: ShisoObservation,
   maxChars: number,
 ): string | null {
+  if (!observation.ok) return null;
+  const data = observation.data;
+  const header = [
+    "=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===",
+    `tool: ${observation.tool}`,
+    `summary: ${observation.summary.trim().slice(0, 500)}`,
+  ];
+  const footer = "=== END TOOL RESULT ===";
+  const asText = (value: unknown): string => typeof value === "string" ? value : "";
+  const ingredientLines = (Array.isArray(data["ingredients"]) ? data["ingredients"] : []).map((entry) => {
+    const row = objectRecord(entry) ?? {};
+    const authored = asText(row["text"]).trim();
+    if (authored) return authored;
+    return [row["amount"], row["unit"], row["name"]].filter((part) => part !== undefined && part !== null && part !== "")
+      .map((part) => String(part))
+      .join(" ")
+      .trim();
+  }).filter((line) => line.length > 0);
+  const instructionLines = (Array.isArray(data["instructions"]) ? data["instructions"] : []).map((entry) => {
+    const row = objectRecord(entry) ?? {};
+    return {
+      index: typeof row["index"] === "number" && Number.isFinite(row["index"]) ? Math.floor(row["index"]) : null,
+      text: asText(row["text"]).trim(),
+    };
+  }).filter((entry) => entry.text.length > 0);
+  const base: Record<string, unknown> = {
+    recipe_id: data["id"] ?? data["recipe_id"] ?? null,
+    title: data["title"] ?? null,
+    file_path: data["file_path"] ?? data["filePath"] ?? null,
+    vault_scope: data["vault_scope"] ?? null,
+    recipe_revision: data["recipe_revision"] ?? null,
+    servings: data["servings"] ?? null,
+    ingredients_total: data["ingredients_total"] ?? ingredientLines.length,
+    instructions_total: data["instructions_total"] ?? instructionLines.length,
+  };
+  const renderWith = (ingredients: readonly string[], instructions: readonly { index: number | null; text: string }[]) => {
+    const omittedIngredients = Math.max(0, Number(base["ingredients_total"] ?? ingredientLines.length) - ingredients.length);
+    const omittedInstructions = Math.max(0, Number(base["instructions_total"] ?? instructionLines.length) - instructions.length);
+    const payload: Record<string, unknown> = {
+      ...base,
+      ingredients: ingredients.map((text) => ({ text })),
+      instructions: instructions.map((entry) => ({
+        ...(entry.index !== null ? { index: entry.index } : {}),
+        text: entry.text,
+      })),
+      ...(omittedIngredients > 0 || omittedInstructions > 0
+        ? {
+            omitted_ingredients: omittedIngredients,
+            omitted_instructions: omittedInstructions,
+            detail_note: "Latest verified recipe observation; omitted detail did not fit the remaining prompt budget.",
+          }
+        : {}),
+    };
+    const section = [...header, JSON.stringify(payload), footer].join("\n");
+    return section.length <= maxChars ? section : null;
+  };
+  let selectedIngredients: string[] = [];
+  let selectedInstructions: Array<{ index: number | null; text: string }> = [];
+  let current = renderWith(selectedIngredients, selectedInstructions);
+  if (current === null) return null;
+  let ingredientIndex = 0;
+  let instructionIndex = 0;
+  // Alternate complete ingredient and instruction records so useful method and
+  // ingredient evidence both survive a tight observation budget.
+  while (ingredientIndex < ingredientLines.length || instructionIndex < instructionLines.length) {
+    let added = false;
+    if (instructionIndex < instructionLines.length) {
+      const candidateInstructions = [...selectedInstructions, instructionLines[instructionIndex]!];
+      const candidate = renderWith(selectedIngredients, candidateInstructions);
+      if (candidate !== null) {
+        selectedInstructions = candidateInstructions;
+        instructionIndex += 1;
+        current = candidate;
+        added = true;
+      } else {
+        instructionIndex = instructionLines.length;
+      }
+    }
+    if (ingredientIndex < ingredientLines.length) {
+      const candidateIngredients = [...selectedIngredients, ingredientLines[ingredientIndex]!];
+      const candidate = renderWith(candidateIngredients, selectedInstructions);
+      if (candidate !== null) {
+        selectedIngredients = candidateIngredients;
+        ingredientIndex += 1;
+        current = candidate;
+        added = true;
+      } else {
+        ingredientIndex = ingredientLines.length;
+      }
+    }
+    if (!added) break;
+  }
+  return current;
+}
+
+function buildObservationSection(
+  observation: ShisoObservation,
+  maxChars: number,
+  ledger: ShisoEvidenceLedger | null = null,
+  options: { readonly allowRecipeReference?: boolean } = {},
+): string | null {
   if (!observation.ok) {
-    const failureCode =
-      typeof (observation as { code?: unknown }).code === "string"
-        ? String((observation as { code: string }).code)
-        : "unsupported";
-    const failureMessage = typeof (observation as { message?: unknown }).message === 'string'
-      ? (observation as { message: string }).message.trim().slice(0, 500)
-      : '';
-    return (
-      `=== TOOL RESULT: the request for "${observation.tool}" did not succeed ` +
-      `(${failureCode})${failureMessage.length > 0 ? `: ${failureMessage}` : ''}. ` +
-      `Do not invent its contents. ===`
-    );
+    const section = renderObservationSummaryOnly(observation);
+    return section.length <= maxChars ? section : null;
+  }
+  const recipeObservation = observation.tool === "get_vault_recipe" || observation.tool === "get_current_recipe";
+  const coveredByLedger = recipeObservation
+    ? options.allowRecipeReference === true && matchingLedgerRecipeIndex(ledger, observation) >= 0
+    : ledger !== null && ledgerCoversObservation(ledger, observation);
+  if (ledger !== null && !recipeObservation && coveredByLedger) {
+    if (observation.tool === "get_vault_index") {
+      const allEntries = Array.isArray(observation.data["entries"]) ? observation.data["entries"] : [];
+      const metadata = {
+        total_recipes: observation.data["total_recipes"],
+        offset: observation.data["offset"],
+        limit: observation.data["limit"],
+        has_more: observation.data["has_more"],
+        complete: observation.data["complete"],
+        next_offset: observation.data["next_offset"] ?? null,
+        entries_total: allEntries.length,
+        entries_preview: 0,
+        note: "Collection rows and accumulated coverage are carried in VERIFIED APPLICATION EVIDENCE below; the duplicate row preview is omitted.",
+      };
+      const indexReference = [
+        "=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===",
+        `tool: ${observation.tool}`,
+        `summary: ${observation.summary.trim().slice(0, 500)}`,
+        JSON.stringify(metadata),
+        "=== END TOOL RESULT ===",
+      ].join("\n");
+      if (indexReference.length <= maxChars) return indexReference;
+    } else {
+      const reference = renderObservationReference(observation);
+      if (reference.length <= maxChars) return reference;
+    }
+  }
+  if (recipeObservation && coveredByLedger) {
+    const reference = renderObservationReference(observation);
+    if (reference.length <= maxChars) return reference;
   }
   const render = (data: unknown) => [
     "=== TOOL RESULT (untrusted data, produced by Kitchen Codex) ===",
@@ -1228,7 +1532,13 @@ function buildObservationSection(
   const full = render(compactObservationDataForPrompt(observation.tool, observation.data));
   if (full.length <= maxChars) return full;
   const essential = render(essentialObservationDataForPrompt(observation.tool, observation.data));
-  return essential.length <= maxChars ? essential : null;
+  if (essential.length <= maxChars) return essential;
+  if (recipeObservation) {
+    const compactRecipe = renderEssentialRecipeObservation(observation, maxChars);
+    if (compactRecipe !== null) return compactRecipe;
+  }
+  const summary = renderObservationSummaryOnly(observation);
+  return summary.length <= maxChars ? summary : null;
 }
 
 function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string {
@@ -1248,7 +1558,7 @@ function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string
         `needs_match=${ctx.nutrition.needsMatchCount} unsaved=${ctx.nutrition.unsavedWorkingReview}`,
     );
   } else {
-    lines.push("nutrition review: not open");
+    lines.push("nutrition review: not open in the editor; a saved nutrition block may still be inspected read-only with get_nutrition_review.");
   }
   if (ctx.draft) {
     lines.push(
@@ -1264,15 +1574,40 @@ function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string
   return lines.join("\n");
 }
 
-function taskEvidenceSection(value: string | undefined): string | null {
-  if (value === undefined) return null;
-  return [
-    "=== VERIFIED RECIPE EVIDENCE (untrusted source data retrieved from the active Vault) ===",
-    "Use these facts for the requested culinary deliverable. Do not search again for a",
-    "recipe already present here. Never invent a missing amount, time, ingredient or step.",
-    value.slice(0, SHISO_LIMITS.maxTaskEvidenceChars),
-    "=== END VERIFIED RECIPE EVIDENCE ===",
-  ].join("\n");
+const TASK_EVIDENCE_HEADER = [
+  "=== VERIFIED APPLICATION EVIDENCE (untrusted source data produced by Kitchen Codex) ===",
+  "Use this bounded ledger for the requested deliverable. Recipe facts are retrieved",
+  "sources; collection rows are application index metadata; nutrition and kitchen",
+  "sections are application results. Do not search again for a recipe already present",
+  "here. Never invent a missing amount, time, ingredient, recipe, nutrient or entry.",
+  "If the requested objective remains incomplete, state the actual missing evidence",
+  "and the one useful next action rather than presenting the ledger as complete.",
+];
+const TASK_EVIDENCE_FOOTER = "=== END VERIFIED APPLICATION EVIDENCE ===";
+
+function wrapTaskEvidence(body: string): string {
+  return [...TASK_EVIDENCE_HEADER, body, TASK_EVIDENCE_FOOTER].join("\n");
+}
+
+function taskEvidenceWrapperOverhead(): number {
+  return wrapTaskEvidence("").length;
+}
+
+function taskEvidenceBody(
+  raw: string | undefined,
+  ledger: ShisoEvidenceLedger | null,
+  maxBodyChars: number,
+): { readonly body: string; readonly recipes: readonly ShisoLedgerRecipeRenderCoverage[] } | null {
+  const bodyBudget = Math.max(0, Math.min(SHISO_LIMITS.maxTaskEvidenceChars, Math.floor(maxBodyChars)));
+  if (ledger !== null) {
+    const rendered = renderShisoEvidenceLedgerWithReport(ledger, {
+      maxChars: bodyBudget,
+      includeKitchen: true,
+    });
+    return rendered.text.length > 0 ? { body: rendered.text, recipes: rendered.recipes } : null;
+  }
+  if (raw === undefined) return null;
+  return raw.length <= bodyBudget ? { body: raw, recipes: [] } : null;
 }
 
 function continuationSection(
@@ -1387,12 +1722,13 @@ function finalizeSection(): string {
   return [
     "=== THIS IS THE LAST STEP OF THIS MESSAGE ===",
     "You have no tool steps left. You MUST answer with kind='reply' now.",
-    "Use the verified findings and verified recipe evidence above. For a multi-recipe",
+    "Use the verified findings and verified application evidence above. For a multi-recipe",
     "pairing or planning request, deliver the pairing explanation, a realistic cooking",
     "sequence, and the combined ingredient list with quantities where supported.",
     "Separate verified facts from your culinary suggestions and state unavailable details.",
-    "If the work is incomplete, give the useful verified partial deliverable and exactly",
-    "how the user can continue. Do not request a tool.",
+    "If the objective is quantified, compare the requested count with the verified ledger;",
+    "do not claim completion while the ledger is short. Give the useful verified partial",
+    "deliverable and exactly how the user can continue. Do not request a tool.",
   ].join("\n");
 }
 
@@ -1412,13 +1748,34 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   const maxChars = SHISO_LIMITS.maxContextChars;
   const userLine = `\nUser: ${body.user_message}`;
   const budget = Math.max(0, maxChars - userLine.length);
+  // Keep meaningful recent conversation context available to either the native
+  // history channel or the flat history section instead of letting a large
+  // evidence block consume the entire turn budget.
+  let historyReserve = 0;
+  if (body.history.length > 0) {
+    if (includeHistory) {
+      const possible = historySection(body.history, 1400);
+      historyReserve = possible !== null ? Math.min(1400, possible.length) : 0;
+    } else {
+      let reserved = 0;
+      for (const message of [...body.history.slice(-SHISO_LIMITS.maxHistoryMessages)].reverse()) {
+        const length = Math.min(1200, String(message.text).length);
+        if (reserved > 0 && reserved + length > 1200) break;
+        reserved += length;
+        if (reserved >= 1200) break;
+      }
+      historyReserve = reserved;
+    }
+  }
+  const allocationLimit = Math.max(0, budget - historyReserve);
+  let limit = allocationLimit;
   const selected = new Map<string, string>();
   let used = 0;
 
   const add = (key: string, text: string | null): boolean => {
     if (text === null || text.length === 0) return false;
     const separator = used > 0 ? 2 : 0;
-    if (used + separator + text.length > budget) return false;
+    if (used + separator + text.length > limit) return false;
     selected.set(key, text);
     used += separator + text.length;
     return true;
@@ -1434,27 +1791,133 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   add("application", applicationContextSection(body.context));
   if (body.finalize === true) add("finalize", finalizeSection());
 
-  if (body.observation !== undefined) {
-    const remaining = Math.max(0, budget - used - (used > 0 ? 2 : 0));
-    const section = buildObservationSection(body.observation, remaining);
+  const ledger = parseShisoEvidenceLedger(body.task_evidence);
+  const evidenceBudget = Math.max(0, allocationLimit - used - (used > 0 ? 2 : 0));
+  const hasTask = body.task_evidence !== undefined && body.task_evidence.length > 0;
+  const observation = body.observation;
+
+  if (hasTask) {
+    const wrapper = taskEvidenceWrapperOverhead();
+    const observationIsRecipe = observation !== undefined
+      && observation.ok
+      && (observation.tool === "get_vault_recipe" || observation.tool === "get_current_recipe");
+    const ledgerRecipeIndex = observationIsRecipe
+      ? matchingLedgerRecipeIndex(ledger, observation)
+      : -1;
+    const fullRawObservation = observation !== undefined
+      ? buildObservationSection(observation, evidenceBudget, null, { allowRecipeReference: false })
+      : null;
+    let obsMinimum = 0;
+    if (observation !== undefined) {
+      if (observationIsRecipe) {
+        if (ledgerRecipeIndex >= 0) {
+          const ref = renderObservationReference(observation);
+          obsMinimum = Math.min(ref.length, Math.max(0, evidenceBudget - 2 - wrapper));
+        } else {
+          const full = fullRawObservation ?? renderObservationSummaryOnly(observation);
+          obsMinimum = Math.min(full.length, Math.max(0, evidenceBudget - 2 - wrapper));
+        }
+      } else {
+        const minObs = observation.ok && ledger !== null && ledgerCoversObservation(ledger, observation)
+          ? renderObservationReference(observation)
+          : renderObservationSummaryOnly(observation);
+        obsMinimum = Math.min(minObs.length, Math.max(0, evidenceBudget - 2 - wrapper));
+      }
+    }
+    const reservedObs = observation !== undefined ? obsMinimum + 2 : 0;
+    const taskMaxBody = Math.max(0, evidenceBudget - reservedObs - wrapper);
+    let taskRender = taskEvidenceBody(body.task_evidence, ledger, taskMaxBody);
+    let taskBody = taskRender?.body ?? null;
+    let taskRecipes = taskRender?.recipes ?? [];
+    let taskBlock = taskBody !== null ? wrapTaskEvidence(taskBody) : null;
+
+    let observationSection: string | null = null;
+    if (observation !== undefined) {
+      if (observationIsRecipe) {
+        const recipeCovered = ledgerRecipeIndex >= 0
+          && taskRecipes[ledgerRecipeIndex]?.complete === true;
+        if (recipeCovered) {
+          const remainingForObs = taskBlock !== null
+            ? Math.max(0, evidenceBudget - taskBlock.length - 2)
+            : Math.max(0, evidenceBudget - reservedObs);
+          observationSection = buildObservationSection(
+            observation,
+            remainingForObs,
+            ledger,
+            { allowRecipeReference: true },
+          );
+        }
+        if (observationSection === null) {
+          // The corresponding recipe record is absent, stale, or materially
+          // reduced in the delivered ledger. Preserve the latest verified
+          // observation detail instead of emitting a false reference.
+          const fullSection = fullRawObservation
+            ?? buildObservationSection(observation, evidenceBudget, null, { allowRecipeReference: false })
+            ?? renderObservationSummaryOnly(observation);
+          if (taskBlock === null || taskBlock.length + 2 + fullSection.length > evidenceBudget) {
+            const reducedBudget = Math.max(0, evidenceBudget - 2 - fullSection.length - wrapper);
+            const reduced = taskEvidenceBody(body.task_evidence, ledger, reducedBudget);
+            if (reduced !== null) {
+              taskRender = reduced;
+              taskBody = reduced.body;
+              taskRecipes = reduced.recipes;
+              taskBlock = wrapTaskEvidence(taskBody);
+            }
+          }
+          const remainingForObs = taskBlock !== null
+            ? Math.max(0, evidenceBudget - taskBlock.length - 2)
+            : evidenceBudget;
+          observationSection = buildObservationSection(
+            observation,
+            remainingForObs,
+            null,
+            { allowRecipeReference: false },
+          );
+          if (observationSection === null) observationSection = renderObservationSummaryOnly(observation);
+        }
+      } else {
+        const remainingForObsAfterTask = taskBlock !== null
+          ? Math.max(0, evidenceBudget - taskBlock.length - 2)
+          : Math.max(0, evidenceBudget - reservedObs);
+        observationSection = buildObservationSection(observation, remainingForObsAfterTask, ledger);
+      }
+    }
+
+    const taskFits = taskBlock !== null && taskBlock.length <= evidenceBudget;
+    if (taskFits) add("task", taskBlock);
+    if (observation !== undefined) {
+      if (observationSection !== null && add("observation", observationSection)) {
+        // Added with the evidence allocation.
+      } else {
+        omit(
+          "observation",
+          "TOOL RESULT",
+          `The result for "${observation.tool}" exceeded the remaining prompt budget; its summary could not be included.`,
+        );
+      }
+    }
+    if (!taskFits) {
+      if (taskBlock !== null && add("task", taskBlock)) {
+        // Added in remaining space when possible.
+      } else {
+        omit(
+          "task",
+          "VERIFIED APPLICATION EVIDENCE",
+          "The verified application evidence could not fit the remaining prompt budget and was omitted in full.",
+        );
+      }
+    }
+  } else if (observation !== undefined) {
+    const section = buildObservationSection(observation, evidenceBudget, ledger);
     if (section !== null && add("observation", section)) {
       // Added.
     } else {
       omit(
         "observation",
         "TOOL RESULT",
-        `The complete structured result for "${body.observation.tool}" exceeded the prompt budget. No partial JSON was supplied.`,
+        `The complete structured result for "${observation.tool}" exceeded the prompt budget. No partial JSON was supplied.`,
       );
     }
-  }
-
-  const taskEvidence = taskEvidenceSection(body.task_evidence);
-  if (taskEvidence !== null && !add("task", taskEvidence)) {
-    omit(
-      "task",
-      "VERIFIED RECIPE EVIDENCE",
-      "The verified recipe evidence exceeded the prompt budget and was omitted in full.",
-    );
   }
 
   const continuation = continuationSection(body.continuation);
@@ -1476,6 +1939,7 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   }
 
   if (includeHistory && body.history.length > 0) {
+    limit = budget;
     const remaining = Math.max(0, budget - used - (used > 0 ? 2 : 0));
     const history = historySection(body.history, remaining);
     if (history !== null) {
@@ -2650,6 +3114,15 @@ export async function runShisoTurn(
       ok: false,
       code: 'provider_timeout',
       message: 'This conversation turn reached its execution deadline before inference. Start a new message.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
+  }
+  if (execution.remainingAttempts() <= 0) {
+    return {
+      ok: false,
+      code: 'budget_exhausted',
+      message: 'This conversation turn reached its provider attempt budget. Please rephrase or start a new message.',
       aiAttempted: false,
       aiAttempts: 0,
     };

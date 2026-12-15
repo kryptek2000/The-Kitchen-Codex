@@ -39,8 +39,16 @@ export const SHISO_ENDPOINT = '/api/shiso/turn';
 // ---------------------------------------------------------------------------
 
 export const SHISO_LIMITS = Object.freeze({
-  /** Model invocations allowed for one user turn (tool steps + final reply). */
-  maxModelInvocationsPerTurn: 6,
+  /**
+   * Model invocations allowed for one user turn (tool steps + final reply).
+   *
+   * ASA-03-R1: aligned with the existing eight-tool ceiling. The previous six
+   * decisions reserved the sixth for synthesis, leaving only five useful tool
+   * steps even though eight tool operations were advertised. Nine decisions
+   * permit eight tool steps plus the final synthesis. Hard per-turn ceiling;
+   * provider attempts and wall-clock time remain independently bounded.
+   */
+  maxModelInvocationsPerTurn: 9,
   /**
    * Tool executions allowed for one user turn.
    *
@@ -77,8 +85,13 @@ export const SHISO_LIMITS = Object.freeze({
   maxAssistantMessageChars: 8000,
   /** Maximum characters of recipe/nutrition context sent per turn. */
   maxContextChars: 12000,
-  /** Bounded verified recipe evidence carried across multi-step Vault tasks. */
-  maxTaskEvidenceChars: 5000,
+  /**
+   * Bounded verified application evidence carried across multi-step tasks.
+   * Includes recipe facts, accumulated Vault collection metadata, kitchen
+   * entries and compact nutrition read evidence. Still inside the turn-data
+   * budget; it is not a second unbounded context store.
+   */
+  maxTaskEvidenceChars: 10000,
   /** USDA catalog search result ceiling (the authority's own max is 100). */
   maxSearchResults: 20,
   /** Maximum Vault recipes returned by one agent search. */
@@ -964,6 +977,8 @@ export interface ShisoKitchenTask {
   readonly plan_revision: string;
   readonly shopping_revision: string;
   readonly plan_edits: readonly ShisoMealPlanEditArgs[];
+  /** Application-only marker: canonical plan recipe/command identity was positively verified as unique and matching the proposed ID for this instruction. */
+  readonly plan_recipe_title_ambiguous?: boolean;
   readonly shopping?: {
     readonly already_have?: readonly string[];
     readonly extra_items?: readonly ShisoShoppingExtraItem[];
@@ -1011,6 +1026,12 @@ export interface ShisoKitchenContextOutcome {
   readonly recipes: readonly ShisoKitchenRecipeView[];
   readonly recipe_count: number;
   readonly shopping: readonly ShisoKitchenShoppingItemView[];
+  /** Actual total shopping-list entries in the live owner (may exceed the bounded read). */
+  readonly shopping_total?: number;
+  /** Entries returned by this bounded kitchen-context read. */
+  readonly shopping_returned?: number;
+  /** True when shopping_total exceeds the bounded read / returned entries. */
+  readonly shopping_truncated?: boolean;
   readonly cooking: { readonly recipe_id: string; readonly recipe_title: string; readonly servings: number } | null;
   readonly timers: readonly ShisoTimerView[];
   readonly vault: { readonly connected: boolean; readonly writable: boolean };
@@ -1062,6 +1083,9 @@ export interface ShisoShoppingSuccess {
   readonly skipped: readonly { readonly text: string; readonly reason: string }[];
   readonly ambiguous: readonly { readonly ingredient: string; readonly reason: string }[];
   readonly shopping: readonly ShisoKitchenShoppingItemView[];
+  readonly shopping_total?: number;
+  readonly shopping_returned?: number;
+  readonly shopping_truncated?: boolean;
   readonly shopping_revision: string;
   readonly plan_revision: string;
   readonly partial: boolean;

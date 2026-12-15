@@ -126,7 +126,7 @@ describe('ACI-06 task scope coverage', () => {
     }))).toBe(false);
   });
 
-  it('requires every material scope and refuses a partial grant', () => {
+  it('requires every material scope for non-plan tasks and never covers plan mutations by standing grant', () => {
     const compound = task({
       plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_id: 'r1', recipe_title: 'One' }],
       shopping: {},
@@ -134,22 +134,33 @@ describe('ACI-06 task scope coverage', () => {
     });
     expect(kitchenScopesCoverTask(true, {
       plan: true,
+      shopping: true,
+      cooking: true,
+      timers: true,
+    }, compound)).toBe(false);
+
+    const nonPlan = task({
+      shopping: {},
+      timers: [{ action: 'start', label: 'Sear', minutes: 5 }],
+    });
+    expect(kitchenScopesCoverTask(true, {
+      plan: false,
       shopping: false,
       cooking: false,
       timers: true,
-    }, compound)).toBe(false);
+    }, nonPlan)).toBe(false);
     expect(kitchenScopesCoverTask(true, {
-      plan: true,
+      plan: false,
       shopping: true,
       cooking: false,
       timers: true,
-    }, compound)).toBe(true);
+    }, nonPlan)).toBe(true);
     expect(kitchenScopesCoverTask(false, {
       plan: true,
       shopping: true,
       cooking: true,
       timers: true,
-    }, compound)).toBe(false);
+    }, nonPlan)).toBe(false);
   });
 
   it('binds coverage to the persisted record and Vault', () => {

@@ -113,7 +113,7 @@ describe('ASA-02-F1 turn-wide execution authority', () => {
     expect(fake.state.calls).toBe(3);
   });
 
-  it('caps six decisions at twelve cumulative physical attempts', async () => {
+  it('caps continuous decisions at twelve cumulative physical attempts', async () => {
     const lease = createShisoExecutionLease();
     const script: Step[] = [];
     for (let i = 0; i < 6; i += 1) {

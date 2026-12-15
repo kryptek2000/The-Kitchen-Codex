@@ -333,7 +333,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
   const authorizerFor = (scopes: ShisoKitchenAuthorityScopes) => (task: ShisoKitchenTask) =>
     kitchenScopesCoverTask(true, scopes, task);
 
-  it('executes a covered compound task once without another confirmation', async () => {
+  it('requires one consolidated confirmation for a multi-meal compound task and executes the approved task', async () => {
     const kitchen = makeKitchen();
     let confirmations = 0;
     const result = await run(
@@ -355,7 +355,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
       },
     );
     expect(result.ok).toBe(true);
-    expect(confirmations).toBe(0);
+    expect(confirmations).toBe(1);
     expect(result.toolsUsed).toContain('propose_kitchen_task');
     expect(kitchen.plan.filter((day) => day.dinner?.recipeTitle).length).toBe(5);
     expect(kitchen.shopping.some((group) => group.items.some((item) => item.text.includes('chicken')))).toBe(true);
@@ -397,27 +397,27 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
     expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Old Dinner');
   });
 
-  it('requires a fresh confirmation after the grant is revoked', async () => {
+  it('requires fresh consolidated confirmation for each plan proposal even with an active grant', async () => {
     const kitchen = makeKitchen();
     let active = true;
     let confirmations = 0;
     const authorize = (task: ShisoKitchenTask) => active && kitchenScopesCoverTask(true, allScopes, task);
-    const confirm = () => { confirmations += 1; return false; };
+    const confirm = () => { confirmations += 1; return confirmations === 1; };
 
-    await run('Plan Monday dinner.', [
+    await run('Plan Pasta for Monday dinner for two.', [
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });
-    expect(confirmations).toBe(0);
+    expect(confirmations).toBe(1);
     expect(kitchen.plan.find((day) => day.dayName === 'Monday')?.dinner?.recipeTitle).toBe('Pasta');
 
     active = false;
     const snapshot = JSON.stringify(kitchen.plan);
-    await run('Swap Monday dinner to Roast.', [
+    await run('Plan Roast for Monday dinner for two.', [
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Roast', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });
-    expect(confirmations).toBe(1);
+    expect(confirmations).toBe(2);
     expect(JSON.stringify(kitchen.plan)).toBe(snapshot);
   });
 

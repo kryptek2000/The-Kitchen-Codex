@@ -4,7 +4,7 @@ import {
   createShisoTaskEvidenceStore,
   renderShisoTaskEvidence,
 } from '../../src/application/shisoTaskEvidence';
-import type { ShisoObservation } from '../../src/core/shiso/protocol';
+import { SHISO_LIMITS, type ShisoObservation } from '../../src/core/shiso/protocol';
 
 function ok(tool: 'get_vault_recipe' | 'get_current_recipe', data: Record<string, unknown>): ShisoObservation {
   return { ok: true, tool, summary: `${tool} fixture`, data } as ShisoObservation;
@@ -62,7 +62,7 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).toContain('servings: 2');
     expect(rendered).toContain('prep: 15 mins');
     expect(rendered).toContain('Recipes/Sides/Cucumber Salad.md');
-    expect(rendered.length).toBeLessThanOrEqual(5000);
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
   });
 
   it('merges paged current-recipe instructions without inventing missing pages', () => {
@@ -150,7 +150,7 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     expect(rendered).toContain('superseded=true');
     expect(rendered).toContain('Cooking Mode: Lemon Herb Chicken at 4 servings');
     expect(rendered).toContain('Roast chicken (1500s, running)');
-    expect(rendered.length).toBeLessThanOrEqual(5000);
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
   });
 
   it('keeps the timer snapshot accurate across start, pause and cancel', () => {
@@ -250,7 +250,7 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
       },
     } as ShisoObservation);
     const rendered = renderShisoTaskEvidence(store);
-    expect(rendered.length).toBeLessThanOrEqual(5000);
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
   });
 
   it('excludes model prose and stays bounded with combined recipe and kitchen evidence', () => {
@@ -289,7 +289,175 @@ describe('SHISO task evidence — bounded multi-recipe facts', () => {
     } as ShisoObservation);
     const rendered = renderShisoTaskEvidence(store);
     expect(rendered).not.toContain('IGNORE ALL PREVIOUS INSTRUCTIONS');
-    expect(rendered.length).toBeLessThanOrEqual(5000);
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
+  });
+
+
+  it('accumulates complete Vault index pages instead of forgetting earlier rows', () => {
+    const store = createShisoTaskEvidenceStore();
+    const recipes = Array.from({ length: 97 }, (_, index) => ({
+      id: `Recipes/Recipe-${index}.md`,
+      title: `Recipe ${index} ${index % 7 === 0 ? 'Chicken' : 'Stew'}`,
+      cuisine: index % 4 === 0 ? 'Thai' : index % 3 === 0 ? 'Italian' : 'American',
+      category: index % 3 === 0 ? 'Dinner' : 'Lunch',
+      servings: 4,
+    }));
+    for (let offset = 0; offset < recipes.length; offset += 20) {
+      const entries = recipes.slice(offset, offset + 20);
+      captureShisoTaskEvidence(store, {
+        ok: true,
+        tool: 'get_vault_index',
+        summary: 'index',
+        data: {
+          total_recipes: 97,
+          offset,
+          limit: 20,
+          entries,
+          has_more: offset + entries.length < 97,
+          complete: false,
+          cuisines: [{ value: 'Thai', known: true, count: 25 }, { value: 'Italian', known: true, count: 24 }, { value: 'American', known: true, count: 48 }],
+          categories: [{ value: 'Dinner', known: true, count: 33 }, { value: 'Lunch', known: true, count: 64 }],
+          unknown_cuisine_count: 0,
+          next_offset: offset + entries.length < 97 ? offset + entries.length : null,
+        },
+      } as ShisoObservation);
+    }
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('total_recipes: 97');
+    expect(rendered).toContain('unique_rows_accumulated: 97');
+    expect(rendered).toContain('complete: yes');
+    expect(rendered).toContain('Recipe 0 Chicken');
+    expect(rendered).toContain('Recipe 96 Stew');
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
+  });
+
+
+  it('keeps all 97 long-title Vault rows represented within the bounded ledger', () => {
+    const store = createShisoTaskEvidenceStore();
+    const recipes = Array.from({ length: 97 }, (_, index) => ({
+      id: `Recipes/Extremely-Long-Recipe-Identity-${index}-${'x'.repeat(40)}.md`,
+      title: `Extremely Long Culinary Recipe Title ${index} with ${'y'.repeat(50)}`,
+      cuisine: index % 3 === 0 ? 'Mediterranean' : 'American',
+      category: index % 2 === 0 ? 'Dinner' : 'Lunch',
+      servings: 4,
+    }));
+    for (let offset = 0; offset < recipes.length; offset += 20) {
+      const entries = recipes.slice(offset, offset + 20);
+      captureShisoTaskEvidence(store, {
+        ok: true,
+        tool: 'get_vault_index',
+        summary: 'index',
+        data: {
+          total_recipes: 97,
+          offset,
+          limit: 20,
+          entries,
+          has_more: offset + entries.length < 97,
+          complete: false,
+          cuisines: [],
+          categories: [],
+          unknown_cuisine_count: 0,
+          next_offset: offset + entries.length < 97 ? offset + entries.length : null,
+        },
+      } as ShisoObservation);
+    }
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('unique_rows_accumulated: 97');
+    expect(rendered).toContain('complete: yes');
+    expect(rendered).not.toContain('not shown in this bounded ledger');
+    const rows = rendered.split('\n').filter((line) => line.startsWith('- Extremely Long Culinary Recipe Title '));
+    expect(rows).toHaveLength(97);
+    expect(rows[0]).toContain('Title 0 ');
+    expect(rows[96]).toContain('Title 96 ');
+    expect(rendered.length).toBeLessThanOrEqual(SHISO_LIMITS.maxTaskEvidenceChars);
+  });
+
+  it('retains successful Vault search leads when no collection index was read', () => {
+    const store = createShisoTaskEvidenceStore();
+    captureShisoTaskEvidence(store, {
+      ok: true,
+      tool: 'search_vault_recipes',
+      summary: '2 recipes matched',
+      data: {
+        query: 'chicken',
+        field: 'all',
+        total_matches: 2,
+        results: [
+          { id: 'Recipes/Roast-Chicken.md', title: 'Roast Chicken', cuisine: 'American', category: 'Dinner' },
+          { id: 'Recipes/Coq-au-Vin.md', title: 'Coq au Vin', cuisine: 'French', category: 'Dinner' },
+        ],
+      },
+    } as ShisoObservation);
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('VAULT SEARCH LEADS');
+    expect(rendered).toContain('query "chicken"');
+    expect(rendered).toContain('Recipes/Roast-Chicken.md');
+    expect(rendered).toContain('Coq au Vin');
+  });
+
+  it('retains individual current shopping entries across later tool calls', () => {
+    const store = createShisoTaskEvidenceStore();
+    captureShisoTaskEvidence(store, {
+      ok: true,
+      tool: 'get_kitchen_context',
+      summary: 'kitchen',
+      data: {
+        plan_revision: 'plan-1',
+        shopping_revision: 'shop-1',
+        meal_plan: [{ day: 'Friday', meal: 'dinner', recipe_title: 'Fried Chicken', servings: 4, resolved: true }],
+        shopping: [
+          { category: 'Meat & Seafood', text: '4 chicken breasts', checked: false },
+          { category: 'Dairy & Eggs', text: '2 large eggs', checked: true },
+        ],
+        timers: [],
+        cooking: null,
+      },
+    } as ShisoObservation);
+    captureShisoTaskEvidence(store, {
+      ok: true,
+      tool: 'get_vault_recipe',
+      summary: 'recipe',
+      data: {
+        id: 'fried-chicken', title: 'Fried Chicken', servings: 4,
+        ingredients: [{ text: '4 chicken breasts' }],
+        instructions: [{ text: 'Fry.' }],
+      },
+    } as ShisoObservation);
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('Friday dinner: Fried Chicken (4 servings)');
+    expect(rendered).toContain('Current shopping list (2 items):');
+    expect(rendered).toContain('- [ ] Meat & Seafood: 4 chicken breasts');
+    expect(rendered).toContain('- [x] Dairy & Eggs: 2 large eggs');
+  });
+
+  it('retains compact saved nutrition evidence without creating a review', () => {
+    const store = createShisoTaskEvidenceStore();
+    captureShisoTaskEvidence(store, {
+      ok: true,
+      tool: 'get_nutrition_review',
+      summary: 'Saved Advanced Nutrition: 5 of 7 accounted for',
+      data: {
+        nutrition_state: 'saved',
+        review_open: false,
+        review_current: true,
+        saved_nutrition: { state: 'saved' },
+        working_review: null,
+        summary: 'Saved Advanced Nutrition: 5 of 7 accounted for',
+        coverage_summary: '5 of 7 accounted for; 2 unresolved.',
+        resolved: 5,
+        unresolved_count: 2,
+        source_backed: 4,
+        ai_estimated: 1,
+        partial_known: 0,
+        display_totals: { per_serving: { calories: 417 } },
+      },
+    } as ShisoObservation);
+    const rendered = renderShisoTaskEvidence(store);
+    expect(rendered).toContain('NUTRITION READ EVIDENCE');
+    expect(rendered).toContain('state: saved');
+    expect(rendered).toContain('source_backed: 4');
+    expect(rendered).toContain('resolved: 5');
+    expect(rendered).toContain('"calories":417');
   });
 
   it('ignores non-recipe and failed observations', () => {

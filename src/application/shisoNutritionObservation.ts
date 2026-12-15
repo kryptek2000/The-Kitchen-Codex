@@ -103,6 +103,12 @@ export interface ShisoNutritionObservation {
   readonly provenance: ShisoNutritionObservationProvenance;
   /** Stable canonical ingredient handles for a cross-recipe identity check. */
   readonly line_refs: readonly string[];
+  /** Bounded read-only labels for lines the review did not resolve. */
+  readonly unresolved_lines?: ReadonlyArray<{
+    readonly line_ref: string;
+    readonly label: string;
+    readonly reason: string;
+  }>;
   readonly notes: readonly string[];
 }
 
@@ -203,6 +209,32 @@ function lineRefsFromRecipe(recipe: unknown): string[] {
     // Fall through to the saved block's own references.
   }
   return [];
+}
+
+function lineLabelsFromRecipe(recipe: unknown): ReadonlyMap<string, string> {
+  try {
+    const adapted = adaptRecipe(recipe as never);
+    if (!adapted.ok) return new Map();
+    return new Map(adapted.recipe.adapted.map((entry) => [
+      entry.line_ref,
+      (entry.ingredient.original || entry.ingredient.name || '').trim().slice(0, 160),
+    ]));
+  } catch {
+    return new Map();
+  }
+}
+
+function unresolvedLineEvidence(
+  recipe: unknown,
+  unresolved: readonly { readonly line_ref: string; readonly reason?: string }[],
+  fallback: ReadonlyMap<string, string> = new Map(),
+): ShisoNutritionObservation['unresolved_lines'] {
+  const labels = new Map([...fallback, ...lineLabelsFromRecipe(recipe)]);
+  return Object.freeze(unresolved.slice(0, 20).map((entry) => Object.freeze({
+    line_ref: entry.line_ref,
+    label: labels.get(entry.line_ref) || 'authored ingredient line',
+    reason: typeof entry.reason === 'string' && entry.reason ? entry.reason : 'unresolved',
+  })));
 }
 
 function emptyObservation(
@@ -344,6 +376,9 @@ export function buildSavedNutritionObservation(
         schema: block.schema,
       }),
       line_refs: Object.freeze(lineRefsFromRecipe(recipe)),
+      ...(Array.isArray(block.unresolved) && block.unresolved.length > 0
+        ? { unresolved_lines: unresolvedLineEvidence(recipe, block.unresolved) }
+        : {}),
       notes: Object.freeze(notes),
     });
   }
@@ -485,6 +520,9 @@ export function buildWorkingNutritionObservation(args: {
       schema: null,
     }),
     line_refs: Object.freeze(preview.ingredients.map((entry) => entry.line_ref)),
+    ...(preview.unresolved.length > 0
+      ? { unresolved_lines: unresolvedLineEvidence(null, preview.unresolved, new Map(preview.ingredients.map((entry) => [entry.line_ref, entry.original_text.slice(0, 160)]))) }
+      : {}),
     notes: Object.freeze(notes),
   });
 }
