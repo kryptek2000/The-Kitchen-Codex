@@ -1544,7 +1544,7 @@ describe('SHISO agent foundation real App save closure', () => {
     });
     const result = await capability.inventoryImages!({ status: 'missing', limit: 20 });
     expect(result.entries.map((entry) => entry.title)).toEqual(['No Image One', 'No Image Two']);
-    expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, unknown: 0 });
+    expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, external: 0, unknown: 0 });
   }, 90000);
 
   it('NUT-AUTH-02 regression: standing nutrition withholds a pending SHISO ingredient edit', async () => {

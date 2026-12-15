@@ -94,7 +94,8 @@ export const SHISO_CORE_PROMPT = [
   "CAPABILITY INDEX",
   "The application may expose these bounded capabilities. Use only the ones relevant to the current objective:",
   "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, inventory_vault_images",
-  "- generate_recipe_image (explicit user request only; existing quote and confirmation flow)",
+  "- generate_recipe_image (explicit image request; exact targets, consolidated batch approval, quote/confirmation/save; never saves)",
+  "- localize_recipe_images (explicitly approved external-image localization; no generation fallback)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
@@ -192,7 +193,8 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "CAPABILITY INDEX",
   "The application may expose these bounded capabilities. Use only the ones relevant to the current objective:",
   "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, inventory_vault_images",
-  "- generate_recipe_image (explicit user request only; existing quote and confirmation flow)",
+  "- generate_recipe_image (explicit image request; exact targets, consolidated batch approval, quote/confirmation/save; never saves)",
+  "- localize_recipe_images (explicitly approved external-image localization; no generation fallback)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
@@ -387,8 +389,8 @@ const SHISO_CAPABILITY_CONTRACTS = [
   '- get_vault_status {}; get_vault_index {offset?, limit?}: identity/counts; complete collection index (aggregates, total, has_more, complete) for coverage, not a search sample.',
   '- search_vault_recipes {query, field?, limit?}: bounded text search (max 20, no pagination); lookup, not coverage.',
   '- get_vault_recipe {recipe_id} / select_vault_recipe {recipe_id}: read one / bind current.',
-  '- inventory_vault_images {status?, offset?, limit?}: paginated image inventory.',
-  '- generate_recipe_image {}: MUTATING; explicit image request only; existing quote/confirmation/save controls.',
+  '- inventory_vault_images: image inventory (status/counts/coverage).',
+  '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
   '- load_usda_catalog {}; get_nutrition_review {include_ingredients?}; get_branded_evidence {}: catalogue; current review; accepted branded contributions.',
   '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search / record + real portions.',
   '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING working review; never invent grams.',
@@ -663,21 +665,27 @@ const SYSTEM_PROMPT = [
   "- After a search identifies the intended recipe, use select_vault_recipe to",
   "  bind the next operation to that recipe. The application invalidates that",
   "  selection when the active Vault changes.",
-  "- For questions about which recipes have no images, broken images, valid images,",
-  "  or unverified images, call inventory_vault_images. Never answer that structured",
-  "  question by searching for the text 'no image'.",
-  "- To generate an image for the current recipe, call generate_recipe_image ONLY when",
-  "  the current user message explicitly asks for an image for the selected recipe. A",
-  "  good idea is not authorization; without that request the application rejects the",
-  "  capability. The application uses its existing image provider, quote, and",
-  "  confirmation flow. For paid/variable models the user must confirm the quote in the",
-  "  image panel; a preview is never saved automatically. Never claim an image is saved",
-  "  unless the application confirms the explicit Save action. Tell the user to confirm",
-  "  ONLY when the latest image observation says confirmation is required. A failure or",
-  "  an inactive workflow is reported plainly with the one retry action; never point at",
-  "  a confirmation panel that is not awaiting confirmation. If an earlier message said",
-  "  a panel was waiting but the current context shows no pending image workflow, correct",
-  "  that plainly instead of repeating the stale instruction.",
+  "- For image-status questions (missing, broken, valid, external, unverified/unknown),",
+  "  call inventory_vault_images. Never answer that structured",
+  "  question by searching for the text 'no image'. Unknown is not missing; report",
+  "  counts and scan coverage truthfully. Inventory never contacts remote hosts or generates.",
+  "- Generating, replacing or localizing images is NOT creating a new recipe. Never",
+  "  call recipe creation for an image-only instruction or contextual image follow-up.",
+  "- Use generate_recipe_image only when the current user message explicitly asks for",
+  "  image work on the selected recipe or an inventoried target set. Pass canonical",
+  "  recipe_ids from Vault tools when naming recipes, omit them to use application",
+  "  inventory targets, use operation='replace' only for an explicit replacement, and",
+  "  pass visual_direction only from the owner's styling words. Paid/variable models",
+  "  need quote confirmation; a multi-recipe batch always needs ONE consolidated",
+  "  target-set approval listing exact recipes and count before generation. Previews",
+  "  are never saved automatically; never claim a save without the application's",
+  "  confirmation, report partial/failed/interrupted batch receipts, and never retry",
+  "  a paid call automatically. Point to confirmation only when the latest observation",
+  "  says confirmation is required; correct a stale panel instruction plainly.",
+  "- Use localize_recipe_images for externally linked recipe images. The application",
+  "  resolves exact targets and requires one explicit approval listing them before",
+  "  contacting hosts through the SSRF-safe proxy. Never substitute generation when",
+  "  localization is unavailable, declined or fails; keep the original external reference.",
   "",
   "ACT WHEN THE USER ASKS — DO NOT ASK PERMISSION FOR WORK THEY ALREADY REQUESTED",
   "- If the user asks you to investigate, check, analyse, search, show, explain, compare",
@@ -922,8 +930,9 @@ const SYSTEM_PROMPT = [
     "search_vault_recipes      search the active Vault by title, ingredient, category, or metadata",
     "get_vault_recipe          retrieve a bounded recipe detail from the active Vault",
     "select_vault_recipe       bind an authorized Vault recipe as the current SHISO subject",
-    "inventory_vault_images    read the live Vault image inventory (missing/broken/valid/unknown) with counts and pagination",
-    "generate_recipe_image     start the application's existing image-generation flow for the current recipe (preview/approval; never auto-saves)",
+    "inventory_vault_images    read the live Vault image inventory (missing/broken/valid/external/unknown) with counts, coverage and pagination",
+    "generate_recipe_image     start the application's existing image-generation flow for exact recipe target(s) (single quote/confirmation or consolidated batch approval; preview/approval; never auto-saves)",
+    "localize_recipe_images    download and save externally linked recipe images after explicit target-set approval (SSRF-safe; never substitutes generation)",
     "load_usda_catalog         ask the application to load its authenticated USDA catalog",
     "get_nutrition_review      read the canonical nutrition state: saved, applied working-copy, and/or calculated-but-not-applied review; includes entire-recipe and per-serving totals, coverage, provenance, and missing/partial flags",
     "get_branded_evidence      read accepted USDA Branded product evidence in the working review",
@@ -960,7 +969,7 @@ const SYSTEM_PROMPT = [
   "TOOL ARGUMENTS — EXACT JSON KEYS (never invent key names)",
   "- A tool call is {\"kind\":\"tool_request\",\"tool\":\"<name>\",\"args\":{...}}.",
   "- No arguments: get_nutrition_review, get_branded_evidence, investigate_unresolved_ingredients,",
-  "  get_vault_status, load_usda_catalog, run_nutrition_analysis, complete_nutrition, get_capability_status, apply_nutrition_review, save_working_recipe, generate_recipe_image.",
+  "  get_vault_status, load_usda_catalog, run_nutrition_analysis, complete_nutrition, get_capability_status, apply_nutrition_review, save_working_recipe, generate_recipe_image, localize_recipe_images.",
   "- {\"tool\":\"get_current_recipe\",\"instruction_offset\":0,\"instruction_limit\":20} (use next_instruction_offset until complete)",
   "- {\"tool\":\"investigate_ingredient_amount\",\"line_ref\":\"<from get_current_recipe>\"}",
   "- {\"tool\":\"search_usda_foods\",\"query\":\"...\"}",
@@ -970,7 +979,10 @@ const SYSTEM_PROMPT = [
   "- {\"tool\":\"get_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
   "- {\"tool\":\"select_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
   "- {\"tool\":\"inventory_vault_images\",\"status\":\"missing\",\"limit\":20,\"offset\":0}",
-  "- {\"tool\":\"generate_recipe_image\"}",
+  "- {\"tool\":\"generate_recipe_image\"} (current/contextual target; operation defaults to generate)",
+  "- {\"tool\":\"generate_recipe_image\",\"recipe_ids\":[\"<canonical id from inventory/search>\"],\"operation\":\"generate\",\"visual_direction\":\"<bounded owner styling direction>\"}",
+  "- {\"tool\":\"generate_recipe_image\",\"recipe_ids\":[\"<canonical id>\"],\"operation\":\"replace\"}",
+  "- {\"tool\":\"localize_recipe_images\",\"recipe_ids\":[\"<canonical id>\"]}",
   "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<from get_current_recipe>\",\"new_name\":\"turkey\"}]}",
   "- {\"tool\":\"apply_ingredient_edits\",\"edits\":[{\"line_ref\":\"<ref>\",\"new_text\":\"<complete reformatted line>\"}]}",
   "- {\"tool\":\"correct_nutrition_ingredient\",\"line_ref\":\"<from get_current_recipe>\",\"corrected_text\":\"1 cup cooked rice\"}",
@@ -1998,6 +2010,8 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool, status: 'all', offset: 0, limit: 20 };
     case 'generate_recipe_image':
       return { tool };
+    case 'localize_recipe_images':
+      return { tool };
     case 'load_usda_catalog':
       return { tool };
     case 'get_nutrition_review':
@@ -2266,7 +2280,7 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
     }
     case 'inventory_vault_images': {
       const rawStatus = rec['status'];
-      const status = rawStatus === 'missing' || rawStatus === 'broken' || rawStatus === 'valid' || rawStatus === 'unknown' || rawStatus === 'all'
+      const status = rawStatus === 'missing' || rawStatus === 'broken' || rawStatus === 'valid' || rawStatus === 'external' || rawStatus === 'unknown' || rawStatus === 'all'
         ? rawStatus
         : 'all';
       const rawOffset = rec['offset'];
@@ -2279,8 +2293,57 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         : 20;
       return { tool, status, offset, limit };
     }
-    case 'generate_recipe_image':
-      return { tool };
+    case 'generate_recipe_image': {
+      let recipe_ids: string[] | undefined;
+      if (rec['recipe_ids'] !== undefined) {
+        const rawIds = rec['recipe_ids'];
+        if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > SHISO_LIMITS.maxImageTaskTargets) return null;
+        const normalized: string[] = [];
+        for (const entry of rawIds) {
+          if (typeof entry !== 'string') return null;
+          const id = entry.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+          if (!id) return null;
+          if (!normalized.includes(id)) normalized.push(id);
+        }
+        if (normalized.length === 0) return null;
+        recipe_ids = normalized;
+      }
+      const rawOperation = rec['operation'];
+      const operation = rawOperation === undefined
+        ? 'generate'
+        : rawOperation === 'generate' || rawOperation === 'replace'
+          ? rawOperation
+          : null;
+      if (operation === null) return null;
+      const rawDirection = rec['visual_direction'];
+      if (rawDirection !== undefined && typeof rawDirection !== 'string') return null;
+      const visual_direction = typeof rawDirection === 'string'
+        ? rawDirection.trim().slice(0, SHISO_LIMITS.maxImageVisualDirectionChars) || undefined
+        : undefined;
+      return {
+        tool,
+        ...(recipe_ids !== undefined ? { recipe_ids } : {}),
+        operation,
+        ...(visual_direction !== undefined ? { visual_direction } : {}),
+      };
+    }
+    case 'localize_recipe_images': {
+      let recipe_ids: string[] | undefined;
+      if (rec['recipe_ids'] !== undefined) {
+        const rawIds = rec['recipe_ids'];
+        if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > SHISO_LIMITS.maxImageTaskTargets) return null;
+        const normalized: string[] = [];
+        for (const entry of rawIds) {
+          if (typeof entry !== 'string') return null;
+          const id = entry.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+          if (!id) return null;
+          if (!normalized.includes(id)) normalized.push(id);
+        }
+        if (normalized.length === 0) return null;
+        recipe_ids = normalized;
+      }
+      return { tool, ...(recipe_ids !== undefined ? { recipe_ids } : {}) };
+    }
     case 'load_usda_catalog':
       return { tool };
     case 'get_nutrition_review':

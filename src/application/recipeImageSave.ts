@@ -142,6 +142,13 @@ export interface GeneratedImageSaveInput {
    * sets this only after the user approves the save.
    */
   approved: boolean;
+  /**
+   * ASA-04: an explicitly authorized replacement operation may replace an
+   * existing recipe image (valid, broken or external). The old asset file is
+   * preserved; it is never deleted or overwritten in place. Default false keeps
+   * the existing safe recovery behavior.
+   */
+  replaceExisting?: boolean;
 }
 
 export interface GeneratedImageSaveResult {
@@ -154,6 +161,8 @@ export interface GeneratedImageSaveResult {
   registration?: 'registered' | 'failed' | 'skipped-inactive' | 'unavailable';
   /** Scope-owned rendering URL when registration succeeded. */
   blobUrl?: string;
+  /** The canonical image reference before an authorized replacement. */
+  previousImageRef?: string;
 }
 
 /** Conflict/rejection reasons (stable, safe to surface; no secrets/prompt). */
@@ -267,7 +276,7 @@ export async function saveGeneratedRecipeImageToVault(
     throw new RecipeImageSaveConflictError('RECIPE_CHANGED', 'The recipe has changed since this image was generated. Please regenerate.');
   }
 
-  const conflictCheck = async (): Promise<void> => {
+  const conflictCheck = async (): Promise<string> => {
     // (c) Re-read the FULL canonical recipe Markdown.
     const markdown = await vault.readText(input.recipePath);
     // (d) SHA-256 of the FULL canonical Markdown text (not selected fields).
@@ -288,14 +297,15 @@ export async function saveGeneratedRecipeImageToVault(
       validateLocalBytes: (bytes) => sniffMime(bytes) !== undefined,
     });
     // Eligible: no image at all, or a BROKEN LOCAL reference (repair). Remote /
-    // data references and valid local images are NEVER silently replaced.
-    if (health.kind !== 'missing' && health.kind !== 'broken_local') {
+    // data references and valid local images are NEVER silently replaced unless
+    // this save belongs to an explicit replace operation authorized by the user.
+    if (input.replaceExisting !== true && health.kind !== 'missing' && health.kind !== 'broken_local') {
       throw new RecipeImageSaveConflictError(
         'IMAGE_ALREADY_PRESENT',
         'This recipe already has a valid image. Remove it first if you want to replace it.'
       );
     }
-    return undefined;
+    return markdown;
   };
 
   // Pre-lock conflict pass: rejects the common conflicts without serializing.
@@ -306,7 +316,7 @@ export async function saveGeneratedRecipeImageToVault(
   // concurrently; no global lock. The authoritative conflict re-check runs
   // INSIDE the critical section.
   return withGeneratedSaveLock(input.recipePath, async () => {
-    await conflictCheck();
+    const previousMarkdown = await conflictCheck();
 
     // (h) Choose a safe, collision-free asset path INSIDE the critical section
     // (exists() -> suffix -> re-check loop; never overwrite an existing asset).
@@ -358,10 +368,12 @@ export async function saveGeneratedRecipeImageToVault(
     }
 
     // (j) Update the canonical Markdown: image field + namespaced provenance.
+    let canonicalMarkdownWritten = false;
+    let previousImageRef: string | undefined;
     try {
-      const markdown = await vault.readText(input.recipePath);
       const fileName = input.recipePath.split('/').pop() || input.recipePath;
-      const recipe = parseObsidianRecipeMarkdown(markdown, fileName, input.recipePath);
+      const recipe = parseObsidianRecipeMarkdown(previousMarkdown, fileName, input.recipePath);
+      previousImageRef = typeof recipe.image === 'string' && recipe.image.trim() ? recipe.image.trim() : undefined;
       const generatedAt = (deps.now ?? (() => new Date()))().toISOString();
       recipe.image = chosenAssetPath;
       // Dedicated namespaced frontmatter (nested YAML round-trip is proven safe:
@@ -390,6 +402,7 @@ export async function saveGeneratedRecipeImageToVault(
       const updatedMarkdown = serializeRecipePreservingContent(recipe);
       // (k) Write the Markdown through the canonical VaultAdapter path.
       await vault.writeText(input.recipePath, updatedMarkdown);
+      canonicalMarkdownWritten = true;
       // (k2) Read the exact canonical file back before reporting success. The
       // adapter may ignore a write, target a different path, or a later writer
       // may already have replaced it. A success result must mean the image
@@ -411,9 +424,31 @@ export async function saveGeneratedRecipeImageToVault(
       }
       savedGeneratedAt = generatedAt;
     } catch (markdownError) {
+      // If the Markdown write committed but verification failed (readback or
+      // image-health), restore the previous canonical Markdown so the existing
+      // recipe/image relationship is preserved. Best-effort only; the primary
+      // bounded error is always what the caller receives.
+      if (canonicalMarkdownWritten) {
+        try {
+          if (typeof vault.writeTextIfUnchanged === 'function') {
+            const current = await vault.readText(input.recipePath).catch(() => undefined);
+            if (typeof current === 'string') {
+              await vault.writeTextIfUnchanged(input.recipePath, previousMarkdown, current);
+            } else {
+              await vault.writeText(input.recipePath, previousMarkdown);
+            }
+          } else {
+            await vault.writeText(input.recipePath, previousMarkdown);
+          }
+        } catch {
+          // The previous relationship could not be restored; do not mask the
+          // primary error and never claim the save succeeded.
+        }
+      }
       // (l) Orphan rollback: preserve the asset unless ownership is proven.
       // Byte equality alone cannot prove transaction ownership, so cleanup is
       // reported as incomplete rather than deleting a possibly adopted file.
+      // The prior image asset is never deleted or overwritten in place.
       try {
         console.warn('Image asset cleanup skipped: transaction ownership could not be proven. The asset was preserved.');
       } catch (cleanupError) {
@@ -465,6 +500,7 @@ export async function saveGeneratedRecipeImageToVault(
       generatedAt: savedGeneratedAt,
       registration,
       blobUrl,
+      ...(previousImageRef !== undefined ? { previousImageRef } : {}),
     };
   });
 }

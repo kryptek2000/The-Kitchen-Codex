@@ -405,7 +405,7 @@ function vaultWith(entries: Array<{ recipe_id: string; title: string; status: 'm
     getSelectedRecipe: () => null,
     inventoryImages: async () => ({
       entries,
-      counts: { missing: entries.filter((e) => e.status === 'missing').length, broken: 0, valid: entries.filter((e) => e.status === 'valid').length, unknown: 0 },
+      counts: { missing: entries.filter((e) => e.status === 'missing').length, broken: 0, valid: entries.filter((e) => e.status === 'valid').length, external: 0, unknown: 0 },
       total_recipes: 3,
       total_matches: entries.length,
       offset: 0,

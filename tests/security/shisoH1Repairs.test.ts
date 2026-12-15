@@ -458,6 +458,7 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     // capability; it cannot write the Vault or persist independently.
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
+    expect(SHISO_TOOL_NAMES).toContain('localize_recipe_images');
     expect(SHISO_TOOL_NAMES).toContain('select_usda_nutrition_source');
     expect(SHISO_TOOL_NAMES).toContain('correct_nutrition_ingredient');
     // ACI-03 adds deterministic yield scaling through the trusted working-copy
@@ -469,7 +470,7 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES.length).toBe(32);
+    expect(SHISO_TOOL_NAMES.length).toBe(33);
     expect(SHISO_TOOL_NAMES).toContain('get_vault_index');
   });
 

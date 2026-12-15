@@ -13,7 +13,7 @@
 
 const GENERIC_TOKENS = new Set([
   'a', 'an', 'the', 'and', 'or', 'with', 'without', 'image', 'images', 'photo', 'photos',
-  'picture', 'pictures', 'photograph', 'illustration', 'recipe', 'recipes', 'dish', 'dishes',
+  'picture', 'pictures', 'photograph', 'illustration', 'recipe', 'recipes', 'dish', 'dishes', 'imag',
   'meal', 'for', 'me', 'my', 'our', 'some', 'new', 'please', 'shiso', 'create', 'created',
   'make', 'making', 'generate', 'generated', 'write', 'build', 'that', 'this', 'which',
   'using', 'style', 'version', 'want', 'need', 'would', 'like', 'serve', 'serves', 'people',
@@ -22,6 +22,10 @@ const GENERIC_TOKENS = new Set([
   'fresh', 'chopped', 'diced', 'sliced', 'minced', 'ground', 'dried', 'large', 'small',
   'medium', 'pinch', 'cup', 'cups', 'tbsp', 'tsp', 'ounce', 'ounces', 'pound', 'pounds',
   'clove', 'cloves', 'can', 'cans', 'bunch', 'bunches', 'sprig', 'sprigs',
+  // ASA-04: image-operation pronouns/states are never a requested dish.
+  'them', 'these', 'those', 'all', 'it', 'one', 'ones', 'missing', 'broken',
+  'external', 'unknown', 'unverified', 'valid', 'existing', 'localize', 'localise',
+  'download', 'replace', 'save', 'remove',
 ]);
 
 /** Bounded principal-food groups. Words are ingredients/categories, not dishes. */

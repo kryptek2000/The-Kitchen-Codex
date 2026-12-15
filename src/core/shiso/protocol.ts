@@ -102,6 +102,10 @@ export const SHISO_LIMITS = Object.freeze({
   maxImageInventoryResults: 50,
   /** Maximum live Vault recipes scanned by one image-inventory call. */
   maxImageInventoryScan: 1000,
+  /** Maximum exact canonical recipe targets in one image task/batch. */
+  maxImageTaskTargets: 8,
+  /** Maximum owner visual-direction guidance retained for one image task. */
+  maxImageVisualDirectionChars: 500,
   /** Portion candidates returned per inspected record. */
   maxPortionCandidates: 25,
   /** Count-portion candidates returned per inspected record. */
@@ -289,6 +293,7 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'select_vault_recipe',
   'inventory_vault_images',
   'generate_recipe_image',
+  'localize_recipe_images',
   'load_usda_catalog',
   'get_nutrition_review',
   'get_branded_evidence',
@@ -389,17 +394,35 @@ export type ShisoToolArgs =
   | {
       /** Read-only image inventory over the live Vault snapshot. */
       readonly tool: 'inventory_vault_images';
-      readonly status?: 'all' | 'missing' | 'broken' | 'valid' | 'unknown';
+      readonly status?: 'all' | 'missing' | 'broken' | 'valid' | 'external' | 'unknown';
       readonly offset?: number;
       readonly limit?: number;
     }
   | {
       /**
-       * Starts the EXISTING image recovery flow for the current canonical recipe.
-       * The application owns provider selection, quoting, confirmation, preview,
-       * and the explicit Save control. This tool never saves.
+       * Starts the EXISTING image recovery flow for exact canonical recipe
+       * target(s). The application owns target resolution, provider selection,
+       * quoting, consolidated batch approval, confirmation, preview, and the
+       * explicit Save control. This tool never saves an image.
        */
       readonly tool: 'generate_recipe_image';
+      /** Exact canonical recipe ids resolved from application Vault tools. */
+      readonly recipe_ids?: readonly string[];
+      /** Generate for missing/broken image targets, or explicitly replace. */
+      readonly operation?: 'generate' | 'replace';
+      /** Bounded owner visual direction; applied as styling guidance only. */
+      readonly visual_direction?: string;
+    }
+  | {
+      /**
+       * Localizes existing externally linked recipe images. The application
+       * resolves exact targets/references and requires one explicit approval
+       * before contacting external hosts through the existing SSRF-safe path.
+       * It never generates replacement imagery.
+       */
+      readonly tool: 'localize_recipe_images';
+      /** Exact canonical recipe ids resolved from application Vault tools. */
+      readonly recipe_ids?: readonly string[];
     }
   | { readonly tool: 'load_usda_catalog' }
   | { readonly tool: 'get_nutrition_review'; readonly include_ingredients?: boolean }
@@ -1214,6 +1237,11 @@ export type ShisoObservationFailureCode =
   // current turn (or the authorization belonged to a different recipe). No
   // vault write occurred; Shiso must ask for the explicit instruction.
   | 'save_not_authorized'
+  // ASA-04 image atelier: target resolution, authorization, and localization
+  // failures are precise so SHISO never invents generation/download results.
+  | 'image_task_rejected'
+  | 'image_localization_declined'
+  | 'image_localization_unavailable'
   | 'unsupported';
 
 // ---------------------------------------------------------------------------
@@ -1424,7 +1452,14 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         semantic_key: { type: 'string', maxLength: 200 },
         include_ingredients: { type: 'boolean' },
         statuses: { type: 'array', items: { type: 'string', enum: ['needs_amount', 'needs_match'] } },
-        status: { type: 'string', enum: ['all', 'missing', 'broken', 'valid', 'unknown'] },
+        status: { type: 'string', enum: ['all', 'missing', 'broken', 'valid', 'external', 'unknown'] },
+        recipe_ids: {
+          type: 'array',
+          maxItems: 8,
+          items: { type: 'string', maxLength: 240 },
+        },
+        operation: { type: 'string', enum: ['generate', 'replace'] },
+        visual_direction: { type: 'string', maxLength: 500 },
         offset: { type: 'integer' },
         // H-2: structured, field-scoped ingredient edits. Each edit names only
         // the fields it changes; unnamed fields are preserved from the authored

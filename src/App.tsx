@@ -113,6 +113,7 @@ import {
   setDesktopActiveVault,
 } from './platform/desktop';
 import { saveGeneratedRecipeImageToVault, hashCanonicalMarkdown, type GeneratedImageSaveResult } from './application/recipeImageSave';
+import { localizeRecipeImageToVault } from './application/recipeImageLocalization';
 import { shisoDraftVaultScopeFor } from './application/shisoDraftVaultScope';
 import {
   readKitchenAuthoritySessionDenials,
@@ -1109,7 +1110,7 @@ export default function App({
       vaultSessionId,
       asset,
       computeContentHash: (recipe) => hashCanonicalMarkdown(recipe.rawMarkdown || ''),
-      saveImage: async ({ recipePath, recipeTitle, token, activeVaultSessionId, preview }) => {
+      saveImage: async ({ recipePath, recipeTitle, token, activeVaultSessionId, preview, replaceExisting }) => {
         // Trusted preview source: bytes via the authenticated preview endpoint,
         // metadata from the server-originated generation response (UI state).
         const previewSource = {
@@ -1148,9 +1149,60 @@ export default function App({
         try {
           const result = await saveGeneratedRecipeImageToVault(
             { vault: active.adapter, asset, assetScope: active.assetScope, previewSource },
-            { recipePath, recipeTitle, token, activeVaultSessionId, approved: true }
+            {
+              recipePath,
+              recipeTitle,
+              token,
+              activeVaultSessionId,
+              approved: true,
+              ...(replaceExisting === true ? { replaceExisting: true } : {}),
+            }
           );
           // Invalidate stale scans before releasing the write lease.
+          if (vaultAuthority.isCurrent(active.session)) vaultAuthority.markCollectionChanged(active.session);
+          return result;
+        } finally {
+          lease.release();
+        }
+      },
+      localizeImage: async ({
+        recipePath,
+        recipeTitle,
+        expectedImageRef,
+        expectedRecipeContentHash,
+        activeVaultSessionId,
+        approved,
+        signal,
+      }) => {
+        const active = activeVaultRef.current;
+        if (
+          active.session.kind !== 'filesystem' ||
+          !active.adapter ||
+          active.handle !== folderHandle ||
+          !vaultAuthority.isCurrent(active.session)
+        ) {
+          throw new Error('The active Vault changed before the image could be localized.');
+        }
+        const lease = vaultAuthority.beginWrite(active.session);
+        if (!lease) throw new Error('The active Vault changed before the image could be localized.');
+        try {
+          const result = await localizeRecipeImageToVault(
+            {
+              vault: active.adapter,
+              asset,
+              downloadRemoteImage: browserRemoteImageDownloader,
+              assetScope: active.assetScope,
+            },
+            {
+              recipePath,
+              recipeTitle,
+              expectedImageRef,
+              expectedRecipeContentHash,
+              activeVaultSessionId,
+              approved,
+              ...(signal ? { signal } : {}),
+            }
+          );
           if (vaultAuthority.isCurrent(active.session)) vaultAuthority.markCollectionChanged(active.session);
           return result;
         } finally {

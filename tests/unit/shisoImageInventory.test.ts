@@ -59,7 +59,7 @@ describe('SHISO Vault image inventory', () => {
     expect(result.entries).toEqual([
       expect.objectContaining({ recipe_id: 'r-missing', title: 'No Photo Soup', status: 'missing' }),
     ]);
-    expect(result.counts).toEqual({ missing: 1, broken: 1, valid: 1, unknown: 2 });
+    expect(result.counts).toEqual({ missing: 1, broken: 1, valid: 1, external: 1, unknown: 1 });
     expect(result.total_recipes).toBe(5);
     expect(result.total_matches).toBe(1);
     expect(result.has_more).toBe(false);
@@ -72,9 +72,9 @@ describe('SHISO Vault image inventory', () => {
     const result = await capability.inventoryImages!({ status: 'all', limit: 50 });
     expect(result.entries.find((entry) => entry.recipe_id === 'r-broken')?.status).toBe('broken');
     expect(result.entries.find((entry) => entry.recipe_id === 'r-valid')?.status).toBe('valid');
-    expect(result.entries.find((entry) => entry.recipe_id === 'r-remote')?.status).toBe('unknown');
+    expect(result.entries.find((entry) => entry.recipe_id === 'r-remote')?.status).toBe('external');
     expect(result.entries.find((entry) => entry.recipe_id === 'r-locked')?.status).toBe('unknown');
-    expect(result.counts).toEqual({ missing: 1, broken: 1, valid: 1, unknown: 2 });
+    expect(result.counts).toEqual({ missing: 1, broken: 1, valid: 1, external: 1, unknown: 1 });
   });
 
   it('uses the real image-health authority against a disposable asset snapshot', async () => {
@@ -106,7 +106,7 @@ describe('SHISO Vault image inventory', () => {
       expect.objectContaining({ recipe_id: 'real-missing', title: 'No Photo Soup' }),
       expect.objectContaining({ recipe_id: 'real-missing-2', title: 'No Photo Stew' }),
     ]);
-    expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, unknown: 1 });
+    expect(result.counts).toEqual({ missing: 2, broken: 1, valid: 1, external: 1, unknown: 0 });
   });
 
   it('reports unknown rather than missing when image-health authority is unavailable', async () => {
@@ -115,7 +115,7 @@ describe('SHISO Vault image inventory', () => {
       assessImageHealth: undefined,
     });
     const result = await capability.inventoryImages!({ status: 'all' });
-    expect(result.counts).toEqual({ missing: 0, broken: 0, valid: 0, unknown: 5 });
+    expect(result.counts).toEqual({ missing: 0, broken: 0, valid: 0, external: 0, unknown: 5 });
     expect(result.entries.every((entry) => entry.status === 'unknown')).toBe(true);
   });
 
@@ -126,7 +126,7 @@ describe('SHISO Vault image inventory', () => {
     expect(first.entries.map((entry) => entry.recipe_id)).toEqual(['r-missing', 'r-broken']);
     expect(second.entries.map((entry) => entry.recipe_id)).toEqual(['r-valid', 'r-remote']);
     expect(first.has_more).toBe(true);
-    expect(first.counts).toEqual({ missing: 1, broken: 1, valid: 1, unknown: 2 });
+    expect(first.counts).toEqual({ missing: 1, broken: 1, valid: 1, external: 1, unknown: 1 });
   });
 
   it('respects cancellation and never fabricates missing results', async () => {
@@ -136,7 +136,7 @@ describe('SHISO Vault image inventory', () => {
     const result = await capability.inventoryImages!({ status: 'missing' }, controller.signal);
     expect(result.cancelled).toBe(true);
     expect(result.entries).toEqual([]);
-    expect(result.counts).toEqual({ missing: 0, broken: 0, valid: 0, unknown: 0 });
+    expect(result.counts).toEqual({ missing: 0, broken: 0, valid: 0, external: 0, unknown: 0 });
   });
 
   it('cancels when the Vault session changes during the scan', async () => {
@@ -167,7 +167,7 @@ describe('SHISO Vault image inventory', () => {
     if (!observation.ok) throw new Error('expected inventory success');
     expect(observation.summary).toContain('1 missing');
     expect(observation.data).toMatchObject({
-      counts: { missing: 1, broken: 1, valid: 1, unknown: 2 },
+      counts: { missing: 1, broken: 1, valid: 1, external: 1, unknown: 1 },
       total_recipes: 5,
       status_filter: 'missing',
     });

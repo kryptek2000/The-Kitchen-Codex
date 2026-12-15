@@ -1054,6 +1054,7 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
   select_vault_recipe: 'recipe selection',
   inventory_vault_images: 'image inventory',
   generate_recipe_image: 'image request',
+  localize_recipe_images: 'image localization',
   load_usda_catalog: 'nutrition catalog',
   get_nutrition_review: 'nutrition review',
   get_branded_evidence: 'nutrition evidence',
@@ -1110,6 +1111,7 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
     tools.add('manage_timer');
   }
   if (ctx.generateRecipeImage !== undefined) tools.add('generate_recipe_image');
+  if (ctx.localizeRecipeImages !== undefined) tools.add('localize_recipe_images');
   if (ctx.loadBundle !== undefined) tools.add('load_usda_catalog');
   if (ctx.session !== null) {
     tools.add('search_usda_foods');
@@ -1263,6 +1265,7 @@ export async function runShisoConversationTurn(
     'save_working_recipe',
     'select_vault_recipe',
     'load_usda_catalog',
+    'localize_recipe_images',
   ]);
   /**
    * Only genuinely read-only capabilities may be re-served from cache and
@@ -1735,6 +1738,7 @@ export async function runShisoConversationTurn(
     'select_usda_nutrition_source',
     'apply_nutrition_review',
     'save_working_recipe',
+    'localize_recipe_images',
   ]);
   /**
    * Deterministic delivery of everything already known, with NO provider call.

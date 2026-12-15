@@ -29,6 +29,8 @@ import type { AssetAdapter } from './adapters/AssetAdapter';
 import type { NetworkAdapter } from './adapters/NetworkAdapter';
 import type { GeneratedImageSaveResult } from './recipeImageSave';
 import { RecipeImageSaveConflictError } from './recipeImageSave';
+import type { LocalizedRecipeImageResult } from './recipeImageLocalization';
+import type { ShisoImageOperation } from '../core/shiso/imageTask';
 import { createCreateForMeSession, runGuarded } from './createForMeSession';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 
@@ -128,7 +130,23 @@ export interface RecipeImageRecoverySupport {
       recipeContentHash: string;
       vaultSessionId: string;
     };
+    /** True only for an explicit, approved image replacement operation. */
+    replaceExisting?: boolean;
   }): Promise<GeneratedImageSaveResult>;
+  /**
+   * ASA-04B: localizes one externally linked recipe image through the shell's
+   * existing SSRF-safe download boundary and conditional canonical writers.
+   */
+  localizeImage?(input: {
+    recipeId: string;
+    recipePath: string;
+    recipeTitle: string;
+    expectedImageRef: string;
+    expectedRecipeContentHash: string;
+    activeVaultSessionId: string;
+    approved: true;
+    signal?: AbortSignal;
+  }): Promise<LocalizedRecipeImageResult>;
 }
 
 /** True only when EVERY required capability is present. */
@@ -161,6 +179,50 @@ export interface RecipeImagePreviewTokenMetadata {
   model: string;
   recipeContentHash: string;
   vaultSessionId: string;
+  /** Non-secret creation timestamp from the server, when supplied. */
+  expiresAt?: number;
+}
+
+export type RecipeImageBatchItemPhase =
+  | 'pending'
+  | 'quoting'
+  | 'queued'
+  | 'generating'
+  | 'preview'
+  | 'saving'
+  | 'saved'
+  | 'failed'
+  | 'skipped';
+
+export interface RecipeImageBatchItemState {
+  readonly recipeId: string;
+  readonly title: string;
+  readonly filePath: string;
+  readonly phase: RecipeImageBatchItemPhase;
+  readonly quote?: RecipeImageGenerationQuote;
+  readonly preview?: RecipeImagePreviewTokenMetadata;
+  readonly savedImagePath?: string;
+  readonly message?: string;
+  readonly messageKind?: 'info' | 'error' | 'success';
+  readonly conflict?: RecipeImageRecoveryConflict;
+}
+
+export interface RecipeImageBatchState {
+  readonly operation: 'generate' | 'replace';
+  readonly visualDirection?: string;
+  readonly targetCount: number;
+  readonly items: readonly RecipeImageBatchItemState[];
+  /** True while ONE consolidated target-set approval is required. */
+  readonly requiresConsolidatedApproval: boolean;
+  readonly provider?: { readonly id: string; readonly name: string };
+  readonly model?: string;
+  readonly costLabel?: string;
+  readonly credentialSource?: 'server_environment' | 'session_only';
+  readonly requiresProviderConfirmation?: boolean;
+  readonly approved?: boolean;
+  readonly partial?: boolean;
+  readonly interrupted?: boolean;
+  readonly summaryMessage?: string;
 }
 
 export type RecipeImageRecoveryConflict =
@@ -171,12 +233,16 @@ export type RecipeImageRecoveryConflict =
 
 export interface RecipeImageRecoveryState {
   phase: RecipeImageRecoveryPhase;
+  /** Operation bound to the current single/batch task. */
+  operation?: 'generate' | 'replace';
   /**
    * The current server-owned quote (provider/model/credential/cost + single-use
    * confirmation token). Present while awaiting explicit confirmation.
    */
   quote?: RecipeImageGenerationQuote;
   preview?: RecipeImagePreviewTokenMetadata;
+  /** Multi-recipe task state (absent for the single-recipe flow). */
+  batch?: RecipeImageBatchState;
   /** Bounded user-facing message (info/error/success). */
   message?: string;
   messageKind?: 'info' | 'error' | 'success';
@@ -186,7 +252,7 @@ export interface RecipeImageRecoveryState {
 /** Builds the BOUNDED generation request from current canonical recipe fields. */
 export function buildRecipeImageGenerateRequest(
   recipe: ObsidianRecipe,
-  grounding: { vaultSessionId: string; contentHash: string }
+  grounding: { vaultSessionId: string; contentHash: string; visualDirection?: string }
 ): Record<string, unknown> {
   const clean = (value: unknown, max: number): string =>
     typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -196,12 +262,14 @@ export function buildRecipeImageGenerateRequest(
         .filter(Boolean)
         .slice(0, 60)
     : [];
+  const visualDirection = clean(grounding.visualDirection, 500);
   return {
     title: clean(recipe.title, 200),
     ...(ingredients.length ? { ingredients } : {}),
     ...(clean(recipe.cuisine, 60) ? { cuisine: clean(recipe.cuisine, 60) } : {}),
     ...(clean(recipe.category, 60) ? { course: clean(recipe.category, 60) } : {}),
     ...(clean(recipe.description, 500) ? { description: clean(recipe.description, 500) } : {}),
+    ...(visualDirection ? { visualDirection } : {}),
     recipeContentHash: grounding.contentHash,
     vaultSessionId: grounding.vaultSessionId,
   };
@@ -293,6 +361,7 @@ export async function requestImageGenerationQuote(
     cuisine?: unknown;
     course?: unknown;
     description?: unknown;
+    visualDirection?: unknown;
     recipeContentHash?: unknown;
     vaultSessionId?: unknown;
   } = {}
@@ -319,6 +388,8 @@ export async function requestImageGenerationQuote(
   if (course) body['course'] = course;
   const description = cleanText(bindings.description, 500);
   if (description) body['description'] = description;
+  const visualDirection = cleanText(bindings.visualDirection, 500);
+  if (visualDirection) body['visualDirection'] = visualDirection;
   if (typeof bindings.recipeContentHash === 'string' && bindings.recipeContentHash) {
     body['recipeContentHash'] = bindings.recipeContentHash;
   }
@@ -497,7 +568,7 @@ export interface RecipeImageRecoveryControllerDeps {
   /** State sink (the modal passes a React state setter wrapper). */
   onState: (state: RecipeImageRecoveryState) => void;
   /** Invoked ONLY after a successful canonical save (caller updates recipe state). */
-  onSaved?: (result: GeneratedImageSaveResult) => void;
+  onSaved?: (result: GeneratedImageSaveResult, recipe?: ObsidianRecipe) => void;
 }
 
 /**
@@ -515,8 +586,22 @@ export class RecipeImageRecoveryController {
    * epoch still guarantees a late result cannot repopulate UI state.
    */
   private generationAbort: AbortController | null = null;
+  /** Operation + bounded owner direction bound to this explicit task. */
+  private currentOperation: 'generate' | 'replace' = 'generate';
+  private currentVisualDirection: string | undefined;
 
   constructor(private readonly deps: RecipeImageRecoveryControllerDeps) {}
+
+  /**
+   * ASA-04: binds the explicit operation and bounded visual direction for the
+   * next quote/generate/save cycle. A replacement save preserves the prior
+   * asset and only updates Markdown after the new asset is verified.
+   */
+  setOperation(operation: 'generate' | 'replace', visualDirection?: string): void {
+    this.currentOperation = operation === 'replace' ? 'replace' : 'generate';
+    const direction = typeof visualDirection === 'string' ? visualDirection.trim().slice(0, 500) : '';
+    this.currentVisualDirection = direction || undefined;
+  }
 
   getState(): RecipeImageRecoveryState {
     return this.state;
@@ -542,12 +627,23 @@ export class RecipeImageRecoveryController {
    * single provider call; a paid/variable model moves to `confirming` and waits
    * for an explicit `confirm()`. No canonical mutation either way.
    */
-  async generate(recipe: ObsidianRecipe): Promise<void> {
+  async generate(
+    recipe: ObsidianRecipe,
+    options?: { operation?: 'generate' | 'replace'; visualDirection?: string },
+  ): Promise<void> {
     if (this.session.isBusy()) return; // duplicate Generate blocked (and Save/Generate cross-blocked)
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    if (options !== undefined) {
+      this.setOperation(options.operation ?? 'generate', options.visualDirection);
+    }
     this.session.setBusy(true);
-    this.setState({ phase: 'quoting', message: undefined, conflict: undefined });
+    this.setState({
+      phase: 'quoting',
+      operation: this.currentOperation,
+      message: undefined,
+      conflict: undefined,
+    });
     const quoteResult = await this.guarded(() => this.resolveQuote(recipe));
     if (quoteResult.status === 'dropped') return; // session invalidated: drop
     if (quoteResult.status === 'error') {
@@ -596,7 +692,10 @@ export class RecipeImageRecoveryController {
    * second call). The old preview is replaced only after the new one succeeds.
    */
   async regenerate(recipe: ObsidianRecipe): Promise<void> {
-    await this.generate(recipe);
+    await this.generate(recipe, {
+      operation: this.currentOperation,
+      ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
+    });
   }
 
   /**
@@ -627,6 +726,7 @@ export class RecipeImageRecoveryController {
     const fields = buildRecipeImageGenerateRequest(recipe, {
       vaultSessionId: support.vaultSessionId,
       contentHash,
+      ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
     });
     return requestImageGenerationQuote(this.deps.network, {
       ...fields,
@@ -653,6 +753,7 @@ export class RecipeImageRecoveryController {
       const body = buildRecipeImageGenerateRequest(recipe, {
         vaultSessionId: support.vaultSessionId,
         contentHash,
+        ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
       });
       return requestGeneratedRecipeImage(this.deps.network, body, confirmationToken, { signal: abort.signal });
     });
@@ -678,6 +779,7 @@ export class RecipeImageRecoveryController {
     }
     this.setState({
       phase: 'preview',
+      operation: this.currentOperation,
       quote: undefined,
       preview: generated,
       message: 'AI-generated preview — nothing is saved yet.',
@@ -714,6 +816,7 @@ export class RecipeImageRecoveryController {
             recipeContentHash: preview.recipeContentHash,
             vaultSessionId: preview.vaultSessionId,
           },
+          ...(this.state.operation === 'replace' ? { replaceExisting: true } : {}),
         }),
       (result) => {
         this.session.setBusy(false);
@@ -728,7 +831,7 @@ export class RecipeImageRecoveryController {
           messageKind: registrationWarning ? 'info' : 'success',
           conflict: undefined,
         });
-        this.deps.onSaved?.(result);
+        this.deps.onSaved?.(result, recipe);
       },
       (error) => {
         this.session.setBusy(false);
@@ -755,6 +858,8 @@ export class RecipeImageRecoveryController {
     this.generationAbort?.abort();
     this.generationAbort = null;
     this.session.advance();
+    this.currentOperation = 'generate';
+    this.currentVisualDirection = undefined;
     this.resetState();
     if (token) await this.invalidateToken(token);
   }
@@ -765,6 +870,8 @@ export class RecipeImageRecoveryController {
     this.generationAbort?.abort();
     this.generationAbort = null;
     this.session.advance();
+    this.currentOperation = 'generate';
+    this.currentVisualDirection = undefined;
     this.resetState();
     if (token) void this.invalidateToken(token);
   }
