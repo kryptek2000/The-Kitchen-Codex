@@ -11,6 +11,7 @@
 import type { ObsidianRecipe } from '../types';
 import { adaptRecipe } from '../core/nutritionV2/phase4';
 import type { RecipeImageHealth } from '../core/recipeImage';
+import { sha256Hex } from '../core/digest';
 
 export type ShisoVaultSource = 'personal' | 'imported' | 'starter';
 
@@ -54,6 +55,8 @@ export interface ShisoVaultRecipeSummary {
 export interface ShisoVaultRecipeDetail extends ShisoVaultRecipeSummary {
   readonly file_name: string;
   readonly file_path: string;
+  /** Deterministic bounded revision digest of the verified recipe content. */
+  readonly recipe_revision: string;
   readonly description: string;
   readonly ingredients: readonly {
     readonly text: string;
@@ -220,6 +223,71 @@ function parseServings(value: unknown): number | null {
   return null;
 }
 
+function safeString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Deterministic bounded revision fingerprint for verified recipe content. It
+ * changes whenever the canonical recipe data changes; it is evidence identity
+ * metadata, never user-facing prose.
+ */
+export function shisoRecipeRevision(input: {
+  readonly id?: unknown;
+  readonly fileName?: unknown;
+  readonly filePath?: unknown;
+  readonly title?: unknown;
+  readonly servings?: unknown;
+  readonly description?: unknown;
+  readonly lastModified?: unknown;
+  readonly rawMarkdown?: unknown;
+  readonly ingredients?: unknown;
+  readonly instructions?: unknown;
+}): string {
+  const ingredients = Array.isArray(input.ingredients)
+    ? input.ingredients.map((entry) => {
+        const row = entry !== null && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+        return {
+          name: safeString(row['name']),
+          original: safeString(row['original'] ?? row['text']),
+          amount: typeof row['amount'] === 'number' && Number.isFinite(row['amount']) ? row['amount'] : null,
+          unit: safeString(row['unit']),
+          note: safeString(row['note'] ?? row['preparation']),
+        };
+      })
+    : [];
+  const instructions = Array.isArray(input.instructions)
+    ? input.instructions.map((entry) => {
+        const row = entry !== null && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+        return safeString(row['text']);
+      })
+    : [];
+  const payload = {
+    id: safeString(input.id),
+    fileName: safeString(input.fileName),
+    filePath: safeString(input.filePath),
+    title: safeString(input.title),
+    servings: typeof input.servings === 'number' && Number.isFinite(input.servings) ? input.servings : null,
+    description: safeString(input.description),
+    lastModified: safeString(input.lastModified),
+    rawMarkdown: safeString(input.rawMarkdown),
+    ingredients,
+    instructions,
+  };
+  return sha256Hex(JSON.stringify(payload)).slice(0, 16);
+}
+
+export function shisoVaultScopeFingerprint(
+  status: Pick<ShisoVaultStatus, 'vault_id' | 'source' | 'lifecycle_id'> | null | undefined,
+): string {
+  if (!status || typeof status.vault_id !== 'string' || status.vault_id.length === 0) return '';
+  return sha256Hex(JSON.stringify([
+    status.vault_id,
+    status.source,
+    typeof status.lifecycle_id === 'string' ? status.lifecycle_id : '',
+  ])).slice(0, 16);
+}
+
 function recipeMetadata(recipe: ObsidianRecipe): Readonly<Record<string, string>> {
   return Object.freeze({
     category: boundedText(recipe.category, MAX_METADATA_CHARS),
@@ -313,6 +381,7 @@ function detailOf(recipe: ObsidianRecipe, matchedFields: readonly string[] = [])
     ...summaryOf(recipe, matchedFields),
     file_name: boundedText(recipe.fileName, 240),
     file_path: boundedText(recipe.filePath, 500),
+    recipe_revision: shisoRecipeRevision(recipe),
     description: boundedText(recipe.description, MAX_TEXT_CHARS),
     ingredients: Object.freeze(recipe.ingredients.slice(0, MAX_INGREDIENTS).map((ingredient, index) => Object.freeze({
       text: boundedText(ingredient.original || [ingredient.amount, ingredient.unit, ingredient.name].filter(Boolean).join(' '), MAX_TEXT_CHARS),

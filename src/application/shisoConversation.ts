@@ -42,7 +42,12 @@ import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './a
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, type ShisoToolContext } from './shisoTools';
 import { executeKitchenTask } from './shisoKitchenTask';
-import { autonomousScopesForTask, classifyKitchenTurnAuthority } from '../core/shiso/kitchenAuthority';
+import {
+  autonomousScopesForTask,
+  classifyKitchenTurnAuthority,
+  turnAuthorizesKitchenTask,
+  turnForbidsKitchenTask,
+} from '../core/shiso/kitchenAuthority';
 import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import {
   captureShisoTaskEvidence,
@@ -2296,23 +2301,25 @@ export async function runShisoConversationTurn(
       if (turn.tool === 'propose_kitchen_task' && executed.ok) {
         const proposed = executed.data['kitchen_task'] as import('../core/shiso/protocol').ShisoKitchenTask | undefined;
         if (proposed !== undefined) {
-          if (kitchenTurnAuthority.forbidsMutation) {
-            // Explicitly read-only objectives cannot be bypassed by standing
-            // authority, a synthetic model proposal or an approval fallback.
+          if (turnForbidsKitchenTask(kitchenTurnAuthority, proposed)) {
+            // An explicit global read-only objective or an explicit prohibition
+            // of one of the proposed operation groups cannot be bypassed by
+            // standing authority, a synthetic model proposal or confirmation
+            // fallback within this objective.
             executed = {
               ok: false,
               tool: 'propose_kitchen_task',
               code: 'invalid_request',
-              message: 'This message explicitly restricts kitchen changes, so the proposed kitchen task was not sent for approval or execution. Nothing was changed.',
+              message: 'This message explicitly restricts kitchen changes or the proposed kitchen operation, so the proposed kitchen task was not sent for approval or execution. Nothing was changed.',
             };
           } else {
             // The standing-grant decision is application-owned and bound to the
             // exact normalized task. It never comes from the model or research.
             // A destructive task remains review-only even if a caller's policy
             // callback is accidentally too broad. Standing authority is eligible
-            // only for an explicitly mutating current objective; ambiguous ones
-            // require the owner's one-task confirmation.
-            const standingAuthorized = kitchenTurnAuthority.permitsStandingAuthority
+            // only when the current instruction explicitly authorizes every
+            // material operation group and target in the proposed task.
+            const standingAuthorized = turnAuthorizesKitchenTask(kitchenTurnAuthority, proposed)
               && autonomousScopesForTask(proposed) !== null
               && deps.authorizeKitchenTask?.(proposed) === true;
             let approved = standingAuthorized;
@@ -2351,7 +2358,8 @@ export async function runShisoConversationTurn(
                 standingAuthorized
                   ? () => deps.authorizeKitchenTask?.(proposed) === true
                   : undefined,
-                () => !kitchenTurnAuthority.forbidsMutation,
+                () => !turnForbidsKitchenTask(kitchenTurnAuthority, proposed)
+                  && (!standingAuthorized || turnAuthorizesKitchenTask(kitchenTurnAuthority, proposed)),
               );
               if (deps.signal?.aborted) return cancelled(working, toolsUsed);
               if (result.receipts.length > 0) {

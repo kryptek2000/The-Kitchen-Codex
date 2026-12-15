@@ -32,6 +32,9 @@ const MAX_STEP_CHARS = 360;
 interface RecipeEvidence {
   readonly title: string;
   readonly provenance: string;
+  readonly canonicalId: string;
+  readonly vaultScope: string;
+  readonly revision: string;
   servings: string;
   timing: string;
   ingredients: string[];
@@ -227,16 +230,33 @@ function timingText(data: Record<string, unknown>): string {
   return parts.length > 0 ? parts.map(([label, value]) => `${label}: ${value}`).join('; ') : 'not provided';
 }
 
-function identityFor(data: Record<string, unknown>): { title: string; provenance: string } {
+function identityFor(data: Record<string, unknown>): {
+  title: string;
+  provenance: string;
+  canonicalId: string;
+  vaultScope: string;
+  revision: string;
+  key: string;
+} {
   const title = text(data['title'], 200) || 'Untitled recipe';
   const path = text(data['file_path'] ?? data['filePath'], 240);
-  const id = text(data['id'], 160);
+  const canonicalId = text(data['id'] ?? data['recipe_id'] ?? data['canonical_id'], 240);
   const provenance = path.length > 0
     ? path
-    : id.length > 0
-      ? `Vault recipe ${id}`
+    : canonicalId.length > 0
+      ? `Vault recipe ${canonicalId}`
       : 'Vault recipe';
-  return { title, provenance };
+  const vaultScope = text(data['vault_scope'], 80);
+  const revision = text(data['recipe_revision'], 80);
+  // Canonical identity binds the Vault scope and recipe identity; display
+  // titles are never an identity key. A legacy surface without any canonical
+  // identifier can only merge paged reads under an explicitly namespaced
+  // fallback key, and server compaction still refuses to match it.
+  const identityToken = canonicalId || path;
+  const key = identityToken.length > 0
+    ? `${vaultScope}|recipe:${canonicalId || path}`
+    : `${vaultScope}|legacy-title:${title}`;
+  return { title, provenance, canonicalId, vaultScope, revision, key };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -566,15 +586,25 @@ export function captureShisoTaskEvidence(
   }
   if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
   const data = observation.data;
-  const { title, provenance } = identityFor(data);
-  const key = provenance === 'Vault recipe' ? title : provenance;
+  const {
+    title,
+    provenance,
+    canonicalId,
+    vaultScope,
+    revision,
+    key,
+  } = identityFor(data);
   const existing = store.recipes.get(key);
+  const sameRevision = existing !== undefined
+    && (revision.length === 0 || existing.revision.length === 0 || existing.revision === revision);
   const ingredientEntries = Array.isArray(data['ingredients']) ? data['ingredients'] : [];
   const ingredients = ingredientEntries
     .slice(0, MAX_INGREDIENTS)
     .map(ingredientText)
     .filter((entry) => entry.length > 0);
-  const instructions = existing?.instructions ?? new Map<number, string>();
+  // Paged instruction reads of the same canonical revision merge; a changed
+  // revision starts a fresh detail set so stale steps cannot survive.
+  const instructions = sameRevision ? existing.instructions : new Map<number, string>();
   const instructionEntries = Array.isArray(data['instructions']) ? data['instructions'] : [];
   instructionEntries.slice(0, MAX_INSTRUCTIONS).forEach((entry, index) => {
     const step = instructionText(entry);
@@ -587,6 +617,9 @@ export function captureShisoTaskEvidence(
   store.recipes.set(key, {
     title,
     provenance,
+    canonicalId,
+    vaultScope,
+    revision,
     servings: data['servings'] === undefined || data['servings'] === null ? 'not provided' : text(String(data['servings']), 40),
     timing: timingText(data),
     ingredients,
@@ -721,6 +754,9 @@ function buildLedgerRecipe(recipe: RecipeEvidence): ShisoLedgerRecipe {
   if (recipe.instructionsTruncated) noteParts.push(`instructions truncated to ${steps.length} captured of ${recipe.instructionTotal}`);
   return {
     t: recipe.title,
+    ...(recipe.canonicalId ? { id: recipe.canonicalId } : {}),
+    ...(recipe.vaultScope ? { v: recipe.vaultScope } : {}),
+    ...(recipe.revision ? { rv: recipe.revision } : {}),
     ...(recipe.provenance ? { p: recipe.provenance } : {}),
     s: recipe.servings,
     ti: recipe.timing,

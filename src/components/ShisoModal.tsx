@@ -173,6 +173,7 @@ import {
   KITCHEN_AUTHORITY_SCOPE_KEYS,
   autonomousScopesForTask,
   classifyKitchenTurnAuthority,
+  turnAuthorizesKitchenTask,
   describeKitchenAuthorityPersistenceFailure,
   describeKitchenAuthorityScopes,
   kitchenScopesCoverTask,
@@ -3495,7 +3496,7 @@ export function ShisoModal({
         signal: controller.signal,
         retry,
         authorizeKitchenTask: (task) => {
-          if (!turnKitchenAuthority.permitsStandingAuthority || turnKitchenAuthority.forbidsMutation) return false;
+          if (!turnAuthorizesKitchenTask(turnKitchenAuthority, task)) return false;
           const control = kitchenAuthorityRef.current;
           const current = control.read?.() ?? { active: control.active, scopes: control.scopes };
           return kitchenScopesCoverTask(current.active, current.scopes, task);

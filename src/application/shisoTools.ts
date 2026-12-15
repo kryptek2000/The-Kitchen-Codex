@@ -81,7 +81,11 @@ import {
 } from './shisoNutritionObservation';
 import type { ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { AdvisoryNutritionPreview } from '../core/nutritionV2/calculation/types';
-import type { ShisoVaultCapability } from './shisoVaultCapabilities';
+import {
+  shisoRecipeRevision,
+  shisoVaultScopeFingerprint,
+  type ShisoVaultCapability,
+} from './shisoVaultCapabilities';
 import type { ShisoKitchenCapability } from './shisoKitchen';
 
 export interface ShisoBrandedSearchOutcome {
@@ -389,6 +393,15 @@ function fail(
 
 // ---------------------------------------------------------------------------
 
+function vaultScopeForTool(ctx: ShisoToolContext): string {
+  if (ctx.vault === undefined) return '';
+  try {
+    return shisoVaultScopeFingerprint(ctx.vault.getStatus());
+  } catch {
+    return '';
+  }
+}
+
 function getCurrentRecipe(
   ctx: ShisoToolContext,
   instructionOffset = 0,
@@ -411,7 +424,29 @@ function getCurrentRecipe(
   const nextOffset = offset + returned;
   const instructionsComplete = nextOffset >= totalSteps;
   const nutrition = activeNutritionForContext(ctx);
+  const selectedVaultRecipe = ctx.vault?.getSelectedRecipe() ?? null;
+  const canonicalRecipeId = selectedVaultRecipe?.id
+    ?? (typeof ctx.recipe.identity === 'string' && ctx.recipe.identity.length > 0 ? ctx.recipe.identity : '');
+  const canonicalFilePath = selectedVaultRecipe?.file_path ?? '';
+  const canonicalRevision = selectedVaultRecipe?.recipe_revision ?? shisoRecipeRevision({
+    id: canonicalRecipeId,
+    title: recipe.title,
+    servings: ctx.recipe.servings,
+    ingredients: recipe.ingredients.map((entry) => ({
+      name: entry.name,
+      original: entry.text,
+      amount: typeof entry.amount === 'number' ? entry.amount : null,
+      unit: entry.unit,
+      preparation: entry.preparation,
+    })),
+    instructions: recipe.instructions.map((entry) => ({ text: entry.text })),
+  });
+  const canonicalVaultScope = vaultScopeForTool(ctx);
   return ok('get_current_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients, ${totalSteps} step(s)`, {
+    ...(canonicalRecipeId ? { recipe_id: canonicalRecipeId } : {}),
+    ...(canonicalFilePath ? { file_path: canonicalFilePath } : {}),
+    ...(canonicalVaultScope ? { vault_scope: canonicalVaultScope } : {}),
+    recipe_revision: canonicalRevision,
     title: recipe.title,
     ...(recipe.description !== undefined ? { description: recipe.description } : {}),
     servings: recipe.servings,
@@ -503,7 +538,23 @@ function getVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservati
   if (ctx.vault === undefined) return fail('get_vault_recipe', 'vault_unavailable', 'The active Vault capability is not available.');
   const recipe = ctx.vault.getRecipe(recipeId);
   if (recipe === null) return fail('get_vault_recipe', 'vault_recipe_not_found', 'That recipe is not present in the active Vault.');
-  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, recipe as unknown as Record<string, unknown>);
+  const vaultScope = vaultScopeForTool(ctx);
+  const revision = typeof recipe.recipe_revision === 'string' && recipe.recipe_revision.length > 0
+    ? recipe.recipe_revision
+    : shisoRecipeRevision({
+        id: recipe.id,
+        fileName: recipe.file_name,
+        filePath: recipe.file_path,
+        title: recipe.title,
+        servings: recipe.servings,
+        ingredients: recipe.ingredients,
+        instructions: recipe.instructions,
+      });
+  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, {
+    ...recipe,
+    recipe_revision: revision,
+    ...(vaultScope ? { vault_scope: vaultScope } : {}),
+  });
 }
 
 function selectVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservation {

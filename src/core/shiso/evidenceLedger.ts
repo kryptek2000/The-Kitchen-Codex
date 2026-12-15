@@ -93,6 +93,12 @@ export interface ShisoLedgerNutrition {
 
 export interface ShisoLedgerRecipe {
   readonly t: string;
+  /** Canonical recipe ID bound by the active application/Vault. */
+  readonly id?: string;
+  /** Compact Vault scope fingerprint. */
+  readonly v?: string;
+  /** Compact verified recipe revision fingerprint. */
+  readonly rv?: string;
   /** provenance path; optional only when the wire budget removes repeated paths */
   readonly p?: string;
   readonly s: string;
@@ -287,6 +293,9 @@ function parseRecipes(raw: unknown): ShisoLedgerRecipe[] | undefined {
     }
     recipes.push({
       t,
+      ...(typeof entry['id'] === 'string' && entry['id'] ? { id: entry['id'].slice(0, 240) } : {}),
+      ...(typeof entry['v'] === 'string' && entry['v'] ? { v: entry['v'].slice(0, 80) } : {}),
+      ...(typeof entry['rv'] === 'string' && entry['rv'] ? { rv: entry['rv'].slice(0, 80) } : {}),
       ...(typeof entry['p'] === 'string' && entry['p'] ? { p: entry['p'].slice(0, 260) } : {}),
       s: safeString(entry['s'], 60) || 'not provided',
       ti: safeString(entry['ti'], 240) || 'not provided',
@@ -527,7 +536,7 @@ function renderVault(vault: ShisoLedgerVault, state: RenderState): string {
     ? 'id | title | cuisine | category'
     : mode === 'c'
       ? 'id | title (compact rows; cuisine/category aggregates above)'
-      : `title only (${vault.tn !== undefined ? `titles truncated to ${vault.tn} characters with ellipsis; ` : ''}exact ids omitted; use the current index page or a title search for an exact id)`;
+      : `title only (${vault.tn !== undefined ? `titles truncated to ${vault.tn} characters with ellipsis; ` : ''}exact ids omitted; use a title search if an exact id is required)`;
   if (displayed > 0) lines.push(`rows (${label}):`);
   const rows = selectEvenly(vault.r, displayed);
   for (const row of rows) {
@@ -541,7 +550,7 @@ function renderVault(vault: ShisoLedgerVault, state: RenderState): string {
     }
   }
   if (omittedAccumulated > 0) {
-    lines.push(`- ... ${omittedAccumulated} accumulated row(s) not shown in this evidence; use get_vault_index with the next offset or a narrower page.`);
+    lines.push(`- ... ${omittedAccumulated} accumulated row(s) not shown in this evidence; use a title search to locate a specific recipe${vault.c === 0 ? ', or get_vault_index with the next offset to complete collection coverage' : ''}.`);
   }
   if (vault.c === 0 && vault.t > vault.a) {
     lines.push(`- coverage is incomplete: ${vault.a} of ${vault.t} recipes accumulated.`);
@@ -737,26 +746,82 @@ function reduceShoppingSample(state: RenderState): boolean {
  * Full records are always preferred. When degradation is required, detail is
  * removed in complete records/steps only and every reduction is disclosed.
  */
-export function renderShisoEvidenceLedger(
+export interface ShisoLedgerRecipeRenderCoverage {
+  readonly index: number;
+  readonly complete: boolean;
+  readonly displayedIngredients: number;
+  readonly displayedSteps: number;
+  readonly completeIngredients: number;
+  readonly completeSteps: number;
+}
+
+export interface ShisoEvidenceLedgerRenderResult {
+  readonly text: string;
+  readonly recipes: readonly ShisoLedgerRecipeRenderCoverage[];
+}
+
+function recipeRenderCoverage(
+  ledger: ShisoEvidenceLedger,
+  state: RenderState,
+): readonly ShisoLedgerRecipeRenderCoverage[] {
+  return (ledger.r ?? []).map((recipe, index) => {
+    const displayedIngredients = Math.min(
+      Math.max(0, state.recipeIngredients[index] ?? recipe.gi.length),
+      recipe.gi.length,
+    );
+    const displayedSteps = Math.min(
+      Math.max(0, state.recipeSteps[index] ?? recipe.it.length),
+      recipe.it.length,
+    );
+    const storedComplete = recipe.gi.length >= recipe.gt
+      && recipe.it.length >= recipe.nt
+      && recipe.gtr !== 1
+      && recipe.itr !== 1
+      && recipe.p !== undefined;
+    return {
+      index,
+      complete: storedComplete
+        && displayedIngredients >= recipe.gi.length
+        && displayedSteps >= recipe.it.length
+        && state.recipeProvenance[index] !== false,
+      displayedIngredients,
+      displayedSteps,
+      completeIngredients: recipe.gi.length,
+      completeSteps: recipe.it.length,
+    };
+  });
+}
+
+/**
+ * Renders the structured ledger into bounded human-readable evidence and also
+ * reports which recipe records were actually delivered completely in the final
+ * text. Full records are always preferred; degradation removes complete
+ * records/steps only and discloses every reduction.
+ */
+export function renderShisoEvidenceLedgerWithReport(
   ledger: ShisoEvidenceLedger,
   options: { readonly maxChars: number; readonly includeKitchen?: boolean },
-): string {
+): ShisoEvidenceLedgerRenderResult {
   const maxChars = Math.max(0, Math.floor(options.maxChars));
   const includeKitchen = options.includeKitchen !== false;
   const state = initialState(ledger);
+  const finish = (text: string): ShisoEvidenceLedgerRenderResult => ({
+    text,
+    recipes: recipeRenderCoverage(ledger, state),
+  });
   let rendered = renderState(ledger, state, includeKitchen);
-  if (rendered.length <= maxChars) return rendered;
+  if (rendered.length <= maxChars) return finish(rendered);
 
   // First try carrying every record while reducing only the index row detail.
   if (ledger.i && ledger.i.m === 'd') {
     state.indexMode = 'c';
     rendered = renderState(ledger, state, includeKitchen);
-    if (rendered.length <= maxChars) return rendered;
+    if (rendered.length <= maxChars) return finish(rendered);
   }
   if (ledger.i && ledger.i.m !== 't') {
     state.indexMode = 't';
     rendered = renderState(ledger, state, includeKitchen);
-    if (rendered.length <= maxChars) return rendered;
+    if (rendered.length <= maxChars) return finish(rendered);
   }
 
   // Keep useful recipe evidence before dropping collection rows/detail.
@@ -779,16 +844,23 @@ export function renderShisoEvidenceLedger(
     while (rendered.length > maxChars && reduce(state)) {
       rendered = renderState(ledger, state, includeKitchen);
     }
-    if (rendered.length <= maxChars) return rendered;
+    if (rendered.length <= maxChars) return finish(rendered);
   }
 
   // Last resort: no detailed records remain. Emit only truthful section
   // skeletons that fit; never slice mid-record.
   if (rendered.length > maxChars) {
     const minimal = ['EVIDENCE BUDGET LIMIT: verified application evidence was accumulated but its detailed records could not fit the remaining prompt budget.'];
-    return minimal.join('\n').length <= maxChars ? minimal.join('\n') : '';
+    return finish(minimal.join('\n').length <= maxChars ? minimal.join('\n') : '');
   }
-  return rendered;
+  return finish(rendered);
+}
+
+export function renderShisoEvidenceLedger(
+  ledger: ShisoEvidenceLedger,
+  options: { readonly maxChars: number; readonly includeKitchen?: boolean },
+): string {
+  return renderShisoEvidenceLedgerWithReport(ledger, options).text;
 }
 
 function cloneLedger(ledger: ShisoEvidenceLedger): {
@@ -820,7 +892,7 @@ function cloneLedger(ledger: ShisoEvidenceLedger): {
     totals: string; unresolvedLines: string[];
   };
   r?: Array<{
-    t: string; p?: string; s: string; ti: string;
+    t: string; id?: string; v?: string; rv?: string; p?: string; s: string; ti: string;
     gi: string[]; it: Array<[number, string]>;
     gt: number; nt: number; gtr?: 0 | 1; itr?: 0 | 1; note?: string;
   }>;
