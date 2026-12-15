@@ -39,8 +39,16 @@ export const SHISO_ENDPOINT = '/api/shiso/turn';
 // ---------------------------------------------------------------------------
 
 export const SHISO_LIMITS = Object.freeze({
-  /** Model invocations allowed for one user turn (tool steps + final reply). */
-  maxModelInvocationsPerTurn: 6,
+  /**
+   * Model invocations allowed for one user turn (tool steps + final reply).
+   *
+   * ASA-03-R1: aligned with the existing eight-tool ceiling. The previous six
+   * decisions reserved the sixth for synthesis, leaving only five useful tool
+   * steps even though eight tool operations were advertised. Nine decisions
+   * permit eight tool steps plus the final synthesis. Hard per-turn ceiling;
+   * provider attempts and wall-clock time remain independently bounded.
+   */
+  maxModelInvocationsPerTurn: 9,
   /**
    * Tool executions allowed for one user turn.
    *
@@ -77,8 +85,13 @@ export const SHISO_LIMITS = Object.freeze({
   maxAssistantMessageChars: 8000,
   /** Maximum characters of recipe/nutrition context sent per turn. */
   maxContextChars: 12000,
-  /** Bounded verified recipe evidence carried across multi-step Vault tasks. */
-  maxTaskEvidenceChars: 5000,
+  /**
+   * Bounded verified application evidence carried across multi-step tasks.
+   * Includes recipe facts, accumulated Vault collection metadata, kitchen
+   * entries and compact nutrition read evidence. Still inside the turn-data
+   * budget; it is not a second unbounded context store.
+   */
+  maxTaskEvidenceChars: 10000,
   /** USDA catalog search result ceiling (the authority's own max is 100). */
   maxSearchResults: 20,
   /** Maximum Vault recipes returned by one agent search. */

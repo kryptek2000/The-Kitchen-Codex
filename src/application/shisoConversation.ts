@@ -1109,8 +1109,13 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
     tools.add('search_usda_foods');
     tools.add('inspect_usda_food');
   }
-  if (ctx.nutrition !== null) {
+  if (ctx.nutrition !== null || ctx.getSavedNutritionRecipe !== undefined) {
+    // A saved Advanced Nutrition block is readable without opening or
+    // initializing the live review. The tool itself distinguishes saved,
+    // working and absent state; no analysis or mutation is implied.
     tools.add('get_nutrition_review');
+  }
+  if (ctx.nutrition !== null) {
     tools.add('get_branded_evidence');
     tools.add('investigate_ingredient_amount');
     tools.add('investigate_unresolved_ingredients');
@@ -1736,10 +1741,10 @@ export async function runShisoConversationTurn(
         : collected.map((f, i) => `${i + 1}. **${humanShisoToolLabel(f.tool)}** — ${f.summary}`).join('\n');
     const facts = sanitizeTaskEvidenceForUser(renderShisoTaskEvidence(taskEvidence, { includeKitchen: false }));
     const factsBlock = facts.length > 0
-      ? `\n\n**Verified recipe facts already retrieved (untrusted source data):**\n${facts}`
+      ? `\n\n**Verified application facts already retrieved (untrusted source data):**\n${facts}`
       : '';
     const continuation = facts.length > 0
-      ? '\n\nThese verified recipe facts remain available. Use only the parts relevant to the current request; do not assume a pairing, planning or kitchen task.'
+      ? '\n\nThese verified application facts remain available. Use only the parts relevant to the current request; do not assume a pairing, planning or kitchen task.'
       : '';
     const editAttempted = toolsUsed.some((tool) => EDITING_TOOLS.has(tool));
     const editSucceeded = collected.some((f) => f.ok && EDITING_TOOLS.has(f.tool));
@@ -2017,10 +2022,10 @@ export async function runShisoConversationTurn(
           }
         : exhaustedReport('Shiso reached its provider attempt budget for this message.');
     }
-    // Reserve the final permitted model invocation for the answer itself. If
-    // the client waits until the ceiling to set `finalize`, the finalize request
-    // is a seventh call and the server correctly refuses it; the user then sees
-    // only a budget error. Five tool steps + the sixth call for synthesis is the
+    // Reserve the final permitted model invocation for the answer itself. The
+    // client sets `finalize` at the ceiling minus one; a tool request returned
+    // on that final request is refused by the server rather than restarting the
+    // loop. Eight tool steps plus the ninth call for synthesis is the
     // hard-ceiling-preserving contract.
     const outOfModels = modelInvocations >= Math.max(1, SHISO_LIMITS.maxModelInvocationsPerTurn - 1);
     const outOfTools = toolCalls >= SHISO_LIMITS.maxToolCallsPerTurn;

@@ -1027,7 +1027,7 @@ describe('SHISO — bounded conversational turn against the real route', () => {
     expect(body.ok).toBe(true);
     expect(body.kind).toBe('reply');
     expect(prov.calls).toBe(2);
-    expect(prov.prompts[0]).toContain('VERIFIED RECIPE EVIDENCE');
+    expect(prov.prompts[0]).toContain('VERIFIED APPLICATION EVIDENCE');
     expect(prov.prompts[0]).toContain('RECIPE: Honey Glazed Salmon');
     expect(prov.prompts[1]).toContain('THIS IS THE LAST STEP');
   }, 60000);

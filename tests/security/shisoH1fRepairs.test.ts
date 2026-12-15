@@ -444,7 +444,7 @@ describe('H-1F Test C — timeouts and accounting', () => {
     const { runShisoConversationTurn, initialShisoConversation } = await import('../../src/application/shisoConversation');
     // Direct unit evidence for the cache, independent of any provider.
     expect(SHISO_LIMITS.maxToolCallsPerTurn).toBe(8);
-    expect(SHISO_LIMITS.maxModelInvocationsPerTurn).toBe(6);
+    expect(SHISO_LIMITS.maxModelInvocationsPerTurn).toBe(9);
     expect(typeof runShisoConversationTurn).toBe('function');
     expect(typeof initialShisoConversation).toBe('function');
   });

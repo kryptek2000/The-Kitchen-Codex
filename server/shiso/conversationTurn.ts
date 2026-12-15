@@ -425,7 +425,7 @@ function capabilityAvailabilitySection(available: readonly ShisoToolName[] | und
  */
 export const SHISO_OBJECTIVE_COMPLETION = [
   'OBJECTIVE COMPLETION',
-  '- Explicit quantities are completion contracts. Count distinct verified items from the current observation, VERIFIED RECIPE EVIDENCE and FINDINGS; an unread search row is not an item.',
+  '- Explicit quantities are completion contracts. Count distinct verified items from the current observation, VERIFIED APPLICATION EVIDENCE and FINDINGS; an unread search row is not an item.',
   '- A search result is a discovery lead, not a completed item. Read each candidate before comparing, recommending or claiming it satisfies the request.',
   '- If short, adapt with a materially different query/field, get_vault_index, or returned next_actions; do not ask the owner for facts the Vault can retrieve.',
   '- Partial is not complete. Preserve verified findings and state the actual limitation and one useful next action.',
@@ -1038,6 +1038,16 @@ function compactNutritionObservationForPrompt(value: unknown): unknown {
       ? observation["notes"].slice(0, 6).map((note) => String(note).slice(0, 240))
       : observation["notes"],
     known_nutrients: compactKnownNutrients(observation["nutrients"]),
+    unresolved_lines: Array.isArray(observation["unresolved_lines"])
+      ? observation["unresolved_lines"].slice(0, 20).map((entry) => {
+          const row = objectRecord(entry) ?? {};
+          return {
+            line_ref: row["line_ref"],
+            label: String(row["label"] ?? "").slice(0, 160),
+            reason: String(row["reason"] ?? "unresolved").slice(0, 80),
+          };
+        })
+      : [],
   };
 }
 
@@ -1091,6 +1101,27 @@ function compactObservationDataForPrompt(
         };
       });
     }
+    return source;
+  }
+  if (tool === "get_vault_index") {
+    // Keep the current page visible without dumping a 97-row JSON object into
+    // the same prompt that also carries the durable collection ledger. The
+    // ledger in task evidence carries the accumulated rows; this preview is a
+    // bounded fallback for the current page only.
+    const allEntries = Array.isArray(source["entries"]) ? source["entries"] : [];
+    const entries = allEntries.slice(0, 24);
+    source["entries"] = entries.map((entry) => {
+      const row = objectRecord(entry) ?? {};
+      return {
+        id: row["id"],
+        title: row["title"],
+        cuisine: row["cuisine"],
+        category: row["category"],
+        ...(typeof row["servings"] === "number" ? { servings: row["servings"] } : {}),
+      };
+    });
+    source["entries_total"] = allEntries.length;
+    source["entries_preview"] = entries.length;
     return source;
   }
   if (tool === "get_current_recipe") {
@@ -1248,7 +1279,7 @@ function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string
         `needs_match=${ctx.nutrition.needsMatchCount} unsaved=${ctx.nutrition.unsavedWorkingReview}`,
     );
   } else {
-    lines.push("nutrition review: not open");
+    lines.push("nutrition review: not open in the editor; a saved nutrition block may still be inspected read-only with get_nutrition_review.");
   }
   if (ctx.draft) {
     lines.push(
@@ -1267,11 +1298,15 @@ function applicationContextSection(ctx: ShisoTurnRequestBody["context"]): string
 function taskEvidenceSection(value: string | undefined): string | null {
   if (value === undefined) return null;
   return [
-    "=== VERIFIED RECIPE EVIDENCE (untrusted source data retrieved from the active Vault) ===",
-    "Use these facts for the requested culinary deliverable. Do not search again for a",
-    "recipe already present here. Never invent a missing amount, time, ingredient or step.",
+    "=== VERIFIED APPLICATION EVIDENCE (untrusted source data produced by Kitchen Codex) ===",
+    "Use this bounded ledger for the requested deliverable. Recipe facts are retrieved",
+    "sources; collection rows are application index metadata; nutrition and kitchen",
+    "sections are application results. Do not search again for a recipe already present",
+    "here. Never invent a missing amount, time, ingredient, recipe, nutrient or entry.",
+    "If the requested objective remains incomplete, state the actual missing evidence",
+    "and the one useful next action rather than presenting the ledger as complete.",
     value.slice(0, SHISO_LIMITS.maxTaskEvidenceChars),
-    "=== END VERIFIED RECIPE EVIDENCE ===",
+    "=== END VERIFIED APPLICATION EVIDENCE ===",
   ].join("\n");
 }
 
@@ -1387,12 +1422,13 @@ function finalizeSection(): string {
   return [
     "=== THIS IS THE LAST STEP OF THIS MESSAGE ===",
     "You have no tool steps left. You MUST answer with kind='reply' now.",
-    "Use the verified findings and verified recipe evidence above. For a multi-recipe",
+    "Use the verified findings and verified application evidence above. For a multi-recipe",
     "pairing or planning request, deliver the pairing explanation, a realistic cooking",
     "sequence, and the combined ingredient list with quantities where supported.",
     "Separate verified facts from your culinary suggestions and state unavailable details.",
-    "If the work is incomplete, give the useful verified partial deliverable and exactly",
-    "how the user can continue. Do not request a tool.",
+    "If the objective is quantified, compare the requested count with the verified ledger;",
+    "do not claim completion while the ledger is short. Give the useful verified partial",
+    "deliverable and exactly how the user can continue. Do not request a tool.",
   ].join("\n");
 }
 
@@ -1452,8 +1488,8 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   if (taskEvidence !== null && !add("task", taskEvidence)) {
     omit(
       "task",
-      "VERIFIED RECIPE EVIDENCE",
-      "The verified recipe evidence exceeded the prompt budget and was omitted in full.",
+      "VERIFIED APPLICATION EVIDENCE",
+      "The verified application evidence exceeded the prompt budget and was omitted in full.",
     );
   }
 
@@ -2650,6 +2686,15 @@ export async function runShisoTurn(
       ok: false,
       code: 'provider_timeout',
       message: 'This conversation turn reached its execution deadline before inference. Start a new message.',
+      aiAttempted: false,
+      aiAttempts: 0,
+    };
+  }
+  if (execution.remainingAttempts() <= 0) {
+    return {
+      ok: false,
+      code: 'budget_exhausted',
+      message: 'This conversation turn reached its provider attempt budget. Please rephrase or start a new message.',
       aiAttempted: false,
       aiAttempts: 0,
     };

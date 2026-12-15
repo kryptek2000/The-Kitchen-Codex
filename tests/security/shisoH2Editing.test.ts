@@ -331,9 +331,10 @@ describe('H-2 — editing capabilities through the tool executor', () => {
       expect(source).not.toMatch(/localStorage|sessionStorage/);
       expect(source).not.toMatch(/writeText|VaultAdapter|saveRecipeWithVaultAdapter/);
     }
-    // The budgets are NOT relaxed to make editing fit.
+    // ASA-03-R1 aligns model decisions with the existing eight-tool ceiling;
+    // the tool cap, mutation rules and authorization remain unchanged.
     expect(SHISO_LIMITS.maxToolCallsPerTurn).toBe(8);
-    expect(SHISO_LIMITS.maxModelInvocationsPerTurn).toBe(6);
+    expect(SHISO_LIMITS.maxModelInvocationsPerTurn).toBe(9);
     expect(SHISO_TOOL_NAMES).toContain('apply_ingredient_edits');
     expect(SHISO_TOOL_NAMES).toContain('apply_nutrition_corrections');
     expect(SHISO_TOOL_NAMES).toContain('save_working_recipe');

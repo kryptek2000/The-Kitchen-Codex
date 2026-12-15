@@ -18,10 +18,18 @@
 import { randomUUID } from "node:crypto";
 import { SHISO_LIMITS } from "../../src/core/shiso/protocol.js";
 
-/** One absolute objective-turn budget. */
-export const SHISO_EXECUTION_DEADLINE_MS = 135_000;
-/** Two physical attempts per permitted model decision. */
-export const SHISO_MAX_PHYSICAL_ATTEMPTS = SHISO_LIMITS.maxModelInvocationsPerTurn * 2;
+/**
+ * One absolute objective-turn budget. ASA-03-R1 raises the wall-clock envelope
+ * from 135s to 180s so the additional bounded decisions can finish without
+ * resetting the lease or extending provider attempts.
+ */
+export const SHISO_EXECUTION_DEADLINE_MS = 180_000;
+/**
+ * Cumulative physical adapter attempts remain capped at the existing 12. The
+ * nine permitted decisions normally use one attempt each; retries share the
+ * same three remaining slots and cannot extend the cost envelope.
+ */
+export const SHISO_MAX_PHYSICAL_ATTEMPTS = 12;
 const LEASE_IDLE_TTL_MS = 10 * 60_000;
 
 export interface ShisoExecutionAuthority {

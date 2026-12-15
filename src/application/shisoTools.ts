@@ -467,12 +467,14 @@ function getVaultIndex(ctx: ShisoToolContext, offset: number, limit: number, sig
   }
   const result = ctx.vault.indexRecipes({ offset, limit }, signal);
   const unknown = result.unknown_cuisine_count;
+  const nextOffset = result.has_more ? result.offset + result.entries.length : null;
   return ok(
     'get_vault_index',
     `Vault index: ${result.entries.length} of ${result.total_recipes} recipes shown` +
       `${result.complete ? ' (complete collection)' : ''}` +
+      `${nextOffset !== null ? `; next_offset=${nextOffset}` : ''}` +
       `${unknown > 0 ? `; ${unknown} recipe(s) have no authored cuisine` : ''}.`,
-    result as unknown as Record<string, unknown>,
+    { ...result, next_offset: nextOffset } as unknown as Record<string, unknown>,
   );
 }
 
@@ -485,8 +487,16 @@ function searchVaultRecipes(
 ): ShisoObservation {
   if (ctx.vault === undefined) return fail('search_vault_recipes', 'vault_unavailable', 'The active Vault capability is not available.');
   const result = ctx.vault.searchRecipes({ query, field, limit }, signal);
-  if (result.results.length === 0) return fail('search_vault_recipes', 'record_not_found', `No recipes matched “${query.slice(0, 120)}”.`);
-  return ok('search_vault_recipes', `${result.total_matches} recipe${result.total_matches === 1 ? '' : 's'} matched “${query.slice(0, 120)}”.`, result as unknown as Record<string, unknown>);
+  // A search that completes with zero matches is a successful observation, not
+  // a failed objective. The model may legitimately continue with another query
+  // or the complete collection index without treating this as an execution fault.
+  return ok(
+    'search_vault_recipes',
+    result.total_matches === 0
+      ? `No recipes matched “${query.slice(0, 120)}” in the active Vault.`
+      : `${result.total_matches} recipe${result.total_matches === 1 ? '' : 's'} matched “${query.slice(0, 120)}”.`,
+    result as unknown as Record<string, unknown>,
+  );
 }
 
 function getVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservation {
@@ -1014,6 +1024,7 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
         ? `Saved coverage: ${saved.coverage.resolved ?? 0}/${saved.coverage.total ?? 0} accounted for; ${saved.coverage.unresolved ?? 0} unresolved.`
         : null,
     alternative_scenarios: liveReviewCurrent ? authenticatedAlternativeScenarios(ctx) : [],
+    unresolved_lines: active?.unresolved_lines ?? saved?.unresolved_lines ?? working?.unresolved_lines ?? [],
   };
   if (includeIngredients && liveReviewCurrent && n !== null) {
     data['ingredients'] = n.rows.slice(0, 60).map((r) => {
