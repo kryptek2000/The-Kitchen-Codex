@@ -1110,6 +1110,12 @@ export default function App({
       vaultSessionId,
       asset,
       computeContentHash: (recipe) => hashCanonicalMarkdown(recipe.rawMarkdown || ''),
+      resolveCurrentRecipe: (recipe) => recipesRef.current.find((candidate) => candidate.id === recipe.id) ?? null,
+      getVaultLifecycle: () => {
+        const active = activeVaultRef.current;
+        const transition = vaultAuthority.pendingTransition();
+        return `vault-session:${active.session.id}:transition:${transition?.id ?? 0}`;
+      },
       saveImage: async ({ recipePath, recipeTitle, token, activeVaultSessionId, preview, replaceExisting }) => {
         // Trusted preview source: bytes via the authenticated preview endpoint,
         // metadata from the server-originated generation response (UI state).
@@ -4388,7 +4394,9 @@ export default function App({
     if (active.adapter) vaultAuthority.markCollectionChanged(session);
     if (String(recipe.image ?? '') !== imageBefore) markImageMutation();
     // Insert/update by canonical vault-path identity (never basename), so a root
-    // `Dish.md` can never replace `B/Dish.md` on a basename match.
+    // `Dish.md` can never replace `B/Dish.md` on a basename match. Keep the live
+    // authority mirror synchronously current for immediate dependent image work.
+    recipesRef.current = upsertCanonicalRecipe(recipesRef.current, recipe);
     setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, recipe));
   };
 

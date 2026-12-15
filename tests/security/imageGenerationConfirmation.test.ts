@@ -663,4 +663,40 @@ describe("Phase 2 — preview capacity reservation before a billable call", () =
       await app.close();
     }
   });
+
+  it("binds canonical recipe identity and revision so a reused token cannot authorize a changed revision or target", async () => {
+    const stub = openRouterStub(429);
+    const app = await boot({ OPENROUTER_API_KEY: KEY }, stub.fetchMock);
+    try {
+      const headers = selectionHeader({});
+      const fields = {
+        title: "Soup",
+        ingredients: ["water"],
+        recipeId: "r-soup-1",
+        recipePath: "Recipes/Soup.md",
+        recipeContentHash: "a".repeat(64),
+        vaultSessionId: "vault-session-binding",
+      };
+      const q = await quote(app.baseUrl, headers, fields);
+      expect(q.status).toBe(200);
+      const token = q.body["confirmationToken"] as string;
+      expect(typeof token).toBe("string");
+      for (const mutation of [
+        { recipeContentHash: "b".repeat(64) },
+        { recipeId: "r-other" },
+        { recipePath: "Recipes/Other.md" },
+        { title: "Stew" },
+      ]) {
+        const res = await generate(app.baseUrl, headers, { ...fields, ...mutation, confirmationToken: token });
+        expect(res.status, JSON.stringify(mutation)).toBe(409);
+        expect(res.body["code"]).toBe("IMAGE_CONFIRMATION_INVALID");
+      }
+      expect(stub.calls).toHaveLength(0);
+      const accepted = await generate(app.baseUrl, headers, { ...fields, confirmationToken: token });
+      expect(accepted.status).not.toBe(409);
+      expect(stub.calls).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
+  });
 });

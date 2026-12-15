@@ -346,6 +346,25 @@ export class DesktopDirectoryHandle {
     await writable.close();
   }
 
+  /**
+   * Native conditional text write: carries the exact expected Markdown through
+   * the preload/main IPC boundary to the native descriptor-relative CAS helper.
+   * Never emulates conditionality with a renderer-side read followed by a plain
+   * write; a missing native capability fails closed.
+   */
+  supportsConditionalWrite(): boolean {
+    return typeof this.bridge.writeTextIfUnchanged === 'function';
+  }
+
+  async writeTextIfUnchangedAt(relativePath: string, content: string, expected: string): Promise<void> {
+    const segments = splitRelative(relativePath);
+    if (segments.length === 0) throw new Error('A Vault file path is required.');
+    if (typeof this.bridge.writeTextIfUnchanged !== 'function') {
+      throw new Error('Conditional Vault writes are unavailable in this desktop bridge.');
+    }
+    await this.bridge.writeTextIfUnchanged(this.root, segments.join('/'), content, expected);
+  }
+
   async existsAt(relativePath: string): Promise<boolean> {
     return this.bridge.exists(this.root, relativePath);
   }

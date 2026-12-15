@@ -214,7 +214,42 @@ export class BrowserFsaVaultAdapter implements VaultAdapter {
     }
   }
 
+  /**
+   * Reports whether this adapter can provide a genuine conditional-write
+   * boundary. Desktop Native handles expose the native CAS capability (and
+   * fail closed when the bridge lacks it); browser FSA has only the documented
+   * read/compare-then-write contract.
+   */
+  supportsConditionalWrite(): boolean {
+    const nativeConditional = this.root as FsaDirectoryHandleLike & {
+      writeTextIfUnchangedAt?: (path: string, content: string, expected: string) => Promise<void>;
+      supportsConditionalWrite?: () => boolean;
+    };
+    if (typeof nativeConditional.supportsConditionalWrite === 'function') {
+      return nativeConditional.supportsConditionalWrite() === true;
+    }
+    return true;
+  }
+
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
+    // Desktop native Vault handles expose a real conditional-write boundary.
+    // Carry the expected content to that authority instead of emulating a
+    // check-then-plain-write in the renderer.
+    const nativeConditional = this.root as FsaDirectoryHandleLike & {
+      writeTextIfUnchangedAt?: (path: string, content: string, expected: string) => Promise<void>;
+      supportsConditionalWrite?: () => boolean;
+    };
+    if (typeof nativeConditional.writeTextIfUnchangedAt === 'function') {
+      if (typeof nativeConditional.supportsConditionalWrite === 'function'
+        && nativeConditional.supportsConditionalWrite() !== true) {
+        throw new Error('Conditional Vault writes are unavailable in this desktop bridge.');
+      }
+      await nativeConditional.writeTextIfUnchangedAt(path, content, expected);
+      return;
+    }
+    // Browser File System Access API has no atomic compare-and-swap primitive;
+    // this remains the best available read/compare-then-write contract for that
+    // adapter and is documented as such.
     const { parent, fileName } = await resolveFileTarget(this.root, path, false);
     const fileHandle = await parent.getFileHandle(fileName);
     const file = await fileHandle.getFile();

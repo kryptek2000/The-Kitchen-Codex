@@ -19,6 +19,7 @@ import { createCreateForMeSession } from './createForMeSession';
 import type { ShisoImageTask } from '../core/shiso/imageTask';
 import {
   buildRecipeImageGenerateRequest,
+  currentImageSelectionFingerprint,
   isImageRecoverySupported,
   mapRecipeImageRecoveryError,
   recipeImagePreviewPath,
@@ -31,6 +32,7 @@ import {
   type RecipeImageRecoveryState,
   type RecipeImageRecoverySupport,
 } from './recipeImageRecovery';
+import { verifyLiveImageTarget } from './recipeImageLiveTarget';
 
 export interface RecipeImageBatchControllerDeps {
   network: NetworkAdapter;
@@ -54,6 +56,9 @@ export class RecipeImageBatchController {
   private bindingHashByRecipeId = new Map<string, string>();
   private generationAbort: AbortController | null = null;
   private closed = false;
+  private vaultId = '';
+  private vaultLifecycle: string | undefined;
+  private selectionFingerprint = '';
 
   constructor(private readonly deps: RecipeImageBatchControllerDeps) {}
 
@@ -135,6 +140,33 @@ export class RecipeImageBatchController {
     this.task = task;
     this.recipesById = recipesById;
     this.bindingHashByRecipeId.clear();
+    this.vaultId = support.vaultSessionId;
+    try {
+      this.vaultLifecycle = typeof support.getVaultLifecycle === 'function'
+        ? support.getVaultLifecycle()
+        : undefined;
+    } catch {
+      this.setBusy(false);
+      this.emit({
+        phase: 'idle',
+        operation,
+        message: 'The active Vault lifecycle could not be verified. Nothing was generated.',
+        messageKind: 'error',
+      });
+      return;
+    }
+    try {
+      this.selectionFingerprint = await currentImageSelectionFingerprint();
+    } catch {
+      this.setBusy(false);
+      this.emit({
+        phase: 'idle',
+        operation,
+        message: 'The image provider selection could not be verified. Nothing was generated.',
+        messageKind: 'error',
+      });
+      return;
+    }
     const items: RecipeImageBatchItemState[] = task.targets.map((target) => ({
       recipeId: target.recipeId,
       title: target.title,
@@ -162,13 +194,28 @@ export class RecipeImageBatchController {
       if (this.closed || this.generationAbort?.signal.aborted) break;
       this.updateItem(target.recipeId, { phase: 'quoting' });
       try {
-        const contentHash = await support.computeContentHash(recipe);
-        if (contentHash !== target.recipeRevision) {
-          quoteEntries.push({ targetId: target.recipeId, quote: null, message: 'The recipe changed before image generation was prepared. Nothing was generated.' });
+        const verification = await verifyLiveImageTarget({
+          support,
+          referenceRecipe: recipe,
+          expected: {
+            recipeId: target.recipeId,
+            filePath: target.filePath,
+            recipeRevision: target.recipeRevision,
+            imageRef: target.imageRef,
+          },
+          operation,
+          expectedVaultId: this.vaultId,
+          ...(this.vaultLifecycle !== undefined ? { expectedVaultLifecycle: this.vaultLifecycle } : {}),
+        });
+        if ('code' in verification) {
+          quoteEntries.push({ targetId: target.recipeId, quote: null, message: verification.message });
           continue;
         }
+        const liveRecipe = verification.recipe;
+        const contentHash = verification.recipeRevision;
+        this.recipesById.set(target.recipeId, liveRecipe);
         this.bindingHashByRecipeId.set(target.recipeId, contentHash);
-        const fields = buildRecipeImageGenerateRequest(recipe, {
+        const fields = buildRecipeImageGenerateRequest(liveRecipe, {
           vaultSessionId: support.vaultSessionId,
           contentHash,
           ...(task.visualDirection ? { visualDirection: task.visualDirection } : {}),
@@ -275,6 +322,38 @@ export class RecipeImageBatchController {
     let failedCount = 0;
     let skippedCount = 0;
     let interrupted = false;
+    let preDispatchFailure: { message: string; conflict?: RecipeImageRecoveryConflict } | null = null;
+    if (support.vaultSessionId !== this.vaultId) {
+      preDispatchFailure = {
+        message: 'The active Vault changed after the image quote. No provider call was made.',
+        conflict: 'VAULT_CHANGED',
+      };
+    } else if (this.vaultLifecycle !== undefined && typeof support.getVaultLifecycle === 'function') {
+      let liveLifecycle: string | undefined;
+      try { liveLifecycle = support.getVaultLifecycle(); } catch { liveLifecycle = undefined; }
+      if (liveLifecycle !== this.vaultLifecycle) {
+        preDispatchFailure = {
+          message: 'The active Vault changed after the image quote. No provider call was made.',
+          conflict: 'VAULT_CHANGED',
+        };
+      }
+    }
+    if (preDispatchFailure === null) {
+      try {
+        const selectionNow = await currentImageSelectionFingerprint();
+        if (selectionNow !== this.selectionFingerprint) {
+          preDispatchFailure = {
+            message: 'The image provider or model selection changed after the quote. No provider call was made; quote again.',
+            conflict: 'RECIPE_CHANGED',
+          };
+        }
+      } catch {
+        preDispatchFailure = {
+          message: 'The image provider selection could not be verified before generation. No provider call was made.',
+          conflict: 'RECIPE_CHANGED',
+        };
+      }
+    }
     for (const target of this.task.targets) {
       if (!this.session.isCurrent(epoch) || this.closed || abort.signal.aborted) {
         interrupted = true;
@@ -282,44 +361,108 @@ export class RecipeImageBatchController {
       }
       const currentItem = this.state.batch ? itemOf(this.state.batch, target.recipeId) : undefined;
       if (!currentItem || currentItem.phase !== 'queued' || currentItem.quote === undefined) continue;
+      if (preDispatchFailure !== null) {
+        failedCount += 1;
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: preDispatchFailure.message,
+          messageKind: 'error',
+          ...(preDispatchFailure.conflict ? { conflict: preDispatchFailure.conflict } : {}),
+        });
+        continue;
+      }
       const recipe = this.itemRecipe(currentItem);
       if (!recipe) {
         failedCount += 1;
         this.updateItem(target.recipeId, {
           phase: 'failed',
+          quote: undefined,
           message: 'The recipe is no longer available. No provider call was made.',
-          messageKind: 'error',
-        });
-        continue;
-      }
-      let contentHash: string;
-      try {
-        contentHash = await support.computeContentHash(recipe);
-      } catch {
-        failedCount += 1;
-        this.updateItem(target.recipeId, {
-          phase: 'failed',
-          message: 'The recipe revision could not be verified. No provider call was made.',
-          messageKind: 'error',
-        });
-        continue;
-      }
-      if (contentHash !== this.bindingHashByRecipeId.get(target.recipeId)) {
-        failedCount += 1;
-        this.updateItem(target.recipeId, {
-          phase: 'failed',
-          message: 'The recipe changed after the quote. No provider call was made; quote again.',
           messageKind: 'error',
           conflict: 'RECIPE_CHANGED',
         });
         continue;
       }
+      const quote = currentItem.quote;
+      if (
+        quote.provider.id !== batch.provider?.id ||
+        quote.model !== batch.model ||
+        (batch.credentialSource !== undefined && quote.credentialSource !== batch.credentialSource)
+      ) {
+        failedCount += 1;
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: 'The image provider or model assignment changed after the quote. No provider call was made; quote again.',
+          messageKind: 'error',
+          conflict: 'RECIPE_CHANGED',
+        });
+        continue;
+      }
+      if (quote.requiresConfirmation === true) {
+        if (!quote.confirmationToken) {
+          failedCount += 1;
+          this.updateItem(target.recipeId, {
+            phase: 'failed',
+            quote: undefined,
+            message: 'The image confirmation token is unavailable. No provider call was made; quote again.',
+            messageKind: 'error',
+            conflict: 'PREVIEW_EXPIRED',
+          });
+          continue;
+        }
+        if (quote.confirmationExpiresAt !== undefined && quote.confirmationExpiresAt <= Date.now()) {
+          failedCount += 1;
+          this.updateItem(target.recipeId, {
+            phase: 'failed',
+            quote: undefined,
+            message: 'The image confirmation expired before generation. No provider call was made; quote again.',
+            messageKind: 'error',
+            conflict: 'PREVIEW_EXPIRED',
+          });
+          continue;
+        }
+      }
+      const expectedRevision = this.bindingHashByRecipeId.get(target.recipeId) ?? target.recipeRevision;
+      const verification = await verifyLiveImageTarget({
+        support,
+        referenceRecipe: recipe,
+        expected: {
+          recipeId: target.recipeId,
+          filePath: target.filePath,
+          recipeRevision: expectedRevision,
+          imageRef: target.imageRef,
+        },
+        operation: batch.operation,
+        expectedVaultId: this.vaultId,
+        ...(this.vaultLifecycle !== undefined ? { expectedVaultLifecycle: this.vaultLifecycle } : {}),
+      });
+      if ('code' in verification) {
+        failedCount += 1;
+        const conflict: RecipeImageRecoveryConflict =
+          verification.code === 'vault_changed'
+            ? 'VAULT_CHANGED'
+            : verification.code === 'operation_ineligible' && batch.operation === 'generate'
+              ? 'IMAGE_ALREADY_PRESENT'
+              : 'RECIPE_CHANGED';
+        this.updateItem(target.recipeId, {
+          phase: 'failed',
+          quote: undefined,
+          message: verification.message,
+          messageKind: 'error',
+          conflict,
+        });
+        continue;
+      }
+      const liveRecipe = verification.recipe;
+      const contentHash = verification.recipeRevision;
       this.updateItem(target.recipeId, { phase: 'generating', message: undefined, conflict: undefined });
-      const confirmationToken = currentItem.quote.requiresConfirmation
-        ? currentItem.quote.confirmationToken
+      const confirmationToken = quote.requiresConfirmation
+        ? quote.confirmationToken
         : undefined;
       try {
-        const fields = buildRecipeImageGenerateRequest(recipe, {
+        const fields = buildRecipeImageGenerateRequest(liveRecipe, {
           vaultSessionId: support.vaultSessionId,
           contentHash,
           ...(batch.visualDirection ? { visualDirection: batch.visualDirection } : {}),

@@ -132,6 +132,15 @@ export class ObsidianVaultAdapter implements VaultAdapter {
     await this.vault.modify(existing as unknown as TFile, content);
   }
 
+  /**
+   * LIMITATION (ASA-04-F1): the Obsidian plugin API exposes no atomic
+   * compare-and-swap primitive, so this is a read/compare-then-write contract.
+   * Another process can still commit between the read check and `vault.modify`.
+   * This is not claimed as atomic CAS; the desktop native path is the only
+   * descriptor-relative native conditional write. Image persistence detects
+   * concurrent changes through conditional-write failure/readback and never
+   * overwrites newer owner content during rollback.
+   */
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
     const target = normalizeVaultRelativePath(path);
     const existing = this.vault.getAbstractFileByPath(target);

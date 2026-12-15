@@ -39,11 +39,13 @@ import type { AssetAdapter } from './adapters/AssetAdapter';
 import type { VaultAdapter } from './adapters/VaultAdapter';
 import {
   validateGeneratedImage,
+  validateGeneratedImageDecodable,
   sniffGeneratedImageMime,
   RECIPE_CONTENT_HASH_ALGORITHM,
   isValidRecipeContentHash,
   isValidVaultSessionId,
 } from '../core/recipeImage';
+import { commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
 import { assessRecipeImageHealth } from '../core/recipeImage';
 import {
   parseObsidianRecipeMarkdown,
@@ -175,7 +177,9 @@ export type RecipeImageSaveConflictReason =
   | 'IMAGE_ALREADY_PRESENT'
   | 'ASSET_PATH_EXHAUSTED'
   | 'ASSET_WRITE_UNVERIFIED'
-  | 'ASSET_REFERENCE_INVALID';
+  | 'ASSET_REFERENCE_INVALID'
+  | 'PERSISTENCE_FAILED'
+  | 'PERSISTENCE_UNVERIFIED';
 
 /**
  * A save rejection. Thrown BEFORE any vault mutation. Carries only a stable
@@ -254,10 +258,15 @@ export async function saveGeneratedRecipeImageToVault(
     throw new RecipeImageSaveConflictError('PREVIEW_UNAVAILABLE', 'The image preview has expired. Please generate it again.');
   }
 
-  // Revalidate the fetched bytes at the save boundary (untrusted until proven).
+  // Revalidate the fetched bytes at the save boundary (untrusted until proven),
+  // including a real resource-bounded raster decode before any asset allocation.
   const byteValidation = validateGeneratedImage({ bytes: preview.bytes, contentType: preview.contentType });
   if (!byteValidation.valid || !byteValidation.detectedMime) {
     throw new RecipeImageSaveConflictError('PREVIEW_INVALID', 'The image preview is not a usable image. Please generate it again.');
+  }
+  const decodedValidation = await validateGeneratedImageDecodable({ bytes: preview.bytes, contentType: preview.contentType });
+  if (!decodedValidation.valid || !decodedValidation.detectedMime) {
+    throw new RecipeImageSaveConflictError('PREVIEW_INVALID', 'The image preview could not be decoded as a valid raster image. Please generate it again.');
   }
 
   // (b) Explicit vault-session identity match (value comparison, not reference).
@@ -317,6 +326,12 @@ export async function saveGeneratedRecipeImageToVault(
   // INSIDE the critical section.
   return withGeneratedSaveLock(input.recipePath, async () => {
     const previousMarkdown = await conflictCheck();
+    if (!hasConditionalMarkdownWrite(vault)) {
+      throw new RecipeImageSaveConflictError(
+        'PERSISTENCE_FAILED',
+        'Conditional recipe writes are unavailable for this Vault. The image was not saved.'
+      );
+    }
 
     // (h) Choose a safe, collision-free asset path INSIDE the critical section
     // (exists() -> suffix -> re-check loop; never overwrite an existing asset).
@@ -368,13 +383,13 @@ export async function saveGeneratedRecipeImageToVault(
     }
 
     // (j) Update the canonical Markdown: image field + namespaced provenance.
-    let canonicalMarkdownWritten = false;
     let previousImageRef: string | undefined;
+    const generatedAt = (deps.now ?? (() => new Date()))().toISOString();
+    let updatedMarkdown: string;
     try {
       const fileName = input.recipePath.split('/').pop() || input.recipePath;
       const recipe = parseObsidianRecipeMarkdown(previousMarkdown, fileName, input.recipePath);
       previousImageRef = typeof recipe.image === 'string' && recipe.image.trim() ? recipe.image.trim() : undefined;
-      const generatedAt = (deps.now ?? (() => new Date()))().toISOString();
       recipe.image = chosenAssetPath;
       // Dedicated namespaced frontmatter (nested YAML round-trip is proven safe:
       // parse -> canonical normalize -> serialize preserves nested mappings, and
@@ -399,63 +414,87 @@ export async function saveGeneratedRecipeImageToVault(
           referenceValidation.reason || 'The recipe contains an image reference that is not valid in the active Vault.'
         );
       }
-      const updatedMarkdown = serializeRecipePreservingContent(recipe);
-      // (k) Write the Markdown through the canonical VaultAdapter path.
-      await vault.writeText(input.recipePath, updatedMarkdown);
-      canonicalMarkdownWritten = true;
-      // (k2) Read the exact canonical file back before reporting success. The
-      // adapter may ignore a write, target a different path, or a later writer
-      // may already have replaced it. A success result must mean the image
-      // reference is actually present in the canonical Markdown.
-      const readBack = await vault.readText(input.recipePath);
-      const readBackRecipe = parseObsidianRecipeMarkdown(readBack, fileName, input.recipePath);
-      if (readBackRecipe.image !== chosenAssetPath) {
-        throw new RecipeImageSaveConflictError(
-          'ASSET_REFERENCE_INVALID',
-          'The recipe image reference could not be verified after writing. The image was not confirmed as saved.'
-        );
-      }
-      const readBackHealth = await assessRecipeImageHealth({ image: readBackRecipe.image }, { asset });
-      if (readBackHealth.kind !== 'valid_local') {
-        throw new RecipeImageSaveConflictError(
-          'ASSET_WRITE_UNVERIFIED',
-          'The written image asset could not be verified from the canonical recipe. The image was not confirmed as saved.'
-        );
-      }
-      savedGeneratedAt = generatedAt;
-    } catch (markdownError) {
-      // If the Markdown write committed but verification failed (readback or
-      // image-health), restore the previous canonical Markdown so the existing
-      // recipe/image relationship is preserved. Best-effort only; the primary
-      // bounded error is always what the caller receives.
-      if (canonicalMarkdownWritten) {
-        try {
-          if (typeof vault.writeTextIfUnchanged === 'function') {
-            const current = await vault.readText(input.recipePath).catch(() => undefined);
-            if (typeof current === 'string') {
-              await vault.writeTextIfUnchanged(input.recipePath, previousMarkdown, current);
-            } else {
-              await vault.writeText(input.recipePath, previousMarkdown);
-            }
-          } else {
-            await vault.writeText(input.recipePath, previousMarkdown);
+      updatedMarkdown = serializeRecipePreservingContent(recipe);
+    } catch (preparationError) {
+      console.warn('Image asset cleanup skipped: transaction ownership could not be proven. The asset was preserved.');
+      throw preparationError;
+    }
+
+    // (k) Conditional canonical Markdown commit + readback/health verification
+    //     + safe rollback of ONLY this transaction's own exact content.
+    let commit;
+    try {
+      commit = await commitImageMarkdownTransaction(vault, input.recipePath, {
+        expectedMarkdown: previousMarkdown,
+        transactionMarkdown: updatedMarkdown,
+        verify: async (readBackMarkdown) => {
+          const fileName = input.recipePath.split('/').pop() || input.recipePath;
+          const readBackRecipe = parseObsidianRecipeMarkdown(readBackMarkdown, fileName, input.recipePath);
+          if (readBackRecipe.image !== chosenAssetPath) {
+            return {
+              ok: false as const,
+              reason: 'ASSET_REFERENCE_INVALID',
+              message: 'The recipe image reference could not be verified after writing. The image was not confirmed as saved.',
+            };
           }
-        } catch {
-          // The previous relationship could not be restored; do not mask the
-          // primary error and never claim the save succeeded.
-        }
+          const readBackHealth = await assessRecipeImageHealth({ image: readBackRecipe.image }, { asset });
+          if (readBackHealth.kind !== 'valid_local') {
+            return {
+              ok: false as const,
+              reason: 'ASSET_WRITE_UNVERIFIED',
+              message: 'The written image asset could not be verified from the canonical recipe. The image was not confirmed as saved.',
+            };
+          }
+          return { ok: true as const };
+        },
+      });
+    } catch (primaryError) {
+      try {
+        console.warn('Image asset cleanup skipped: transaction ownership could not be proven. The asset was preserved.');
+      } catch {
+        // ignore secondary logging failure
       }
-      // (l) Orphan rollback: preserve the asset unless ownership is proven.
-      // Byte equality alone cannot prove transaction ownership, so cleanup is
-      // reported as incomplete rather than deleting a possibly adopted file.
-      // The prior image asset is never deleted or overwritten in place.
+      throw primaryError;
+    }
+    if ('status' in commit) {
+      // (l) Preserve the newly allocated asset on any persistence failure:
+      // ownership cannot be proven and destructive cleanup is never performed.
       try {
         console.warn('Image asset cleanup skipped: transaction ownership could not be proven. The asset was preserved.');
       } catch (cleanupError) {
         console.warn('Image asset cleanup after failed Markdown save did not complete.', cleanupError instanceof Error ? cleanupError.name : '');
       }
-      throw markdownError;
+      if (commit.status === 'write_failed' && commit.originalError !== undefined) {
+        throw commit.originalError;
+      }
+      if (commit.status === 'unavailable') {
+        throw new RecipeImageSaveConflictError('PERSISTENCE_FAILED', commit.message);
+      }
+      if (
+        commit.status === 'unverified_readback' ||
+        commit.status === 'verification_failed_restore_unverified'
+      ) {
+        throw new RecipeImageSaveConflictError('PERSISTENCE_UNVERIFIED', commit.message);
+      }
+      if (
+        commit.status === 'conflict_before_write' ||
+        commit.status === 'verification_failed_conflict'
+      ) {
+        throw new RecipeImageSaveConflictError('RECIPE_CHANGED', commit.message);
+      }
+      if (
+        commit.status === 'verification_failed_restored' ||
+        commit.status === 'verification_failed_intact'
+      ) {
+        const reason: RecipeImageSaveConflictReason =
+          commit.verificationReason === 'ASSET_WRITE_UNVERIFIED'
+            ? 'ASSET_WRITE_UNVERIFIED'
+            : 'ASSET_REFERENCE_INVALID';
+        throw new RecipeImageSaveConflictError(reason, commit.message);
+      }
+      throw new RecipeImageSaveConflictError('PERSISTENCE_FAILED', commit.message);
     }
+    savedGeneratedAt = generatedAt;
 
     // (l2) Join the ORIGINATING scope only after both verified writes succeeded.
     // A stale/inactive scope refuses registration and is never reactivated; the

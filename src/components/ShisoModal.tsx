@@ -1503,6 +1503,8 @@ export function ShisoModal({
       return '';
     }
   }, [vaultCapabilities]);
+  const liveVaultLifecycleRef = useRef(liveVaultLifecycle);
+  liveVaultLifecycleRef.current = liveVaultLifecycle;
   const draftVaultScope = vaultScope ?? '';
   const draftLifecycleId = liveVaultLifecycle();
   const draftVaultScopeRef = useRef(draftVaultScope);
@@ -1574,6 +1576,28 @@ export function ShisoModal({
     }
   }, [imageStateForDisplay]);
 
+  const withLiveImageAuthority = useCallback((support: RecipeImageRecoverySupport): RecipeImageRecoverySupport => (
+    new Proxy(support, {
+      get(target, property) {
+        if (property === 'resolveCurrentRecipe') {
+          if (typeof target.resolveCurrentRecipe === 'function') {
+            return target.resolveCurrentRecipe.bind(target);
+          }
+          return (recipe: ObsidianRecipe) => {
+            const lookup = getImageRecipeByIdRef.current;
+            if (typeof lookup !== 'function') return recipe;
+            return lookup(recipe.id) ?? null;
+          };
+        }
+        if (property === 'getVaultLifecycle') {
+          return () => liveVaultLifecycleRef.current();
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    })
+  ), []);
+
   const createImageSession = useCallback((key: string, target: ObsidianRecipe): ImageWorkflowSession | null => {
     if (imageRecovery === undefined) return null;
     const existing = imageSessionsRef.current.get(key);
@@ -1589,7 +1613,7 @@ export function ShisoModal({
     };
     const controller = new RecipeImageRecoveryController({
       network,
-      support: imageRecovery,
+      support: withLiveImageAuthority(imageRecovery),
       onState: (next) => {
         session.state = next;
         if (activeImageSessionRef.current === session) {
@@ -1611,7 +1635,7 @@ export function ShisoModal({
     session.controller = controller;
     imageSessionsRef.current.set(key, session);
     return session;
-  }, [closeImageSession, imageRecovery, imageStateForDisplay, network, onRecipeImageSaved]);
+  }, [closeImageSession, imageRecovery, imageStateForDisplay, network, onRecipeImageSaved, withLiveImageAuthority]);
 
   const createBatchImageSession = useCallback((
     key: string,
@@ -1632,7 +1656,7 @@ export function ShisoModal({
     };
     const controller = new RecipeImageBatchController({
       network,
-      support: imageRecovery,
+      support: withLiveImageAuthority(imageRecovery),
       onState: (next) => {
         session.state = next;
         if (activeImageSessionRef.current === session) {
@@ -1651,7 +1675,7 @@ export function ShisoModal({
     session.controller = controller;
     imageSessionsRef.current.set(key, session);
     return session;
-  }, [closeImageSession, imageRecovery, imageStateForDisplay, network, onRecipeImageSaved]);
+  }, [closeImageSession, imageRecovery, imageStateForDisplay, network, onRecipeImageSaved, withLiveImageAuthority]);
 
   const ensureImageSessionForTarget = useCallback((target: ObsidianRecipe, key = conversationKey): ImageWorkflowSession | null => {
     imageInvalidationMessagesRef.current.delete(key);

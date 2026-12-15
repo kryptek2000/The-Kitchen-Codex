@@ -52,6 +52,13 @@ export interface VaultAdapter {
    * Optional conditional write. Commits `content` only when the current file
    * content exactly equals `expected`. Implementations that cannot provide a
    * genuine conditional update must omit this method; callers must fail closed.
+   *
+   * LIMITATION (ASA-04-F1): this contract is atomic for the desktop native
+   * descriptor-relative implementation only. Browser File System Access and
+   * Obsidian adapters provide read/compare-then-write behavior and cannot
+   * exclude a concurrent writer between the check and commit; image
+   * persistence therefore also verifies readback and conditions rollback on
+   * the exact transaction-written content.
    */
   writeTextIfUnchanged?(path: string, content: string, expected: string): Promise<void>;
   /** Deletes a vault file by path. */

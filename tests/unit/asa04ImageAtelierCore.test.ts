@@ -577,13 +577,32 @@ describe('ASA-04A replacement save', () => {
     expect(saved).not.toContain(`image: ${oldAsset}`);
   });
 
-  it('restores the previous image/recipe relationship when post-write verification fails', async () => {
+  it('restores the previous image/recipe relationship when post-write verification fails and transaction content is still current', async () => {
     const oldAsset = 'Assets/Old Soup.png';
     const markdown = `---\ntitle: Test Soup\nimage: ${oldAsset}\n---\nbody\n`;
     const vault = new MemoryVault({ 'Test Soup.md': markdown });
-    vault.corruptNextWrite = true;
     const asset = new MemoryAsset({ [oldAsset]: PNG_BYTES });
     const hash = await hashCanonicalMarkdown(markdown);
+    const originalWrite = asset.write.bind(asset);
+    let writes = 0;
+    asset.write = async (path, data, contentType) => {
+      writes += 1;
+      await originalWrite(path, data, contentType);
+    };
+    // Let the new asset be written/verified, then make the post-Markdown health
+    // read fail while the transaction Markdown is still the exact current file.
+    const originalRead = asset.read.bind(asset);
+    let corruptReads = false;
+    asset.read = async (path) => {
+      if (corruptReads && path.includes('Test Soup')) throw new Error('asset read unavailable');
+      return originalRead(path);
+    };
+    const originalVerify = vault.writeTextIfUnchanged!.bind(vault);
+    vault.writeTextIfUnchanged = async (path, content, expected) => {
+      const result = await originalVerify(path, content, expected);
+      if (content !== markdown) corruptReads = true;
+      return result;
+    };
     await expect(saveGeneratedRecipeImageToVault(
       { vault, asset, previewSource: { resolvePreview: async () => preview(hash) } },
       {
@@ -594,7 +613,8 @@ describe('ASA-04A replacement save', () => {
         approved: true,
         replaceExisting: true,
       },
-    )).rejects.toMatchObject({ reason: 'ASSET_REFERENCE_INVALID' });
+    )).rejects.toMatchObject({ reason: 'ASSET_WRITE_UNVERIFIED' });
+    expect(writes).toBeGreaterThan(0);
     expect(vault.files.get('Test Soup.md')).toBe(markdown);
     expect(asset.files.get(oldAsset)).toEqual(PNG_BYTES);
     expect(asset.deleteCalls).toEqual([]);
@@ -749,24 +769,39 @@ describe('ASA-04B external image localization', () => {
     expect(download).not.toHaveBeenCalled();
     expect(vaultNoConditional.files.get('Test Soup.md')).toBe(markdownWithExternal());
 
-    // Markdown readback mismatch restores the original external reference.
-    const vaultBadReadback = new MemoryVault({ 'Test Soup.md': markdownWithExternal() });
-    let corruptOnce = true;
-    vaultBadReadback.writeTextIfUnchanged = async (path, content, expected) => {
-      vaultBadReadback.events.push(`writeTextIfUnchanged:${path}`);
-      if (vaultBadReadback.files.get(path) !== expected) throw new Error('changed on disk');
-      if (corruptOnce) {
-        corruptOnce = false;
-        vaultBadReadback.files.set(path, content.replace(/image: .*/g, 'image: Assets/Unexpected.png'));
-        return;
-      }
-      vaultBadReadback.files.set(path, content);
+    // Concurrent writer change after our write is preserved, never overwritten.
+    const vaultConcurrent = new MemoryVault({ 'Test Soup.md': markdownWithExternal() });
+    const newerMarkdown = markdownWithExternal().replace('A warm bowl.', 'OWNER EDIT.').replace(EXTERNAL, 'Assets/owner.png');
+    vaultConcurrent.writeTextIfUnchanged = async (path, content, expected) => {
+      if (vaultConcurrent.files.get(path) !== expected) throw new Error('changed on disk');
+      vaultConcurrent.files.set(path, content);
+      vaultConcurrent.files.set(path, newerMarkdown);
     };
     await expect(localizeRecipeImageToVault(
-      memoryDeps({ downloadRemoteImage: async () => ({ bytes: PNG_BYTES, contentType: 'image/png' }) }, vaultBadReadback, new MemoryAsset()),
+      memoryDeps({ downloadRemoteImage: async () => ({ bytes: PNG_BYTES, contentType: 'image/png' }) }, vaultConcurrent, new MemoryAsset()),
       input,
-    )).rejects.toMatchObject({ reason: 'ASSET_REFERENCE_INVALID' });
-    expect(vaultBadReadback.files.get('Test Soup.md')).toBe(markdownWithExternal());
+    )).rejects.toMatchObject({ reason: 'PERSISTENCE_FAILED' });
+    expect(vaultConcurrent.files.get('Test Soup.md')).toBe(newerMarkdown);
+
+    // Readback failure after commit reports an unverified outcome and never
+    // claims the original reference was retained.
+    const vaultReadFail = new MemoryVault({ 'Test Soup.md': markdownWithExternal() });
+    const originalReadText = vaultReadFail.readText.bind(vaultReadFail);
+    let readFailsAfterWrite = false;
+    const originalWriteIfUnchanged = vaultReadFail.writeTextIfUnchanged!.bind(vaultReadFail);
+    vaultReadFail.writeTextIfUnchanged = async (path, content, expected) => {
+      await originalWriteIfUnchanged(path, content, expected);
+      readFailsAfterWrite = true;
+    };
+    vaultReadFail.readText = async (path) => {
+      if (readFailsAfterWrite) throw new Error('readback unavailable');
+      return originalReadText(path);
+    };
+    await expect(localizeRecipeImageToVault(
+      memoryDeps({ downloadRemoteImage: async () => ({ bytes: PNG_BYTES, contentType: 'image/png' }) }, vaultReadFail, new MemoryAsset()),
+      input,
+    )).rejects.toMatchObject({ reason: 'PERSISTENCE_UNVERIFIED' });
+    expect(vaultReadFail.files.get('Test Soup.md')).toContain('Assets/Test Soup.png');
   });
 });
 
@@ -814,15 +849,26 @@ describe('ASA-04 server tool contract and culinary prompt guidance', () => {
 
   it('binds visual direction into quote/generate validation and keeps prompt safety', () => {
     const base = { title: 'Test Soup', ingredients: ['water'], cuisine: 'French', course: 'Soup', description: 'Warm.' };
-    const quote = validateImageQuoteRequest({ ...base, visualDirection: '  rustic table  ', vaultSessionId: 'vault-session-asa04' });
+    const identity = {
+      recipeId: 'r-test-soup',
+      recipePath: 'Recipes/Test Soup.md',
+      recipeContentHash: 'a'.repeat(64),
+    };
+    const quote = validateImageQuoteRequest({ ...base, ...identity, visualDirection: '  rustic table  ', vaultSessionId: 'vault-session-asa04' });
     expect(quote.ok).toBe(true);
     if (!quote.ok || !quote.value) throw new Error('expected quote validation');
     expect(quote.value.visualDirection).toBe('rustic table');
     expect(canonicalImageRequestBinding(base)).not.toBe(canonicalImageRequestBinding(quote.value));
-    const generated = validateGenerateRecipeImageRequest({ ...base, visualDirection: 'rustic table', recipeContentHash: 'a'.repeat(64) });
+    const generated = validateGenerateRecipeImageRequest({ ...base, ...identity, visualDirection: 'rustic table' });
     expect(generated.ok).toBe(true);
     if (!generated.ok || !generated.value) throw new Error('expected generate validation');
     expect(canonicalImageRequestBinding(generated.value)).toBe(canonicalImageRequestBinding(quote.value));
+    expect(canonicalImageRequestBinding({ ...identity, recipeContentHash: 'b'.repeat(64), ...base, visualDirection: 'rustic table' }))
+      .not.toBe(canonicalImageRequestBinding(quote.value));
+    expect(canonicalImageRequestBinding({ ...identity, recipeId: 'r-other', ...base, visualDirection: 'rustic table' }))
+      .not.toBe(canonicalImageRequestBinding(quote.value));
+    expect(canonicalImageRequestBinding({ ...identity, recipePath: 'Recipes/Other.md', ...base, visualDirection: 'rustic table' }))
+      .not.toBe(canonicalImageRequestBinding(quote.value));
     expect(validateGenerateRecipeImageRequest({ ...base, visualDirection: 'x'.repeat(501) }).value?.visualDirection).toHaveLength(500);
     const prompt = buildRecipeImagePrompt({ ...base, visualDirection: 'rustic table' });
     expect(prompt).toContain('Owner visual direction (styling guidance only');

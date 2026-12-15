@@ -100,6 +100,12 @@ function makeFixture(options: { markdown?: string; assets?: Record<string, Uint8
       if (vaultWriteGate) await vaultWriteGate.promise;
       files.set(p, c);
     },
+    writeTextIfUnchanged: async (p: string, c: string, expected: string) => {
+      if (files.get(p) !== expected) {
+        throw new Error('The recipe changed on disk since it was opened. The save was not applied.');
+      }
+      await (vault as VaultAdapter).writeText(p, c);
+    },
     delete: async () => {},
     exists: async (p: string) => files.has(p),
   } as unknown as VaultAdapter;

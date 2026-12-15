@@ -21,6 +21,7 @@ import {
   isValidRecipeContentHash,
   isValidVaultSessionId,
   validateGeneratedImage,
+  validateGeneratedImageDecodable,
 } from '../core/recipeImage';
 import {
   hashCanonicalMarkdown,
@@ -30,6 +31,7 @@ import {
   serializeRecipePreservingContent,
 } from '../utils/markdownParser';
 import { withGeneratedSaveLock } from './createForMe';
+import { commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
 import { validateRecipeAssetReferences } from '../utils/assetReferences';
 import {
   createCollisionSafeAsset,
@@ -84,7 +86,8 @@ export type RecipeImageLocalizationConflictReason =
   | 'ASSET_PATH_EXHAUSTED'
   | 'ASSET_WRITE_UNVERIFIED'
   | 'ASSET_REFERENCE_INVALID'
-  | 'PERSISTENCE_FAILED';
+  | 'PERSISTENCE_FAILED'
+  | 'PERSISTENCE_UNVERIFIED';
 
 export class RecipeImageLocalizationConflictError extends Error {
   readonly reason: RecipeImageLocalizationConflictReason;
@@ -162,10 +165,10 @@ export async function localizeRecipeImageToVault(
   }
   // Fail closed before contacting any host when this destination cannot
   // provide a conditional Markdown update.
-  if (typeof deps.vault.writeTextIfUnchanged !== 'function') {
+  if (!hasConditionalMarkdownWrite(deps.vault)) {
     throw new RecipeImageLocalizationConflictError(
       'PERSISTENCE_FAILED',
-      'Conditional recipe writes are unavailable for this Vault. The original external image reference was retained.',
+      'Conditional recipe writes are unavailable for this Vault. Nothing was downloaded or changed.',
     );
   }
 
@@ -184,7 +187,7 @@ export async function localizeRecipeImageToVault(
   } catch {
     throw new RecipeImageLocalizationConflictError(
       'DOWNLOAD_FAILED',
-      'The external image could not be downloaded safely. The recipe still uses its original image reference.',
+      'The external image could not be downloaded safely. This localization did not change the recipe.',
     );
   }
   if (input.signal?.aborted) {
@@ -195,14 +198,21 @@ export async function localizeRecipeImageToVault(
   if (!ext) {
     throw new RecipeImageLocalizationConflictError(
       'INVALID_IMAGE',
-      'The downloaded content is not a supported raster image type. The recipe still uses its original image reference.',
+      'The downloaded content is not a supported raster image type. Nothing was written to the recipe.',
     );
   }
   const validation = validateGeneratedImage({ bytes: downloaded.bytes, contentType: declared });
   if (!validation.valid || validation.detectedMime !== declared) {
     throw new RecipeImageLocalizationConflictError(
       'INVALID_IMAGE',
-      'The downloaded bytes are not a valid supported raster image. The recipe still uses its original image reference.',
+      'The downloaded bytes are not a valid supported raster image. Nothing was written to the recipe.',
+    );
+  }
+  const decodedValidation = await validateGeneratedImageDecodable({ bytes: downloaded.bytes, contentType: declared });
+  if (!decodedValidation.valid || decodedValidation.detectedMime !== declared) {
+    throw new RecipeImageLocalizationConflictError(
+      'INVALID_IMAGE',
+      'The downloaded bytes could not be decoded as a valid supported raster image. Nothing was written to the recipe.',
     );
   }
 
@@ -239,52 +249,58 @@ export async function localizeRecipeImageToVault(
       );
     }
     const updatedMarkdown = serializeRecipePreservingContent(recipe);
-    // Conditional update: the existing adapter contract guarantees the write
-    // only commits when the exact expected Markdown is still present.
-    try {
-      await deps.vault.writeTextIfUnchanged!(input.recipePath, updatedMarkdown, current.markdown);
-    } catch {
-      throw new RecipeImageLocalizationConflictError(
-        'PERSISTENCE_FAILED',
-        'The recipe changed or its Markdown could not be updated. The original external image reference was retained.',
-      );
-    }
-    const restoreOriginal = async (observed?: string): Promise<void> => {
-      try {
-        if (typeof deps.vault.writeTextIfUnchanged === 'function' && typeof observed === 'string') {
-          await deps.vault.writeTextIfUnchanged(input.recipePath, current.markdown, observed);
-        } else {
-          await deps.vault.writeText(input.recipePath, current.markdown);
+    // Conditional canonical commit + readback/health verification + rollback of
+    // ONLY this transaction's own exact written content.
+    const commit = await commitImageMarkdownTransaction(deps.vault, input.recipePath, {
+      expectedMarkdown: current.markdown,
+      transactionMarkdown: updatedMarkdown,
+      verify: async (readBackMarkdown) => {
+        const readBackRecipe = parseObsidianRecipeMarkdown(readBackMarkdown, current.fileName, input.recipePath);
+        if (readBackRecipe.image !== chosenAssetPath) {
+          return {
+            ok: false as const,
+            reason: 'ASSET_REFERENCE_INVALID',
+            message: 'The recipe image reference could not be verified after writing.',
+          };
         }
-      } catch {
-        // Best-effort restore; never mask the primary bounded error.
+        const readBackHealth = await assessRecipeImageHealth({ image: readBackRecipe.image }, { asset: deps.asset });
+        if (readBackHealth.kind !== 'valid_local') {
+          return {
+            ok: false as const,
+            reason: 'ASSET_WRITE_UNVERIFIED',
+            message: 'The localized image asset could not be verified from the canonical recipe.',
+          };
+        }
+        return { ok: true as const };
+      },
+    });
+    if ('status' in commit) {
+      if (commit.status === 'unavailable' || commit.status === 'write_failed') {
+        throw new RecipeImageLocalizationConflictError('PERSISTENCE_FAILED', commit.message);
       }
-    };
-    let readBack = '';
-    let readBackRecipe;
-    try {
-      readBack = await deps.vault.readText(input.recipePath);
-      readBackRecipe = parseObsidianRecipeMarkdown(readBack, current.fileName, input.recipePath);
-    } catch {
-      throw new RecipeImageLocalizationConflictError(
-        'ASSET_REFERENCE_INVALID',
-        'The recipe image reference could not be verified after writing. The original reference was retained.',
-      );
-    }
-    if (readBackRecipe.image !== chosenAssetPath) {
-      await restoreOriginal(readBack || undefined);
-      throw new RecipeImageLocalizationConflictError(
-        'ASSET_REFERENCE_INVALID',
-        'The recipe image reference could not be verified after writing. The original reference was retained.',
-      );
-    }
-    const readBackHealth = await assessRecipeImageHealth({ image: readBackRecipe.image }, { asset: deps.asset });
-    if (readBackHealth.kind !== 'valid_local') {
-      await restoreOriginal(readBack);
-      throw new RecipeImageLocalizationConflictError(
-        'ASSET_WRITE_UNVERIFIED',
-        'The localized image asset could not be verified from the canonical recipe. The original reference was retained.',
-      );
+      if (
+        commit.status === 'unverified_readback' ||
+        commit.status === 'verification_failed_restore_unverified'
+      ) {
+        throw new RecipeImageLocalizationConflictError('PERSISTENCE_UNVERIFIED', commit.message);
+      }
+      if (
+        commit.status === 'conflict_before_write' ||
+        commit.status === 'verification_failed_conflict'
+      ) {
+        throw new RecipeImageLocalizationConflictError('PERSISTENCE_FAILED', commit.message);
+      }
+      if (
+        commit.status === 'verification_failed_restored' ||
+        commit.status === 'verification_failed_intact'
+      ) {
+        const reason: RecipeImageLocalizationConflictReason =
+          commit.verificationReason === 'ASSET_WRITE_UNVERIFIED'
+            ? 'ASSET_WRITE_UNVERIFIED'
+            : 'ASSET_REFERENCE_INVALID';
+        throw new RecipeImageLocalizationConflictError(reason, commit.message);
+      }
+      throw new RecipeImageLocalizationConflictError('PERSISTENCE_FAILED', commit.message);
     }
 
     let registration: LocalizedRecipeImageResult['registration'] = 'unavailable';

@@ -33,6 +33,11 @@ import type { LocalizedRecipeImageResult } from './recipeImageLocalization';
 import type { ShisoImageOperation } from '../core/shiso/imageTask';
 import { createCreateForMeSession, runGuarded } from './createForMeSession';
 import { buildAiSelectionRequestOptions } from './aiSelection';
+import {
+  resolveLiveImageRecipe,
+  snapshotOfRecipe,
+  verifyLiveImageTarget,
+} from './recipeImageLiveTarget';
 
 /** The application-backed image-generation path (same as the server wiring). */
 export const GENERATE_RECIPE_IMAGE_PATH = '/api/recipes/image/generate';
@@ -147,6 +152,15 @@ export interface RecipeImageRecoverySupport {
     approved: true;
     signal?: AbortSignal;
   }): Promise<LocalizedRecipeImageResult>;
+  /**
+   * ASA-04-F1: resolve the CURRENT canonical recipe from live application
+   * authority (or null when removed/replaced). Used immediately before each
+   * chargeable generation dispatch. When absent (isolated unit fixtures), the
+   * supplied reference recipe is re-hashed and verified as before.
+   */
+  resolveCurrentRecipe?: (recipe: ObsidianRecipe) => Promise<ObsidianRecipe | null> | ObsidianRecipe | null;
+  /** Live Vault lifecycle identity, when the shell exposes one. */
+  getVaultLifecycle?: () => string | undefined;
 }
 
 /** True only when EVERY required capability is present. */
@@ -263,6 +277,8 @@ export function buildRecipeImageGenerateRequest(
         .slice(0, 60)
     : [];
   const visualDirection = clean(grounding.visualDirection, 500);
+  const recipeId = clean(recipe.id, 240);
+  const recipePath = clean(recipe.filePath || recipe.fileName || '', 512);
   return {
     title: clean(recipe.title, 200),
     ...(ingredients.length ? { ingredients } : {}),
@@ -270,6 +286,8 @@ export function buildRecipeImageGenerateRequest(
     ...(clean(recipe.category, 60) ? { course: clean(recipe.category, 60) } : {}),
     ...(clean(recipe.description, 500) ? { description: clean(recipe.description, 500) } : {}),
     ...(visualDirection ? { visualDirection } : {}),
+    ...(recipeId ? { recipeId } : {}),
+    ...(recipePath ? { recipePath } : {}),
     recipeContentHash: grounding.contentHash,
     vaultSessionId: grounding.vaultSessionId,
   };
@@ -362,6 +380,8 @@ export async function requestImageGenerationQuote(
     course?: unknown;
     description?: unknown;
     visualDirection?: unknown;
+    recipeId?: unknown;
+    recipePath?: unknown;
     recipeContentHash?: unknown;
     vaultSessionId?: unknown;
   } = {}
@@ -390,6 +410,10 @@ export async function requestImageGenerationQuote(
   if (description) body['description'] = description;
   const visualDirection = cleanText(bindings.visualDirection, 500);
   if (visualDirection) body['visualDirection'] = visualDirection;
+  const recipeId = cleanText(bindings.recipeId, 240);
+  if (recipeId) body['recipeId'] = recipeId;
+  const recipePath = cleanText(bindings.recipePath, 512);
+  if (recipePath) body['recipePath'] = recipePath;
   if (typeof bindings.recipeContentHash === 'string' && bindings.recipeContentHash) {
     body['recipeContentHash'] = bindings.recipeContentHash;
   }
@@ -488,6 +512,10 @@ export function mapRecipeImageRecoveryError(error: unknown): {
         return { message: 'The generated image could not be verified in the active Vault. The recipe was not saved.' };
       case 'ASSET_REFERENCE_INVALID':
         return { message: 'The recipe contains an image reference that is not valid in the active Vault. The recipe was not saved.' };
+      case 'PERSISTENCE_FAILED':
+        return { message: 'The Vault could not apply a conditional recipe update. The image was not reported as saved.' };
+      case 'PERSISTENCE_UNVERIFIED':
+        return { message: 'The recipe update could not be verified. The recipe may contain the new image reference; it was not reported as saved.' };
       case 'PREVIEW_UNAVAILABLE':
         return { message: 'The image preview has expired. Please generate it again.', conflict: 'PREVIEW_EXPIRED' };
       default:
@@ -562,6 +590,28 @@ export function mapRecipeImageRecoveryError(error: unknown): {
   return { message: 'The image could not be saved. Please try again.' };
 }
 
+/**
+ * Captures the current effective image selection header fingerprint (no secrets)
+ * so the controller can reject a provider/model change between quote and confirm
+ * before making a chargeable dispatch.
+ */
+export async function currentImageSelectionFingerprint(): Promise<string> {
+  const options = await buildAiSelectionRequestOptions(undefined, undefined, 'image');
+  const headers = (options?.headers ?? {}) as Record<string, unknown>;
+  return JSON.stringify(Object.keys(headers).sort().map((key) => [key, headers[key]]));
+}
+
+class ImageLiveTargetAuthorizationError extends Error {
+  readonly code: string;
+  readonly conflict?: RecipeImageRecoveryConflict;
+  constructor(code: string, message: string, conflict?: RecipeImageRecoveryConflict) {
+    super(message);
+    this.name = 'ImageLiveTargetAuthorizationError';
+    this.code = code;
+    this.conflict = conflict;
+  }
+}
+
 export interface RecipeImageRecoveryControllerDeps {
   network: NetworkAdapter;
   support: RecipeImageRecoverySupport;
@@ -589,6 +639,16 @@ export class RecipeImageRecoveryController {
   /** Operation + bounded owner direction bound to this explicit task. */
   private currentOperation: 'generate' | 'replace' = 'generate';
   private currentVisualDirection: string | undefined;
+  /** Immutable quote-time target + provider authorization for ONE dispatch. */
+  private authorizedTarget: {
+    readonly snapshot: ReturnType<typeof snapshotOfRecipe>;
+    readonly vaultId: string;
+    readonly vaultLifecycle?: string;
+    readonly operation: 'generate' | 'replace';
+    readonly selectionFingerprint: string;
+    readonly providerId: string;
+    readonly modelId: string;
+  } | null = null;
 
   constructor(private readonly deps: RecipeImageRecoveryControllerDeps) {}
 
@@ -637,6 +697,7 @@ export class RecipeImageRecoveryController {
     if (options !== undefined) {
       this.setOperation(options.operation ?? 'generate', options.visualDirection);
     }
+    this.authorizedTarget = null;
     this.session.setBusy(true);
     this.setState({
       phase: 'quoting',
@@ -644,20 +705,78 @@ export class RecipeImageRecoveryController {
       message: undefined,
       conflict: undefined,
     });
-    const quoteResult = await this.guarded(() => this.resolveQuote(recipe));
+    const quoteResult = await this.guarded(async () => {
+      // Bind the Vault identity/lifecycle as it existed BEFORE the quote
+      // request. A Vault switch during the quote must never be captured as the
+      // authorization's baseline.
+      const vaultId = support.vaultSessionId;
+      const vaultLifecycle = typeof support.getVaultLifecycle === 'function'
+        ? support.getVaultLifecycle()
+        : undefined;
+      const liveRecipe = await resolveLiveImageRecipe(support, recipe);
+      if (liveRecipe === null) {
+        throw new ImageLiveTargetAuthorizationError(
+          'recipe_unavailable',
+          'The recipe is no longer available in the active Vault. Nothing was generated.',
+          'RECIPE_CHANGED',
+        );
+      }
+      const contentHash = String(await support.computeContentHash(liveRecipe)).toLowerCase();
+      const selectionFingerprint = await currentImageSelectionFingerprint();
+      const fields = buildRecipeImageGenerateRequest(liveRecipe, {
+        vaultSessionId: support.vaultSessionId,
+        contentHash,
+        ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
+      });
+      const quote = await requestImageGenerationQuote(this.deps.network, {
+        ...fields,
+        recipeContentHash: contentHash,
+        vaultSessionId: support.vaultSessionId,
+      });
+      if (support.vaultSessionId !== vaultId) {
+        throw new ImageLiveTargetAuthorizationError(
+          'vault_changed',
+          'The active Vault changed while the image quote was being prepared. No provider call was made.',
+          'VAULT_CHANGED',
+        );
+      }
+      if (vaultLifecycle !== undefined && typeof support.getVaultLifecycle === 'function') {
+        let liveLifecycle: string | undefined;
+        try { liveLifecycle = support.getVaultLifecycle(); } catch { liveLifecycle = undefined; }
+        if (liveLifecycle !== vaultLifecycle) {
+          throw new ImageLiveTargetAuthorizationError(
+            'vault_changed',
+            'The active Vault changed while the image quote was being prepared. No provider call was made.',
+            'VAULT_CHANGED',
+          );
+        }
+      }
+      return { quote, liveRecipe, contentHash, selectionFingerprint, vaultId, vaultLifecycle };
+    });
     if (quoteResult.status === 'dropped') return; // session invalidated: drop
     if (quoteResult.status === 'error') {
       this.session.setBusy(false);
-      const mapped = mapRecipeImageRecoveryError(quoteResult.error);
+      const mapped = quoteResult.error instanceof ImageLiveTargetAuthorizationError
+        ? { message: quoteResult.error.message, ...(quoteResult.error.conflict ? { conflict: quoteResult.error.conflict } : {}) }
+        : mapRecipeImageRecoveryError(quoteResult.error);
       this.setState({
         phase: this.state.preview ? 'preview' : 'idle',
         message: mapped.message,
         messageKind: 'error',
-        conflict: mapped.conflict,
+        ...(mapped.conflict ? { conflict: mapped.conflict } : {}),
       });
       return;
     }
-    const quote = quoteResult.value;
+    const { quote, liveRecipe, contentHash, selectionFingerprint, vaultId, vaultLifecycle } = quoteResult.value;
+    this.authorizedTarget = {
+      snapshot: snapshotOfRecipe(liveRecipe, contentHash),
+      vaultId,
+      ...(vaultLifecycle !== undefined ? { vaultLifecycle } : {}),
+      operation: this.currentOperation,
+      selectionFingerprint,
+      providerId: quote.provider.id,
+      modelId: quote.model,
+    };
     if (quote.requiresConfirmation) {
       this.session.setBusy(false);
       this.setState({
@@ -670,7 +789,7 @@ export class RecipeImageRecoveryController {
       return;
     }
     // Verified zero price: the explicit Generate action is the confirmation.
-    await this.confirmInternal(recipe);
+    await this.confirmInternal(liveRecipe);
   }
 
   /**
@@ -682,6 +801,7 @@ export class RecipeImageRecoveryController {
     if (this.session.isBusy()) return;
     const support = this.deps.support;
     if (!isImageRecoverySupported(support)) return;
+    if (this.state.phase !== 'confirming' || this.authorizedTarget === null) return;
     this.session.setBusy(true);
     await this.confirmInternal(recipe);
   }
@@ -717,31 +837,17 @@ export class RecipeImageRecoveryController {
     }
   }
 
-  /** Resolves the server-owned quote (zero provider inference calls). */
-  private async resolveQuote(recipe: ObsidianRecipe): Promise<RecipeImageGenerationQuote> {
-    const support = this.deps.support;
-    const contentHash = await support.computeContentHash(recipe);
-    // The quote carries the SAME canonical inputs the generate call will send,
-    // so the server binds the authorization to this exact recipe request.
-    const fields = buildRecipeImageGenerateRequest(recipe, {
-      vaultSessionId: support.vaultSessionId,
-      contentHash,
-      ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
-    });
-    return requestImageGenerationQuote(this.deps.network, {
-      ...fields,
-      recipeContentHash: contentHash,
-      vaultSessionId: support.vaultSessionId,
-    });
-  }
-
   /**
-   * Performs the single provider call using the current quote's token (busy
-   * already held by the caller). On failure the quote is cleared so a consumed
-   * token can never authorize a retry.
+   * Performs the single provider call using the current quote's single-use
+   * token AFTER re-resolving and verifying the live canonical target, Vault
+   * identity/lifecycle, revision, image reference, operation eligibility and
+   * provider/model selection. A stale/removed/changed target makes ZERO
+   * provider calls and clears the prepared authorization.
    */
   private async confirmInternal(recipe: ObsidianRecipe): Promise<void> {
     const support = this.deps.support;
+    const authorization = this.authorizedTarget;
+    this.authorizedTarget = null;
     const quote = this.state.quote;
     const confirmationToken = quote?.requiresConfirmation ? quote.confirmationToken : undefined;
     const previousToken = this.state.preview?.token;
@@ -749,10 +855,66 @@ export class RecipeImageRecoveryController {
     const abort = new AbortController();
     this.generationAbort = abort;
     const result = await this.guarded(async () => {
-      const contentHash = await support.computeContentHash(recipe);
-      const body = buildRecipeImageGenerateRequest(recipe, {
+      if (authorization === null) {
+        throw new ImageLiveTargetAuthorizationError(
+          'no_authorization',
+          'No authorized image request is ready. Nothing was generated.',
+        );
+      }
+      const selectionNow = await currentImageSelectionFingerprint();
+      if (selectionNow !== authorization.selectionFingerprint) {
+        throw new ImageLiveTargetAuthorizationError(
+          'provider_assignment_changed',
+          'The image provider or model selection changed after the quote. No provider call was made; quote again.',
+        );
+      }
+      if (quote !== undefined && (
+        quote.provider.id !== authorization.providerId ||
+        quote.model !== authorization.modelId
+      )) {
+        throw new ImageLiveTargetAuthorizationError(
+          'provider_assignment_changed',
+          'The image provider or model assignment changed after the quote. No provider call was made; quote again.',
+        );
+      }
+      if (quote?.requiresConfirmation === true) {
+        if (!quote.confirmationToken) {
+          throw new ImageLiveTargetAuthorizationError(
+            'confirmation_missing',
+            'The image confirmation token is unavailable. No provider call was made; quote again.',
+            'PREVIEW_EXPIRED',
+          );
+        }
+        if (quote.confirmationExpiresAt !== undefined && quote.confirmationExpiresAt <= Date.now()) {
+          throw new ImageLiveTargetAuthorizationError(
+            'confirmation_expired',
+            'The image confirmation expired before generation. No provider call was made; quote again.',
+            'PREVIEW_EXPIRED',
+          );
+        }
+      }
+      const verification = await verifyLiveImageTarget({
+        support,
+        referenceRecipe: recipe,
+        expected: authorization.snapshot,
+        operation: authorization.operation,
+        expectedVaultId: authorization.vaultId,
+        ...(authorization.vaultLifecycle !== undefined
+          ? { expectedVaultLifecycle: authorization.vaultLifecycle }
+          : {}),
+      });
+      if ('code' in verification) {
+        const conflict: RecipeImageRecoveryConflict | undefined =
+          verification.code === 'vault_changed'
+            ? 'VAULT_CHANGED'
+            : verification.code === 'operation_ineligible' && authorization.operation === 'generate'
+              ? 'IMAGE_ALREADY_PRESENT'
+              : 'RECIPE_CHANGED';
+        throw new ImageLiveTargetAuthorizationError(verification.code, verification.message, conflict);
+      }
+      const body = buildRecipeImageGenerateRequest(verification.recipe, {
         vaultSessionId: support.vaultSessionId,
-        contentHash,
+        contentHash: verification.recipeRevision,
         ...(this.currentVisualDirection ? { visualDirection: this.currentVisualDirection } : {}),
       });
       return requestGeneratedRecipeImage(this.deps.network, body, confirmationToken, { signal: abort.signal });
@@ -761,13 +923,15 @@ export class RecipeImageRecoveryController {
     if (result.status === 'dropped') return; // session invalidated: drop
     this.session.setBusy(false);
     if (result.status === 'error') {
-      const mapped = mapRecipeImageRecoveryError(result.error);
+      const mapped = result.error instanceof ImageLiveTargetAuthorizationError
+        ? { message: result.error.message, ...(result.error.conflict ? { conflict: result.error.conflict } : {}) }
+        : mapRecipeImageRecoveryError(result.error);
       this.setState({
         phase: this.state.preview ? 'preview' : 'idle',
         quote: undefined,
         message: mapped.message,
         messageKind: 'error',
-        conflict: mapped.conflict,
+        ...(mapped.conflict ? { conflict: mapped.conflict } : {}),
       });
       return;
     }
@@ -860,6 +1024,7 @@ export class RecipeImageRecoveryController {
     this.session.advance();
     this.currentOperation = 'generate';
     this.currentVisualDirection = undefined;
+    this.authorizedTarget = null;
     this.resetState();
     if (token) await this.invalidateToken(token);
   }
@@ -872,6 +1037,7 @@ export class RecipeImageRecoveryController {
     this.session.advance();
     this.currentOperation = 'generate';
     this.currentVisualDirection = undefined;
+    this.authorizedTarget = null;
     this.resetState();
     if (token) void this.invalidateToken(token);
   }
