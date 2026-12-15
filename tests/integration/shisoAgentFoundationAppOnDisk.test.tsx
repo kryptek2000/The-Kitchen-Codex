@@ -29,6 +29,7 @@ import { resetShisoConversationIndexForTests } from '../../src/application/shiso
 import { createShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
 import { assessRecipeImageHealth } from '../../src/core/recipeImage';
 import { SHISO_KITCHEN_AUTHORITY_SETTING } from '../../src/core/shiso/kitchenAuthority';
+import { SHISO_LIMITS } from '../../src/core/shiso/protocol';
 
 const nutritionRecipeMarkdown = `---
 title: "Nutrition Fixture"
@@ -1170,9 +1171,12 @@ describe('SHISO agent foundation real App save closure', () => {
     await waitFor(() => expect(document.body.textContent).toContain('Pairing: Honey Glazed Salmon with Cucumber Salad.'), { timeout: 25000 });
 
     expect(captured.turns).toHaveLength(6);
+    expect(captured.turns.every((turn) => !Object.prototype.hasOwnProperty.call(turn, 'finalize'))).toBe(true);
     const finalBody = captured.turns[5]!;
-    expect(finalBody['finalize']).toBe(true);
+    expect(finalBody['finalize']).toBeUndefined();
     expect(finalBody['model_invocations_used']).toBe(5);
+    expect(finalBody['model_invocations_used']).toBeLessThan(SHISO_LIMITS.maxModelInvocationsPerTurn - 1);
+    expect(finalBody['tool_calls_used']).toBe(5);
     const evidence = String(finalBody['task_evidence'] ?? '');
     expect(evidence).toContain('Honey Glazed Salmon');
     expect(evidence).toContain('Cucumber Salad with Sesame and Rice Vinegar');
@@ -1180,6 +1184,122 @@ describe('SHISO agent foundation real App save closure', () => {
     expect(evidence).toContain('1 tbsp rice vinegar');
     expect(evidence).toContain('Heat the oven to 400°F.');
     expect(evidence).toContain('Salt the cucumbers');
+    const ledger = JSON.parse(evidence) as {
+      readonly v?: number;
+      readonly r?: ReadonlyArray<{ readonly t?: string; readonly id?: string }>;
+    };
+    expect(ledger.v).toBe(2);
+    expect(ledger.r).toHaveLength(2);
+    expect(ledger.r).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: mainId, t: 'Honey Glazed Salmon' }),
+      expect.objectContaining({ id: sideId, t: 'Cucumber Salad with Sesame and Rice Vinegar' }),
+    ]));
+    expect(document.body.textContent).toContain('Combined ingredients: 2 salmon fillets');
+    expect(document.body.textContent).toMatch(/Suggestions:/);
+    expect(document.body.textContent).toMatch(/Unavailable:/);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(root));
+    expect(persisted.recipes.find((entry) => entry.title === 'Honey Glazed Salmon')?.codexNutrition).toBeUndefined();
+    expect(persisted.recipes.find((entry) => entry.title === 'Cucumber Salad with Sesame and Rice Vinegar')?.codexNutrition).toBeUndefined();
+    expect(await readFile(mainPath, 'utf8')).toBe(mainMarkdown);
+    expect(await readFile(sidePath, 'utf8')).toBe(sideMarkdown);
+  }, 120000);
+
+  it('AUDIT multi-recipe culinary research forces final synthesis on the ninth model decision', async () => {
+    await hydrateAiSelections(settings);
+    const rootPath = await mkdtemp(join('/tmp', 'tkc-multi-recipe-budget-'));
+    roots.push(rootPath);
+    const mainPath = join(rootPath, 'Recipes', 'Main', 'Honey Glazed Salmon.md');
+    const sidePath = join(rootPath, 'Recipes', 'Sides', 'Cucumber Salad with Sesame and Rice Vinegar.md');
+    await mkdir(dirname(mainPath), { recursive: true });
+    await mkdir(dirname(sidePath), { recursive: true });
+    const mainMarkdown = [
+      '---', 'title: "Honey Glazed Salmon"', 'tags:', '  - food/recipes', '  - main', '  - salmon',
+      'category: Main Course', 'cuisine: American', 'servings: 2',
+      'prepTime: 15 mins', 'cookTime: 20 mins', 'totalTime: 35 mins', '---',
+      '# Honey Glazed Salmon', '## Ingredients',
+      '- 2 salmon fillets (6 oz each)', '- 3 tbsp honey', '- 1 tbsp soy sauce',
+      '## Instructions',
+      '1. Heat the oven to 400°F.', '2. Whisk the glaze and brush it over the salmon.',
+      '3. Roast until the salmon flakes, about 12 minutes.', '',
+    ].join('\n');
+    const sideMarkdown = [
+      '---', 'title: "Cucumber Salad with Sesame and Rice Vinegar"', 'tags:', '  - food/recipes', '  - side', '  - salad',
+      'category: Side Dish', 'cuisine: Asian', 'servings: 4',
+      'prepTime: 10 mins', 'totalTime: 10 mins', '---',
+      '# Cucumber Salad with Sesame and Rice Vinegar', '## Ingredients',
+      '- 2 cucumbers, thinly sliced', '- 1 tbsp rice vinegar', '- 1 tsp sesame oil',
+      '## Instructions',
+      '1. Salt the cucumbers and drain for 10 minutes.', '2. Toss with rice vinegar and sesame oil.', '',
+    ].join('\n');
+    await writeFile(mainPath, mainMarkdown, 'utf8');
+    await writeFile(sidePath, sideMarkdown, 'utf8');
+    const root = new DiskDirectoryHandle('Disposable Multi Recipe Budget Vault', rootPath);
+    (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
+    const initial = await loadVaultContent(createBrowserVaultAdapter(root));
+    const mainId = initial.recipes.find((recipe) => recipe.title === 'Honey Glazed Salmon')?.id;
+    const sideId = initial.recipes.find((recipe) => recipe.title === 'Cucumber Salad with Sesame and Rice Vinegar')?.id;
+    if (mainId === undefined || sideId === undefined) throw new Error('multi-recipe fixtures were not scanned');
+
+    const finalAnswer = [
+      'Pairing: Honey Glazed Salmon with Cucumber Salad.',
+      'Cooking sequence: start the salmon glaze, roast the salmon, then toss the salad while it rests.',
+      'Combined ingredients: 2 salmon fillets, 3 tbsp honey, 1 tbsp soy sauce, 2 cucumbers, 1 tbsp rice vinegar, 1 tsp sesame oil.',
+      'Suggestions: add sesame seeds or scallions to the salad. These are culinary suggestions, not verified recipe facts.',
+      'Unavailable: the Vault does not provide an exact weight beyond the authored salmon line.',
+    ].join(' ');
+    const captured = capturingNetwork([
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'main', limit: 10 } },
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'side', limit: 10 } },
+      { ok: true, kind: 'tool_request', tool: 'get_vault_recipe', args: { tool: 'get_vault_recipe', recipe_id: sideId } },
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'salmon', limit: 10 } },
+      { ok: true, kind: 'tool_request', tool: 'get_vault_recipe', args: { tool: 'get_vault_recipe', recipe_id: mainId } },
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'Cucumber Salad', limit: 10 } },
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'not-present-a', limit: 10 } },
+      { ok: true, kind: 'tool_request', tool: 'search_vault_recipes', args: { tool: 'search_vault_recipes', query: 'not-present-b', limit: 10 } },
+      { ok: true, kind: 'reply', text: finalAnswer, proposals: [] },
+    ], {
+      '/api/nutrition/product-access': { ok: true, version: NUTRITION_PRODUCT_ACCESS_VERSION, tier: 'ai_advanced' },
+      '/api/providers': { providers: [] },
+    });
+    render(
+      <ShisoEntryProvider>
+        <App shisoNetworkAdapterOverride={captured.network} shisoSettingsAdapterOverride={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Vault' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Live Directory Sync' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose Local Obsidian Vault Folder' }));
+    await screen.findByText(/Connected live to vault "Disposable Multi Recipe Budget Vault"/, {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Vault settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chat with SHISO' }));
+    const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Search my Vault for a main dish and a side dish. Read both recipes. Explain why they pair, suggest realistic improvements, coordinate the cooking order, and give me a combined ingredient list with quantities. If something is unavailable, say so.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(document.body.textContent).toContain('Pairing: Honey Glazed Salmon with Cucumber Salad.'), { timeout: 25000 });
+
+    expect(captured.turns).toHaveLength(SHISO_LIMITS.maxModelInvocationsPerTurn);
+    expect(captured.turns.slice(0, -1).every((turn) => !Object.prototype.hasOwnProperty.call(turn, 'finalize'))).toBe(true);
+    const finalBody = captured.turns[SHISO_LIMITS.maxModelInvocationsPerTurn - 1]!;
+    expect(finalBody['finalize']).toBe(true);
+    expect(finalBody['model_invocations_used']).toBe(SHISO_LIMITS.maxModelInvocationsPerTurn - 1);
+    expect(finalBody['tool_calls_used']).toBe(SHISO_LIMITS.maxToolCallsPerTurn);
+    const evidence = String(finalBody['task_evidence'] ?? '');
+    expect(evidence).toContain('Honey Glazed Salmon');
+    expect(evidence).toContain('Cucumber Salad with Sesame and Rice Vinegar');
+    expect(evidence).toContain('2 salmon fillets (6 oz each)');
+    expect(evidence).toContain('1 tbsp rice vinegar');
+    expect(evidence).toContain('Heat the oven to 400°F.');
+    expect(evidence).toContain('Salt the cucumbers');
+    const ledger = JSON.parse(evidence) as {
+      readonly v?: number;
+      readonly r?: ReadonlyArray<{ readonly t?: string; readonly id?: string }>;
+    };
+    expect(ledger.v).toBe(2);
+    expect(ledger.r).toHaveLength(2);
+    expect(ledger.r).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: mainId, t: 'Honey Glazed Salmon' }),
+      expect.objectContaining({ id: sideId, t: 'Cucumber Salad with Sesame and Rice Vinegar' }),
+    ]));
     expect(document.body.textContent).toContain('Combined ingredients: 2 salmon fillets');
     expect(document.body.textContent).toMatch(/Suggestions:/);
     expect(document.body.textContent).toMatch(/Unavailable:/);
