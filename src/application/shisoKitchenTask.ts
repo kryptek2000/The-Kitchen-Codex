@@ -131,6 +131,11 @@ export function buildKitchenTask(
 
   const plan = normalizePlanEdits(context, args.plan_edits ?? []);
   if (plan.ok !== true) return { ok: false, code: 'invalid_request', message: plan.message };
+  const planRecipeTitleAmbiguous = plan.edits.some((edit) => {
+    if (edit.remove === true || edit.recipe_title === undefined) return false;
+    const byTitle = resolveKitchenRecipe(context.recipes, undefined, edit.recipe_title);
+    return byTitle.ok !== true && byTitle.reason === 'recipe_ambiguous';
+  });
 
   let cooking: ShisoKitchenTask['cooking'];
   if (args.cooking !== undefined) {
@@ -185,6 +190,7 @@ export function buildKitchenTask(
     plan_revision: context.plan_revision,
     shopping_revision: context.shopping_revision,
     plan_edits: plan.edits.map((edit) => ({ ...edit })),
+    ...(planRecipeTitleAmbiguous ? { plan_recipe_title_ambiguous: true } : {}),
     ...(shopping !== undefined
       ? {
           shopping: {

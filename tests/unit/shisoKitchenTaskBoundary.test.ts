@@ -404,7 +404,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
     const authorize = (task: ShisoKitchenTask) => active && kitchenScopesCoverTask(true, allScopes, task);
     const confirm = () => { confirmations += 1; return false; };
 
-    await run('Plan Monday dinner.', [
+    await run('Plan Pasta for Monday dinner for two.', [
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Pasta', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });
@@ -413,7 +413,7 @@ describe('ACI-06 — explicit standing kitchen autonomy', () => {
 
     active = false;
     const snapshot = JSON.stringify(kitchen.plan);
-    await run('Swap Monday dinner to Roast.', [
+    await run('Plan Roast for Monday dinner for two.', [
       proposal(kitchen, { plan_edits: [{ day: 'Monday', meal: 'dinner', recipe_title: 'Roast', servings: 2 }] }),
       reply(),
     ], kitchen, { authorize, confirm });

@@ -460,7 +460,7 @@ describe('ASA-03-R1-F4 — conservative meal-plan authorization boundary', () =>
 
     const simplePlan = kitchenHarness();
     const simpleResult = await runTurn(
-      'Plan Monday dinner.',
+      'Plan Sage Skillet 001 for Monday dinner for four.',
       simplePlan,
       [
         toolRequest('get_kitchen_context'),
@@ -582,7 +582,6 @@ describe('ASA-03-R1-F4 — conservative meal-plan authorization boundary', () =>
     } as never);
     expect(builtComplex.ok).toBe(true);
     if (!builtComplex.ok) return;
-    expect(complexAuthority.targets.planSingleMealEligible).toBe(false);
     expect(turnAuthorizesKitchenTask(complexAuthority, builtComplex.task)).toBe(false);
     const guardedComplex = await executeKitchenTask(
       guardHarness.kitchen,

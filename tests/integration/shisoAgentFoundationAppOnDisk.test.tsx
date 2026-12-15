@@ -3078,7 +3078,7 @@ type: shopping-list
     await waitFor(() => expect(planSwitch.getAttribute('aria-checked')).toBe('true'));
     fireEvent.click(screen.getByTestId('shiso-kitchen-autonomy-toggle'));
 
-    fireEvent.change(composer, { target: { value: 'Swap Monday dinner to Rice.' } });
+    fireEvent.change(composer, { target: { value: 'Plan Rice for Monday dinner for two.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByText('Monday is Rice, under your kitchen grant.', {}, { timeout: 30000 });
     expect(screen.queryByTestId('shiso-kitchen-approval')).toBeNull();

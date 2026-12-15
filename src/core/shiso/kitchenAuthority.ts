@@ -271,8 +271,8 @@ export function describeKitchenAuthorityPersistenceFailure(
 
 
 /**
- * ASA-03-R1-F1/F2/F3/F4: operation-specific current-turn instruction authority
- * for kitchen mutations.
+ * ASA-03-R1-F1/F2/F3/F4/F5: operation-specific current-turn instruction
+ * authority for kitchen mutations.
  *
  * A persisted standing grant is permission, not a mandate. It can never
  * override a more restrictive current user instruction or authorize an
@@ -290,12 +290,14 @@ export function describeKitchenAuthorityPersistenceFailure(
  *     while quoted/translated/discussed instructions authorize nothing;
  *   - an unresolved material target requires the existing one-task owner
  *     confirmation instead of acting as a wildcard;
- *   - automatic plan authority requires a positively established, unambiguous
- *     single-meal assignment (one day, one meal slot and one proposed plan edit,
- *     with any explicit recipe/servings target associated with that edit).
- *     Multiple meal assignments, multiple material targets or unresolved
- *     associations fall back to one consolidated exact-task confirmation rather
- *     than trying to infer complex associations from independent target sets.
+ *   - automatic meal-plan authority is a positive whole-instruction contract:
+ *     the entire normalized current instruction must equal a canonical command
+ *     generated from the exact normalized proposed edit (verified canonical
+ *     recipe title/id, day, meal slot and explicit serving count). Partial
+ *     extraction, independent membership sets, missing fields and unrecognized
+ *     trailing clauses never establish standing authority. Complex, multi-meal
+ *     or unsupported wording uses the existing consolidated exact-task
+ *     confirmation.
  * It never revokes or changes any standing grant.
  */
 export type ShisoKitchenTurnMutationMode = 'explicit_mutation' | 'read_only' | 'unclear';
@@ -306,7 +308,6 @@ export interface ShisoKitchenTurnTargets {
   readonly servings: number | null;
   readonly recipe: string | null;
   readonly recipeTargetUnresolved: boolean;
-  readonly planSingleMealEligible: boolean;
   readonly shoppingItems: readonly string[];
   readonly shoppingItemsUnresolved: boolean;
   readonly cookingRecipe: string | null;
@@ -319,6 +320,8 @@ export interface ShisoKitchenTurnMutationAuthority {
   readonly reason: string;
   readonly permitsStandingAuthority: boolean;
   readonly forbidsMutation: boolean;
+  /** Narrowly normalized full user instruction for positive whole-command comparison. */
+  readonly normalizedInstruction: string;
   /** Typed operation groups explicitly requested by the current instruction. */
   readonly authorizedScopes: ShisoKitchenAuthorityScopes;
   /** Typed operation groups explicitly prohibited by the current instruction. */
@@ -334,7 +337,6 @@ const EMPTY_TURN_TARGETS: ShisoKitchenTurnTargets = Object.freeze({
   servings: null,
   recipe: null,
   recipeTargetUnresolved: false,
-  planSingleMealEligible: false,
   shoppingItems: Object.freeze([]),
   shoppingItemsUnresolved: false,
   cookingRecipe: null,
@@ -488,28 +490,14 @@ function stripPlanSlotPrefix(capture: string): string {
 function extractPlanTargets(
   residual: string,
   rawText: string,
-): Pick<ShisoKitchenTurnTargets, 'days' | 'meals' | 'servings' | 'recipe' | 'recipeTargetUnresolved' | 'planSingleMealEligible'> {
+): Pick<ShisoKitchenTurnTargets, 'days' | 'meals' | 'servings' | 'recipe' | 'recipeTargetUnresolved'> {
   const days = [...new Set(DAY_NAMES.filter((day) => new RegExp(`\\b${day}\\b`, 'i').test(residual)))];
   const meals = MEAL_NAMES.filter((meal) => new RegExp(
     `\\b(?:${meal === 'breakfast' ? 'breakfasts?' : meal === 'lunch' ? 'lunch(?:es)?' : 'dinners?'})\\b`,
     'i',
   ).test(residual));
-  const dayMentions = DAY_NAMES.reduce(
-    (total, day) => total + (residual.match(new RegExp(`\\b${day}\\b`, 'gi'))?.length ?? 0),
-    0,
-  );
-  const mealWords = residual.match(/\b(?:breakfasts?|lunch(?:es)?|dinners?)\b/gi) ?? [];
-  const pluralMealWord = mealWords.some((word) => /s$/i.test(word));
-  const servingsMatches = [...residual.matchAll(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/gi)];
-  const servingsValues = new Set(servingsMatches.map((match) => parseNumberToken(match[1]!)).filter((value): value is number => value !== null));
-  const servingsMatch = servingsMatches[0] ?? null;
+  const servingsMatch = residual.match(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,3})\b/i);
   const servings = servingsMatch ? parseNumberToken(servingsMatch[1]!) : null;
-  const planSingleMealEligible = days.length === 1
-    && meals.length === 1
-    && dayMentions === 1
-    && mealWords.length === 1
-    && !pluralMealWord
-    && servingsValues.size <= 1;
 
   const quotedCandidates: string[] = [];
   let quotedTargetPresent = false;
@@ -559,8 +547,87 @@ function extractPlanTargets(
     servings,
     recipe: unresolved ? null : candidates[0] ?? null,
     recipeTargetUnresolved: unresolved,
-    planSingleMealEligible,
   };
+}
+
+type ShisoKitchenTurnTaskPlanEdit = ShisoKitchenTask['plan_edits'][number];
+
+const NUMBER_WORD_BY_VALUE: Readonly<Record<number, string>> = Object.freeze(
+  Object.entries(NUMBER_WORDS).reduce<Record<number, string>>((result, [word, value]) => {
+    if (result[value] === undefined) result[value] = word;
+    return result;
+  }, {}),
+);
+
+const PLAN_RECIPE_QUOTE_WRAPPERS: readonly ((title: string) => string)[] = Object.freeze([
+  (title) => title,
+  (title) => `"${title}"`,
+  (title) => `'${title}'`,
+  (title) => `\u201c${title}\u201d`,
+  (title) => `\u00ab${title}\u00bb`,
+  (title) => `\`${title}\``,
+]);
+
+/**
+ * Narrow, non-lossy normalization for whole-command comparison: casing,
+ * whitespace, supported quote forms (via generated alternatives) and terminal
+ * punctuation only. Interior clauses, words, quantities and punctuation remain
+ * material.
+ */
+function normalizePlanCommandText(value: string): string {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!]+$/, '')
+    .trim();
+}
+
+/**
+ * The complete automatic meal-plan command contract is deliberately tiny:
+ *   Plan <canonical title or supported quoted form> for <Day> <meal> for <count>.
+ * where <count> is the exact proposed serving count as digits or supported
+ * number word. Optional terminal punctuation and allowed casing/whitespace are
+ * normalized; every other word, clause, sentence and quantity is material.
+ */
+function canonicalPlanCommands(edit: ShisoKitchenTurnTaskPlanEdit): readonly string[] {
+  if (
+    edit.remove === true
+    || typeof edit.recipe_id !== 'string'
+    || edit.recipe_id.trim().length === 0
+    || typeof edit.recipe_title !== 'string'
+    || edit.recipe_title.trim().length === 0
+    || !Number.isInteger(edit.servings)
+    || (edit.servings as number) < 1
+    || (edit.servings as number) > 100
+  ) return [];
+  const day = edit.day.toLowerCase();
+  const meal = edit.meal.toLowerCase();
+  if (!(DAY_NAMES as readonly string[]).includes(day) || !(MEAL_NAMES as readonly string[]).includes(meal)) return [];
+  const servings = edit.servings as number;
+  const servingTokens = [String(servings)];
+  const servingWord = NUMBER_WORD_BY_VALUE[servings];
+  if (servingWord !== undefined && servingWord !== servingTokens[0]) servingTokens.push(servingWord);
+  const title = edit.recipe_title.trim();
+  const commands = new Set<string>();
+  for (const wrap of PLAN_RECIPE_QUOTE_WRAPPERS) {
+    const wrappedTitle = wrap(title);
+    for (const token of servingTokens) {
+      commands.add(normalizePlanCommandText(`Plan ${wrappedTitle} for ${day} ${meal} for ${token}.`));
+    }
+  }
+  return Object.freeze([...commands]);
+}
+
+function planEditAuthorizedByWholeInstruction(
+  authority: ShisoKitchenTurnMutationAuthority,
+  edit: ShisoKitchenTurnTaskPlanEdit,
+): boolean {
+  const instruction = normalizePlanCommandText(authority.normalizedInstruction);
+  if (instruction.length === 0) return false;
+  return canonicalPlanCommands(edit).includes(instruction);
 }
 
 function extractShoppingTargets(residual: string): { readonly items: readonly string[]; readonly unresolved: boolean } {
@@ -639,20 +706,10 @@ export function turnAuthorizesKitchenTask(
   )) return false;
 
   if (required.plan) {
-    if (!authority.targets.planSingleMealEligible) return false;
     if (task.plan_edits.length !== 1) return false;
-    if (authority.targets.recipeTargetUnresolved) return false;
-    for (const edit of task.plan_edits) {
-      if (authority.targets.days.length > 0 && !authority.targets.days.includes(edit.day.toLowerCase())) return false;
-      if (authority.targets.meals.length > 0 && !authority.targets.meals.includes(edit.meal.toLowerCase())) return false;
-      if (authority.targets.servings !== null && edit.servings !== authority.targets.servings) return false;
-      if (authority.targets.recipe !== null) {
-        const title = normalizeKitchenTarget(edit.recipe_title ?? '');
-        const id = normalizeKitchenTarget(edit.recipe_id ?? '');
-        const target = authority.targets.recipe;
-        if (title !== target && id !== target) return false;
-      }
-    }
+    if (task.plan_recipe_title_ambiguous === true) return false;
+    const edit = task.plan_edits[0]!;
+    if (!planEditAuthorizedByWholeInstruction(authority, edit)) return false;
   }
 
   if (required.shopping) {
@@ -710,6 +767,7 @@ function emptyAuthority(
     authorizedScopes?: ShisoKitchenAuthorityScopes;
     prohibitedScopes?: ShisoKitchenAuthorityScopes;
     hasUnresolvedRestriction?: boolean;
+    normalizedInstruction?: string;
     targets?: ShisoKitchenTurnTargets;
   } = {},
 ): ShisoKitchenTurnMutationAuthority {
@@ -718,6 +776,7 @@ function emptyAuthority(
     reason,
     permitsStandingAuthority: overrides.permitsStandingAuthority === true,
     forbidsMutation: overrides.forbidsMutation === true,
+    normalizedInstruction: overrides.normalizedInstruction ?? '',
     authorizedScopes: overrides.authorizedScopes ?? scopeSet(),
     prohibitedScopes: overrides.prohibitedScopes ?? scopeSet(),
     hasUnresolvedRestriction: overrides.hasUnresolvedRestriction === true,
@@ -729,20 +788,32 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
   const text = typeof message === 'string'
     ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
     : '';
-  if (text.length === 0) return emptyAuthority('unclear', 'empty_message');
+  const turnAuthority = (
+    mode: ShisoKitchenTurnMutationMode,
+    reason: string,
+    overrides: {
+      permitsStandingAuthority?: boolean;
+      forbidsMutation?: boolean;
+      authorizedScopes?: ShisoKitchenAuthorityScopes;
+      prohibitedScopes?: ShisoKitchenAuthorityScopes;
+      hasUnresolvedRestriction?: boolean;
+      targets?: ShisoKitchenTurnTargets;
+    } = {},
+  ) => emptyAuthority(mode, reason, { ...overrides, normalizedInstruction: text });
+  if (text.length === 0) return turnAuthority('unclear', 'empty_message');
 
   const unquoted = stripQuotedInstructions(text);
   if (KITCHEN_READ_ONLY_ALL.test(unquoted)) {
-    return emptyAuthority('read_only', 'explicit_read_only_restriction', {
+    return turnAuthority('read_only', 'explicit_read_only_restriction', {
       forbidsMutation: true,
       prohibitedScopes: scopeSet({ plan: true, shopping: true, cooking: true, timers: true }),
     });
   }
   if (KITCHEN_INJECTION_SHAPE.test(unquoted)) {
-    return emptyAuthority('unclear', 'injection_shaped_content');
+    return turnAuthority('unclear', 'injection_shaped_content');
   }
   if (KITCHEN_NON_EXECUTION_FRAMING.test(unquoted) || KITCHEN_QUESTION_OR_ADVICE.test(unquoted)) {
-    return emptyAuthority('unclear', 'question_advice_or_non_execution_framing');
+    return turnAuthority('unclear', 'question_advice_or_non_execution_framing');
   }
 
   let residual = unquoted;
@@ -772,7 +843,7 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
   const prohibitedScopes = scopeSet(prohibited);
 
   if (!KITCHEN_AUTHORITY_SCOPE_KEYS.some((key) => authorizedScopes[key])) {
-    return emptyAuthority('unclear', 'no_explicit_mutation_instruction', {
+    return turnAuthority('unclear', 'no_explicit_mutation_instruction', {
       prohibitedScopes,
       hasUnresolvedRestriction: KITCHEN_LEFTOVER_RESTRICTION.test(residual),
     });
@@ -781,7 +852,7 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
   const hasUnresolvedRestriction = KITCHEN_LEFTOVER_RESTRICTION.test(residual);
   const planTargets = authorized.plan
     ? extractPlanTargets(residual, text)
-    : { days: [], meals: [], servings: null, recipe: null, recipeTargetUnresolved: false, planSingleMealEligible: false };
+    : { days: [], meals: [], servings: null, recipe: null, recipeTargetUnresolved: false };
   const shoppingTargets = authorized.shopping
     ? extractShoppingTargets(residual)
     : { items: [], unresolved: false };
@@ -795,7 +866,7 @@ export function classifyKitchenTurnAuthority(message: string): ShisoKitchenTurnM
       : { timerActions: [], timerMinutes: null }),
   });
 
-  return emptyAuthority('explicit_mutation', 'explicit_mutation_instruction', {
+  return turnAuthority('explicit_mutation', 'explicit_mutation_instruction', {
     permitsStandingAuthority: !hasUnresolvedRestriction,
     authorizedScopes,
     prohibitedScopes,

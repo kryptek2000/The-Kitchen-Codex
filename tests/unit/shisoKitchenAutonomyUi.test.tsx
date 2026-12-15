@@ -517,7 +517,7 @@ function HostInner({
 async function openAndSend() {
   fireEvent.click(screen.getByText('open shiso'));
   const composer = await screen.findByPlaceholderText('Ask Shiso…');
-  fireEvent.change(composer, { target: { value: 'Plan Monday dinner with Pasta for two.' } });
+  fireEvent.change(composer, { target: { value: 'Plan Pasta for Monday dinner for two.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 }
 

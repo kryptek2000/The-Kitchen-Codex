@@ -302,7 +302,7 @@ describe('ASA-03-R1-F2 R1-2 — read-only turn authority', () => {
     const recipes = vaultList('short', 7);
     const harness = kitchenHarness(recipes);
     const result = await runKitchenTurn(
-      'Plan Monday dinner.',
+      'Plan Lemon Roast 000 for Monday dinner for four.',
       [toolRequest('get_kitchen_context'), proposalFor(harness.context, 'Monday', 'dish-000'), reply()],
       harness,
       { authorize: matchingAuthorizer, confirm: () => { throw new Error('standing grant should not ask confirmation'); } },
@@ -375,7 +375,7 @@ describe('ASA-03-R1-F2 R1-2 — read-only turn authority', () => {
     expect(harness.dispatches).toBe(0);
 
     const later = await runKitchenTurn(
-      'Plan Monday dinner.',
+      'Plan Lemon Roast 000 for Monday dinner for four.',
       [toolRequest('get_kitchen_context'), proposalFor(harness.context, 'Monday', 'dish-000'), reply()],
       harness,
       { authorize: matchingAuthorizer, confirm: () => false },
