@@ -8,7 +8,7 @@
  * and before any decision is accepted.
  */
 
-import { canonicalStringify, sha256Hex } from '../nutritionV2/usda/digest';
+import { canonicalStringify, sha256Hex } from '../digest';
 
 export const COOKING_EVIDENCE_BINDING_VERSION = 'shiso_cooking_evidence_binding_v1' as const;
 

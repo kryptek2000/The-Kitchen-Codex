@@ -63,8 +63,8 @@ import {
   type ShisoCookingEvidenceBinding,
 } from '../core/shiso/cookingEvidenceBinding';
 import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
-import { cookingAdjustedGrams } from '../core/nutritionV2/calculation/cookingAdjustment';
 import {
+  cookingAdvisoryConsumedGrams,
   projectIngredientAlternatives,
   selectDeterministicVolumePortionIndex,
 } from '../core/nutritionV2/phase4';
@@ -344,17 +344,113 @@ function requestsCookingRetentionEstimate(message: string): boolean {
   );
 }
 
-function parseQuantityRestatement(message: string): string | null {
+// Linear, deterministic quantity scanner. Never use backtracking alternations
+// over repeated digit/separator groups: adversarial inputs such as long runs of
+// "0", "0/", "." or "0 0/" must terminate in one bounded pass.
+const QUANTITY_RESTATEMENT_UNITS: ReadonlyArray<string> = Object.freeze([
+  'tablespoons', 'tablespoon', 'teaspoons', 'teaspoon',
+  'kilograms', 'kilogram', 'milliliters', 'milliliter',
+  'pounds', 'pound', 'ounces', 'ounce', 'liters', 'liter',
+  'cups', 'cup', 'tbsp', 'tsp', 'lbs', 'lb', 'kg', 'ml', 'oz', 'g', 'l',
+]);
+const QUANTITY_UNICODE_FRACTIONS: ReadonlySet<string> = new Set([
+  '¼', '½', '¾', '⅐', '⅑', '⅒', '⅓', '⅔', '⅕', '⅖', '⅗', '⅘', '⅙', '⅚', '⅛', '⅜', '⅝', '⅞',
+]);
+
+function isAsciiDigit(char: string): boolean {
+  return char >= '0' && char <= '9';
+}
+
+function isQuantityWhitespace(char: string): boolean {
+  return char.length > 0 && char.trim().length === 0;
+}
+
+function isWordBoundaryCharacter(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function scanDigits(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && isAsciiDigit(text[index]!)) index += 1;
+  return index;
+}
+
+function skipQuantityWhitespace(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && isQuantityWhitespace(text[index]!)) index += 1;
+  return index;
+}
+
+function hasSupportedQuantityUnitAt(text: string, start: number): boolean {
+  for (const unit of QUANTITY_RESTATEMENT_UNITS) {
+    const end = start + unit.length;
+    if (end > text.length) continue;
+    if (text.slice(start, end).toLowerCase() !== unit) continue;
+    if (end === text.length || !isWordBoundaryCharacter(text[end]!)) return true;
+  }
+  return false;
+}
+
+function quantityPrefixEnd(text: string): number {
+  if (text.length === 0) return -1;
+  const first = text[0]!;
+  if (isAsciiDigit(first)) {
+    const integerEnd = scanDigits(text, 0);
+    // Mixed numeric fraction: "1 1/2" (whitespace around the slash allowed).
+    let mixedStart = skipQuantityWhitespace(text, integerEnd);
+    if (mixedStart > integerEnd && mixedStart < text.length && isAsciiDigit(text[mixedStart]!)) {
+      const numeratorEnd = scanDigits(text, mixedStart);
+      const slashStart = skipQuantityWhitespace(text, numeratorEnd);
+      if (slashStart < text.length && text[slashStart] === '/') {
+        const denominatorStart = skipQuantityWhitespace(text, slashStart + 1);
+        if (denominatorStart < text.length && isAsciiDigit(text[denominatorStart]!)) {
+          return scanDigits(text, denominatorStart);
+        }
+      }
+    }
+    // Simple fraction: "1/2" or "1 / 2".
+    const slashStart = skipQuantityWhitespace(text, integerEnd);
+    if (slashStart < text.length && text[slashStart] === '/') {
+      const denominatorStart = skipQuantityWhitespace(text, slashStart + 1);
+      if (denominatorStart < text.length && isAsciiDigit(text[denominatorStart]!)) {
+        return scanDigits(text, denominatorStart);
+      }
+    }
+    // Decimal: "1.5" (leading digits required after the decimal point).
+    if (integerEnd + 1 < text.length && text[integerEnd] === '.' && isAsciiDigit(text[integerEnd + 1]!)) {
+      return scanDigits(text, integerEnd + 1);
+    }
+    // Mixed unicode fraction: "1½" or "1 ½".
+    const unicodeStart = skipQuantityWhitespace(text, integerEnd);
+    if (unicodeStart < text.length && QUANTITY_UNICODE_FRACTIONS.has(text[unicodeStart]!)) {
+      return unicodeStart + 1;
+    }
+    return integerEnd;
+  }
+  if (first === '.') {
+    if (text.length > 1 && isAsciiDigit(text[1]!)) return scanDigits(text, 1);
+    return -1;
+  }
+  if (QUANTITY_UNICODE_FRACTIONS.has(first)) return 1;
+  return -1;
+}
+
+export function parseQuantityRestatement(message: string): string | null {
   const trimmed = message.trim().replace(/^["']|["']$/g, '');
   const normalized = trimmed.replace(/^(?:use|it(?:'s| is)|we use|i used|about|exactly|just)\s+/i, '').trim();
-  if (
-    /^(?:\d+(?:\s*\/\s*\d+)?|\d*\.\d+|\d+\s+\d+\s*\/\s*\d+|[¼½¾⅓⅔⅔])+\s*(?:cups?|tablespoons?|tbsp|teaspoons?|tsp|pounds?|lbs?|ounces?|oz|grams?|g|kilograms?|kg|milliliters?|ml|liters?|l)\b/i.test(normalized)
-  ) {
-    // A restated quantity is a quantity answer only, never a retained amount.
-    if (/\b(?:retained|absorbed|ends up|remains?|eaten|consumed|discard)/i.test(normalized)) return null;
-    return normalized.slice(0, 120);
-  }
-  return null;
+  const quantityEnd = quantityPrefixEnd(normalized);
+  if (quantityEnd <= 0) return null;
+  const unitStart = skipQuantityWhitespace(normalized, quantityEnd);
+  if (!hasSupportedQuantityUnitAt(normalized, unitStart)) return null;
+  // A restated quantity is a quantity answer only, never a retained amount.
+  if (/\b(?:retained|absorbed|ends up|remains?|eaten|consumed|discard)/i.test(normalized)) return null;
+  return normalized.slice(0, 120);
 }
 
 interface CookingRetentionTarget {
@@ -463,7 +559,7 @@ function buildReadOnlyAdvisoryMessage(
     if (proposal.decision === 'retained_percent') {
       const percent = proposal.retention_percent;
       const consumed = typeof percent === 'number' && source !== null
-        ? cookingAdjustedGrams(source, percent)
+        ? cookingAdvisoryConsumedGrams(source, percent)
         : undefined;
       if (typeof percent === 'number' && consumed !== undefined && source !== null) {
         return `${proposal.line_ref}: ${round(consumed)} g of ${source} g retained (${Math.round(percent * 100) / 100}%) (disclosed SHISO culinary estimate, not USDA evidence).${rationale}${limitations}`;

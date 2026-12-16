@@ -32,6 +32,7 @@ import { createShisoNutritionReviewController } from '../../src/application/shis
 import {
   appendShisoMessage,
   initialShisoConversation,
+  parseQuantityRestatement,
   runShisoConversationTurn,
 } from '../../src/application/shisoConversation';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
@@ -917,6 +918,57 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
       state = outcome.state;
     }
     expect(controller.getSnapshot().preview?.totals.calories?.amount).toBeGreaterThan(2000);
+  });
+
+  it('parseQuantityRestatement preserves quantity formats and handles malformed/long inputs linearly', () => {
+    const supported: ReadonlyArray<readonly [string, string]> = [
+      ['2 cups', '2 cups'],
+      ['2 cups of canola oil', '2 cups of canola oil'],
+      ['Use 2 cups', '2 cups'],
+      ['about 1.5 cups', '1.5 cups'],
+      ['.5 cup', '.5 cup'],
+      ['0.75 cups', '0.75 cups'],
+      ['1/2 cup', '1/2 cup'],
+      ['1 / 2 cup', '1 / 2 cup'],
+      ['1 1/2 cups', '1 1/2 cups'],
+      ['1 1 / 2 cups', '1 1 / 2 cups'],
+      ['½ cup', '½ cup'],
+      ['⅔ cup', '⅔ cup'],
+      ['1½ cups', '1½ cups'],
+      ['2 tbsp', '2 tbsp'],
+      ['3 tablespoons', '3 tablespoons'],
+      ['4 tsp', '4 tsp'],
+      ['5 lb', '5 lb'],
+      ['6 oz', '6 oz'],
+      ['7 g', '7 g'],
+      ['8 kg', '8 kg'],
+      ['9 ml', '9 ml'],
+      ['10 l', '10 l'],
+      ['3/4 cup all-purpose flour', '3/4 cup all-purpose flour'],
+      ['2 CUPS', '2 CUPS'],
+      ['2cups', '2cups'],
+    ];
+    for (const [input, expected] of supported) {
+      expect(parseQuantityRestatement(input), input).toBe(expected);
+    }
+    for (const rejected of [
+      '', '2', 'cups', '2 cupsx', '1. cups', '. cups', '1/ cups', '1 2/ cups',
+      '2 3 cups', '1.2.3 cups', '2 cups retained', '2 cups absorbed', '2 cups ends up',
+    ]) {
+      expect(parseQuantityRestatement(rejected), rejected).toBeNull();
+    }
+    const adversarial = [
+      `${'0'.repeat(50000)}x cups`,
+      `${'0/'.repeat(50000)}x cups`,
+      `${'.'.repeat(80000)} cups`,
+      `${'0 0/'.repeat(25000)}x cups`,
+      `1${' 0/0'.repeat(25000)} cups`,
+    ];
+    const started = performance.now();
+    for (const input of adversarial) {
+      expect(parseQuantityRestatement(input)).toBeNull();
+    }
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('initial completion asks one retention clarification instead of counting the full oil', async () => {

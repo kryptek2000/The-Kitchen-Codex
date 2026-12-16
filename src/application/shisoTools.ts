@@ -4502,7 +4502,7 @@ export function executeShisoTool(
     const prohibited = prohibitedTurnOperation(args.tool, ctx.turnRestrictions);
     if (prohibited !== null) {
       const message = prohibited === 'save'
-        ? 'The current instruction prohibits saving in this turn; nothing was saved.'
+        ? 'The current instruction prohibits saving in this turn. Nothing was saved.'
         : prohibited === 'apply'
           ? 'The current instruction prohibits applying changes in this turn; nothing was applied or saved.'
           : prohibited === 'recipe'

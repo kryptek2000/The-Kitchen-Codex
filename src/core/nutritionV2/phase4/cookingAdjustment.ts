@@ -37,6 +37,20 @@ import type {
   Phase4State,
 } from './types';
 
+/**
+ * Pure advisory projection for application read-only disclosure paths that
+ * already hold a calculator-authenticated source mass. It delegates to the ONE
+ * authoritative post-mass retention helper in the calculation layer so callers
+ * outside the Phase 4 boundary never import the isolated calculation modules
+ * directly and no second arithmetic implementation exists.
+ */
+export function cookingAdvisoryConsumedGrams(
+  sourceGrams: number,
+  retentionPercent: number,
+): number | undefined {
+  return cookingAdjustedGrams(sourceGrams, retentionPercent);
+}
+
 export interface CookingAdjustmentBuildInput {
   readonly lineRef: string;
   readonly retentionPercent: number;
