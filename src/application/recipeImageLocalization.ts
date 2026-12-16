@@ -34,10 +34,10 @@ import { withGeneratedSaveLock } from './createForMe';
 import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE, commitImageMarkdownTransaction, hasConditionalMarkdownWrite } from './recipeImagePersistence';
 import { validateRecipeAssetReferences } from '../utils/assetReferences';
 import {
-  createCollisionSafeAsset,
-  sanitizeVaultAssetTitle,
-  type VaultAssetScope,
-} from '../utils/vaultAssets';
+  createAssetAdapterAllocationStore,
+  createCollisionSafeImageAsset,
+  sanitizeImageAssetTitle,
+} from '../core/imageAssetAllocation';
 
 interface LocalizationAssetScope {
   isActive(): boolean;
@@ -60,7 +60,7 @@ export interface LocalizeRecipeImageDeps {
   readonly vault: VaultAdapter;
   readonly asset: AssetAdapter;
   readonly downloadRemoteImage: RemoteImageDownloader;
-  readonly assetScope?: VaultAssetScope | LocalizationAssetScope;
+  readonly assetScope?: LocalizationAssetScope;
   readonly now?: () => Date;
 }
 
@@ -218,11 +218,11 @@ export async function localizeRecipeImageToVault(
 
   return withGeneratedSaveLock(input.recipePath, async () => {
     const current = await readExpectedMarkdown(deps, input);
-    const safeTitle = sanitizeVaultAssetTitle(input.recipeTitle);
+    const safeTitle = sanitizeImageAssetTitle(input.recipeTitle);
     let chosenAssetPath = '';
     try {
-      chosenAssetPath = await createCollisionSafeAsset(
-        { asset: deps.asset },
+      chosenAssetPath = await createCollisionSafeImageAsset(
+        createAssetAdapterAllocationStore(deps.asset),
         safeTitle,
         ext,
         downloaded.bytes,
@@ -239,7 +239,7 @@ export async function localizeRecipeImageToVault(
     const recipe = current.recipe;
     recipe.image = chosenAssetPath;
     const referenceValidation = await validateRecipeAssetReferences(
-      { asset: deps.asset, assetScope: deps.assetScope as VaultAssetScope | undefined },
+      { asset: deps.asset, assetScope: deps.assetScope },
       recipe,
     );
     if (!referenceValidation.ok) {
