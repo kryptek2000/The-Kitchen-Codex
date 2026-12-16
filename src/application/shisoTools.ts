@@ -121,6 +121,23 @@ export interface ShisoImageGenerationOutcome {
   readonly model?: string;
   readonly costLabel?: string;
   readonly requiresConfirmation?: boolean;
+  /** ASA-04A: exact application-resolved batch summary (titles only). */
+  readonly targetCount?: number;
+  readonly targets?: readonly string[];
+  readonly operation?: 'generate' | 'replace';
+}
+
+export interface ShisoImageLocalizationOutcome {
+  readonly ok: boolean;
+  readonly status: 'localized' | 'partial' | 'declined' | 'error';
+  readonly message: string;
+  readonly code?: 'image_localization_unavailable' | 'image_localization_declined' | 'image_task_rejected' | 'stale_recipe' | 'unsupported';
+  readonly results?: ReadonlyArray<{
+    readonly recipe_id: string;
+    readonly title: string;
+    readonly status: 'localized' | 'failed';
+    readonly reason?: string;
+  }>;
 }
 
 export interface ShisoExternalResearchOutcome {
@@ -353,23 +370,41 @@ export interface ShisoToolContext {
    * provider selection, preview, and explicit Save controls. This port never
    * saves; absent means image generation is unavailable on this surface.
    */
-  readonly generateRecipeImage?: (() => Promise<ShisoImageGenerationOutcome>) | undefined;
+  readonly generateRecipeImage?: ((args: {
+    readonly recipe_ids?: readonly string[];
+    readonly operation?: 'generate' | 'replace';
+    readonly visual_direction?: string;
+  }) => Promise<ShisoImageGenerationOutcome>) | undefined;
   /** Truthful reason image generation is unavailable on this surface. */
   readonly imageGenerationUnavailableReason?: string | undefined;
+  /** ASA-04-F2: truthful reason image localization is unavailable on this surface. */
+  readonly imageLocalizationUnavailableReason?: string | undefined;
   /**
-   * R2 stabilization: application-owned observation of a successful inventory.
-   * The conversation surface stores only authoritative recipe IDs/titles so a
-   * later "generate one for it" can be bound to the exact Vault record. The
-   * model never supplies this target.
+   * ASA-04B: localizes exact externally linked recipe images after one explicit
+   * application-resolved approval. Absent means unavailable on this surface.
+   */
+  readonly localizeRecipeImages?: ((args: {
+    readonly recipe_ids?: readonly string[];
+  }) => Promise<ShisoImageLocalizationOutcome>) | undefined;
+  /**
+   * Application-owned observation of a successful inventory. The conversation
+   * surface stores only authoritative recipe IDs/titles/status/refs so a later
+   * contextual request can be bound to the exact live Vault records. The model
+   * never supplies this evidence.
    */
   readonly onImageInventory?: ((result: {
     readonly entries: ReadonlyArray<{
       readonly recipe_id: string;
       readonly title: string;
-      readonly status: 'missing' | 'broken' | 'valid' | 'unknown';
+      readonly status: 'missing' | 'broken' | 'valid' | 'external' | 'unknown';
+      readonly reason?: string;
     }>;
-    readonly status_filter: string;
+    readonly status_filter: 'all' | 'missing' | 'broken' | 'valid' | 'external' | 'unknown';
+    readonly counts: Readonly<Record<'missing' | 'broken' | 'valid' | 'external' | 'unknown', number>>;
     readonly total_matches: number;
+    readonly total_recipes: number;
+    readonly scanned_recipes?: number;
+    readonly coverage_complete?: boolean;
     readonly has_more: boolean;
     readonly truncated: boolean;
   }) => void) | undefined;
@@ -4158,7 +4193,7 @@ function getCapabilityStatus(ctx: ShisoToolContext): ShisoObservation {
  */
 async function inventoryVaultImages(
   ctx: ShisoToolContext,
-  status: 'all' | 'missing' | 'broken' | 'valid' | 'unknown',
+  status: 'all' | 'missing' | 'broken' | 'valid' | 'external' | 'unknown',
   offset: number,
   limit: number,
   signal?: AbortSignal,
@@ -4174,22 +4209,33 @@ async function inventoryVaultImages(
   if (result.cancelled) {
     return fail('inventory_vault_images', 'unsupported', 'The Vault image inventory was cancelled.');
   }
+  const scanned = result.scanned_recipes ?? result.total_recipes;
+  const coverageComplete = result.coverage_complete ?? !result.truncated;
   ctx.onImageInventory?.({
     entries: result.entries,
     status_filter: status,
+    counts: result.counts,
     total_matches: result.total_matches,
+    total_recipes: result.total_recipes,
+    scanned_recipes: scanned,
+    coverage_complete: coverageComplete,
     has_more: result.has_more,
     truncated: result.truncated,
   });
   const counts = result.counts;
   const filterLabel = status === 'all' ? 'all image states' : `${status} images`;
+  const coverageNote = coverageComplete
+    ? ''
+    : ` Coverage is INCOMPLETE: ${scanned} of ${result.total_recipes} recipes were scanned.`;
   return ok(
     'inventory_vault_images',
-    `${counts.missing} missing, ${counts.broken} broken, ${counts.valid} valid, ${counts.unknown} unknown across ${result.total_recipes} Vault recipe(s). Showing ${result.entries.length} ${filterLabel} result(s) from offset ${result.offset}.`,
+    `${counts.missing} missing, ${counts.broken} broken, ${counts.valid} valid, ${counts.external} external, ${counts.unknown} unknown across ${result.total_recipes} Vault recipe(s).${coverageNote} Showing ${result.entries.length} ${filterLabel} result(s) from offset ${result.offset}.`,
     {
       entries: result.entries,
       counts,
       total_recipes: result.total_recipes,
+      scanned_recipes: scanned,
+      coverage_complete: coverageComplete,
       total_matches: result.total_matches,
       offset: result.offset,
       limit: result.limit,
@@ -4200,29 +4246,100 @@ async function inventoryVaultImages(
   );
 }
 
-async function generateRecipeImage(ctx: ShisoToolContext): Promise<ShisoObservation> {
+async function generateRecipeImage(
+  ctx: ShisoToolContext,
+  args: {
+    readonly recipe_ids?: readonly string[];
+    readonly operation?: 'generate' | 'replace';
+    readonly visual_direction?: string;
+  },
+): Promise<ShisoObservation> {
+  // Re-validate the closed args at the browser authority boundary.
+  const recipeIds = Array.isArray(args.recipe_ids)
+    ? args.recipe_ids
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim().slice(0, 240))
+        .filter(Boolean)
+        .slice(0, SHISO_LIMITS.maxImageTaskTargets)
+    : undefined;
+  if (args.recipe_ids !== undefined && (!Array.isArray(args.recipe_ids) || recipeIds === undefined || recipeIds.length === 0)) {
+    return fail('generate_recipe_image', 'invalid_arguments', 'The image target list is invalid. Nothing was generated.');
+  }
+  const operation = args.operation === 'replace' ? 'replace' : args.operation === 'generate' || args.operation === undefined ? 'generate' : null;
+  if (operation === null) {
+    return fail('generate_recipe_image', 'invalid_arguments', 'The image operation is invalid. Nothing was generated.');
+  }
+  const visualDirection = typeof args.visual_direction === 'string'
+    ? args.visual_direction.trim().slice(0, SHISO_LIMITS.maxImageVisualDirectionChars)
+    : '';
   // The application-owned port performs target + grant verification. A global
-  // conversation may legitimately have no ambient recipe context while a
-  // unique authoritative image target is bound for this turn.
+  // conversation may legitimately have no ambient recipe context while an exact
+  // authoritative image target set is bound for this turn.
   if (!ctx.generateRecipeImage) {
     return fail(
       'generate_recipe_image',
       'unsupported',
       ctx.imageGenerationUnavailableReason
-        ? `Image generation is not available: ${ctx.imageGenerationUnavailableReason}`
+        ? `Image generation is not available: ${ctx.imageGenerationUnavailableReason} Nothing was generated.`
         : 'Image generation is not available on this SHISO surface. Open a connected, writable Vault recipe.',
     );
   }
-  const result = await ctx.generateRecipeImage();
+  const result = await ctx.generateRecipeImage({
+    ...(recipeIds !== undefined ? { recipe_ids: recipeIds } : {}),
+    operation,
+    ...(visualDirection ? { visual_direction: visualDirection } : {}),
+  });
   if (!result.ok) {
-    return fail('generate_recipe_image', 'unsupported', result.message);
+    return fail('generate_recipe_image', 'image_task_rejected', result.message);
   }
   return ok('generate_recipe_image', result.message, {
     status: result.status,
+    ...(result.operation !== undefined ? { operation: result.operation } : {}),
+    ...(result.targetCount !== undefined ? { target_count: result.targetCount } : {}),
+    ...(result.targets !== undefined ? { targets: result.targets } : {}),
     ...(result.provider !== undefined ? { provider: result.provider } : {}),
     ...(result.model !== undefined ? { model: result.model } : {}),
     ...(result.costLabel !== undefined ? { cost_label: result.costLabel } : {}),
     ...(result.requiresConfirmation !== undefined ? { requires_confirmation: result.requiresConfirmation } : {}),
+  });
+}
+
+async function localizeRecipeImages(
+  ctx: ShisoToolContext,
+  args: { readonly recipe_ids?: readonly string[] },
+): Promise<ShisoObservation> {
+  const recipeIds = Array.isArray(args.recipe_ids)
+    ? args.recipe_ids
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim().slice(0, 240))
+        .filter(Boolean)
+        .slice(0, SHISO_LIMITS.maxImageTaskTargets)
+    : undefined;
+  if (args.recipe_ids !== undefined && (recipeIds === undefined || recipeIds.length === 0)) {
+    return fail('localize_recipe_images', 'invalid_arguments', 'The localization target list is invalid. Nothing was downloaded.');
+  }
+  if (!ctx.localizeRecipeImages) {
+    return fail(
+      'localize_recipe_images',
+      'image_localization_unavailable',
+      ctx.imageLocalizationUnavailableReason
+        ? `Image localization is not available: ${ctx.imageLocalizationUnavailableReason} Nothing was downloaded or changed.`
+        : 'Image localization is not available on this SHISO surface. Nothing was downloaded or changed.',
+    );
+  }
+  const result = await ctx.localizeRecipeImages({
+    ...(recipeIds !== undefined ? { recipe_ids: recipeIds } : {}),
+  });
+  if (!result.ok) {
+    return fail(
+      'localize_recipe_images',
+      result.code ?? 'image_task_rejected',
+      result.message,
+    );
+  }
+  return ok('localize_recipe_images', result.message, {
+    status: result.status,
+    ...(result.results !== undefined ? { results: result.results } : {}),
   });
 }
 
@@ -4249,13 +4366,23 @@ export function executeShisoTool(
       case 'inventory_vault_images':
         return inventoryVaultImages(
           ctx,
-          args.status ?? 'all',
+          (args.status === 'missing' || args.status === 'broken' || args.status === 'valid' || args.status === 'external' || args.status === 'unknown')
+            ? args.status
+            : 'all',
           args.offset ?? 0,
           args.limit ?? 20,
           signal,
         );
       case 'generate_recipe_image':
-        return generateRecipeImage(ctx);
+        return generateRecipeImage(ctx, {
+          ...(Array.isArray(args.recipe_ids) ? { recipe_ids: args.recipe_ids } : {}),
+          ...(args.operation !== undefined ? { operation: args.operation } : {}),
+          ...(typeof args.visual_direction === 'string' ? { visual_direction: args.visual_direction } : {}),
+        });
+      case 'localize_recipe_images':
+        return localizeRecipeImages(ctx, {
+          ...(Array.isArray(args.recipe_ids) ? { recipe_ids: args.recipe_ids } : {}),
+        });
       case 'load_usda_catalog':
         return loadUsdaCatalog(ctx, signal);
       case 'get_nutrition_review':

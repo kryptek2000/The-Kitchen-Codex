@@ -108,6 +108,10 @@ async function quoteAndGenerate(
       ...(typeof body["cuisine"] === "string" ? { cuisine: body["cuisine"] } : {}),
       ...(typeof body["course"] === "string" ? { course: body["course"] } : {}),
       ...(typeof body["description"] === "string" ? { description: body["description"] } : {}),
+      ...(typeof body["visualDirection"] === "string" ? { visualDirection: body["visualDirection"] } : {}),
+      ...(typeof body["recipeId"] === "string" ? { recipeId: body["recipeId"] } : {}),
+      ...(typeof body["recipePath"] === "string" ? { recipePath: body["recipePath"] } : {}),
+      ...(typeof body["recipeContentHash"] === "string" ? { recipeContentHash: body["recipeContentHash"] } : {}),
       ...(body["vaultSessionId"] ? { vaultSessionId: body["vaultSessionId"] } : {}),
     }),
   });

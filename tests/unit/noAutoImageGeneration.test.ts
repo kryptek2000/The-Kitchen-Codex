@@ -66,6 +66,11 @@ function recordingVault(seed: Record<string, string> = {}): { vault: VaultAdapte
       markdownWrites.push(p);
       files.set(p, c);
     },
+    writeTextIfUnchanged: async (p: string, c: string, expected: string) => {
+      if (files.get(p) !== expected) throw new Error('changed on disk');
+      markdownWrites.push(p);
+      files.set(p, c);
+    },
     delete: async () => {},
     exists: async (p: string) => files.has(p),
   } as unknown as VaultAdapter;

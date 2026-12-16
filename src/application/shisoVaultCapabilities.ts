@@ -142,7 +142,9 @@ export interface ShisoVaultSelection {
   readonly title: string;
 }
 
-export type ShisoVaultImageStatus = 'missing' | 'broken' | 'valid' | 'unknown';
+import type { ShisoImageStatus } from '../core/shiso/imageTask';
+
+export type ShisoVaultImageStatus = ShisoImageStatus;
 
 export interface ShisoVaultImageInventoryEntry {
   readonly recipe_id: string;
@@ -160,6 +162,10 @@ export interface ShisoVaultImageInventoryRequest {
 export interface ShisoVaultImageInventoryResult {
   readonly entries: readonly ShisoVaultImageInventoryEntry[];
   readonly counts: Readonly<Record<ShisoVaultImageStatus, number>>;
+  /** Number of recipes actually assessed in this scan. */
+  readonly scanned_recipes?: number;
+  /** False when the Vault exceeds the bounded scan ceiling. */
+  readonly coverage_complete?: boolean;
   readonly total_recipes: number;
   readonly total_matches: number;
   readonly offset: number;
@@ -435,10 +441,10 @@ function imageStatusOf(health: RecipeImageHealth | null): ShisoVaultImageStatus 
     case 'valid_local':
       return 'valid';
     case 'remote_present':
+      // Externally linked image, classified by syntax only. No network I/O.
+      return 'external';
     case 'unverifiable_local':
     default:
-      // A remote reference is syntactically present but NOT verified. It is not
-      // a valid cover image and it is not broken/missing either.
       return 'unknown';
   }
 }
@@ -562,7 +568,11 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
       request: ShisoVaultImageInventoryRequest,
       signal?: AbortSignal,
     ): Promise<ShisoVaultImageInventoryResult> => {
-      const statusFilter = request.status === 'missing' || request.status === 'broken' || request.status === 'valid' || request.status === 'unknown'
+      const statusFilter = request.status === 'missing'
+        || request.status === 'broken'
+        || request.status === 'valid'
+        || request.status === 'external'
+        || request.status === 'unknown'
         ? request.status
         : 'all';
       const offset = typeof request.offset === 'number' && Number.isFinite(request.offset)
@@ -573,10 +583,11 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
         : 20;
       const allRecipes = currentRecipes();
       const scannedRecipes = allRecipes.slice(0, MAX_IMAGE_INVENTORY_SCAN);
-      const counts: Record<ShisoVaultImageStatus, number> = { missing: 0, broken: 0, valid: 0, unknown: 0 };
+      const counts: Record<ShisoVaultImageStatus, number> = { missing: 0, broken: 0, valid: 0, external: 0, unknown: 0 };
       const entries: ShisoVaultImageInventoryEntry[] = [];
       const assess = source.assessImageHealth;
       const initialIdentity = currentIdentity();
+      const coverageComplete = allRecipes.length <= MAX_IMAGE_INVENTORY_SCAN;
       const sessionIsCurrent = (): boolean => {
         const identity = currentIdentity();
         return identity.id === initialIdentity.id && identity.source === initialIdentity.source;
@@ -584,12 +595,14 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
       const cancelledResult = (): ShisoVaultImageInventoryResult => Object.freeze({
         entries: Object.freeze([]),
         counts: Object.freeze({ ...counts }),
+        scanned_recipes: 0,
+        coverage_complete: coverageComplete,
         total_recipes: allRecipes.length,
         total_matches: 0,
         offset,
         limit,
         has_more: false,
-        truncated: allRecipes.length > MAX_IMAGE_INVENTORY_SCAN,
+        truncated: !coverageComplete,
         cancelled: true,
       });
       for (const recipe of scannedRecipes) {
@@ -621,12 +634,14 @@ export function createShisoVaultCapability(source: ShisoVaultCapabilitySource): 
       return Object.freeze({
         entries: Object.freeze(page),
         counts: Object.freeze({ ...counts }),
+        scanned_recipes: scannedRecipes.length,
+        coverage_complete: coverageComplete,
         total_recipes: allRecipes.length,
         total_matches: totalMatches,
         offset,
         limit,
         has_more: offset + page.length < totalMatches,
-        truncated: allRecipes.length > MAX_IMAGE_INVENTORY_SCAN,
+        truncated: !coverageComplete,
       });
     },
   });

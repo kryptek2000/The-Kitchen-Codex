@@ -214,7 +214,53 @@ export class BrowserFsaVaultAdapter implements VaultAdapter {
     }
   }
 
+  /**
+   * ASA-04-F2: reports whether this adapter provides AUTHORITATIVE conditional
+   * writes suitable for automatic image persistence. Only a native Desktop
+   * Vault handle exposes that capability (and it fails closed when the bridge
+   * lacks the native method). Regular browser File System Access handles are
+   * read/compare-then-write only and therefore return false; generic recipe
+   * editing remains available through `writeTextIfUnchanged`.
+   */
+  supportsAuthoritativeConditionalWrite(): boolean {
+    const nativeConditional = this.root as FsaDirectoryHandleLike & {
+      supportsAuthoritativeConditionalWrite?: () => boolean;
+      supportsConditionalWrite?: () => boolean;
+    };
+    if (typeof nativeConditional.supportsAuthoritativeConditionalWrite === 'function') {
+      return nativeConditional.supportsAuthoritativeConditionalWrite() === true;
+    }
+    if (typeof nativeConditional.supportsConditionalWrite === 'function') {
+      return nativeConditional.supportsConditionalWrite() === true;
+    }
+    return false;
+  }
+
+  /** Backwards-compatible alias with the same authoritative semantics. */
+  supportsConditionalWrite(): boolean {
+    return this.supportsAuthoritativeConditionalWrite();
+  }
+
   async writeTextIfUnchanged(path: string, content: string, expected: string): Promise<void> {
+    // Desktop native Vault handles expose a real conditional-write boundary.
+    // Carry the expected content to that authority instead of emulating a
+    // check-then-plain-write in the renderer.
+    const nativeConditional = this.root as FsaDirectoryHandleLike & {
+      writeTextIfUnchangedAt?: (path: string, content: string, expected: string) => Promise<void>;
+      supportsAuthoritativeConditionalWrite?: () => boolean;
+      supportsConditionalWrite?: () => boolean;
+    };
+    if (typeof nativeConditional.writeTextIfUnchangedAt === 'function') {
+      if (!this.supportsAuthoritativeConditionalWrite()) {
+        throw new Error('Conditional Vault writes are unavailable in this desktop bridge.');
+      }
+      await nativeConditional.writeTextIfUnchangedAt(path, content, expected);
+      return;
+    }
+    // Browser File System Access API has no atomic compare-and-swap primitive;
+    // this remains the best available read/compare-then-write contract for
+    // generic recipe editing only. Image Atelier rejects this path via
+    // supportsAuthoritativeConditionalWrite() before any mutation.
     const { parent, fileName } = await resolveFileTarget(this.root, path, false);
     const fileHandle = await parent.getFileHandle(fileName);
     const file = await fileHandle.getFile();

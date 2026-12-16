@@ -77,10 +77,11 @@ export interface AssessRecipeImageHealthDeps {
    */
   asset?: AssetAdapter;
   /**
-   * Optional signature validator for local asset bytes (defaults to the shared
-   * generated-image validator, which accepts the same raster allowlist).
+   * Optional local-asset validator (defaults to the shared generated-image
+   * validator plus resource-bounded raster decoding). May be async so callers
+   * can supply project-specific validation without weakening the default.
    */
-  validateLocalBytes?: (bytes: Uint8Array) => boolean;
+  validateLocalBytes?: (bytes: Uint8Array) => boolean | Promise<boolean>;
 }
 
 /**
@@ -165,7 +166,7 @@ export async function assessRecipeImageHealth(
   try {
     const bytes = await asset.read(imageRef);
     const validate = deps.validateLocalBytes ?? defaultLocalImageBytesValid;
-    if (!validate(bytes)) {
+    if (!(await validate(bytes))) {
       return { kind: 'broken_local', imageRef, deterministic: true, reason: 'The referenced image file is not a supported image.' };
     }
   } catch {
@@ -180,8 +181,9 @@ export async function assessRecipeImageHealth(
   return { kind: 'valid_local', imageRef, deterministic: true, reason: 'Local image reference resolves to a supported image.' };
 }
 
-function defaultLocalImageBytesValid(bytes: Uint8Array): boolean {
-  return validateGeneratedImage({ bytes, contentType: sniffGeneratedImageMime(bytes) ?? '' }).valid;
+async function defaultLocalImageBytesValid(bytes: Uint8Array): Promise<boolean> {
+  const contentType = sniffGeneratedImageMime(bytes) ?? '';
+  return (await validateGeneratedImageDecodable({ bytes, contentType })).valid;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,10 +200,15 @@ export const MAX_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
 /** Minimum sensible non-empty image payload (smallest valid signature header). */
 export const MIN_GENERATED_IMAGE_BYTES = 12;
 /**
- * Hard bound on a single PNG raster dimension (width/height). Parsed from the
- * fixed IHDR offsets without decoding. NOT decompression-bomb protection.
+ * Hard bound on a single raster dimension (width/height), parsed from the
+ * container metadata BEFORE any decoder allocates pixels.
  */
 export const MAX_GENERATED_IMAGE_DIMENSION = 12000;
+/**
+ * Hard bound on total decoded pixels for any supported raster format. This is
+ * the resource-consumption bound enforced by the decoder path (e.g. 5000×5000).
+ */
+export const MAX_GENERATED_IMAGE_PIXELS = 25_000_000;
 
 export interface GeneratedImageInput {
   bytes: Uint8Array;
@@ -327,6 +334,424 @@ export function validateGeneratedImage(input: GeneratedImageInput): GeneratedIma
     }
   }
   return { valid: true, detectedMime: detected };
+}
+
+// ---------------------------------------------------------------------------
+// Resource-bounded raster decode validation
+// ---------------------------------------------------------------------------
+
+interface RasterDimensions {
+  width: number;
+  height: number;
+}
+
+function dimensionsWithinBounds(dimensions: RasterDimensions | null): boolean {
+  if (!dimensions) return false;
+  const { width, height } = dimensions;
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
+  if (width <= 0 || height <= 0) return false;
+  if (width > MAX_GENERATED_IMAGE_DIMENSION || height > MAX_GENERATED_IMAGE_DIMENSION) return false;
+  return width * height <= MAX_GENERATED_IMAGE_PIXELS;
+}
+
+function u16be(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] << 8) | bytes[offset + 1]) >>> 0;
+}
+
+function u16le(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] | (bytes[offset + 1] << 8)) >>> 0;
+}
+
+function u24le(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16)) >>> 0;
+}
+
+/**
+ * Reads bounded raster dimensions from the encoded container WITHOUT decoding.
+ * Used to enforce matrix/pixel resource limits before a browser decoder allocates
+ * the full bitmap. Returns null when the container metadata is absent/malformed.
+ */
+export function readSupportedRasterDimensions(
+  bytes: Uint8Array,
+  mime: GeneratedImageMime,
+): RasterDimensions | null {
+  if (!bytes || bytes.length < MIN_GENERATED_IMAGE_BYTES) return null;
+  if (mime === 'image/png') {
+    if (!startsWith(bytes, PNG_SIGNATURE) || bytes.length < 24) return null;
+    if (readAscii(bytes, 12, 4) !== 'IHDR') return null;
+    const width = readU32BE(bytes, 16);
+    const height = readU32BE(bytes, 20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (mime === 'image/jpeg') {
+    if (!startsWith(bytes, JPEG_SOI)) return null;
+    let offset = 2;
+    while (offset + 4 <= bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      let marker = bytes[offset + 1];
+      while (marker === 0xff && offset + 2 < bytes.length) {
+        offset += 1;
+        marker = bytes[offset + 1];
+      }
+      offset += 2;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (marker === 0xda) break; // SOS: SOF must precede scan data
+      if (offset + 2 > bytes.length) return null;
+      const segmentLength = u16be(bytes, offset);
+      if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) {
+        if (segmentLength < 7 || offset + 7 > bytes.length) return null;
+        const height = u16be(bytes, offset + 3);
+        const width = u16be(bytes, offset + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += segmentLength;
+    }
+    return null;
+  }
+  if (mime === 'image/webp') {
+    if (!startsWith(bytes, RIFF) || !startsWith(bytes, WEBP, 8) || bytes.length < 25) return null;
+    const chunk = readAscii(bytes, 12, 4);
+    if (chunk === 'VP8X') {
+      if (bytes.length < 30) return null;
+      return { width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 };
+    }
+    if (chunk === 'VP8L') {
+      if (bytes[20] !== 0x2f || bytes.length < 25) return null;
+      const bits = (bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)) >>> 0;
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === 'VP8 ') {
+      if (bytes.length < 30 || bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+      return { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
+    }
+    return null;
+  }
+  if (mime === 'image/avif') {
+    // ISO-BMFF: find the `ispe` (image spatial extents) property box.
+    for (let index = 4; index + 16 <= bytes.length; index += 1) {
+      if (bytes[index] !== 0x69 || bytes[index + 1] !== 0x73 || bytes[index + 2] !== 0x70 || bytes[index + 3] !== 0x65) continue;
+      const boxStart = index - 4;
+      const boxSize = readU32BE(bytes, boxStart);
+      if (boxSize < 20 || boxStart + boxSize > bytes.length) continue;
+      const width = readU32BE(bytes, index + 8);
+      const height = readU32BE(bytes, index + 12);
+      if (width === 0 || height === 0) continue;
+      // Continue to ensure every declared extent is within bounds; reject if any
+      // declared extent is out of bounds.
+      if (!dimensionsWithinBounds({ width, height })) return { width, height };
+      return { width, height };
+    }
+    return null;
+  }
+  return null;
+}
+
+function isNodeRuntime(): boolean {
+  return typeof process !== 'undefined'
+    && Boolean((process as unknown as { versions?: { node?: unknown } }).versions?.node);
+}
+
+interface NodeRasterDecoderSpec {
+  readonly packageName: string;
+  readonly wasmRelativePath: string;
+  readonly emscriptenModule: boolean;
+}
+
+const NODE_RASTER_DECODER_SPECS: Record<GeneratedImageMime, NodeRasterDecoderSpec> = {
+  'image/png': {
+    packageName: '@jsquash/png',
+    wasmRelativePath: 'codec/pkg/squoosh_png_bg.wasm',
+    emscriptenModule: false,
+  },
+  'image/jpeg': {
+    packageName: '@jsquash/jpeg',
+    wasmRelativePath: 'codec/dec/mozjpeg_dec.wasm',
+    emscriptenModule: true,
+  },
+  'image/webp': {
+    packageName: '@jsquash/webp',
+    wasmRelativePath: 'codec/dec/webp_dec.wasm',
+    emscriptenModule: true,
+  },
+  'image/avif': {
+    packageName: '@jsquash/avif',
+    wasmRelativePath: 'codec/dec/avif_dec.wasm',
+    emscriptenModule: true,
+  },
+};
+
+interface DecodedRasterImageLike {
+  readonly width?: number;
+  readonly height?: number;
+  readonly data?: ArrayLike<number>;
+}
+
+interface NodeRasterDecoderRuntime {
+  decode(bytes: Uint8Array): Promise<DecodedRasterImageLike>;
+}
+
+const nodeRasterDecoderCache = new Map<GeneratedImageMime, Promise<NodeRasterDecoderRuntime | null>>();
+
+async function runtimeImport(specifier: string): Promise<any> {
+  return await import(/* @vite-ignore */ specifier);
+}
+
+function packagelessNodeRequireBases(pathApi: any): string[] {
+  const bases: string[] = [];
+  try {
+    bases.push(pathApi.join(process.cwd(), 'package.json'));
+  } catch {
+    // cwd unavailable
+  }
+  const argv1 = typeof process !== 'undefined' && Array.isArray(process.argv)
+    ? process.argv[1]
+    : '';
+  if (typeof argv1 === 'string' && argv1) bases.push(argv1);
+  // Available in the bundled CommonJS production server; safe if absent in ESM/browser.
+  const filename = typeof __filename === 'string' ? __filename : '';
+  if (filename) bases.push(filename);
+  // Packaged Electron desktop child: <bundle>/TheKitchenCodex -> <bundle>/resources/app.
+  try {
+    if (typeof process.execPath === 'string' && process.execPath) {
+      bases.push(pathApi.join(pathApi.dirname(process.execPath), 'resources', 'app', 'package.json'));
+    }
+  } catch {
+    // ignore
+  }
+  const resourcesPath = typeof process !== 'undefined'
+    ? (process as unknown as { resourcesPath?: unknown }).resourcesPath
+    : undefined;
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    try {
+      bases.push(pathApi.join(resourcesPath, 'app', 'package.json'));
+    } catch {
+      // ignore
+    }
+  }
+  return [...new Set(bases)];
+}
+
+async function loadNodeRasterDecoder(declared: GeneratedImageMime): Promise<NodeRasterDecoderRuntime | null> {
+  const spec = NODE_RASTER_DECODER_SPECS[declared];
+  if (!spec) return null;
+  let fsApi: any;
+  let pathApi: any;
+  let moduleApi: any;
+  let urlApi: any;
+  try {
+    [fsApi, pathApi, moduleApi, urlApi] = await Promise.all([
+      runtimeImport('node:fs'),
+      runtimeImport('node:path'),
+      runtimeImport('node:module'),
+      runtimeImport('node:url'),
+    ]);
+  } catch {
+    return null;
+  }
+  let appRequire: any = null;
+  for (const base of packagelessNodeRequireBases(pathApi)) {
+    try {
+      const candidate = moduleApi.createRequire(base);
+      candidate.resolve(spec.packageName);
+      appRequire = candidate;
+      break;
+    } catch {
+      // try next resolution base
+    }
+  }
+  if (!appRequire) return null;
+
+  let decodeFileUrl = '';
+  let wasmPath = '';
+  try {
+    const decodeFile = appRequire.resolve(`${spec.packageName}/decode.js`);
+    const packageRoot = pathApi.dirname(appRequire.resolve(spec.packageName));
+    decodeFileUrl = urlApi.pathToFileURL(decodeFile).href;
+    wasmPath = pathApi.join(packageRoot, spec.wasmRelativePath);
+  } catch {
+    return null;
+  }
+
+  let decoderModule: any;
+  let wasmBytes: Uint8Array;
+  try {
+    decoderModule = await runtimeImport(decodeFileUrl);
+    wasmBytes = new Uint8Array(fsApi.readFileSync(wasmPath));
+  } catch {
+    return null;
+  }
+  const decodeFn = typeof decoderModule?.default === 'function'
+    ? decoderModule.default
+    : typeof decoderModule?.decode === 'function'
+      ? decoderModule.decode
+      : null;
+  const initFn = typeof decoderModule?.init === 'function'
+    ? decoderModule.init
+    : typeof decoderModule?.default?.init === 'function'
+      ? decoderModule.default.init
+      : null;
+  if (typeof decodeFn !== 'function' || typeof initFn !== 'function') return null;
+
+  try {
+    const wasmBuffer = wasmBytes.buffer.slice(
+      wasmBytes.byteOffset,
+      wasmBytes.byteOffset + wasmBytes.byteLength
+    ) as ArrayBuffer;
+    if (spec.emscriptenModule) {
+      await initFn(new WebAssembly.Module(wasmBuffer));
+    } else {
+      await initFn(wasmBuffer);
+    }
+  } catch {
+    return null;
+  }
+
+  return {
+    decode: async (input: Uint8Array): Promise<DecodedRasterImageLike> => {
+      const copy = new Uint8Array(input);
+      const arrayBuffer = copy.buffer.slice(
+        copy.byteOffset,
+        copy.byteOffset + copy.byteLength
+      );
+      return await decodeFn(arrayBuffer);
+    },
+  };
+}
+
+async function getNodeRasterDecoder(declared: GeneratedImageMime): Promise<NodeRasterDecoderRuntime | null> {
+  let cached = nodeRasterDecoderCache.get(declared);
+  if (!cached) {
+    cached = loadNodeRasterDecoder(declared).catch(() => null);
+    nodeRasterDecoderCache.set(declared, cached);
+  }
+  return await cached;
+}
+
+async function decodeRasterInNode(bytes: Uint8Array, declared: GeneratedImageMime): Promise<{ valid: boolean; error?: string }> {
+  // Enforce container dimensions/pixel/axis bounds from the encoded header
+  // BEFORE the WASM decoder allocates any decoded RGBA buffer.
+  const expectedDimensions = readSupportedRasterDimensions(bytes, declared);
+  if (!expectedDimensions || !dimensionsWithinBounds(expectedDimensions)) {
+    return { valid: false, error: 'Generated image dimensions are out of bounds or could not be verified.' };
+  }
+  let runtime: NodeRasterDecoderRuntime | null;
+  try {
+    runtime = await getNodeRasterDecoder(declared);
+  } catch {
+    runtime = null;
+  }
+  if (!runtime) {
+    return { valid: false, error: 'No raster decoder is available in this runtime.' };
+  }
+  try {
+    const decoded = await runtime.decode(bytes);
+    const width = Number(decoded?.width ?? 0);
+    const height = Number(decoded?.height ?? 0);
+    const dataLength = Number(decoded?.data?.length ?? 0);
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      !dimensionsWithinBounds({ width, height }) ||
+      width !== expectedDimensions.width ||
+      height !== expectedDimensions.height ||
+      dataLength <= 0 ||
+      dataLength !== width * height * 4
+    ) {
+      return { valid: false, error: 'Generated image bytes could not be decoded.' };
+    }
+    return { valid: true };
+  } catch {
+    return { valid: false, error: 'Generated image bytes could not be decoded as a supported raster image.' };
+  }
+}
+
+async function decodeRasterInBrowser(bytes: Uint8Array, declared: GeneratedImageMime): Promise<{ valid: boolean; error?: string }> {
+  const dimensions = readSupportedRasterDimensions(bytes, declared);
+  if (!dimensionsWithinBounds(dimensions)) {
+    return { valid: false, error: 'Generated image dimensions are out of bounds or could not be verified.' };
+  }
+  const createBitmap = (globalThis as { createImageBitmap?: (source: Blob, options?: unknown) => Promise<{ width: number; height: number; close?: () => void }> }).createImageBitmap;
+  if (typeof createBitmap === 'function') {
+    let bitmap: { width: number; height: number; close?: () => void } | null = null;
+    try {
+      const blob = new Blob([bytes.slice() as unknown as BlobPart], { type: declared });
+      bitmap = await createBitmap(blob);
+      const decodedDimensions = { width: Number(bitmap.width), height: Number(bitmap.height) };
+      if (
+        !dimensionsWithinBounds(decodedDimensions) ||
+        dimensions === null ||
+        decodedDimensions.width !== dimensions.width ||
+        decodedDimensions.height !== dimensions.height
+      ) {
+        return { valid: false, error: 'Generated image bytes could not be decoded.' };
+      }
+      return { valid: true };
+    } catch {
+      return { valid: false, error: 'Generated image bytes could not be decoded as a supported raster image.' };
+    } finally {
+      try { bitmap?.close?.(); } catch { /* ignore */ }
+    }
+  }
+  if (isNodeRuntime()) return decodeRasterInNode(bytes, declared);
+  // HTMLImageElement fallback for browsers without createImageBitmap.
+  const ImageCtor = (globalThis as unknown as { Image?: new () => { src: string; width: number; height: number; decode?: () => Promise<void>; onload?: () => void; onerror?: () => void } }).Image;
+  const urlApi = (globalThis as unknown as { URL?: { createObjectURL?: (blob: Blob) => string; revokeObjectURL?: (url: string) => void } }).URL;
+  if (typeof ImageCtor !== 'function' || typeof urlApi?.createObjectURL !== 'function' || typeof urlApi?.revokeObjectURL !== 'function') {
+    return { valid: false, error: 'No raster decoder is available in this runtime.' };
+  }
+  const objectUrl = urlApi.createObjectURL(new Blob([bytes.slice() as unknown as BlobPart], { type: declared }));
+  try {
+    const img = new ImageCtor();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('decode failed'));
+      img.src = objectUrl;
+    });
+    if (typeof img.decode === 'function') {
+      try { await img.decode(); } catch { return { valid: false, error: 'Generated image bytes could not be decoded.' }; }
+    }
+    const decodedDimensions = { width: Number(img.width), height: Number(img.height) };
+    if (dimensions === null || !dimensionsWithinBounds(decodedDimensions)
+      || decodedDimensions.width !== dimensions.width || decodedDimensions.height !== dimensions.height) {
+      return { valid: false, error: 'Generated image bytes could not be decoded.' };
+    }
+    return { valid: true };
+  } catch {
+    return { valid: false, error: 'Generated image bytes could not be decoded as a supported raster image.' };
+  } finally {
+    urlApi.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Validates untrusted raster image bytes through the structural boundary AND a
+ * real, resource-bounded decode before any asset allocation or persistence.
+ *
+ * - PNG/JPEG/WebP/AVIF only (SVG/GIF/unsupported remain rejected).
+ * - Encoded bytes, per-axis dimensions and total decoded pixels are bounded.
+ * - The bytes must actually decode, not merely carry a valid-looking header.
+ * - Node/Electron server runtimes use the packaged Apache-2.0 `@jsquash/*`
+ *   WebAssembly decoders (no native libvips/glib dependency); browser runtimes
+ *   use the native `createImageBitmap` (or `Image`) decoder. Fail closed when
+ *   no decoder is available.
+ */
+export async function validateGeneratedImageDecodable(input: GeneratedImageInput): Promise<GeneratedImageValidation> {
+  const structural = validateGeneratedImage(input);
+  if (!structural.valid || !structural.detectedMime) return structural;
+  const decoded = typeof (globalThis as { createImageBitmap?: unknown }).createImageBitmap === 'function'
+    ? await decodeRasterInBrowser(input.bytes, structural.detectedMime)
+    : isNodeRuntime()
+      ? await decodeRasterInNode(input.bytes, structural.detectedMime)
+      : await decodeRasterInBrowser(input.bytes, structural.detectedMime);
+  if (!decoded.valid) {
+    return { valid: false, error: decoded.error ?? 'Generated image bytes could not be decoded.' };
+  }
+  return structural;
 }
 
 // ---------------------------------------------------------------------------

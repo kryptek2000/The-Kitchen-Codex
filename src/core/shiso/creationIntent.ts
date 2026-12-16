@@ -10,7 +10,7 @@
  * treated as a question first (no write/generation), never as a new recipe.
  */
 
-import { classifyImageGenerationIntent } from './imageGenerationAuthorization';
+import { classifyImageGenerationIntent, classifyImageOperationRequest } from './imageGenerationAuthorization';
 
 export type CreationMessageKind = 'create' | 'refine' | 'image_request' | 'question' | 'resume' | 'conversation';
 
@@ -65,6 +65,7 @@ function normalized(message: string): string {
 export function classifyCreationMessage(message: string, hasDraft: boolean): CreationMessageClassification {
   const text = normalized(message);
   const imageIntent = classifyImageGenerationIntent(text);
+  const operationIntent = classifyImageOperationRequest(text);
   if (text.length === 0) return { kind: 'question', imageRequested: false };
 
   if (IMAGE_STATUS_QUESTION.test(text)) return { kind: 'question', imageRequested: false };
@@ -79,14 +80,17 @@ export function classifyCreationMessage(message: string, hasDraft: boolean): Cre
     if (!actionAfterPolitePrefix) return { kind: 'question', imageRequested: false };
   }
 
-  if (imageIntent.authorized) {
+  if (operationIntent.authorized || imageIntent.authorized) {
     // Without a draft, "Create Mango Habanero Wings with an image" is a new
     // recipe request that includes an image requirement. "Generate an image"
-    // (image first) is still only an image instruction.
+    // (image first) is still only an image instruction. Image operations on
+    // existing/inventoried recipes ("generate them", "replace the image",
+    // "localize the external images") are NEVER recipe creation.
     if (
       !hasDraft &&
       /^(?:create|make|generate)\b/i.test(text) &&
-      !/^(?:create|make|generate)\s+(?:an?\s+)?(?:image|photo|picture|photograph|illustration)\b/i.test(text)
+      !/^(?:create|make|generate)\s+(?:an?\s+)?(?:image|photo|picture|photograph|illustration)\b/i.test(text) &&
+      !/\b(?:them|those|these|missing|broken|external|existing|selected|current)\b/i.test(text)
     ) {
       return { kind: 'create', imageRequested: true };
     }
@@ -97,7 +101,9 @@ export function classifyCreationMessage(message: string, hasDraft: boolean): Cre
     if (recipeCreationRequest) {
       return { kind: hasDraft ? 'refine' : 'create', imageRequested: true };
     }
-    const imageOnly = IMAGE_ONLY_REQUEST.test(text);
+    const imageOnly = IMAGE_ONLY_REQUEST.test(text)
+      || operationIntent.operations.includes('replace')
+      || operationIntent.operations.includes('localize');
     const hasOtherAction = NON_IMAGE_ACTION.test(text) || (REFINEMENT_HINT.test(text) && !imageOnly);
     if (!hasOtherAction) return { kind: 'image_request', imageRequested: true };
     return { kind: hasDraft ? 'refine' : 'create', imageRequested: true };

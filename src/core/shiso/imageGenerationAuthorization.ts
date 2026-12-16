@@ -44,6 +44,49 @@ const FOLLOW_UP_REQUEST = /\b(?:generate|create|make|produce|render|add)\s+(?:on
 /** A pronoun reference that cannot identify a target by itself. */
 const FOLLOW_UP_REFERENCE = /\b(?:for|of|to)\s+(?:it|that(?: one)?|the (?:missing|first|selected) one)\b|\b(?:one|that)\s+for\s+(?:it|that|this)\b/i;
 
+/**
+ * ASA-04: plural/contextual target references over an authoritative inventory
+ * ("generate them", "generate the missing images", "localize the external
+ * images"). These never identify targets by themselves; the application binds
+ * the exact canonical recipe set from its own inventory evidence.
+ */
+const SET_IMAGE_TARGET = new RegExp(
+  [
+    `\\b(?:generate|create|make|produce|render|replace|localize|localise|download|save)\\b[^.!?]{0,70}\\b(?:them|those|these|all(?:\\s+of\\s+them)?)\\b`,
+    `\\b(?:generate|create|make|produce|render|replace|localize|localise|download|save)\\b[^.!?]{0,50}\\b(?:the\\s+)?(?:missing|broken|external|unverified|unknown|valid|selected|bad|old)\\s+${IMAGE_NOUN}s?\\b`,
+    `\\b(?:generate|create|make|produce|render|replace|localize|localise|download|save)\\b[^.!?]{0,50}\\b(?:all|every)\\s+(?:the\\s+)?(?:missing\\s+|broken\\s+|external\\s+)?${IMAGE_NOUN}s?\\b`,
+  ].join('|'),
+  'i',
+);
+
+const ACTION_IMAGE_START = /^(?:please\s+|can you\s+|could you\s+|would you\s+|will you\s+|go ahead and\s+|help me\s+|shiso[,\s]+)?(?:generate|create|make|produce|render|replace|localize|localise|download|save)\b/i;
+const INVENTORY_QUESTIONISH = /\b(?:which|what|list|show|find|tell me|how many)\b/i;
+
+const REPLACE_IMAGE_REFERENCE = new RegExp(
+  `\\b(?:replace|swap)\\b[^.!?]{0,70}\\b(?:${IMAGE_NOUN}s?|it|them|these|those)\\b|\\bchange\\b[^.!?]{0,70}\\b${IMAGE_NOUN}s?\\b`,
+  'i',
+);
+
+const LOCALIZE_IMAGE_REFERENCE = new RegExp(
+  `\\b(?:localize|localise|download)\\b[^.!?]{0,70}\\b(?:${IMAGE_NOUN}s?|it|them|these|those)\\b|\\bsave\\b[^.!?]{0,50}\\b(?:external|remote|linked|online)\\b[^.!?]{0,30}\\b(?:${IMAGE_NOUN}s?|them|these|those)\\b|\\bsave\\b[^.!?]{0,40}\\b${IMAGE_NOUN}s?\\b[^.!?]{0,30}\\blocally\\b`,
+  'i',
+);
+
+export type ShisoImageRequestedOperation = 'generate' | 'replace' | 'localize';
+export type ShisoImageTargetScope = 'single' | 'set' | 'unspecified';
+
+export interface ShisoImageOperationIntent {
+  readonly authorized: boolean;
+  readonly operations: readonly ShisoImageRequestedOperation[];
+  readonly scope: ShisoImageTargetScope;
+  readonly reason:
+    | 'explicit_image_request'
+    | 'contextual_image_request'
+    | 'how_to_question'
+    | 'inventory_or_information'
+    | 'no_explicit_request';
+}
+
 const EXPLICIT_REQUEST = new RegExp(
   [
     // "generate an image", "make a photo", "add a picture"
@@ -81,9 +124,68 @@ export function classifyImageGenerationIntent(message: string): ImageGenerationI
   // Read-only inventory/information intent WINS over broad request phrasings.
   // "Show me which recipes..." / "I want to know which..." / "Please list..."
   // must never authorize generation merely because they mention a photo.
-  if (INVENTORY_OR_INFORMATION.test(text)) return { authorized: false, reason: 'inventory_or_information' };
+  // An explicit action imperative over an already-inventoried target set
+  // ("generate the missing images") is an execution request, not a question.
+  if (INVENTORY_OR_INFORMATION.test(text)) {
+    const actionOverInventory = ACTION_IMAGE_START.test(text) && !INVENTORY_QUESTIONISH.test(text);
+    if (!actionOverInventory) return { authorized: false, reason: 'inventory_or_information' };
+  }
   if (EXPLICIT_REQUEST.test(text)) return { authorized: true, reason: 'explicit_image_request' };
   return { authorized: false, reason: 'no_explicit_request' };
+}
+
+/**
+ * ASA-04 application-boundary image operation intent.
+ *
+ * Bounded interpretation of whether the owner explicitly requested image work
+ * and which operation family (generate/replace/localize) plus whether they
+ * referred to a single target or an inventoried target set. It never resolves
+ * recipe identities and never authorizes contacting a host or a paid provider by
+ * itself: the application resolves exact canonical targets, and paid/batch/
+ * localization approvals remain mandatory.
+ */
+export function classifyImageOperationRequest(message: string): ShisoImageOperationIntent {
+  if (typeof message !== 'string') return { authorized: false, operations: [], scope: 'unspecified', reason: 'no_explicit_request' };
+  const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return { authorized: false, operations: [], scope: 'unspecified', reason: 'no_explicit_request' };
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text)) {
+    return { authorized: false, operations: [], scope: 'unspecified', reason: 'how_to_question' };
+  }
+  const actionOverInventory = ACTION_IMAGE_START.test(text) && !INVENTORY_QUESTIONISH.test(text);
+  if (INVENTORY_OR_INFORMATION.test(text) && !actionOverInventory) {
+    return { authorized: false, operations: [], scope: 'unspecified', reason: 'inventory_or_information' };
+  }
+  const set = SET_IMAGE_TARGET.test(text);
+  const explicitImage = EXPLICIT_REQUEST.test(text);
+  const refinementHint = new RegExp(
+    '\\b(?:spicier|sweeter|saltier|milder|thicker|thinner|lighter|heavier|healthier|servings?|serve|ingredients?|instructions?|steps?|garlic|salt|sugar|oil|butter|cream|cheese|chicken|beef|pork|tofu|rice|pasta|flour|lime|lemon|onion|bake|cook|roast|grill|fry|simmer)\\b',
+    'i',
+  ).test(text);
+  const rawFollowUp = FOLLOW_UP_REQUEST.test(text) || FOLLOW_UP_REFERENCE.test(text);
+  const imageFollowUp = rawFollowUp && (
+    explicitImage
+    || /\b(?:generate|create|produce|render)\b/i.test(text)
+    || !refinementHint
+  );
+  const selected = /\b(?:this|current|selected)\s+(?:recipe|dish)\b/i.test(text);
+  const scope: ShisoImageTargetScope = set
+    ? 'set'
+    : (selected || imageFollowUp)
+      ? 'single'
+      : 'unspecified';
+  if (LOCALIZE_IMAGE_REFERENCE.test(text)) {
+    return { authorized: true, operations: Object.freeze(['localize'] as const), scope, reason: 'contextual_image_request' };
+  }
+  if (REPLACE_IMAGE_REFERENCE.test(text)) {
+    return { authorized: true, operations: Object.freeze(['replace'] as const), scope, reason: 'contextual_image_request' };
+  }
+  if (explicitImage) {
+    return { authorized: true, operations: Object.freeze(['generate'] as const), scope, reason: 'explicit_image_request' };
+  }
+  if (imageFollowUp || set) {
+    return { authorized: true, operations: Object.freeze(['generate'] as const), scope, reason: 'contextual_image_request' };
+  }
+  return { authorized: false, operations: [], scope: 'unspecified', reason: 'no_explicit_request' };
 }
 
 
@@ -97,9 +199,29 @@ export function classifyImageFollowUpRequest(message: string): boolean {
   if (typeof message !== 'string') return false;
   const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
   if (text.length === 0) return false;
-  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text) || INVENTORY_OR_INFORMATION.test(text)) return false;
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text)) return false;
+  const actionOverInventory = ACTION_IMAGE_START.test(text) && !INVENTORY_QUESTIONISH.test(text);
+  if (INVENTORY_OR_INFORMATION.test(text) && !actionOverInventory) return false;
   if (/\bhow\b[^.!?]{0,60}\b(?:generate|create|make|produce|render)\b/i.test(text)) return false;
-  return FOLLOW_UP_REQUEST.test(text);
+  return FOLLOW_UP_REQUEST.test(text) || SET_IMAGE_TARGET.test(text);
+}
+
+/** Classifies a follow-up target reference as a single target or target set. */
+export function classifyImageFollowUpScope(message: string): 'single' | 'set' | null {
+  if (typeof message !== 'string') return null;
+  const text = message.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return null;
+  if (HOW_TO_QUESTION.test(text) || IMAGE_PROCESS_QUESTION.test(text)) return null;
+  const actionOverInventory = ACTION_IMAGE_START.test(text) && !INVENTORY_QUESTIONISH.test(text);
+  if (INVENTORY_OR_INFORMATION.test(text) && !actionOverInventory) return null;
+  if (/\bhow\b[^.!?]{0,60}\b(?:generate|create|make|produce|render)\b/i.test(text)) return null;
+  if (SET_IMAGE_TARGET.test(text)) return 'set';
+  const refinementHint = new RegExp(
+    '\\b(?:spicier|sweeter|saltier|milder|thicker|thinner|lighter|heavier|healthier|servings?|serve|ingredients?|instructions?|steps?|garlic|salt|sugar|oil|butter|cream|cheese|chicken|beef|pork|tofu|rice|pasta|flour|lime|lemon|onion|bake|cook|roast|grill|fry|simmer)\\b',
+    'i',
+  ).test(text);
+  if ((FOLLOW_UP_REQUEST.test(text) || FOLLOW_UP_REFERENCE.test(text)) && (!refinementHint || /\b(?:image|photo|picture|photograph|illustration)\b/i.test(text))) return 'single';
+  return null;
 }
 
 /** True when the message refers to an already-established target, not "this recipe". */

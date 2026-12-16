@@ -192,6 +192,10 @@ describe("Create for Me + image save — equivalent-path forms serialize", () =>
         events.push(`vault:write:${p}`);
         files.set(p, c);
       },
+      writeTextIfUnchanged: async (p: string, c: string, expected: string) => {
+        if (files.get(p) !== expected) throw new Error('changed on disk');
+        await (vault as VaultAdapter).writeText(p, c);
+      },
       delete: async () => {},
       exists: async (p: string) => files.has(p),
     } as unknown as VaultAdapter;

@@ -245,6 +245,8 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     // R2 adds image inventory + the existing image-generation controller handoff.
     expect(SHISO_TOOL_NAMES).toContain('inventory_vault_images');
     expect(SHISO_TOOL_NAMES).toContain('generate_recipe_image');
+    // ASA-04 adds approved external-image localization; it never generates.
+    expect(SHISO_TOOL_NAMES).toContain('localize_recipe_images');
     // NUT-INTEL-01 adds the owner-delegated, trusted-authorization nutritional
     // ingredient correction capability. It may change only the unsaved working
     // copy and cannot independently Apply or persist a recipe.
@@ -258,7 +260,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES).toHaveLength(32);
+    expect(SHISO_TOOL_NAMES).toHaveLength(33);
     expect([...SHISO_TOOL_NAMES].sort()).toEqual([
       'apply_ingredient_edits',
       'apply_nutrition_corrections',
@@ -279,6 +281,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'investigate_ingredient_amount',
       'investigate_unresolved_ingredients',
       'load_usda_catalog',
+      'localize_recipe_images',
       'manage_timer',
       'prepare_shopping_list',
       'propose_kitchen_task',
