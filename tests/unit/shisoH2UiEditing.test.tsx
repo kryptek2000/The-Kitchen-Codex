@@ -68,6 +68,7 @@ interface HostProps {
   readonly save: (grant: ShisoSaveGrant) => Promise<ShisoRecipeSaveOutcome>;
   readonly discard: () => void;
   readonly applyEdits?: (edits: readonly unknown[]) => Promise<unknown>;
+  readonly nutritionAuthority?: { readonly enabled: boolean; readonly vaultScope: string };
 }
 
 function Host(props: HostProps) {
@@ -121,6 +122,7 @@ function HostInner(props: HostProps) {
         nutritionReviewRows={[]}
         nutritionSummary={null}
         nutritionUnsaved={false}
+        {...(props.nutritionAuthority !== undefined ? { nutritionAuthority: props.nutritionAuthority } : {})}
       />
     </>
   );
@@ -225,6 +227,26 @@ describe('SHISO H-2 — ADVERSARIAL save authorization (existing unsaved working
     await send(message);
     await waitFor(() => expect(screen.getByText(/Nothing was saved\./)).toBeTruthy(), { timeout: 15000 });
     expect(saves).toHaveLength(0);
+  }, 60000);
+
+  it('current-turn save prohibition overrides standing nutrition authority without persisting', async () => {
+    const saves: ShisoSaveGrant[] = [];
+    const network = stubNetwork([toolRequest('save_working_recipe', 1), reply('No save was authorized.', 2)]);
+    render(
+      <Host
+        network={network}
+        save={async (grant) => {
+          saves.push(grant);
+          return { ok: true, saved: true, message: 'Saved.' };
+        }}
+        discard={() => {}}
+        nutritionAuthority={{ enabled: true, vaultScope: 'vault:h2-ui-standing' }}
+      />,
+    );
+    await send("Don't save");
+    await waitFor(() => expect(screen.getByText(/Nothing was saved\./)).toBeTruthy(), { timeout: 15000 });
+    expect(saves).toHaveLength(0);
+    expect(screen.getByTestId('shiso-working-recipe').textContent).toMatch(/not saved yet/i);
   }, 60000);
 
   it('permits an explicit affirmative save command through the real conversation UI', async () => {

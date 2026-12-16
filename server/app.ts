@@ -23,6 +23,7 @@ import { interpretIngredientsOnServer } from "./nutritionInterpret.js";
 import { interpretWholeRecipeSemantics } from "./wholeRecipeSemanticInterpret.js";
 import { bridgeAuthenticatedSemanticsToAdvisorySuggestions } from "./wholeRecipeSemanticUsdaBridge.js";
 import { evaluateAiFirstCandidates } from "./aiFirstCandidateEvaluation.js";
+import { evaluateCookingAdjustments } from "./cookingAdjustmentEvaluation.js";
 import { researchNutritionOnServer } from "./nutritionResearch.js";
 import { researchCulinaryOnServer } from "./culinaryResearch.js";
 import { lookupUsdaBrandedFoods, verifyUsdaBrandedContributions } from "./usdaBrandedFoods.js";
@@ -1453,6 +1454,59 @@ export function createApp(opts: CreateAppOptions): express.Express {
         ok: false,
         code: "AI_FIRST_CANDIDATE_EVALUATION_INTERNAL_ERROR",
         error: "An unexpected error occurred during AI candidate evaluation.",
+        aiAttempted: false,
+      });
+    }
+  });
+
+  // ASA-06 COOKING-ADJUSTMENT EVALUATION — ONE bounded whole-recipe culinary
+  // pass. The browser sends authored recipe/instructions plus local resolved
+  // source descriptions/masses for up to 25 targets; the server re-derives the
+  // whole-recipe context and returns bounded retention decisions only. The
+  // model never receives an FDC id, digest, nutrient, Apply or save authority;
+  // the browser converts each proposal through the genuine Phase 4 dry run.
+  //
+  // Middleware order is the SAME released nutrition-AI order:
+  // auth -> product feature gate -> pricing guard -> shared semantic limiter.
+  app.post("/api/nutrition/evaluate-cooking-adjustments", routeCancellationMiddleware, requireAiAccessToken, requireNutritionProductFeature(nutritionProductAccessAuthority, "ai_interpretation"), textPricingGuard, nutritionInterpretRateLimiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const routeState = cancellationFor(req);
+      const cancellation = routeState.controller;
+      if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+      const userSelection = parseTextSelectionHeader(req.headers);
+      const result = await evaluateCookingAdjustments(req.body, {
+        userSelection,
+        signal: cancellation.signal,
+      });
+      if (result.ok !== true) {
+        if (result.code === "invalid_request") {
+          return res.status(400).json({
+            ok: false,
+            code: "INVALID_COOKING_ADJUSTMENT_REQUEST",
+            error: "Invalid cooking-adjustment evaluation request.",
+            aiAttempted: false,
+          });
+        }
+        return res.status(503).json({
+          ok: false,
+          code: "COOKING_ADJUSTMENT_EVALUATION_UNAVAILABLE",
+          error:
+            "Cooking-adjustment evaluation is unavailable. The deterministic review and manual USDA search remain available.",
+          aiAttempted: result.aiAttempted === true,
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        contract_version: result.contract_version,
+        adjustments: result.adjustments,
+        aiAttempted: true,
+      });
+    } catch {
+      return res.status(500).json({
+        ok: false,
+        code: "COOKING_ADJUSTMENT_EVALUATION_INTERNAL_ERROR",
+        error: "An unexpected error occurred during cooking-adjustment evaluation.",
         aiAttempted: false,
       });
     }

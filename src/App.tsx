@@ -127,6 +127,11 @@ import {
   type WholeRecipeSemanticSource,
 } from './application/nutritionAiResolve';
 import { AI_FIRST_GENERATE_ENABLED, resolveWithAiFirst } from './application/nutritionAiFirst';
+import {
+  buildResolvedCookingLineTargets,
+  buildUnresolvedCookingRetentionFallbackProposals,
+  requestCookingAdjustmentProposals,
+} from './application/nutritionAiCooking';
 import { requestNutritionWebResearch } from './application/nutritionWebResearch';
 import { requestUnresolvedNutrientEstimates } from './application/nutritionUnresolvedEstimates';
 import {
@@ -134,6 +139,7 @@ import {
   verifyUsdaBrandedContributionsForApply,
 } from './application/nutritionBrandedFoods';
 import { brandedReviewIdentity } from './core/nutritionV2/brandedEvidenceTrust';
+import { sameCookingEvidenceBinding } from './core/shiso/cookingEvidenceBinding';
 import {
   NUTRITION_AI_REFRESHING_MESSAGE,
   UNAVAILABLE_EFFECTIVE_CAPABILITIES,
@@ -287,6 +293,7 @@ import { RecipeDetailView } from './components/RecipeDetailView';
 import { createVoiceCache } from './application/voiceCache';
 import type {
   AdvancedNutritionAiResolveHandler,
+  AdvancedNutritionCookingAdjustmentHandler,
   AdvancedNutritionResearchHandler,
   AdvancedNutritionBrandedLookupHandler,
   AdvancedNutritionAiEstimateHandler,
@@ -4768,6 +4775,29 @@ export default function App({
     return controller.selectUsdaNutritionSource(input);
   }, []);
 
+  const applyIndependentShisoNutritionCookingAdjustment = useCallback((input: {
+    readonly lineRef: string;
+    readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+    readonly retentionPercent?: number;
+    readonly rationale: string;
+    readonly limitations?: string;
+    readonly expectedEvidenceBinding?: import('./core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+  }): import('./core/shiso/protocol').ShisoCookingAdjustmentOutcome => {
+    const controller = shisoNutritionReviewRef.current;
+    const currentRecipe = shisoSelectedRecipeForReviewRef.current;
+    if (controller === null || currentRecipe === null || !sameCanonicalRecipeIdentity(controller.recipe, currentRecipe)) {
+      return {
+        ok: false,
+        line_ref: input.lineRef,
+        summary: 'No current SHISO nutrition review is available for that cooking adjustment.',
+        recalculation: 'absent',
+        working_unsaved: false,
+        code: 'no_active_review',
+      };
+    }
+    return controller.applyCookingAdjustment(input);
+  }, []);
+
   const acceptIndependentShisoNutrition = useCallback((
     contributions: readonly import('./core/nutritionV2/aiContribution').AiNutrientContribution[],
     supplements?: readonly import('./core/nutritionV2/aiContribution').AiNutrientSupplement[],
@@ -5136,6 +5166,142 @@ export default function App({
       ...(signal !== undefined ? { signal } : {}),
     });
   };
+
+  /**
+   * ASA-06-F1 cooking-adjustment evaluation for the explicit Analyze with SHISO
+   * pass and SHISO conversations. ONE bounded request to the selected culinary
+   * model when available; never assigns a local rule-based percentage. When a
+   * model is unavailable, cooking-relevant lines are recorded ONLY as an
+   * explicit unresolved-retention limitation (partial coverage, no percentage).
+   * Never applies or saves by itself.
+   */
+  const handleEvaluateAdvancedNutritionCooking = useCallback(async ({
+    session,
+    adapted,
+    state,
+    recipe,
+    signal,
+  }: Parameters<AdvancedNutritionCookingAdjustmentHandler>[0]): ReturnType<AdvancedNutritionCookingAdjustmentHandler> => {
+    let aiResult;
+    try {
+      aiResult = await requestCookingAdjustmentProposals({
+        network: networkAdapter,
+        recipe,
+        session,
+        adapted,
+        state,
+        capabilities: await resolveEffectiveNutritionCapabilitiesOnce(),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    } catch {
+      aiResult = {
+        ok: false as const,
+        message: 'SHISO culinary model is unavailable; no cooking-retention percentage was estimated.',
+        aiAttempted: false,
+        code: 'unavailable',
+      };
+    }
+    if (aiResult.ok === true) {
+      return {
+        ok: true,
+        proposals: aiResult.proposals,
+        message: aiResult.message,
+        aiAttempted: aiResult.aiAttempted,
+      };
+    }
+    // A malformed/invalid model response fails closed; it is never replaced by a
+    // rule-based or alternate-provider estimate.
+    if (aiResult.code !== 'unavailable' && aiResult.code !== 'rate_limited') {
+      return { ok: false, message: aiResult.message, aiAttempted: aiResult.aiAttempted };
+    }
+    const targets = buildResolvedCookingLineTargets({ session, adapted, state });
+    const unresolved = buildUnresolvedCookingRetentionFallbackProposals({ recipe, targets });
+    if (unresolved.length === 0) {
+      return {
+        ok: true,
+        proposals: Object.freeze([]),
+        message: `${aiResult.message} No cooking-retention candidate line was identified; the authored quantities remain unchanged.`,
+        aiAttempted: aiResult.aiAttempted,
+      };
+    }
+    return {
+      ok: true,
+      proposals: unresolved,
+      message: `${aiResult.message} Cooking retention is recorded as unresolved for ${unresolved.length} line${unresolved.length === 1 ? '' : 's'}; no percentage was estimated.`,
+      aiAttempted: aiResult.aiAttempted,
+    };
+  }, [networkAdapter, resolveEffectiveNutritionCapabilitiesOnce]);
+
+  /** ASA-06-F1: bounded culinary-model cooking proposals for the independent SHISO review owner. */
+  const requestIndependentShisoNutritionCookingProposals = useCallback(async (input: {
+    readonly signal?: AbortSignal;
+  }): Promise<import('./core/shiso/protocol').ShisoCookingRetentionProposalOutcome> => {
+    const controller = shisoNutritionReviewRef.current;
+    const currentRecipe = shisoSelectedRecipeForReviewRef.current;
+    if (controller === null || currentRecipe === null || !sameCanonicalRecipeIdentity(controller.recipe, currentRecipe)) {
+      return {
+        ok: false,
+        message: 'No current SHISO nutrition review is available for cooking-retention analysis.',
+        aiAttempted: false,
+        code: 'no_active_review',
+      };
+    }
+    const adaptation = adaptRecipe(controller.recipe);
+    if (!adaptation.ok) {
+      return {
+        ok: false,
+        message: 'This recipe could not be read for cooking-retention analysis.',
+        aiAttempted: false,
+        code: 'invalid_recipe',
+      };
+    }
+    const state = controller.getState();
+    if (state.recipeKey !== adaptation.recipe.recipe_key || state.sessionIdentity === null) {
+      return {
+        ok: false,
+        message: 'The recipe or review changed; stale cooking-retention analysis was discarded.',
+        aiAttempted: false,
+        code: 'stale_recipe',
+      };
+    }
+    const supportsBinding = typeof controller.getCookingEvidenceBinding === 'function';
+    const bindingBefore = supportsBinding ? controller.getCookingEvidenceBinding!() : null;
+    const outcome = await handleEvaluateAdvancedNutritionCooking({
+      session: controller.session,
+      adapted: adaptation.recipe.adapted,
+      state,
+      recipe: controller.recipe,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    });
+    if (supportsBinding) {
+      const afterController = shisoNutritionReviewRef.current;
+      const afterRecipe = shisoSelectedRecipeForReviewRef.current;
+      const sameOwner = afterController === controller
+        && afterRecipe !== null
+        && sameCanonicalRecipeIdentity(controller.recipe, afterRecipe);
+      const bindingAfter = sameOwner ? controller.getCookingEvidenceBinding!() : null;
+      if (
+        bindingBefore === null ||
+        !sameOwner ||
+        bindingAfter === null ||
+        !sameCookingEvidenceBinding(bindingBefore, bindingAfter)
+      ) {
+        return {
+          ok: false,
+          message: 'The recipe, review, source, or Vault evidence changed while the culinary estimate was running; the obsolete estimate was discarded and nothing was applied or saved.',
+          aiAttempted: outcome.aiAttempted === true,
+          code: 'stale_evidence',
+        };
+      }
+    }
+    return {
+      ok: outcome.ok,
+      ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),
+      message: outcome.message,
+      aiAttempted: outcome.aiAttempted === true,
+      ...(outcome.ok ? {} : { code: 'cooking_unavailable' }),
+    };
+  }, [handleEvaluateAdvancedNutritionCooking]);
 
   /**
    * AN-WEB-1 — explicit external nutrition research.
@@ -6765,6 +6931,7 @@ export default function App({
             onResolveAdvancedNutritionAiFirst={
               AI_FIRST_GENERATE_ENABLED ? handleResolveAdvancedNutritionAiFirst : undefined
             }
+            onEvaluateAdvancedNutritionCooking={handleEvaluateAdvancedNutritionCooking}
             onResearchAdvancedNutritionAi={handleResearchAdvancedNutritionAi}
             onSearchBrandedFoods={handleSearchBrandedFoods}
             onEstimateMassesWithAi={handleEstimateMassesWithAi}
@@ -7427,6 +7594,8 @@ export default function App({
         acceptIndependentNutrition={acceptIndependentShisoNutrition}
         applyIndependentNutritionReview={applyIndependentShisoNutritionReview}
         applyIndependentNutritionSourceSelection={applyIndependentShisoNutritionSourceSelection}
+        applyIndependentNutritionCookingAdjustment={applyIndependentShisoNutritionCookingAdjustment}
+        requestIndependentNutritionCookingProposals={requestIndependentShisoNutritionCookingProposals}
         correctIndependentNutritionIngredient={applyIndependentNutritionIngredientCorrection}
         issueCorrectionAuthorization={issueCorrectionAuthorization}
         hasPendingNutritionCorrection={hasPendingNutritionCorrection}

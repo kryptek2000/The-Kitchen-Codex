@@ -37,4 +37,5 @@ export * from './aiPlanReconcile';
 export { projectIngredientAlternatives } from '../matching/query';
 export * from './ingredientInvestigation';
 export * from './edibleYield';
+export * from './cookingAdjustment';
 export type { AiResolutionIssueKind } from '../aiResolution';

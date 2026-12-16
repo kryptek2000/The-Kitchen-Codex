@@ -32,7 +32,9 @@ import {
   type CodexNutritionV3,
   type CodexNutritionV4,
   type CodexNutritionV5,
-  type CodexNutritionV6, CodexNutritionV7,
+  type CodexNutritionV6,
+  type CodexNutritionV7,
+  type CodexNutritionV8,
 } from '../schema';
 import { decodeCodexNutrition } from '../validate';
 import { readOwnDataField } from '../phase4/materialize';
@@ -61,7 +63,7 @@ export interface NutritionPresentation {
   readonly version: string;
   readonly kind: NutritionPresentationKind;
   /** The decoded recognized schema-v1/v2 block (advanced_saved / advanced_stale). */
-  readonly advanced: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | undefined;
+  readonly advanced: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8 | undefined;
   /** The stored whole-recipe serving denominator of the Advanced block. */
   readonly advanced_servings: number | undefined;
   /** The stored whole-recipe calories total of the Advanced block. */
@@ -166,7 +168,7 @@ function sameStringSet(a: ReadonlyArray<string>, b: ReadonlyArray<string>): bool
  */
 function detectAdvancedStale(
   recipe: object,
-  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7
+  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8
 ): ReadonlyArray<NutritionStaleReason> {
   const reasons: NutritionStaleReason[] = [];
   const adaptation = adaptRecipe(recipe);
@@ -180,7 +182,7 @@ function detectAdvancedStale(
   const storedRefs = new Set([
     ...block.ingredients.map((entry) => entry.line_ref),
     ...block.unresolved.map((entry) => entry.line_ref),
-    ...(block.schema === 5 ? block.ai_contributions.map((entry) => entry.line_ref) : block.schema === 6 || block.schema === 7 ? (block.ai_contributions ?? []).map((entry) => entry.line_ref) : []),
+    ...(block.schema === 5 ? block.ai_contributions.map((entry) => entry.line_ref) : block.schema === 6 || block.schema === 7 || block.schema === 8 ? (block.ai_contributions ?? []).map((entry) => entry.line_ref) : []),
   ]);
   if (!sameStringSet(currentRefs, [...storedRefs])) reasons.push('ingredients_changed');
   // A matching line hash proves the text, not the correctness of saved grams.
@@ -266,7 +268,7 @@ export function resolveRecipeNutritionPresentation(recipe: unknown): NutritionPr
     decoded = { kind: 'malformed' as const, errors: ['validation_error'] };
   }
 
-  if (decoded.kind === 'v1' || decoded.kind === 'v2' || (decoded.kind === 'v3' || decoded.kind === 'v4' || decoded.kind === 'v5' || decoded.kind === 'v6' || decoded.kind === 'v7')) {
+  if (decoded.kind === 'v1' || decoded.kind === 'v2' || (decoded.kind === 'v3' || decoded.kind === 'v4' || decoded.kind === 'v5' || decoded.kind === 'v6' || decoded.kind === 'v7' || decoded.kind === 'v8')) {
     const block = decoded.value;
     const reasons = detectAdvancedStale(recipe, block);
     const stale = reasons.length > 0;
@@ -274,7 +276,7 @@ export function resolveRecipeNutritionPresentation(recipe: unknown): NutritionPr
     const currentRefs = currentAdaptation.ok
       ? currentAdaptation.recipe.adapted.filter((entry) => !isQualitativeAdapted(entry)).map((entry) => entry.line_ref)
       : [];
-    const aiContributions = block.schema === 5 ? block.ai_contributions : (block.schema === 6 || block.schema === 7) ? (block.ai_contributions ?? []) : [];
+    const aiContributions = block.schema === 5 ? block.ai_contributions : (block.schema === 6 || block.schema === 7 || block.schema === 8) ? (block.ai_contributions ?? []) : [];
     const excludedRefs = new Set(aiContributions.filter((entry) => entry.disposition === 'excluded').map((entry) => entry.line_ref));
     const resolvedRefs = new Set(block.ingredients.map((entry) => entry.line_ref));
     for (const entry of aiContributions) {
@@ -292,7 +294,7 @@ export function resolveRecipeNutritionPresentation(recipe: unknown): NutritionPr
     const unresolvedCount = unresolvedRefs.size;
     const excludedCount = excludedRefs.size;
     const ingredientCount = new Set([...accountedRefs, ...currentRefs]).size;
-    const hasSupplements = (block.schema === 6 || block.schema === 7) && (block.nutrient_supplements?.length ?? 0) > 0;
+    const hasSupplements = (block.schema === 6 || block.schema === 7 || block.schema === 8) && (block.nutrient_supplements?.length ?? 0) > 0;
     // Pure presentation cannot verify persisted supplements against the pinned
     // USDA catalog. Keep the parsed content available, but never mark it
     // complete/authoritative until a trusted hydration step verifies it.
@@ -316,7 +318,7 @@ export function resolveRecipeNutritionPresentation(recipe: unknown): NutritionPr
       advanced_ingredient_count: ingredientCount,
       advanced_excluded_count: excludedCount,
       advanced_unresolved_count: unresolvedCount,
-      advanced_supplement_count: block.schema === 6 ? (block.nutrient_supplements?.length ?? 0) : 0,
+      advanced_supplement_count: (block.schema === 6 || block.schema === 8) ? (block.nutrient_supplements?.length ?? 0) : 0,
       advanced_verification_required: verificationRequired,
     });
   }

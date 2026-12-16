@@ -1553,10 +1553,25 @@ const NOTE_LEAD_INS: ReadonlyArray<string> = [
   'for dredging',
   'plus more',
   'or more',
+  'or enough',
   'optional',
   'divided',
   'reserved',
 ];
+
+/**
+ * Direct-branch separator for authored alternatives. An `or` that introduces an
+ * existing bounded trailing-note lead-in (`or more`, `or enough`) describes
+ * quantity sufficiency, not an alternative food branch; genuine `or` branches
+ * elsewhere on the line still split normally.
+ */
+const DIRECT_ALTERNATIVE_SPLIT = new RegExp(
+  `\\s+or\\s+(?!(?:${NOTE_LEAD_INS
+    .filter((lead) => lead.startsWith('or '))
+    .map((lead) => lead.slice(3).replace(/ /g, '\\s+'))
+    .join('|')})\\b)`,
+  'i',
+);
 
 interface CulinaryAlias {
   readonly id: string;
@@ -2241,6 +2256,9 @@ export interface IngredientAlternativeProjection {
  */
 export function projectIngredientAlternatives(text: string): IngredientAlternativeProjection | null {
   const bounded = String(text).normalize('NFKC').slice(0, 500);
+  // An authored parenthetical `(or ...)` is an explicit primary/substitute
+  // relationship even when a preparation clause precedes it. Detect it on the
+  // original line before considering direct `or` branches or trailing notes.
   const parenthetical = /\(\s*or\s+([^()]{1,160})\)/i.exec(bounded);
   if (parenthetical) {
     const primaryText = bounded.replace(parenthetical[0], ' ');
@@ -2251,7 +2269,10 @@ export function projectIngredientAlternatives(text: string): IngredientAlternati
     }
     return null;
   }
-  const directParts = bounded.split(/\s+or\s+/i);
+  // A trailing sufficiency / usage note (`or enough ...`, `or more ...`) is not
+  // an alternative food branch. Skip only those note-introducing `or`
+  // connectors; other direct `or` branches continue to decompose normally.
+  const directParts = bounded.split(DIRECT_ALTERNATIVE_SPLIT);
   if (directParts.length >= 2 && directParts.length <= 4) {
     const stripLeadingMeasure = (value: string): string => value
       .replace(/^\s*(?:\d+(?:\.\d+)?|\d+\s*\/\s*\d+|\d+\s+\d+\s*\/\s*\d+)\s*/, '')

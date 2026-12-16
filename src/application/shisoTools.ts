@@ -31,6 +31,8 @@ import {
   type ShisoNutritionCorrectionIntent,
   type ShisoNutritionIngredientCorrectionOutcome,
   type ShisoNutritionSourceSelectionOutcome,
+  type ShisoCookingAdjustmentOutcome,
+  type ShisoCookingRetentionProposalOutcome,
   type ShisoObservation,
   type ShisoObservationFailureCode,
   type ShisoRecipeEditOutcome,
@@ -49,6 +51,15 @@ import {
 } from '../core/shiso/protocol';
 
 import { buildKitchenTask } from './shisoKitchenTask';
+import {
+  cookingEvidenceBindingMatchesForTarget,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
+import {
+  prohibitedTurnOperation,
+  type ShisoTurnRestrictions,
+} from '../core/shiso/turnRestrictions';
+import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
 
@@ -199,8 +210,13 @@ export interface ShisoToolContext {
     readonly workingCopyApplied?: boolean;
     /** Canonical ingredient digest of the open review, when available. */
     readonly recipeDigest?: string | null;
+    /** Canonical review/recipe binding fields, when the owner publishes them. */
+    readonly recipeKey?: string | null;
+    readonly sessionIdentity?: string | null;
     /** Current review/session identity (same canonical binding as Apply). */
     readonly reviewIdentity?: string;
+    /** Authoritative source/review revision excluding cooking adjustments. */
+    readonly reviewRevision?: string | null;
     /** Whole-recipe 34-nutrient coverage from the existing calculated preview. */
     readonly nutrientCoverage?: ReadonlyArray<ShisoNutrientCoverageEntry>;
     /** Accepted supplemental AI estimates for source-backed nutrient gaps. */
@@ -319,6 +335,10 @@ export interface ShisoToolContext {
     | undefined;
   /** Internal per-turn grant id injected by the conversation runner, not the model. */
   trustedCorrectionGrantId?: string | undefined;
+  /** Internal primitive current-turn operation restrictions; never model-supplied. */
+  readonly turnRestrictions?: ShisoTurnRestrictions | undefined;
+  /** Internal accepted batch evidence binding for pending culinary judgments. */
+  readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding | undefined;
   /**
    * H-2. Applies every supported AUTHENTICATED nutrition correction to the
    * working review through the component that owns the Phase 4 reducer, then
@@ -338,6 +358,21 @@ export interface ShisoToolContext {
         readonly edibleYieldPercent?: number;
         readonly edibleYieldRationale?: string;
       }) => Promise<ShisoNutritionSourceSelectionOutcome>)
+    | undefined;
+  /** ASA-06. Applies one validated post-mass cooking-retention decision through the Phase 4 owner. */
+  readonly applyNutritionCookingAdjustment?:
+    | ((input: {
+        readonly lineRef: string;
+        readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+        readonly retentionPercent?: number;
+        readonly rationale: string;
+        readonly limitations?: string;
+        readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
+      }) => Promise<ShisoCookingAdjustmentOutcome>)
+    | undefined;
+  /** ASA-06-F1. Requests bounded model/fallback cooking proposals through the active owner. */
+  readonly proposeNutritionCookingRetention?:
+    | ((input: { readonly signal?: AbortSignal }) => Promise<ShisoCookingRetentionProposalOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
   readonly applyNutritionReview?: (() => Promise<{
@@ -1168,6 +1203,8 @@ function getNutritionReview(ctx: ShisoToolContext, includeIngredients: boolean):
       food_authority: r.food_authority,
       mass_source: r.mass_source,
       resolved_grams: r.resolved_grams ?? null,
+      ...(r.cooking_adjustment !== undefined ? { cooking_adjustment: r.cooking_adjustment } : {}),
+      ...(r.cooking_adjustment_issue !== undefined ? { cooking_adjustment_issue: r.cooking_adjustment_issue } : {}),
       mass_basis_issue: effective?.mass_basis_issue ?? null,
       });
     });
@@ -1474,6 +1511,8 @@ function investigateIngredientAmount(ctx: ShisoToolContext, lineRef: string): Sh
     food_authority: row.food_authority,
     mass_source: row.mass_source,
     resolved_grams: row.resolved_grams ?? null,
+    ...(row.cooking_adjustment !== undefined ? { cooking_adjustment: row.cooking_adjustment } : {}),
+    ...(row.cooking_adjustment_issue !== undefined ? { cooking_adjustment_issue: row.cooking_adjustment_issue } : {}),
     mass_basis_issue: row.mass_basis_issue ?? null,
   };
 
@@ -4002,6 +4041,116 @@ async function selectUsdaNutritionSource(
 }
 
 /**
+ * ASA-06. Applies one bounded post-mass cooking-retention decision through the
+ * live Phase 4 owner. The model supplies only the decision/percentage/rationale;
+ * all grams, bindings and verification come from the calculator dry run.
+ */
+async function setCookingAdjustment(
+  ctx: ShisoToolContext,
+  input: {
+    readonly line_ref: string;
+    readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+    readonly retention_percent?: number;
+    readonly rationale: string;
+    readonly limitations?: string;
+  },
+): Promise<ShisoObservation> {
+  const failAdjust = (code: ShisoObservationFailureCode, message: string): ShisoObservation =>
+    fail('set_cooking_adjustment', code, message);
+  if (ctx.nutrition === null || ctx.nutrition === undefined || ctx.recipe === null || ctx.recipe === undefined || ctx.applyNutritionCookingAdjustment === undefined) {
+    return failAdjust('no_nutrition_review', 'The authenticated nutrition review is not available for a cooking adjustment.');
+  }
+  if (!nutritionMatchesActiveRecipe(ctx)) {
+    return failAdjust('stale_recipe', 'This nutrition review no longer matches the open recipe. Re-analyse the current recipe before adjusting cooking retention.');
+  }
+  const lineRef = input.line_ref.trim();
+  if (lineRef.length === 0 || lineRef.length > SHISO_LIMITS.maxSelectionLineRefChars) {
+    return failAdjust('invalid_request', 'That ingredient line reference is invalid.');
+  }
+  const ingredient = ctx.recipe.ingredients.find((candidate) => candidate.line_ref === lineRef);
+  const row = ctx.nutrition.rows.find((candidate) => candidate.line_ref === lineRef);
+  if (!ingredient || !row) {
+    return failAdjust('stale_recipe', 'That ingredient line is not part of the current authenticated nutrition review.');
+  }
+  const rationale = typeof input.rationale === 'string' ? input.rationale.trim() : '';
+  if (rationale.length === 0 || rationale.length > 240) {
+    return failAdjust('invalid_request', 'A concise culinary rationale is required (240 characters or fewer).');
+  }
+  const limitations = typeof input.limitations === 'string' ? input.limitations.trim() : undefined;
+  if (limitations !== undefined && (limitations.length === 0 || limitations.length > 240)) {
+    return failAdjust('invalid_request', 'Cooking limitations must be concise (240 characters or fewer).');
+  }
+  if (input.decision === 'retained_percent') {
+    if (
+      typeof input.retention_percent !== 'number' ||
+      !Number.isFinite(input.retention_percent) ||
+      input.retention_percent <= 0 ||
+      input.retention_percent > 100
+    ) {
+      return failAdjust('invalid_request', 'A retained percentage greater than 0 and at most 100 is required.');
+    }
+  } else if (input.decision === 'discarded') {
+    if (input.retention_percent !== undefined && input.retention_percent !== 0) {
+      return failAdjust('invalid_request', 'A discarded component cannot carry a non-zero retained percentage.');
+    }
+  } else if (input.decision === 'unresolved') {
+    if (input.retention_percent !== undefined) {
+      return failAdjust('invalid_request', 'An unresolved retention decision cannot carry a retained percentage.');
+    }
+  } else {
+    return failAdjust('invalid_request', 'That cooking-adjustment decision is not supported.');
+  }
+  const expectedEvidenceBinding = ctx.trustedCookingEvidenceBinding;
+  if (expectedEvidenceBinding !== undefined) {
+    const currentBinding = captureCookingEvidenceFromToolContext(ctx, [lineRef]);
+    if (
+      currentBinding === null ||
+      !cookingEvidenceBindingMatchesForTarget(expectedEvidenceBinding, currentBinding, lineRef, { includeVault: true })
+    ) {
+      return failAdjust(
+        'stale_recipe',
+        'The nutrition evidence changed while the culinary estimate was running; the obsolete cooking-retention decision was discarded and nothing was applied or saved.',
+      );
+    }
+  }
+  let outcome: ShisoCookingAdjustmentOutcome;
+  try {
+    outcome = await ctx.applyNutritionCookingAdjustment({
+      lineRef,
+      decision: input.decision,
+      ...(input.decision === 'retained_percent' && input.retention_percent !== undefined
+        ? { retentionPercent: input.retention_percent }
+        : {}),
+      rationale,
+      ...(limitations !== undefined ? { limitations } : {}),
+      ...(expectedEvidenceBinding !== undefined ? { expectedEvidenceBinding } : {}),
+    });
+  } catch {
+    return failAdjust('selection_rejected', 'The cooking adjustment could not be applied.');
+  }
+  if (!outcome.ok) {
+    return failAdjust(
+      outcome.code === 'stale_recipe' || outcome.code === 'no_nutrition_review' || outcome.code === 'invalid_request'
+        ? outcome.code
+        : 'selection_rejected',
+      outcome.summary,
+    );
+  }
+  return ok('set_cooking_adjustment', outcome.summary, {
+    line_ref: outcome.line_ref,
+    decision: outcome.decision,
+    ...(outcome.source_grams !== undefined ? { source_grams: outcome.source_grams } : {}),
+    ...(outcome.retention_percent !== undefined ? { retention_percent: outcome.retention_percent } : null),
+    ...(outcome.consumed_grams !== undefined ? { consumed_grams: outcome.consumed_grams } : null),
+    ...(outcome.basis !== undefined ? { basis: outcome.basis } : {}),
+    ...(outcome.rationale !== undefined ? { rationale: outcome.rationale } : {}),
+    ...(outcome.limitations !== undefined ? { limitations: outcome.limitations } : {}),
+    recalculation: outcome.recalculation,
+    working_unsaved: outcome.working_unsaved,
+  });
+}
+
+/**
  * F3. Applies the complete general-chat nutrition review through the shell's
  * existing Phase 5B owner. The capability never persists a Vault write.
  */
@@ -4350,6 +4499,17 @@ export function executeShisoTool(
   currentInstruction?: string,
 ): ShisoObservation | Promise<ShisoObservation> {
   try {
+    const prohibited = prohibitedTurnOperation(args.tool, ctx.turnRestrictions);
+    if (prohibited !== null) {
+      const message = prohibited === 'save'
+        ? 'The current instruction prohibits saving in this turn. Nothing was saved.'
+        : prohibited === 'apply'
+          ? 'The current instruction prohibits applying changes in this turn; nothing was applied or saved.'
+          : prohibited === 'recipe'
+            ? 'The current instruction prohibits changing the recipe in this turn; nothing was changed.'
+            : 'The current instruction prohibits changing the nutrition review in this turn; nothing was changed.';
+      return fail(args.tool, 'operation_prohibited', message);
+    }
     switch (args.tool) {
       case 'get_current_recipe':
         return getCurrentRecipe(ctx, args.instruction_offset ?? 0, args.instruction_limit ?? 12);
@@ -4395,6 +4555,14 @@ export function executeShisoTool(
         return inspectUsdaFood(ctx, args.fdc_id);
       case 'select_usda_nutrition_source':
         return selectUsdaNutritionSource(ctx, args.line_ref, args.fdc_id, args.portion_index, args.edible_yield_percent, args.edible_yield_rationale);
+      case 'set_cooking_adjustment':
+        return setCookingAdjustment(ctx, {
+          line_ref: args.line_ref,
+          decision: args.decision,
+          ...(args.retention_percent !== undefined ? { retention_percent: args.retention_percent } : {}),
+          rationale: args.rationale,
+          ...(args.limitations !== undefined ? { limitations: args.limitations } : {}),
+        });
       case 'investigate_ingredient_amount':
         return investigateIngredientAmount(ctx, args.line_ref);
       case 'investigate_unresolved_ingredients':

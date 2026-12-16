@@ -22,6 +22,7 @@ import {
   projectLiveRows,
   hasDirectRecipeMass,
   projectCulinaryIngredient,
+  applyCookingAdjustmentProposals,
   type AdvancedNutritionSession,
   type AnalyzedRow,
   type LiveRowState,
@@ -32,11 +33,17 @@ import { hydrateWorkingReview } from '../core/nutritionV2/phase4/hydrate';
 import type { AdvancedNutritionBlock } from '../core/nutritionV2/schema';
 import { buildShisoNutrientCoverage, deriveNutritionCoverage, nutritionCoverageSummary } from '../core/shiso/nutritionCoverage';
 import type { ShisoNutritionSnapshot } from '../application-ui/shisoEntryPoints';
-import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome } from '../core/shiso/protocol';
+import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome, ShisoCookingAdjustmentOutcome } from '../core/shiso/protocol';
 import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
 import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
 import { selectAuthenticatedNutritionSource } from '../core/nutritionV2/phase4/sourceSelection';
+import {
+  captureCookingEvidenceFromPhase4,
+  cookingEvidenceBindingMatchesForTarget,
+  cookingReviewSourceRevision,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
 
 export interface ShisoNutritionReviewSeed {
   /**
@@ -70,8 +77,20 @@ export interface ShisoNutritionReviewController {
     readonly edibleYieldPercent?: number;
     readonly edibleYieldRationale?: string;
   }) => ShisoNutritionSourceSelectionOutcome;
+  readonly applyCookingAdjustment: (input: {
+    readonly lineRef: string;
+    readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+    readonly retentionPercent?: number;
+    readonly rationale: string;
+    readonly limitations?: string;
+    readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
+  }) => ShisoCookingAdjustmentOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
+  /** Application-controlled evidence binding for pending culinary judgments. */
+  readonly getCookingEvidenceBinding?: (
+    lineRefs?: readonly string[],
+  ) => ShisoCookingEvidenceBinding | null;
 }
 
 function buildAnalysisOutcome(
@@ -332,6 +351,8 @@ export function createShisoNutritionReviewController(
     countPortions: analysis.countPortions,
     householdPortions: analysis.householdPortions,
     edibleYields: state.edibleYields,
+    cookingAdjustments: state.cookingAdjustments,
+    cookingAdjustmentIssues: state.cookingAdjustmentIssues,
     preview: analysis.preview,
   });
 
@@ -417,6 +438,8 @@ export function createShisoNutritionReviewController(
         userMasses: hydrated.userMasses,
         householdPortions: hydrated.householdPortions,
         edibleYields: hydrated.edibleYields,
+        cookingAdjustments: hydrated.cookingAdjustments,
+        cookingAdjustmentIssues: hydrated.cookingAdjustmentIssues,
         ...(hydrated.aiNutrition !== undefined ? { aiNutrition: hydrated.aiNutrition } : {}),
       });
       if (recalculate()) {
@@ -457,6 +480,8 @@ export function createShisoNutritionReviewController(
         householdPortions: preserved.householdPortions,
         userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
         edibleYields: state.edibleYields,
+        cookingAdjustments: state.cookingAdjustments,
+        cookingAdjustmentIssues: state.cookingAdjustmentIssues,
         preview: analysis.preview,
       });
       if (recalculate()) {
@@ -488,6 +513,21 @@ export function createShisoNutritionReviewController(
     }
   }
 
+  const getCookingEvidenceBinding = (
+    lineRefs?: readonly string[],
+  ): ShisoCookingEvidenceBinding | null => {
+    const refs = lineRefs !== undefined
+      ? lineRefs
+      : (state.preview?.ingredients.map((entry) => entry.line_ref) ?? []);
+    if (refs.length === 0) return null;
+    return captureCookingEvidenceFromPhase4({
+      state,
+      recipe,
+      reviewIdentity: `${identity}|${recipeKey}|${state.baseServings}`,
+      lineRefs: refs,
+    });
+  };
+
   const getSnapshot = (): ShisoNutritionSnapshot => {
     const rowsForDisplay = getLiveRows();
     const contributions = state.aiNutrition?.recipe_key === recipeKey && state.aiNutrition.servings === state.baseServings
@@ -505,6 +545,7 @@ export function createShisoNutritionReviewController(
       aiContributions: contributions,
       recipeDigest: state.preview?.ingredient_digest ?? null,
       reviewIdentity: `${identity}|${recipeKey}|${state.baseServings}`,
+      reviewRevision: cookingReviewSourceRevision(state, recipeKey),
       nutrientCoverage,
       preview: state.preview,
     };
@@ -525,8 +566,16 @@ export function createShisoNutritionReviewController(
           countPortions: preserved.countPortions,
           householdPortions: preserved.householdPortions,
           edibleYields: state.edibleYields,
+          cookingAdjustments: state.cookingAdjustments,
+          cookingAdjustmentIssues: state.cookingAdjustmentIssues,
           preview: analysis.preview,
         });
+        if (
+          Object.keys(state.cookingAdjustments ?? {}).length > 0 ||
+          Object.keys(state.cookingAdjustmentIssues ?? {}).length > 0
+        ) {
+          recalculate();
+        }
         return buildAnalysisOutcome(analysis, signal);
       }
       // An explicit reviewed selection survived. Recalculate the preview from
@@ -541,6 +590,8 @@ export function createShisoNutritionReviewController(
         householdPortions: preserved.householdPortions,
         userMasses: rebuildUserMassSelections(session, adapted, analysis.rows, preserved),
         edibleYields: state.edibleYields,
+        cookingAdjustments: state.cookingAdjustments,
+        cookingAdjustmentIssues: state.cookingAdjustmentIssues,
         preview: analysis.preview,
       });
       if (recalculate()) {
@@ -602,7 +653,71 @@ export function createShisoNutritionReviewController(
         working_unsaved: true,
       };
     },
+    applyCookingAdjustment: ({
+      lineRef,
+      decision,
+      retentionPercent,
+      rationale,
+      limitations,
+      expectedEvidenceBinding,
+    }) => {
+      const failed = (code: string, summary: string): ShisoCookingAdjustmentOutcome => ({
+        ok: false,
+        line_ref: lineRef,
+        summary,
+        recalculation: 'absent',
+        working_unsaved: state.status === 'preview_stale' || state.status === 'preview_current',
+        code,
+      });
+      if (!state.rows.some((row) => row.line_ref === lineRef)) {
+        return failed('stale_recipe', 'That ingredient line is no longer part of the current nutrition review.');
+      }
+      if (expectedEvidenceBinding !== undefined) {
+        const currentBinding = getCookingEvidenceBinding([lineRef]);
+        if (
+          currentBinding === null ||
+          !cookingEvidenceBindingMatchesForTarget(expectedEvidenceBinding, currentBinding, lineRef)
+        ) {
+          return failed(
+            'stale_recipe',
+            'The nutrition evidence changed while the culinary estimate was running; the obsolete cooking-retention decision was discarded and nothing was applied or saved.',
+          );
+        }
+      }
+      const result = applyCookingAdjustmentProposals(session, adapted, state, [{
+        line_ref: lineRef,
+        decision,
+        retention_percent: retentionPercent ?? null,
+        rationale,
+        ...(limitations !== undefined ? { limitations } : {}),
+      }], { basis: 'shiso_estimate' });
+      if (result.applied.length === 0) {
+        return failed('selection_rejected', result.rejected[0]?.reason ?? result.message);
+      }
+      state = result.state;
+      const applied = result.applied[0];
+      const summary = decision === 'unresolved'
+        ? `Recorded cooking retention as unresolved for ${lineRef}: ${applied.rationale}. The line is withheld from definitive totals and reported as partial coverage. The working review was recalculated; nothing was applied or saved.`
+        : decision === 'discarded'
+          ? `Recorded ${lineRef} as discarded/not consumed (0 g of ${Math.round(applied.source_grams * 10) / 10} g contributes). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`
+          : `Recorded cooking retention for ${lineRef}: ${Math.round((applied.consumed_grams ?? 0) * 10) / 10} g of ${Math.round(applied.source_grams * 10) / 10} g retained (${applied.retention_percent}%). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`;
+      return {
+        ok: true,
+        line_ref: lineRef,
+        decision,
+        source_grams: applied.source_grams,
+        retention_percent: applied.retention_percent,
+        consumed_grams: applied.consumed_grams,
+        ...(applied.basis !== undefined ? { basis: applied.basis } : {}),
+        rationale: applied.rationale,
+        ...(applied.limitations !== undefined ? { limitations: applied.limitations } : {}),
+        summary,
+        recalculation: state.preview?.status === 'complete' ? 'complete' : 'partial',
+        working_unsaved: true,
+      };
+    },
     getState: () => state,
     getSnapshot,
+    getCookingEvidenceBinding,
   };
 }

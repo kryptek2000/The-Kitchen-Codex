@@ -20,6 +20,8 @@ import {
   phase4Failure,
   type BasisMode,
   type CountPortionChoice,
+  type CookingAdjustmentChoice,
+  type CookingAdjustmentIssueChoice,
   type HouseholdPortionChoice,
   type MatchChoice,
   type Phase4Action,
@@ -77,6 +79,48 @@ function withoutEdibleYield(
   return next;
 }
 
+/**
+ * Cooking adjustments bind the resolved source mass. Any mass-source or
+ * identity change for a line invalidates both its numeric adjustment and its
+ * unresolved-retention limitation, so both are removed together.
+ */
+function clearedCookingAdjustments(
+  state: Phase4State,
+  lineRef: string,
+): {
+  readonly cookingAdjustments?: Readonly<Record<string, CookingAdjustmentChoice>>;
+  readonly cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
+} {
+  const out: {
+    cookingAdjustments?: Readonly<Record<string, CookingAdjustmentChoice>>;
+    cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
+  } = {};
+  if (state.cookingAdjustments?.[lineRef] !== undefined) {
+    const next = { ...state.cookingAdjustments };
+    delete next[lineRef];
+    out.cookingAdjustments = next;
+  }
+  if (state.cookingAdjustmentIssues?.[lineRef] !== undefined) {
+    const next = { ...state.cookingAdjustmentIssues };
+    delete next[lineRef];
+    out.cookingAdjustmentIssues = next;
+  }
+  return out;
+}
+
+function filterLineChoices<T>(
+  state: Phase4State,
+  record: Readonly<Record<string, T>> | undefined,
+): Readonly<Record<string, T>> {
+  if (record === undefined) return Object.freeze({});
+  const allowed = new Set(state.rows.map((row) => row.line_ref));
+  const next: Record<string, T> = {};
+  for (const [lineRef, value] of Object.entries(record)) {
+    if (allowed.has(lineRef)) next[lineRef] = value;
+  }
+  return Object.freeze(next);
+}
+
 function isValidBaseServings(value: unknown): value is number {
   return isValidStrictServingCount(value);
 }
@@ -130,6 +174,8 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         // line and authenticated USDA identity. Older schemas carry none.
         aiEstimates: action.aiEstimates ?? {},
         edibleYields: action.edibleYields ?? {},
+        cookingAdjustments: filterLineChoices(state, action.cookingAdjustments),
+        cookingAdjustmentIssues: filterLineChoices(state, action.cookingAdjustmentIssues),
         aiNutrition: action.aiNutrition,
         failure: null,
       };
@@ -155,6 +201,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         userMasses,
         householdPortions,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -184,6 +231,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         householdPortions,
         aiEstimates,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -194,7 +242,13 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       if (!(action.lineRef in state.portions)) return state;
       const portions = { ...state.portions };
       delete portions[action.lineRef];
-      const next: Phase4State = { ...state, portions, failure: null, operationSeq: state.operationSeq + 1 };
+      const next: Phase4State = {
+        ...state,
+        portions,
+        ...clearedCookingAdjustments(state, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
       return withPreviewStale(next);
     }
 
@@ -221,6 +275,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         householdPortions,
         aiEstimates,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -231,7 +286,13 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       if (!(action.lineRef in state.countPortions)) return state;
       const countPortions = { ...state.countPortions };
       delete countPortions[action.lineRef];
-      const next: Phase4State = { ...state, countPortions, failure: null, operationSeq: state.operationSeq + 1 };
+      const next: Phase4State = {
+        ...state,
+        countPortions,
+        ...clearedCookingAdjustments(state, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
       return withPreviewStale(next);
     }
 
@@ -258,6 +319,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         householdPortions,
         aiEstimates,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -288,6 +350,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         userMasses,
         aiEstimates,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -320,6 +383,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         ...state,
         aiEstimates,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -333,6 +397,44 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       const next: Phase4State = {
         ...state,
         aiEstimates,
+        ...clearedCookingAdjustments(state, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
+      return withPreviewStale(next);
+    }
+
+    case 'set_cooking_adjustments': {
+      if (state.recipeKey === null) return state;
+      const nextIssues = filterLineChoices(
+        state,
+        action.cookingAdjustmentIssues ?? state.cookingAdjustmentIssues,
+      );
+      const adjustmentDraft: Record<string, CookingAdjustmentChoice> = {
+        ...filterLineChoices(state, action.cookingAdjustments),
+      };
+      // A line cannot carry both a numeric adjustment and an unresolved issue.
+      for (const lineRef of Object.keys(nextIssues)) delete adjustmentDraft[lineRef];
+      const next: Phase4State = {
+        ...state,
+        cookingAdjustments: Object.freeze(adjustmentDraft),
+        cookingAdjustmentIssues: nextIssues,
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
+      return withPreviewStale(next);
+    }
+
+    case 'clear_cooking_adjustment': {
+      if (
+        state.cookingAdjustments?.[action.lineRef] === undefined &&
+        state.cookingAdjustmentIssues?.[action.lineRef] === undefined
+      ) {
+        return state;
+      }
+      const next: Phase4State = {
+        ...state,
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -354,6 +456,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       const next: Phase4State = {
         ...state,
         edibleYields: { ...state.edibleYields, [action.lineRef]: choice },
+        ...clearedCookingAdjustments(state, action.lineRef),
         // The yield transforms direct mass; every other mass source for the
         // line is mutually exclusive with it.
         portions: withoutKey(state.portions, action.lineRef),
@@ -372,6 +475,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       const next: Phase4State = {
         ...state,
         edibleYields: withoutEdibleYield(state, action.lineRef),
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -416,6 +520,7 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       const next: Phase4State = {
         ...state,
         householdPortions,
+        ...clearedCookingAdjustments(state, action.lineRef),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };
@@ -426,7 +531,13 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
       if (!(action.lineRef in state.userMasses)) return state;
       const userMasses = { ...state.userMasses };
       delete userMasses[action.lineRef];
-      const next: Phase4State = { ...state, userMasses, failure: null, operationSeq: state.operationSeq + 1 };
+      const next: Phase4State = {
+        ...state,
+        userMasses,
+        ...clearedCookingAdjustments(state, action.lineRef),
+        failure: null,
+        operationSeq: state.operationSeq + 1,
+      };
       return withPreviewStale(next);
     }
 
@@ -448,6 +559,46 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
 
     case 'apply_analysis': {
       if (state.recipeKey === null) return state;
+      const nextUserMasses = action.userMasses ?? Object.freeze({});
+      const nextAiEstimates = action.aiEstimates ?? state.aiEstimates;
+      const nextEdibleYields = action.edibleYields ?? {};
+      // Any mass-affecting choice change invalidates a line's prior cooking
+      // adjustment/issue because it is bound to the resolved source mass.
+      const changedLines = new Set<string>();
+      const noteChanges = <T,>(
+        previous: Readonly<Record<string, T>> | undefined,
+        nextMap: Readonly<Record<string, T>> | undefined,
+      ): void => {
+        const keys = new Set([...Object.keys(previous ?? {}), ...Object.keys(nextMap ?? {})]);
+        for (const lineRef of keys) {
+          if (JSON.stringify(previous?.[lineRef] ?? null) !== JSON.stringify(nextMap?.[lineRef] ?? null)) {
+            changedLines.add(lineRef);
+          }
+        }
+      };
+      noteChanges(state.matches, action.matches);
+      noteChanges(state.portions, action.portions);
+      noteChanges(state.countPortions, action.countPortions);
+      noteChanges(state.householdPortions, action.householdPortions);
+      noteChanges(state.userMasses, nextUserMasses);
+      noteChanges(state.aiEstimates, nextAiEstimates);
+      noteChanges(state.edibleYields, nextEdibleYields);
+      const draftAdjustments: Record<string, CookingAdjustmentChoice> = {
+        ...filterLineChoices(
+          state,
+          action.cookingAdjustments ?? state.cookingAdjustments,
+        ),
+      };
+      const draftIssues: Record<string, CookingAdjustmentIssueChoice> = {
+        ...filterLineChoices(
+          state,
+          action.cookingAdjustmentIssues ?? state.cookingAdjustmentIssues,
+        ),
+      };
+      for (const lineRef of changedLines) {
+        delete draftAdjustments[lineRef];
+        delete draftIssues[lineRef];
+      }
       const next: Phase4State = {
         ...state,
         matches: action.matches,
@@ -456,9 +607,11 @@ export function phase4Reducer(state: Phase4State, action: Phase4Action): Phase4S
         householdPortions: action.householdPortions,
         // A plain analyzer run clears user masses; a Re-analyze that preserves
         // reviewed user-entered weights carries them through explicitly.
-        userMasses: action.userMasses ?? Object.freeze({}),
-        aiEstimates: action.aiEstimates ?? state.aiEstimates,
-        edibleYields: action.edibleYields ?? {},
+        userMasses: nextUserMasses,
+        aiEstimates: nextAiEstimates,
+        edibleYields: nextEdibleYields,
+        cookingAdjustments: Object.freeze(draftAdjustments),
+        cookingAdjustmentIssues: Object.freeze(draftIssues),
         failure: null,
         operationSeq: state.operationSeq + 1,
       };

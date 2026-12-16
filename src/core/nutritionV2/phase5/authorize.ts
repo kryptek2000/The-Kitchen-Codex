@@ -50,7 +50,7 @@ import {
   type CodexNutritionV3,
   type CodexNutritionV4,
   type CodexNutritionV5,
-  type CodexNutritionV6, CodexNutritionV7,
+  type CodexNutritionV6, CodexNutritionV7, CodexNutritionV8,
   type IngredientEvidenceV2,
   type IngredientEvidenceV3,
   type IngredientEvidenceV4,
@@ -78,6 +78,10 @@ import type { AdvisoryNutritionPreview } from '../calculation/types';
 import { recomputeReviewedNutrition } from '../phase4/session';
 import { adaptRecipe } from '../phase4/adapt';
 import { ingredientMeasurement } from '../phase4/rows';
+import {
+  sanitizeCookingAdjustmentIssueSelection,
+  sanitizeCookingAdjustmentSelection,
+} from '../calculation/cookingAdjustment';
 import { projectIngredientAlternatives } from '../phase4';
 import { hasDangerousOwnKey, hasSymbolKeys, materializeNarrow, readOwnDataField } from '../phase4/materialize';
 import {
@@ -289,7 +293,7 @@ function conversionBasisFor(
 type BlockBuild =
   | {
       readonly ok: true;
-      readonly block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
+      readonly block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8;
     }
   | { readonly ok: false };
 
@@ -351,6 +355,23 @@ function persistedRangeRepresentative(
  * deterministically returns to the smallest truthful schema version on the next
  * Apply (v2 with household only, v1 with neither).
  */
+interface PersistedCookingAdjustmentChoice {
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly source_grams: number;
+  readonly retention_percent: number;
+  readonly consumed_grams: number;
+  readonly basis: 'owner_measurement' | 'authenticated_reference' | 'sourced_reference' | 'shiso_estimate';
+  readonly rationale: string;
+  readonly limitations?: string;
+}
+interface PersistedCookingAdjustmentIssueChoice {
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly source_grams: number;
+  readonly reason: string;
+}
+
 function buildPersistenceBlock(
   preview: AdvisoryNutritionPreview,
   computedAt: string,
@@ -363,6 +384,8 @@ function buildPersistenceBlock(
     readonly basis: 'shiso_estimate' | 'authenticated_source';
     readonly rationale: string;
   }> = new Map(),
+  cookingAdjustmentsByRef: ReadonlyMap<string, PersistedCookingAdjustmentChoice> = new Map(),
+  cookingAdjustmentIssuesByRef: ReadonlyMap<string, PersistedCookingAdjustmentIssueChoice> = new Map(),
 ): BlockBuild {
   const supplements = preview.nutrient_supplements ?? [];
   const hasSupplements = supplements.length > 0;
@@ -404,11 +427,14 @@ function buildPersistenceBlock(
   }
 
   const ingredients: Array<IngredientEvidenceV4 & { source_nutrients?: ReadonlyArray<NutrientId> }> = [];
+  const appliedCookingAdjustments = new Set<string>();
+  const appliedCookingIssues = new Set<string>();
   let hasEstimate = false;
   let hasCountEvidence = false;
   let hasHouseholdBasis = false;
   let hasRangeRepresentative = false;
   let hasEdibleYield = false;
+  let hasCookingAdjustment = false;
   for (const entry of preview.ingredients) {
     if (entry.outcome !== 'calculated') continue;
     if (entry.fdc_id === undefined || entry.resolved_grams === undefined) continue;
@@ -440,6 +466,36 @@ function buildPersistenceBlock(
         rationale: choice.rationale,
       };
       hasEdibleYield = true;
+    }
+    // ASA-06 persisted post-mass cooking contribution adjustment. The
+    // executable evidence is rebuilt from the GENUINE preview; the working-state
+    // choice may contribute only its bounded rationale/limitations text.
+    let cookingAdjustment: import('../schema').IngredientEvidenceV8['cooking_adjustment'];
+    if (entry.cooking_adjustment !== undefined) {
+      const choice = cookingAdjustmentsByRef.get(entry.line_ref);
+      const applied = entry.cooking_adjustment;
+      if (
+        choice === undefined ||
+        choice.fdc_id !== entry.fdc_id ||
+        choice.record_digest !== entry.record_digest ||
+        Math.abs(choice.source_grams - applied.source_grams) > 1e-6 ||
+        choice.retention_percent !== applied.retention_percent ||
+        Math.abs(choice.consumed_grams - applied.consumed_grams) > 1e-6 ||
+        choice.basis !== applied.basis ||
+        Math.abs(entry.resolved_grams - applied.source_grams) > 1e-6
+      ) {
+        return { ok: false };
+      }
+      cookingAdjustment = {
+        source_grams: applied.source_grams,
+        retention_percent: applied.retention_percent,
+        consumed_grams: applied.consumed_grams,
+        basis: applied.basis,
+        rationale: choice.rationale,
+        ...(choice.limitations !== undefined ? { limitations: choice.limitations } : {}),
+      };
+      hasCookingAdjustment = true;
+      appliedCookingAdjustments.add(entry.line_ref);
     }
     // Persisted written-mass-range provenance: the marker exists ONLY for a
     // resolved `direct_mass` line and is coherent with the stored amount. It is
@@ -506,6 +562,7 @@ function buildPersistenceBlock(
       ...(householdPortion ? { household_portion: householdPortion } : {}),
       ...(rangeRepresentative ? { range_representative: rangeRepresentative } : {}),
       ...(edibleYield !== undefined ? { edible_yield: edibleYield } : {}),
+      ...(cookingAdjustment !== undefined ? { cooking_adjustment: cookingAdjustment } : {}),
       // SINC-4R1: persisted source coverage is copied from the GENUINE
       // Apply-time preview, never from the client. It is the proof later
       // decode/hydration use to reject a conflicting supplement.
@@ -518,16 +575,45 @@ function buildPersistenceBlock(
   for (const entry of preview.unresolved) {
     const reason = mapUnresolvedReason(entry.outcome);
     if (!reason) continue;
+    const evidence = evidenceByRef.get(entry.line_ref);
+    let cookingIssue: import('../schema').CookingAdjustmentIssuePersisted | undefined;
+    if (entry.cooking_adjustment_issue !== undefined || evidence?.cooking_adjustment_issue !== undefined) {
+      const issueChoice = cookingAdjustmentIssuesByRef.get(entry.line_ref);
+      const issueText = evidence?.cooking_adjustment_issue ?? entry.cooking_adjustment_issue;
+      const sourceGrams = evidence?.cooking_adjustment_source_grams ?? entry.cooking_adjustment_source_grams;
+      if (
+        issueChoice === undefined ||
+        evidence === undefined ||
+        evidence.outcome !== 'no_mass' ||
+        typeof issueText !== 'string' ||
+        issueChoice.reason !== issueText ||
+        issueChoice.fdc_id !== evidence.fdc_id ||
+        issueChoice.record_digest !== evidence.record_digest ||
+        typeof sourceGrams !== 'number' ||
+        !Number.isFinite(sourceGrams) ||
+        Math.abs(issueChoice.source_grams - sourceGrams) > 1e-6
+      ) {
+        return { ok: false };
+      }
+      cookingIssue = {
+        source_grams: issueChoice.source_grams,
+        reason: issueChoice.reason,
+      };
+      appliedCookingIssues.add(entry.line_ref);
+      hasCookingAdjustment = true;
+    }
     // FOOD-VS-MASS INDEPENDENCE: when the user explicitly confirmed a USDA food
     // for a line whose MASS is still unresolved, persist that reviewed food
     // identity so the selection survives reopen (the line still contributes ZERO
     // to nutrient totals). Only a user-confirmed choice is persisted; an
-    // automatic candidate is never promoted to reviewed evidence.
-    const evidence = evidenceByRef.get(entry.line_ref);
+    // automatic candidate is never promoted to reviewed evidence. An explicit
+    // unresolved cooking-retention limitation also keeps its authenticated food
+    // identity so reopen can re-prove the limitation.
     const reviewedFood =
       evidence !== undefined &&
-      (evidence.user_confirmed === true || evidence.selection_origin === 'shiso_user_directed' || evidence.selection_origin === 'shiso_delegated') &&
-      (evidence.match_status === 'user_confirmed' || evidence.match_status === 'assistant_user_directed' || evidence.match_status === 'assistant_delegated') &&
+      ((evidence.user_confirmed === true || evidence.selection_origin === 'shiso_user_directed' || evidence.selection_origin === 'shiso_delegated') &&
+      (evidence.match_status === 'user_confirmed' || evidence.match_status === 'assistant_user_directed' || evidence.match_status === 'assistant_delegated') ||
+        cookingIssue !== undefined) &&
       typeof evidence.fdc_id === 'number' &&
       Number.isSafeInteger(evidence.fdc_id) &&
       evidence.fdc_id > 0;
@@ -543,7 +629,17 @@ function buildPersistenceBlock(
             source_release: preview.bundle_release,
           }
         : {}),
+      ...(cookingIssue !== undefined ? { cooking_adjustment_issue: cookingIssue } : {}),
     });
+  }
+
+  // Every working-state cooking decision must have been reproduced in the
+  // genuine preview; an ignored/stale choice fails closed.
+  if (
+    appliedCookingAdjustments.size !== cookingAdjustmentsByRef.size ||
+    appliedCookingIssues.size !== cookingAdjustmentIssuesByRef.size
+  ) {
+    return { ok: false };
   }
 
   // v6 is written ONLY when separately attributed supplements exist, so an
@@ -558,7 +654,9 @@ function buildPersistenceBlock(
       if (total && total.covered_ingredient_count > 0) sourceAmounts[id] = total.amount;
     }
   }
-  const schema = hasEdibleYield
+  const schema = hasCookingAdjustment
+    ? 8
+    : hasEdibleYield
     ? 7
     : hasSupplements
     ? 6
@@ -588,7 +686,7 @@ function buildPersistenceBlock(
     ...(preview.ai_contributions?.length ? { ai_contributions: [...preview.ai_contributions] } : {}),
     ...(hasSupplements ? { nutrient_supplements: [...supplements] } : {}),
     ...(hasSupplements ? { source_amounts: sourceAmounts } : {}),
-  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
+  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8;
   return { ok: true, block };
 }
 
@@ -724,6 +822,79 @@ function authorizeNutritionPersistenceInternal(
           rationale: rationale.trim(),
         });
       }
+    }
+
+    const cookingAdjustmentsByRef = new Map<string, PersistedCookingAdjustmentChoice>();
+    const cookingAdjustmentIssuesByRef = new Map<string, PersistedCookingAdjustmentIssueChoice>();
+    const readOptionalChoiceMap = (key: string): Record<string, unknown> | null => {
+      const field = ownField(state, key);
+      if (!field.ok) return null;
+      if (!field.present || field.value === null || field.value === undefined) return {};
+      const materialized = materializeNarrow(field.value);
+      if (!materialized.ok || !isPlainObject(materialized.value)) return null;
+      return materialized.value;
+    };
+    const rawAdjustments = readOptionalChoiceMap('cookingAdjustments');
+    if (rawAdjustments === null) return fail('invalid_request');
+    for (const [lineRef, rawChoice] of Object.entries(rawAdjustments)) {
+      if (lineRef.length === 0 || lineRef.length > 500 || !isPlainObject(rawChoice)) return fail('invalid_request');
+      const sanitized = sanitizeCookingAdjustmentSelection(rawChoice['selection']);
+      if (sanitized.ok !== true) return fail('invalid_request');
+      const selection = sanitized.selection;
+      const rationale = typeof rawChoice['rationale'] === 'string' ? rawChoice['rationale'].trim() : '';
+      const rawLimitations = rawChoice['limitations'];
+      const limitations = rawLimitations === undefined
+        ? undefined
+        : typeof rawLimitations === 'string'
+          ? rawLimitations.trim()
+          : null;
+      if (
+        rationale.length === 0 || rationale.length > 240 || /[\u0000-\u001f\u007f-\u009f]/.test(rationale) ||
+        limitations === null ||
+        (limitations !== undefined && (limitations.length === 0 || limitations.length > 240 || /[\u0000-\u001f\u007f-\u009f]/.test(limitations))) ||
+        selection.line_ref !== lineRef ||
+        rawChoice['fdc_id'] !== selection.fdc_id ||
+        rawChoice['record_digest'] !== selection.record_digest ||
+        rawChoice['source_grams'] !== selection.source_grams ||
+        rawChoice['retention_percent'] !== selection.retention_percent ||
+        rawChoice['consumed_grams'] !== selection.consumed_grams ||
+        rawChoice['basis'] !== selection.basis
+      ) {
+        return fail('invalid_request');
+      }
+      cookingAdjustmentsByRef.set(lineRef, {
+        fdc_id: selection.fdc_id,
+        record_digest: selection.record_digest,
+        source_grams: selection.source_grams,
+        retention_percent: selection.retention_percent,
+        consumed_grams: selection.consumed_grams,
+        basis: selection.basis,
+        rationale,
+        ...(limitations !== undefined ? { limitations } : {}),
+      });
+    }
+    const rawIssues = readOptionalChoiceMap('cookingAdjustmentIssues');
+    if (rawIssues === null) return fail('invalid_request');
+    for (const [lineRef, rawChoice] of Object.entries(rawIssues)) {
+      if (lineRef.length === 0 || lineRef.length > 500 || !isPlainObject(rawChoice)) return fail('invalid_request');
+      const sanitized = sanitizeCookingAdjustmentIssueSelection(rawChoice['selection']);
+      if (sanitized.ok !== true) return fail('invalid_request');
+      const selection = sanitized.selection;
+      if (
+        selection.line_ref !== lineRef ||
+        rawChoice['fdc_id'] !== selection.fdc_id ||
+        rawChoice['record_digest'] !== selection.record_digest ||
+        rawChoice['source_grams'] !== selection.source_grams ||
+        rawChoice['reason'] !== selection.reason
+      ) {
+        return fail('invalid_request');
+      }
+      cookingAdjustmentIssuesByRef.set(lineRef, {
+        fdc_id: selection.fdc_id,
+        record_digest: selection.record_digest,
+        source_grams: selection.source_grams,
+        reason: selection.reason,
+      });
     }
 
     const previewField = ownField(state, 'preview');
@@ -922,7 +1093,7 @@ function authorizeNutritionPersistenceInternal(
     if (!previewStillBinds(claimedPreview, persistencePreview)) return fail('calculation_mismatch');
 
     // --- Build the canonical block from the GENUINE result ------------------
-    const built = buildPersistenceBlock(persistencePreview, computedAt.value, reviewReasonByRef, trusted.preview, edibleYieldsByRef);
+    const built = buildPersistenceBlock(persistencePreview, computedAt.value, reviewReasonByRef, trusted.preview, edibleYieldsByRef, cookingAdjustmentsByRef, cookingAdjustmentIssuesByRef);
     if (built.ok !== true) return fail('invalid_request');
 
     // --- REPLACE-MODE REGRESSION GATE ---------------------------------------
@@ -939,7 +1110,7 @@ function authorizeNutritionPersistenceInternal(
       // The existing block may be stored in its encoded frontmatter form; use
       // the SAME decoding the mode resolution already performed.
       const decodedExisting = decodeCodexNutrition(existingField.value);
-      if (decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6' || decodedExisting.kind === 'v7')) {
+      if (decodedExisting.kind === 'v1' || decodedExisting.kind === 'v2' || (decodedExisting.kind === 'v3' || decodedExisting.kind === 'v4' || decodedExisting.kind === 'v5' || decodedExisting.kind === 'v6' || decodedExisting.kind === 'v7' || decodedExisting.kind === 'v8')) {
         const derivedResolved = new Set(
           built.block.ingredients.filter((entry) => entry.resolved === true).map((entry) => entry.line_ref)
         );

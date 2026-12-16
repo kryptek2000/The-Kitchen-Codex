@@ -621,11 +621,32 @@ describe('9B-2C — structural invariants of the new route', () => {
     expect(authAt).toBeLessThan(gateAt);
     expect(gateAt).toBeLessThan(pricingAt);
     expect(pricingAt).toBeLessThan(limiterAt);
-    // Reuses the SHARED semantic limiter: every semantic transport is in ONE
-    // cost/rate category, and no second whole-recipe bucket was introduced by
-    // the 9B-3C atomic route either.
-    const limiterRoutes = [...APP_SOURCE.matchAll(/app\.post\([^\n]*nutritionInterpretRateLimiter/g)];
-    expect(limiterRoutes).toHaveLength(5);
+    // Reuses the SHARED semantic limiter: every resolved nutrition-AI semantic
+    // transport (including the ASA-06 cooking-adjustment evaluation route) is
+    // in ONE cost/rate category, and no second whole-recipe bucket was added.
+    // Pin the exact route identities rather than a count alone, and verify the
+    // same auth -> product gate -> pricing -> shared limiter order on each.
+    const expectedLimiterRoutes = [
+      '/api/nutrition/interpret-ingredients',
+      '/api/nutrition/interpret-whole-recipe',
+      '/api/nutrition/resolve-whole-recipe',
+      '/api/nutrition/evaluate-candidates',
+      '/api/nutrition/evaluate-cooking-adjustments',
+      '/api/nutrition/research-ingredients',
+    ];
+    const limiterRouteMatches = [...APP_SOURCE.matchAll(/app\.post\("([^"]+)"[^\n]*nutritionInterpretRateLimiter[^\n]*/g)];
+    expect(limiterRouteMatches.map((match) => match[1]).sort()).toEqual([...expectedLimiterRoutes].sort());
+    for (const match of limiterRouteMatches) {
+      const limiterLine = match[0];
+      const routeAuthAt = limiterLine.indexOf('requireAiAccessToken');
+      const routeGateAt = limiterLine.indexOf('requireNutritionProductFeature');
+      const routePricingAt = limiterLine.indexOf('textPricingGuard');
+      const routeLimiterAt = limiterLine.indexOf('nutritionInterpretRateLimiter');
+      expect(routeAuthAt, match[1]).toBeGreaterThan(-1);
+      expect(routeGateAt, match[1]).toBeGreaterThan(routeAuthAt);
+      expect(routePricingAt, match[1]).toBeGreaterThan(routeGateAt);
+      expect(routeLimiterAt, match[1]).toBeGreaterThan(routePricingAt);
+    }
     expect(APP_SOURCE).not.toMatch(/wholeRecipe[A-Za-z]*RateLimiter/);
   });
 

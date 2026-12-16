@@ -311,7 +311,7 @@ export function buildSavedNutritionObservation(
     const block = presentation.advanced;
     const meta = savedReportMeta(block);
     const savedAiLines = new Set(
-      (block.schema === 5 ? block.ai_contributions : block.schema === 6 || block.schema === 7 ? block.ai_contributions ?? [] : [])
+      (block.schema === 5 ? block.ai_contributions : block.schema === 6 || block.schema === 7 || block.schema === 8 ? block.ai_contributions ?? [] : [])
         .filter((entry) => entry.disposition !== 'excluded' && hasUsableAiNutrientValue(entry))
         .map((entry) => entry.line_ref),
     );

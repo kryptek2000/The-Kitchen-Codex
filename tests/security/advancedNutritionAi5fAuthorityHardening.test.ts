@@ -163,6 +163,7 @@ const GATED_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['/api/nutrition/recipe-context/reconcile', 'ai_recipe_context_review'],
   ['/api/nutrition/evaluate-candidates', 'ai_interpretation'],
   ['/api/nutrition/research-ingredients', 'ai_interpretation'],
+  ['/api/nutrition/evaluate-cooking-adjustments', 'ai_interpretation'],
   ['/api/shiso/nutrition', 'ai_interpretation'],
 ];
 
@@ -209,6 +210,13 @@ function requestBody(path: string): unknown {
         instructions: INSTRUCTIONS,
         targets: [],
         candidate_sets: [],
+      };
+    case '/api/nutrition/evaluate-cooking-adjustments':
+      return {
+        request_version: 'nutrition_ai_cooking_adjustment_request_v1',
+        recipe: AUTHORED_RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: [],
       };
     case '/api/nutrition/recipe-context':
       return {
@@ -767,7 +775,7 @@ describe('AI-5F — one request, one authority attempt, no retry', () => {
     }
     // No second authority seam and no second gate REGISTRATION per route. The
     // SHISO nutrition route joins the same server-owned authority and four-feature set.
-    expect([...APP_SOURCE.matchAll(/requireNutritionProductFeature\(/g)]).toHaveLength(12);
+    expect([...APP_SOURCE.matchAll(/requireNutritionProductFeature\(/g)]).toHaveLength(13);
     expect(APP_SOURCE).not.toContain('"ai_recipe_context_application"');
   });
 });

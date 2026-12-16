@@ -45,6 +45,7 @@ import {
   CODEX_NUTRITION_SCHEMA_V5,
   CODEX_NUTRITION_SCHEMA_V6,
   CODEX_NUTRITION_SCHEMA_V7,
+  CODEX_NUTRITION_SCHEMA_V8,
   CODEX_NUTRITION_BASIS_TOTAL,
   NUTRITION_SOURCE_IDS,
   DATASET_BACKED_SOURCE_IDS,
@@ -78,7 +79,9 @@ import {
   type CodexNutritionV5,
   type CodexNutritionV6,
   type CodexNutritionV7,
+  type CodexNutritionV8,
   type IngredientEvidenceV7,
+  type IngredientEvidenceV8,
   type IngredientEvidenceV4,
   type IngredientEvidenceV6,
   type QuantityEstimateEvidence,
@@ -198,6 +201,8 @@ const EVIDENCE_KEYS_V4 = new Set([...EVIDENCE_KEYS_V3, 'quantity_estimate', 'cou
 const EVIDENCE_KEYS_V6 = new Set([...EVIDENCE_KEYS_V4, 'source_nutrients']);
 /** v7 evidence keys: the v6 set plus the disclosed edible-yield assumption. */
 const EVIDENCE_KEYS_V7 = new Set([...EVIDENCE_KEYS_V6, 'edible_yield']);
+/** v8 evidence keys: the v7 set plus the post-mass cooking contribution adjustment. */
+const EVIDENCE_KEYS_V8 = new Set([...EVIDENCE_KEYS_V7, 'cooking_adjustment']);
 const HOUSEHOLD_PORTION_EVIDENCE_KEYS = new Set([
   'registry_release',
   'record_key',
@@ -226,6 +231,15 @@ const UNRESOLVED_KEYS = new Set([
   'review_reason',
   'source_food_id',
   'source_release',
+]);
+const UNRESOLVED_KEYS_V8 = new Set([...UNRESOLVED_KEYS, 'cooking_adjustment_issue']);
+const MAX_COOKING_ADJUSTMENT_GRAMS = 1_000_000;
+const MAX_COOKING_ADJUSTMENT_TEXT = 240;
+const COOKING_ADJUSTMENT_BASES = new Set([
+  'owner_measurement',
+  'authenticated_reference',
+  'sourced_reference',
+  'shiso_estimate',
 ]);
 const MANUAL_OVERRIDE_KEYS = new Set(['overridden_at', 'note']);
 
@@ -257,7 +271,7 @@ class Diagnostics {
   }
 }
 
-export interface AdvancedNutritionValidation<T = CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7> {
+export interface AdvancedNutritionValidation<T = CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8> {
   ok: boolean;
   errors: string[];
   /** Present only when `ok`. */
@@ -406,18 +420,20 @@ interface CodexNutritionValidationOptions {
 
 function validateInertCodexNutrition(
   raw: Record<string, unknown>,
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7,
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
   options?: CodexNutritionValidationOptions,
 ): AdvancedNutritionValidation {
   const isV2 = version === CODEX_NUTRITION_SCHEMA_V2;
-  const isV7 = version === CODEX_NUTRITION_SCHEMA_V7;
+  const isV8 = version === CODEX_NUTRITION_SCHEMA_V8;
+  const isV7 = version === CODEX_NUTRITION_SCHEMA_V7 || isV8;
   const isV6 = version === CODEX_NUTRITION_SCHEMA_V6 || isV7;
   const isV5 = version === CODEX_NUTRITION_SCHEMA_V5 || isV6;
   const isV4 = version === CODEX_NUTRITION_SCHEMA_V4 || isV5;
   const isV3 = version === CODEX_NUTRITION_SCHEMA_V3 || isV4;
   const supportsHousehold = isV2 || isV3;
   const topLevelKeys = isV6 ? V6_KEYS : version === CODEX_NUTRITION_SCHEMA_V5 ? V5_KEYS : isV3 ? V3_KEYS : isV2 ? V2_KEYS : V1_KEYS;
-  const evidenceKeys = isV7 ? EVIDENCE_KEYS_V7 : isV6 ? EVIDENCE_KEYS_V6 : isV4 ? EVIDENCE_KEYS_V4 : isV3 ? EVIDENCE_KEYS_V3 : isV2 ? EVIDENCE_KEYS_V2 : EVIDENCE_KEYS_V1;
+  const evidenceKeys = isV8 ? EVIDENCE_KEYS_V8 : isV7 ? EVIDENCE_KEYS_V7 : isV6 ? EVIDENCE_KEYS_V6 : isV4 ? EVIDENCE_KEYS_V4 : isV3 ? EVIDENCE_KEYS_V3 : isV2 ? EVIDENCE_KEYS_V2 : EVIDENCE_KEYS_V1;
+  const unresolvedKeys = isV8 ? UNRESOLVED_KEYS_V8 : UNRESOLVED_KEYS;
   const conversionBases: ReadonlyArray<string> = isV4 ? [...CONVERSION_BASES_V3, 'estimated_quantity'] : isV3 ? CONVERSION_BASES_V3 : isV2 ? CONVERSION_BASES_V2 : CONVERSION_BASES_V1;
   const diag = new Diagnostics();
 
@@ -920,6 +936,62 @@ function validateInertCodexNutrition(
           }
         }
       }
+      let cookingAdjustment: IngredientEvidenceV8['cooking_adjustment'];
+      if (isV8 && hasOwn(entry, 'cooking_adjustment')) {
+        const c = entry.cooking_adjustment;
+        if (
+          !isPlainObject(c) ||
+          Object.keys(c).some((key) => ![
+            'source_grams',
+            'retention_percent',
+            'consumed_grams',
+            'basis',
+            'rationale',
+            'limitations',
+          ].includes(key))
+        ) {
+          diag.add('invalid_cooking_adjustment');
+        } else {
+          const sourceGrams = c.source_grams;
+          const retentionPercent = c.retention_percent;
+          const consumedGrams = c.consumed_grams;
+          const basis = c.basis;
+          const rationale = c.rationale;
+          const limitations = c.limitations;
+          const validText = (value: unknown): value is string =>
+            typeof value === 'string' &&
+            value.trim().length > 0 &&
+            value.length <= MAX_COOKING_ADJUSTMENT_TEXT &&
+            !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+          if (
+            typeof sourceGrams !== 'number' || !Number.isFinite(sourceGrams) || sourceGrams <= 0 ||
+            sourceGrams > MAX_COOKING_ADJUSTMENT_GRAMS || isNegativeZero(sourceGrams) ||
+            typeof retentionPercent !== 'number' || !Number.isFinite(retentionPercent) ||
+            retentionPercent < 0 || retentionPercent > 100 || isNegativeZero(retentionPercent) ||
+            typeof consumedGrams !== 'number' || !Number.isFinite(consumedGrams) ||
+            consumedGrams < 0 || consumedGrams > MAX_COOKING_ADJUSTMENT_GRAMS || isNegativeZero(consumedGrams) ||
+            Math.abs(sourceGrams * (retentionPercent / 100) - consumedGrams) > 1e-6 ||
+            typeof basis !== 'string' || !COOKING_ADJUSTMENT_BASES.has(basis) ||
+            !validText(rationale) ||
+            (limitations !== undefined && !validText(limitations)) ||
+            entry.resolved !== true ||
+            amount?.unit !== 'g' ||
+            typeof amount.value !== 'number' ||
+            Math.abs(amount.value - sourceGrams) > 1e-6
+          ) {
+            diag.add('invalid_cooking_adjustment');
+          } else {
+            cookingAdjustment = {
+              source_grams: sourceGrams,
+              retention_percent: retentionPercent,
+              consumed_grams: consumedGrams,
+              basis: basis as import('./schema').CookingAdjustmentBasisPersisted,
+              rationale: (rationale as string).trim(),
+              ...(limitations !== undefined ? { limitations: (limitations as string).trim() } : {}),
+            } as IngredientEvidenceV8['cooking_adjustment'];
+          }
+        }
+      }
       ingredients.push({
         line_ref: typeof lineRef === 'string' ? lineRef : '',
         ...(typeof entry.line_digest === 'string' ? { line_digest: entry.line_digest } : {}),
@@ -942,12 +1014,13 @@ function validateInertCodexNutrition(
         ...(countPortion ? { count_portion: countPortion } : {}),
         ...(sourceNutrients !== undefined ? { source_nutrients: sourceNutrients } : {}),
         ...(edibleYield !== undefined ? { edible_yield: edibleYield } : {}),
+        ...(cookingAdjustment !== undefined ? { cooking_adjustment: cookingAdjustment } : {}),
       });
     }
   }
 
   // Unresolved references.
-  const unresolved: UnresolvedIngredientRef[] = [];
+  const unresolved: Array<UnresolvedIngredientRef & { cooking_adjustment_issue?: import('./schema').CookingAdjustmentIssuePersisted }> = [];
   if (!Array.isArray(raw.unresolved) || raw.unresolved.length > MAX_UNRESOLVED) {
     diag.add('invalid_unresolved');
   } else {
@@ -957,7 +1030,7 @@ function validateInertCodexNutrition(
         continue;
       }
       for (const key of Object.keys(entry)) {
-        if (!UNRESOLVED_KEYS.has(key)) diag.add('unknown_unresolved_field');
+        if (!unresolvedKeys.has(key)) diag.add('unknown_unresolved_field');
       }
       const lineRef = entry.line_ref;
       if (typeof lineRef !== 'string' || lineRef.trim().length === 0 || lineRef.length > MAX_LINE_REF_LENGTH) {
@@ -1018,12 +1091,34 @@ function validateInertCodexNutrition(
           else unresolvedRelease = entry.source_release;
         }
       }
+      let unresolvedCookingIssue: import('./schema').CookingAdjustmentIssuePersisted | undefined;
+      if (isV8 && hasOwn(entry, 'cooking_adjustment_issue')) {
+        const ci = entry.cooking_adjustment_issue;
+        if (
+          !isPlainObject(ci) ||
+          Object.keys(ci).some((key) => key !== 'source_grams' && key !== 'reason') ||
+          typeof ci.source_grams !== 'number' || !Number.isFinite(ci.source_grams) ||
+          ci.source_grams <= 0 || ci.source_grams > MAX_COOKING_ADJUSTMENT_GRAMS || isNegativeZero(ci.source_grams) ||
+          typeof ci.reason !== 'string' || ci.reason.trim().length === 0 ||
+          ci.reason.length > MAX_COOKING_ADJUSTMENT_TEXT || /[\u0000-\u001f\u007f-\u009f]/.test(ci.reason) ||
+          entry.reason !== 'no_mass' ||
+          unresolvedFoodId === undefined
+        ) {
+          diag.add('invalid_cooking_adjustment_issue');
+        } else {
+          unresolvedCookingIssue = {
+            source_grams: ci.source_grams,
+            reason: (ci.reason as string).trim(),
+          };
+        }
+      }
       unresolved.push({
         line_ref: typeof lineRef === 'string' ? lineRef : '',
         reason: entry.reason as UnresolvedIngredientRef['reason'],
         ...(reviewReason !== undefined ? { review_reason: reviewReason } : {}),
         ...(unresolvedFoodId !== undefined ? { source_food_id: unresolvedFoodId } : {}),
         ...(unresolvedRelease !== undefined ? { source_release: unresolvedRelease } : {}),
+        ...(unresolvedCookingIssue !== undefined ? { cooking_adjustment_issue: unresolvedCookingIssue } : {}),
       });
     }
   }
@@ -1058,7 +1153,7 @@ function validateInertCodexNutrition(
       if (!validated.ok || refs.some((ref) => !ref) || new Set(refs).size !== refs.length) diag.add('invalid_ai_contributions');
       else aiContributions = [...validated.contributions];
     }
-    if (version === CODEX_NUTRITION_SCHEMA_V6) {
+    if (version === CODEX_NUTRITION_SCHEMA_V6 || version === CODEX_NUTRITION_SCHEMA_V8) {
       const rawSupplements = raw.nutrient_supplements;
       if (rawSupplements !== undefined) {
         if (!Array.isArray(rawSupplements) || rawSupplements.length === 0) {
@@ -1090,7 +1185,7 @@ function validateInertCodexNutrition(
           else nutrientSupplements = [...validatedSupplements.supplements];
         }
       }
-      if (aiContributions === undefined && nutrientSupplements === undefined) {
+      if (version === CODEX_NUTRITION_SCHEMA_V6 && aiContributions === undefined && nutrientSupplements === undefined) {
         diag.add('missing_ai_or_supplement_evidence');
       }
       if (nutrientSupplements !== undefined && !sources.includes('ai_estimate')) {
@@ -1298,7 +1393,7 @@ function validateInertCodexNutrition(
     ...(aiContributions ? { ai_contributions: aiContributions } : {}),
     ...(nutrientSupplements ? { nutrient_supplements: nutrientSupplements } : {}),
     ...(sourceAmounts ? { source_amounts: sourceAmounts } : {}),
-  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
+  } as CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8;
   return { ok: true, errors: [], value };
 }
 
@@ -1389,6 +1484,7 @@ export function validateCodexNutrition(
     }
     if (!isPlainObject(materialized.value)) return { ok: false, errors: ['not_an_object'] };
     const inert = materialized.value;
+    if (inert.schema === CODEX_NUTRITION_SCHEMA_V8) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V8, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V7) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V7, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V6) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6, options);
     if (inert.schema === CODEX_NUTRITION_SCHEMA_V5) return validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V5, options);
@@ -1414,6 +1510,7 @@ export type DecodeResult =
   | { kind: 'v5'; value: CodexNutritionV5 }
   | { kind: 'v6'; value: CodexNutritionV6 }
   | { kind: 'v7'; value: CodexNutritionV7 }
+  | { kind: 'v8'; value: CodexNutritionV8 }
   | { kind: 'opaque'; value: OpaqueCodexNutrition }
   | { kind: 'malformed'; errors: string[] };
 
@@ -1448,6 +1545,11 @@ export function decodeCodexNutrition(raw: unknown): DecodeResult {
       if (inert.schema === CODEX_NUTRITION_SCHEMA_V4) {
         const validation = validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V4);
         if (validation.ok && validation.value) return { kind: 'v4', value: validation.value as CodexNutritionV4 };
+        return { kind: 'malformed', errors: validation.errors };
+      }
+      if (inert.schema === CODEX_NUTRITION_SCHEMA_V8) {
+        const validation = validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V8);
+        if (validation.ok && validation.value) return { kind: 'v8', value: validation.value as CodexNutritionV8 };
         return { kind: 'malformed', errors: validation.errors };
       }
       if (inert.schema === CODEX_NUTRITION_SCHEMA_V7) {
@@ -1527,7 +1629,9 @@ export function encodeCodexNutrition(block: AdvancedNutritionBlock): Record<stri
   // block is only ever encoded under schema v2/v3, a written-range block only
   // under schema v3, and a v1 block can never carry either extension.
   const validation =
-    inert.schema === CODEX_NUTRITION_SCHEMA_V7
+    inert.schema === CODEX_NUTRITION_SCHEMA_V8
+      ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V8)
+      : inert.schema === CODEX_NUTRITION_SCHEMA_V7
       ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V7)
       : inert.schema === CODEX_NUTRITION_SCHEMA_V6
       ? validateInertCodexNutrition(inert, CODEX_NUTRITION_SCHEMA_V6)

@@ -45,12 +45,14 @@ import type {
   CodexNutritionV3,
   CodexNutritionV4,
   CodexNutritionV5,
-  CodexNutritionV6, CodexNutritionV7,
+  CodexNutritionV6, CodexNutritionV7, CodexNutritionV8,
   HouseholdPortionEvidence,
   IngredientEvidence,
   IngredientEvidenceV2,
   IngredientEvidenceV4,
   IngredientEvidenceV7,
+  IngredientEvidenceV8,
+  UnresolvedIngredientRefV8,
 } from '../schema';
 import { derivedCountPortionGrams } from './liveRow';
 import { buildCalculationRequest, derivedSourcePortionGrams, ingredientMeasurement } from './rows';
@@ -59,6 +61,10 @@ import { buildCountPortionChoice } from './countPortion';
 import { buildUserMassChoice } from './userMass';
 import { buildHouseholdPortionChoice } from './householdPortion';
 import { buildEdibleYieldChoice } from './edibleYield';
+import {
+  buildCookingAdjustmentChoice,
+  buildCookingAdjustmentIssueChoice,
+} from './cookingAdjustment';
 import type {
   AdaptedIngredient,
   AdvancedNutritionSession,
@@ -71,6 +77,8 @@ import type {
   UserMassChoice,
   AiEstimateChoice,
   EdibleYieldChoice,
+  CookingAdjustmentChoice,
+  CookingAdjustmentIssueChoice,
 } from './types';
 
 /** ABSOLUTE tolerance (grams) for re-matching a persisted gram amount to a portion. */
@@ -91,6 +99,10 @@ export interface HydratedWorkingReview {
   readonly householdPortions: Readonly<Record<string, HouseholdPortionChoice>>;
   /** Reconstructed edible-yield assumptions over authored purchased mass. */
   readonly edibleYields: Readonly<Record<string, EdibleYieldChoice>>;
+  /** Reconstructed validated post-mass cooking contribution adjustments. */
+  readonly cookingAdjustments: Readonly<Record<string, CookingAdjustmentChoice>>;
+  /** Reconstructed explicit unresolved cooking-retention limitations. */
+  readonly cookingAdjustmentIssues: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
   /** Number of ingredient lines whose reviewed state was reconstructed. */
   readonly hydrated_count: number;
   /**
@@ -109,7 +121,7 @@ export interface HydrateWorkingReviewParams {
   readonly adapted: ReadonlyArray<AdaptedIngredient>;
   readonly instructions?: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<Phase4Row>;
-  readonly savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7;
+  readonly savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8;
 }
 
 function parseFdcId(value: unknown): number | undefined {
@@ -183,6 +195,8 @@ export function hydrateWorkingReview(
   const userMasses: Record<string, UserMassChoice> = {};
   const householdPortions: Record<string, HouseholdPortionChoice> = {};
   const edibleYields: Record<string, EdibleYieldChoice> = {};
+  const cookingAdjustments: Record<string, CookingAdjustmentChoice> = {};
+  const cookingAdjustmentIssues: Record<string, CookingAdjustmentIssueChoice> = {};
   // AI line contributions are line-bound to the current authored recipe and
   // validated as before. Persisted supplements are NOT activated here: they are
   // verified later against the genuine source-backed preview re-derived from
@@ -190,7 +204,7 @@ export function hydrateWorkingReview(
   // metadata, never proof.
   let contributions: ReadonlyArray<AiNutrientContribution> = [];
   let contributionsOk = true;
-  if ((savedBlock.schema === 5 || savedBlock.schema === 6 || savedBlock.schema === 7) && recipeKey && savedBlock.servings === baseServings) {
+  if ((savedBlock.schema === 5 || savedBlock.schema === 6 || savedBlock.schema === 7 || savedBlock.schema === 8) && recipeKey && savedBlock.servings === baseServings) {
     const lineRefs = adapted.map((entry) => entry.line_ref);
     const savedContributions = savedBlock.schema === 5
       ? savedBlock.ai_contributions
@@ -210,7 +224,7 @@ export function hydrateWorkingReview(
       if (contributionsOk && validated.ok) contributions = validated.contributions;
     }
   }
-  const savedSupplements: ReadonlyArray<AiNutrientSupplement> = (savedBlock.schema === 6 || savedBlock.schema === 7)
+  const savedSupplements: ReadonlyArray<AiNutrientSupplement> = (savedBlock.schema === 6 || savedBlock.schema === 7 || savedBlock.schema === 8)
     ? (savedBlock.nutrient_supplements ?? [])
     : [];
   const lineTextByRef = Object.fromEntries(adapted.map((entry) => [entry.line_ref, entry.ingredient.original]));
@@ -234,6 +248,62 @@ export function hydrateWorkingReview(
       ...(selectionOrigin !== undefined ? { selectionOrigin } : {}),
       description: hit.description,
     });
+  };
+
+  const workingStateSnapshot = (): Phase4State => ({
+    version: '',
+    status: 'ready',
+    recipeKey: recipeKey ?? null,
+    sessionIdentity: phase4SessionIdentity(session.metadata()),
+    baseServings: baseServings ?? 1,
+    rows,
+    matches,
+    portions,
+    countPortions,
+    userMasses,
+    householdPortions,
+    aiEstimates,
+    edibleYields,
+    cookingAdjustments,
+    cookingAdjustmentIssues,
+    basis: 'entire_recipe',
+    selectedServings: baseServings ?? 1,
+    preview: null,
+    previewKey: null,
+    failure: null,
+    operationSeq: 0,
+  }) as unknown as Phase4State;
+
+  /**
+   * Rebuilds a persisted cooking adjustment through the genuine calculator dry
+   * run. If the assumption no longer reproduces the saved arithmetic, the line's
+   * binding is removed instead of reopening as the full source mass.
+   */
+  const hydrateCookingAdjustmentForLine = (
+    lineRef: string,
+    saved: NonNullable<IngredientEvidenceV8['cooking_adjustment']>,
+  ): boolean => {
+    const built = buildCookingAdjustmentChoice(session, adapted, workingStateSnapshot(), {
+      lineRef,
+      retentionPercent: saved.retention_percent,
+      rationale: saved.rationale,
+      ...(saved.limitations !== undefined ? { limitations: saved.limitations } : {}),
+      basis: saved.basis,
+    });
+    if (built.ok !== true) return false;
+    const choice = built.choice;
+    if (
+      !closeEnough(choice.source_grams, saved.source_grams) ||
+      !closeEnough(choice.consumed_grams, saved.consumed_grams) ||
+      choice.retention_percent !== saved.retention_percent ||
+      choice.basis !== saved.basis ||
+      choice.rationale !== saved.rationale ||
+      (choice.limitations ?? '') !== (saved.limitations ?? '')
+    ) {
+      return false;
+    }
+    cookingAdjustments[lineRef] = choice;
+    return true;
   };
 
   // 1. FOOD IDENTITY + MASS from resolved reviewed evidence.
@@ -451,6 +521,28 @@ export function hydrateWorkingReview(
     // no user mass, no `user-entered` label, no invented authority.
   }
 
+  // 1b. Post-mass cooking adjustments for resolved lines. A persisted adjustment
+  // MUST be reproduced by the genuine calculator before the line reopens. If it
+  // cannot be reproduced, the line's identity/portion/mass binding is removed
+  // so it remains unresolved rather than silently becoming the full mass.
+  if (savedBlock.schema === 8) {
+    for (const evidence of savedBlock.ingredients) {
+      const savedCooking = (evidence as IngredientEvidenceV8).cooking_adjustment;
+      if (savedCooking === undefined) continue;
+      const lineRef = evidence.line_ref;
+      if (matches[lineRef] === undefined) continue;
+      if (hydrateCookingAdjustmentForLine(lineRef, savedCooking)) continue;
+      delete matches[lineRef];
+      delete portions[lineRef];
+      delete countPortions[lineRef];
+      delete userMasses[lineRef];
+      delete householdPortions[lineRef];
+      delete aiEstimates[lineRef];
+      delete edibleYields[lineRef];
+      hydrated = Math.max(0, hydrated - 1);
+    }
+  }
+
   // 2. FOOD IDENTITY ONLY from reviewed evidence whose mass is still unresolved
   //    (`source_food_id` on an unresolved ref). The food restores as a
   //    user-confirmed manual choice; the row stays NEEDS AMOUNT (no mass is
@@ -464,6 +556,96 @@ export function hydrateWorkingReview(
     if (fdcId === undefined) continue;
     const match = reviewedMatchFor(lineRef, fdcId);
     if (!match) continue;
+    const savedIssue = (ref as UnresolvedIngredientRefV8).cooking_adjustment_issue;
+    if (savedIssue !== undefined) {
+      // Reconstruct the explicit unresolved-retention decision through the
+      // genuine calculator. The authored line + authenticated food + saved
+      // source mass let us rebuild the SAME pre-decision mass binding; only an
+      // exact reproduction reopens with retained identity and partial coverage,
+      // otherwise the line stays fully unresolved.
+      matches[lineRef] = match;
+      const entryForIssue = adaptedByRef.get(lineRef);
+      const rowForIssue = rowByRef.get(lineRef);
+      if (entryForIssue !== undefined) {
+        const selection = manualSelectionObject(lineRef, match);
+        const measurement = ingredientMeasurement(entryForIssue);
+        const review = rowForIssue && rowForIssue.outcome === 'review_required' ? rowForIssue.review : undefined;
+        const massAlreadyDirect =
+          measurement.measurement_kind === 'mass' &&
+          measurement.grams !== undefined &&
+          closeEnough(measurement.grams, savedIssue.source_grams);
+        let bound = massAlreadyDirect;
+        if (!bound && (measurement.measurement_kind === 'volume' || measurement.measurement_kind === 'mass')) {
+          const portionReview = session.reviewPortions(fdcId);
+          if (portionReview.ok) {
+            for (const candidate of portionReview.review.candidates) {
+              if (candidate.gram_weight <= 0 || candidate.effective_amount === null) continue;
+              const choice = buildPortionChoice(session, {
+                lineRef,
+                ingredient: entryForIssue.ingredient,
+                review,
+                selection,
+                fdcId,
+                portionIndex: candidate.index,
+              });
+              if (!choice.ok) continue;
+              const derived = derivedSourcePortionGrams(choice.choice.selection, measurement);
+              if (derived !== undefined && closeEnough(derived, savedIssue.source_grams)) {
+                portions[lineRef] = choice.choice;
+                bound = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!bound && (measurement.measurement_kind === 'count' || measurement.measurement_kind === 'unknown')) {
+          const countReview = session.reviewCountPortions(entryForIssue.ingredient, fdcId);
+          if (countReview.ok) {
+            for (const candidate of countReview.review.candidates) {
+              const choice = buildCountPortionChoice(session, {
+                lineRef,
+                ingredient: entryForIssue.ingredient,
+                review,
+                selection,
+                fdcId,
+                portionIndex: candidate.index,
+              });
+              if (!choice.ok) continue;
+              const derived = derivedCountPortionGrams(
+                choice.choice.selection,
+                measurement.amount ?? null
+              );
+              if (derived !== undefined && closeEnough(derived, savedIssue.source_grams)) {
+                countPortions[lineRef] = choice.choice;
+                bound = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!bound) {
+          delete matches[lineRef];
+          continue;
+        }
+      }
+      const built = buildCookingAdjustmentIssueChoice(session, adapted, workingStateSnapshot(), {
+        lineRef,
+        reason: savedIssue.reason,
+      });
+      if (
+        built.ok === true &&
+        closeEnough(built.choice.source_grams, savedIssue.source_grams) &&
+        built.choice.reason === savedIssue.reason
+      ) {
+        cookingAdjustmentIssues[lineRef] = built.choice;
+        hydrated += 1;
+      } else {
+        delete matches[lineRef];
+        delete portions[lineRef];
+        delete countPortions[lineRef];
+      }
+      continue;
+    }
     matches[lineRef] = match;
     hydrated += 1;
   }
@@ -507,6 +689,9 @@ export function hydrateWorkingReview(
           userMasses,
           householdPortions,
           aiEstimates,
+          edibleYields,
+          cookingAdjustments,
+          cookingAdjustmentIssues,
           basis: 'entire_recipe',
           selectedServings: baseServings,
           preview: null,
@@ -540,6 +725,8 @@ export function hydrateWorkingReview(
     userMasses: Object.freeze(userMasses),
     householdPortions: Object.freeze(householdPortions),
     edibleYields: Object.freeze(edibleYields),
+    cookingAdjustments: Object.freeze(cookingAdjustments),
+    cookingAdjustmentIssues: Object.freeze(cookingAdjustmentIssues),
     hydrated_count: hydrated,
     ...(supplementVerification.quarantined.length > 0
       ? { quarantinedSupplements: Object.freeze([...supplementVerification.quarantined]) }

@@ -33,6 +33,7 @@ import {
   liveExceptionKind,
   LIVE_ROW_STATUS_LABEL,
   massSourceLabel,
+  cookingAdjustmentLabel,
   projectLiveRows,
   reviewCanonicalLineCountPortions,
   type AdvancedNutritionSession,
@@ -2937,6 +2938,9 @@ export const AdvancedNutritionModal: React.FC<AdvancedNutritionModalProps> = ({
                           {portionAuthority ? ` · ${portionAuthority}` : ''}
                           {entry.resolved_grams !== undefined ? ` → ${entry.resolved_grams} g` : ''}
                           {countDerivationLabel(entry) ? ` · ${countDerivationLabel(entry)}` : ''}
+                          {cookingAdjustmentLabel(entry) ? ` · ${cookingAdjustmentLabel(entry)}` : ''}
+                          {live?.cooking_adjustment?.rationale ? ` · Rationale: ${live.cooking_adjustment.rationale}` : ''}
+                          {live?.cooking_adjustment?.limitations ? ` · Limitations: ${live.cooking_adjustment.limitations}` : ''}
                           {foodAuthority ? ` · ${foodAuthority}` : ''}
                         </li>
                       );

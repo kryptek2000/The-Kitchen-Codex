@@ -100,7 +100,7 @@ export const SHISO_CORE_PROMPT = [
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- get_kitchen_context, propose_kitchen_task (read-only task proposal; the application executes it under an explicit Vault grant or asks for one exact approval, then returns receipts)",
-  "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
+  "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, set_cooking_adjustment, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
   "EDITING AND PERSISTENCE",
@@ -199,7 +199,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- investigate_ingredient_amount, investigate_unresolved_ingredients, run_nutrition_analysis, complete_nutrition, get_capability_status",
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- get_kitchen_context, propose_kitchen_task (read-only task proposal; the application executes it under an explicit Vault grant or asks for one exact approval, then returns receipts)",
-  "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, apply_nutrition_review, save_working_recipe",
+  "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, set_cooking_adjustment, apply_nutrition_review, save_working_recipe",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
   "EDITING AND PERSISTENCE",
@@ -391,10 +391,11 @@ const SHISO_CAPABILITY_CONTRACTS = [
   '- get_vault_recipe {recipe_id} / select_vault_recipe {recipe_id}: read one / bind current.',
   '- inventory_vault_images: image inventory (status/counts/coverage).',
   '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
-  '- load_usda_catalog {}; get_nutrition_review {include_ingredients?}; get_branded_evidence {}: catalogue; current review; accepted branded contributions.',
-  '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search / record + real portions.',
+  '- load_usda_catalog {}; get_nutrition_review {include_ingredients?}; get_branded_evidence {}: catalogue/review/branded.',
+  '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search / record + portions.',
   '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING working review; never invent grams.',
-  '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: bounded diagnosis; not completion.',
+  '- set_cooking_adjustment {line_ref,decision,retention_percent?,rationale}: MUTATING retention only.',
+  '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: bounded diagnosis.',
   '- run_nutrition_analysis {} / complete_nutrition {}: MUTATING working review; Apply/Save separate.',
   '- get_capability_status {}: missing nutrition prerequisite.',
   '- research_culinary {question, aspects?, context?}: read-only bounded evidence; never authority.',
@@ -403,8 +404,7 @@ const SHISO_CAPABILITY_CONTRACTS = [
   '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: existing owners; use propose_kitchen_task for material changes.',
   '- apply_ingredient_edits {edits} / scale_recipe {target_servings, adjustments?, instruction_edits?}: MUTATING unsaved working copy.',
   '- correct_nutrition_ingredient {line_ref, corrected_text} / apply_nutrition_corrections {line_refs?}: MUTATING unsaved review; current correction authorization required.',
-  '- apply_nutrition_review {} / save_working_recipe {}: MUTATING; Apply is not Save; Save needs explicit current authorization or valid standing grant.',
-  'A schema name does not prove it is mounted; a precise failure is evidence, not a reason to guess.',
+  '- apply_nutrition_review {} / save_working_recipe {}: MUTATING; Apply is not Save; Save needs explicit authorization or standing grant.',
 ].join('\n');
 
 function capabilityAvailabilitySection(available: readonly ShisoToolName[] | undefined): string {
@@ -939,6 +939,7 @@ const SYSTEM_PROMPT = [
     "search_usda_foods         search the authenticated pinned USDA catalogue",
     "inspect_usda_food         read one authenticated record and its portions",
     "select_usda_nutrition_source   place one authenticated food + portion into the working review",
+    "set_cooking_adjustment    disclosed cooking retention (working review)",
     "investigate_ingredient_amount   diagnose ONE unresolved ingredient line",
     "investigate_unresolved_ingredients   diagnose every unresolved line in one step; returns culinary identity, alternatives, next_actions and consolidated choices (use this for 'all'/'these')",
     "run_nutrition_analysis    prepare source-backed and validated AI-estimated nutrition in the unsaved review",
@@ -2026,6 +2027,8 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool, fdc_id: 0 };
     case 'select_usda_nutrition_source':
       return { tool, line_ref: '', fdc_id: 0 };
+    case 'set_cooking_adjustment':
+      return { tool, line_ref: '', decision: 'unresolved', rationale: '' };
     case 'investigate_ingredient_amount':
       return { tool, line_ref: '' };
     case 'investigate_unresolved_ingredients':
@@ -2403,6 +2406,45 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         ...(typeof portionIndex === 'number' ? { portion_index: portionIndex } : {}),
         ...(edibleYieldPercent !== undefined ? { edible_yield_percent: edibleYieldPercent } : {}),
         ...(edibleYieldRationale !== undefined ? { edible_yield_rationale: edibleYieldRationale } : {}),
+      };
+    }
+    case 'set_cooking_adjustment': {
+      const lineRef = rec['line_ref'];
+      const decision = rec['decision'];
+      const rawPercent = rec['retention_percent'];
+      const rawRationale = rec['rationale'];
+      const rawLimitations = rec['limitations'];
+      if (typeof lineRef !== 'string') return null;
+      const trimmedRef = lineRef.trim();
+      if (trimmedRef.length === 0 || trimmedRef.length > SHISO_LIMITS.maxSelectionLineRefChars) return null;
+      if (decision !== 'retained_percent' && decision !== 'discarded' && decision !== 'unresolved') return null;
+      if (typeof rawRationale !== 'string') return null;
+      const rationale = rawRationale.trim().slice(0, 240);
+      if (rationale.length === 0) return null;
+      let limitations: string | undefined;
+      if (rawLimitations !== undefined && rawLimitations !== null) {
+        if (typeof rawLimitations !== 'string') return null;
+        const trimmed = rawLimitations.trim().slice(0, 240);
+        if (trimmed.length === 0) return null;
+        limitations = trimmed;
+      }
+      let retentionPercent: number | undefined;
+      if (decision === 'retained_percent') {
+        if (typeof rawPercent !== 'number' || !Number.isFinite(rawPercent) || rawPercent <= 0 || rawPercent > 100) return null;
+        retentionPercent = rawPercent;
+      } else if (decision === 'discarded') {
+        if (rawPercent !== undefined && rawPercent !== null && rawPercent !== 0) return null;
+        retentionPercent = 0;
+      } else if (rawPercent !== undefined && rawPercent !== null) {
+        return null;
+      }
+      return {
+        tool,
+        line_ref: trimmedRef,
+        decision,
+        ...(retentionPercent !== undefined ? { retention_percent: retentionPercent } : {}),
+        rationale,
+        ...(limitations !== undefined ? { limitations } : {}),
       };
     }
     case 'investigate_ingredient_amount': {

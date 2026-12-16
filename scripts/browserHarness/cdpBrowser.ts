@@ -180,6 +180,14 @@ export interface ProductionServerOptions {
   readonly root: string;
   readonly port: number;
   readonly productTier: 'basic' | 'ai_advanced';
+  /**
+   * TEST-ONLY optional environment overrides applied after the deterministic
+   * provider-key clearing. Used by the ASA-06-F1 connected synthetic
+   * model-output proof so local provider readiness is observable while the
+   * app->server cooking endpoint is intercepted and never reaches a provider.
+   * Never put a real credential here.
+   */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 export interface ProductionServer {
@@ -222,6 +230,7 @@ export function startProductionServer(options: ProductionServerOptions): Product
       AI_ENDPOINT_TOKEN: '',
       // Never prompt or block on anything interactive.
       CI: '1',
+      ...(options.extraEnv ?? {}),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });

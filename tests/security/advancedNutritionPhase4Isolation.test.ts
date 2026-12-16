@@ -152,6 +152,8 @@ describe('phase 4 isolation — source purity', () => {
         'aiPlanReconcile.ts',
         'aiResolve.ts',
         'analyzer.ts',
+        // Post-mass cooking contribution adjustment builder/apply boundary.
+        'cookingAdjustment.ts',
         'countContext.ts',
         'countPortion.ts',
         'deterministicAcceptanceView.ts',
