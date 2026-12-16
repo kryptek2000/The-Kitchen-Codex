@@ -371,6 +371,13 @@ export interface ShisoModalProps {
     readonly portionIndex?: number;
     readonly selectionOrigin?: 'shiso_user_directed' | 'shiso_delegated';
   }) => import('../core/shiso/protocol').ShisoNutritionSourceSelectionOutcome;
+  readonly applyIndependentNutritionCookingAdjustment?: (input: {
+    readonly lineRef: string;
+    readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+    readonly retentionPercent?: number;
+    readonly rationale: string;
+    readonly limitations?: string;
+  }) => import('../core/shiso/protocol').ShisoCookingAdjustmentOutcome;
   readonly nutritionRows: readonly LiveRowState[];
   readonly nutritionAiContributions?: readonly AiNutrientContribution[];
   /** The AUTHORITATIVE review rows. Proposals are disclosed from these, never from prose. */
@@ -1150,6 +1157,7 @@ export function ShisoModal({
   acceptIndependentNutrition,
   applyIndependentNutritionReview,
   applyIndependentNutritionSourceSelection,
+  applyIndependentNutritionCookingAdjustment,
   correctIndependentNutritionIngredient,
   issueCorrectionAuthorization,
   hasPendingNutritionCorrection,
@@ -2712,6 +2720,43 @@ export function ShisoModal({
           return result;
         };
       },
+      get applyNutritionCookingAdjustment() {
+        const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingAdjustment;
+        const independent = getIndependentNutritionSnapshot?.() ?? null;
+        const preferIndependent = !workingCopyUnsaved
+          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
+          && independent !== null;
+        if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingAdjustment === undefined) {
+          return undefined;
+        }
+        return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingAdjustment']>>[0]) => {
+          if (preferIndependent && applyIndependentNutritionCookingAdjustment !== undefined) {
+            const result = await applyIndependentNutritionCookingAdjustment(input);
+            if (
+              !result.ok &&
+              cardOwnerAvailable &&
+              (result.code === 'no_active_review' || result.code === 'no_nutrition_review' || result.code === 'stale_recipe')
+            ) {
+              return shisoRef.current.applyNutritionCookingAdjustment(input);
+            }
+            return result;
+          }
+          if (cardOwnerAvailable && hasPendingNutritionCorrection?.() !== true) {
+            return shisoRef.current.applyNutritionCookingAdjustment(input);
+          }
+          if (applyIndependentNutritionCookingAdjustment !== undefined) {
+            return applyIndependentNutritionCookingAdjustment(input);
+          }
+          return {
+            ok: false,
+            line_ref: input.lineRef,
+            summary: 'The nutrition review is not open for this recipe.',
+            recalculation: 'absent' as const,
+            working_unsaved: false,
+            code: 'no_active_review',
+          };
+        };
+      },
       isTrustedNutritionSourceSelection: (lineRef, description) => {
         const message = trustedNutritionSelectionMessageRef.current.toLocaleLowerCase();
         if (!/\b(?:pick|choose|select|use)\b/.test(message)) return false;
@@ -3274,7 +3319,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, readCurrentImageRevision, requestImageLocalizationApproval, runIndependentNutritionAnalysis, vaultCapabilities, workingCopyUnsaved],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, applyIndependentNutritionCookingAdjustment, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, readCurrentImageRevision, requestImageLocalizationApproval, runIndependentNutritionAnalysis, vaultCapabilities, workingCopyUnsaved],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI

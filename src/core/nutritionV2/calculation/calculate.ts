@@ -61,6 +61,12 @@ import { isValidStrictServingCount } from './servings';
 import { sanitizeEdibleYieldSelection } from './edibleYield';
 import { detectEdibleBasisMismatch } from './edibleBasis';
 import {
+  cookingAdjustedGrams,
+  cookingAdjustmentRationaleDigest,
+  sanitizeCookingAdjustmentIssueSelection,
+  sanitizeCookingAdjustmentSelection,
+} from './cookingAdjustment';
+import {
   CALCULATION_SCHEMA,
   CALCULATION_VERSION,
   MAX_CALCULATION_GRAMS,
@@ -73,6 +79,7 @@ import {
   type IngredientCalculationEvidence,
   type IngredientOutcome,
   type EdibleYieldEvidence,
+  type CookingAdjustmentEvidence,
   type MassSource,
   type MatchStatus,
   type NutrientTotalResult,
@@ -101,6 +108,10 @@ const INGREDIENT_INPUT_KEYS = new Set([
   'household_requirement_hint',
   // Edible-yield assumption over the authored purchased mass (closed shape).
   'edible_yield_selection',
+  // ASA-06 post-mass cooking contribution adjustment or explicit unresolved
+  // cooking-retention decision (both closed, digest-bound shapes).
+  'cooking_adjustment_selection',
+  'cooking_adjustment_issue',
 ]);
 const PORTION_SELECTION_KEYS = new Set([
   'calculation_version',
@@ -233,6 +244,10 @@ interface PreparedIngredient {
   readonly aiEstimateSelection: unknown;
   /** Justified edible-yield assumption over the authored purchased mass. */
   readonly edibleYieldSelection: unknown;
+  /** ASA-06 post-mass cooking contribution adjustment (closed shape). */
+  readonly cookingAdjustmentSelection: unknown;
+  /** ASA-06 explicit unresolved cooking-retention decision (closed shape). */
+  readonly cookingAdjustmentIssue: unknown;
   /**
    * Bounded interpretation-only household hint (closed unit/size/state
    * vocabulary). It may only FILL a source-missing dimension and is only used to
@@ -301,6 +316,12 @@ interface EvaluatedIngredient extends IngredientIdentityFacts {
   readonly rangeRepresentative: WrittenMassRangeEvidence | undefined;
   /** Disclosed edible-yield assumption applied to the authored purchased mass. */
   readonly edibleYield: EdibleYieldEvidence | undefined;
+  /** ASA-06 disclosed cooking contribution adjustment after source mass. */
+  readonly cookingAdjustment: CookingAdjustmentEvidence | undefined;
+  /** ASA-06 explicit unresolved cooking-retention limitation. */
+  readonly cookingAdjustmentIssue: string | undefined;
+  /** Resolved source mass before an unresolved cooking-retention decision. */
+  readonly cookingAdjustmentSourceGrams: number | undefined;
   /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
   readonly massBasisIssue: string | undefined;
   readonly contributions: Partial<Record<NutrientId, number>>;
@@ -348,6 +369,11 @@ function fullPayload(e: EvaluatedIngredient) {
       : {}),
     ...(e.aiEstimate !== undefined ? { ai_estimate: e.aiEstimate } : {}),
     ...(e.edibleYield !== undefined ? { edible_yield: e.edibleYield } : {}),
+    ...(e.cookingAdjustment !== undefined ? { cooking_adjustment: e.cookingAdjustment } : {}),
+    ...(e.cookingAdjustmentIssue !== undefined ? { cooking_adjustment_issue: e.cookingAdjustmentIssue } : {}),
+    ...(e.cookingAdjustmentSourceGrams !== undefined
+      ? { cooking_adjustment_source_grams: e.cookingAdjustmentSourceGrams }
+      : {}),
     ...(e.massBasisIssue !== undefined ? { mass_basis_issue: e.massBasisIssue } : {}),
     resolved_grams: e.grams ?? null,
     outcome: e.outcome,
@@ -953,6 +979,9 @@ function evaluateIngredient(
     outcome: 'no_match',
     aiEstimate: undefined,
     edibleYield: undefined,
+    cookingAdjustment: undefined,
+    cookingAdjustmentIssue: undefined,
+    cookingAdjustmentSourceGrams: undefined,
     massBasisIssue: undefined,
   };
   const identityDigest = digestOf(identityPayload(base));
@@ -980,6 +1009,9 @@ function evaluateIngredient(
   let householdQuantity: number | undefined;
   let householdSelectionDigest: string | undefined;
   let edibleYield: EdibleYieldEvidence | undefined;
+  let cookingAdjustment: CookingAdjustmentEvidence | undefined;
+  let cookingAdjustmentIssue: string | undefined;
+  let cookingAdjustmentSourceGrams: number | undefined;
   let massBasisIssue: string | undefined;
   let aiEstimateLower: number | undefined;
   let aiEstimateUpper: number | undefined;
@@ -1278,14 +1310,79 @@ function evaluateIngredient(
     }
   }
 
+  // ASA-06 post-mass cooking contribution adjustment. The source/edible mass
+  // has already been resolved; this separate, digest-bound judgment affects
+  // ONLY the mass multiplied into nutrients. It never becomes a competing
+  // mass-source claim and never rewrites `resolved_grams`' source meaning.
+  let contributionGrams: number | undefined = grams;
+  if (prepared.cookingAdjustmentSelection !== undefined && prepared.cookingAdjustmentIssue !== undefined) {
+    return { ok: false, code: 'invalid_portion_selection' };
+  }
+  if (prepared.cookingAdjustmentSelection !== undefined) {
+    if (!matched || !record || grams === undefined) {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
+    const sanitized = sanitizeCookingAdjustmentSelection(prepared.cookingAdjustmentSelection);
+    if (sanitized.ok !== true) return { ok: false, code: 'invalid_portion_selection' };
+    const selection = sanitized.selection;
+    if (
+      selection.line_ref !== prepared.lineRef ||
+      selection.bundle_release !== inputs.bundleRelease ||
+      selection.fdc_id !== record.fdc_id ||
+      selection.record_digest !== record.record_digest ||
+      selection.ingredient_identity_digest !== identityDigest ||
+      Math.abs(selection.source_grams - grams) > 1e-6
+    ) {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
+    const adjusted = cookingAdjustedGrams(grams, selection.retention_percent);
+    if (adjusted === undefined) return { ok: false, code: 'numeric_overflow' };
+    if (Math.abs(adjusted - selection.consumed_grams) > 1e-6) {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
+    contributionGrams = adjusted;
+    cookingAdjustment = Object.freeze({
+      source_grams: grams,
+      retention_percent: selection.retention_percent,
+      consumed_grams: adjusted,
+      basis: selection.basis,
+    });
+  }
+  if (prepared.cookingAdjustmentIssue !== undefined) {
+    if (!matched || !record || grams === undefined) {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
+    const sanitizedIssue = sanitizeCookingAdjustmentIssueSelection(prepared.cookingAdjustmentIssue);
+    if (sanitizedIssue.ok !== true) return { ok: false, code: 'invalid_portion_selection' };
+    const issue = sanitizedIssue.selection;
+    if (
+      issue.line_ref !== prepared.lineRef ||
+      issue.bundle_release !== inputs.bundleRelease ||
+      issue.fdc_id !== record.fdc_id ||
+      issue.record_digest !== record.record_digest ||
+      issue.ingredient_identity_digest !== identityDigest ||
+      Math.abs(issue.source_grams - grams) > 1e-6 ||
+      issue.rationale_digest !== cookingAdjustmentRationaleDigest(issue.reason)
+    ) {
+      return { ok: false, code: 'invalid_portion_selection' };
+    }
+    cookingAdjustmentIssue = issue.reason;
+    cookingAdjustmentSourceGrams = grams;
+    // The source mass is known, but a defensible retained quantity is not.
+    // Withhold the line from definitive contribution instead of treating the
+    // unknown retention as zero or as full purchased consumption.
+    grams = undefined;
+    contributionGrams = undefined;
+  }
+
   // Contributions.
   const contributions: Partial<Record<NutrientId, number>> = {};
   const contributingNutrients: NutrientId[] = [];
-  if (grams !== undefined && record) {
+  if (contributionGrams !== undefined && record) {
     for (const nutrient of scope) {
       const nutrientRecord = record.nutrients[nutrient];
       if (!nutrientRecord) continue;
-      const value = contributionFor(nutrientRecord.amount_per_100g, grams);
+      const value = contributionFor(nutrientRecord.amount_per_100g, contributionGrams);
       if (value === undefined) return { ok: false, code: 'numeric_overflow' };
       contributions[nutrient] = value;
       contributingNutrients.push(nutrient);
@@ -1341,6 +1438,9 @@ function evaluateIngredient(
           }
         : undefined,
     edibleYield,
+    cookingAdjustment,
+    cookingAdjustmentIssue,
+    cookingAdjustmentSourceGrams,
     massBasisIssue,
     contributions,
     contributingNutrients,
@@ -1413,6 +1513,8 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         householdPortionSelection: raw.household_portion_selection,
         aiEstimateSelection: raw.ai_estimate_selection,
         edibleYieldSelection: raw.edible_yield_selection,
+        cookingAdjustmentSelection: raw.cooking_adjustment_selection,
+        cookingAdjustmentIssue: raw.cooking_adjustment_issue,
         householdRequirementHint: householdHintResult.hint,
       });
     }
@@ -1477,6 +1579,12 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         line_ref: entry.lineRef,
         outcome: entry.outcome,
         ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
+        ...(entry.cookingAdjustmentIssue !== undefined
+          ? { cooking_adjustment_issue: entry.cookingAdjustmentIssue }
+          : {}),
+        ...(entry.cookingAdjustmentSourceGrams !== undefined
+          ? { cooking_adjustment_source_grams: entry.cookingAdjustmentSourceGrams }
+          : {}),
       }));
 
     const totalKeys = Object.keys(totals) as NutrientId[];
@@ -1504,6 +1612,15 @@ export function runAdvisoryCalculation(inputs: AdvisoryCalculationInputs): Calcu
         ...(entry.grams !== undefined ? { resolved_grams: entry.grams } : {}),
         ...(entry.aiEstimate !== undefined ? { ai_estimate: Object.freeze({ ...entry.aiEstimate }) } : {}),
         ...(entry.edibleYield !== undefined ? { edible_yield: Object.freeze({ ...entry.edibleYield }) } : {}),
+        ...(entry.cookingAdjustment !== undefined
+          ? { cooking_adjustment: Object.freeze({ ...entry.cookingAdjustment }) }
+          : {}),
+        ...(entry.cookingAdjustmentIssue !== undefined
+          ? { cooking_adjustment_issue: entry.cookingAdjustmentIssue }
+          : {}),
+        ...(entry.cookingAdjustmentSourceGrams !== undefined
+          ? { cooking_adjustment_source_grams: entry.cookingAdjustmentSourceGrams }
+          : {}),
         ...(entry.massBasisIssue !== undefined ? { mass_basis_issue: entry.massBasisIssue } : {}),
         ...(entry.portionIndex !== undefined ? { portion_index: entry.portionIndex } : {}),
         ...(entry.countPortionAmount !== undefined

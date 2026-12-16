@@ -470,7 +470,7 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES.length).toBe(33);
+    expect(SHISO_TOOL_NAMES.length).toBe(34);
     expect(SHISO_TOOL_NAMES).toContain('get_vault_index');
   });
 

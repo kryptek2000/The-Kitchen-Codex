@@ -39,6 +39,8 @@ import type { AiResolutionIssueKind } from '../aiResolution';
 import type {
   AdvancedNutritionSession,
   AdaptedIngredient,
+  CookingAdjustmentChoice,
+  CookingAdjustmentIssueChoice,
   IngredientEvidenceView,
   Phase4Row,
   Phase4State,
@@ -83,6 +85,17 @@ export interface LiveRowState {
   readonly selected_description: string | undefined;
   readonly resolved_grams: number | undefined;
   readonly mass_source: LiveRowMassSource | undefined;
+  /** ASA-06 resolved post-mass cooking contribution adjustment. */
+  readonly cooking_adjustment?: {
+    readonly source_grams: number;
+    readonly retention_percent: number;
+    readonly consumed_grams: number;
+    readonly basis: string;
+    readonly rationale?: string;
+    readonly limitations?: string;
+  };
+  /** ASA-06 unresolved cooking-retention limitation (line contributes nothing). */
+  readonly cooking_adjustment_issue?: string;
   /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
   readonly mass_basis_issue?: string;
   readonly portion_index: number | undefined;
@@ -277,6 +290,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   const household = state.householdPortions?.[lineRef];
   const aiEstimate = state.aiEstimates?.[lineRef];
   const edibleYield = state.edibleYields?.[lineRef];
+  const cookingAdjustmentChoice: CookingAdjustmentChoice | undefined = state.cookingAdjustments?.[lineRef];
+  const cookingAdjustmentIssueChoice: CookingAdjustmentIssueChoice | undefined = state.cookingAdjustmentIssues?.[lineRef];
 
   // The recipe's own declared direct mass (g/kg/oz/lb), when the line declares
   // one. It is food-independent and survives a food change.
@@ -314,6 +329,38 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
   let householdRequiresState: string | undefined;
   let householdAuthorityClass: string | undefined;
   let householdAiAssisted: boolean | undefined;
+  let cookingAdjustment: LiveRowState['cooking_adjustment'];
+  let cookingAdjustmentIssue: string | undefined;
+  const adoptCookingAdjustment = (
+    applied: import('../calculation/types').IngredientCalculationEvidence | undefined,
+  ): boolean => {
+    if (applied?.cooking_adjustment_issue !== undefined) {
+      cookingAdjustmentIssue = applied.cooking_adjustment_issue;
+      cookingAdjustment = undefined;
+      resolvedGrams = undefined;
+      massSource = undefined;
+      return true;
+    }
+    if (applied?.cooking_adjustment !== undefined && cookingAdjustmentChoice !== undefined) {
+      cookingAdjustment = Object.freeze({
+        source_grams: applied.cooking_adjustment.source_grams,
+        retention_percent: applied.cooking_adjustment.retention_percent,
+        consumed_grams: applied.cooking_adjustment.consumed_grams,
+        basis: applied.cooking_adjustment.basis,
+        rationale: cookingAdjustmentChoice.rationale,
+        ...(cookingAdjustmentChoice.limitations !== undefined
+          ? { limitations: cookingAdjustmentChoice.limitations }
+          : {}),
+      });
+    }
+    return false;
+  };
+  const adjustmentVerificationFailed = () => {
+    cookingAdjustment = undefined;
+    cookingAdjustmentIssue = 'The cooking-retention adjustment could not be verified against the current source mass.';
+    resolvedGrams = undefined;
+    massSource = undefined;
+  };
   let massRepresentative:
     | {
         readonly amount_source: 'written_mass_range';
@@ -333,10 +380,15 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     if (evidence?.mass_basis_issue !== undefined) {
       resolvedGrams = undefined;
       massSource = undefined;
-    } else if (edibleYield !== undefined && entry !== undefined) {
-      // A justified edible-yield assumption transforms the authored purchased
-      // mass. The calculator is the authority for the resulting edible grams, so
-      // the live row shows only what its dry run verifies.
+    } else if (
+      (edibleYield !== undefined ||
+        cookingAdjustmentChoice !== undefined ||
+        cookingAdjustmentIssueChoice !== undefined) &&
+      entry !== undefined
+    ) {
+      // A justified edible-yield and/or post-mass cooking adjustment transforms
+      // the authored mass. The calculator is the authority for the resulting
+      // values, so the live row shows only what its dry run verifies.
       const dry = session.calculate({
         servings: 1,
         nutrient_scope: ['calories'],
@@ -344,10 +396,18 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
       });
       if (dry.ok) {
         const applied = dry.preview.ingredients[0];
-        if (applied?.mass_source === 'edible_yield' && applied.resolved_grams !== undefined) {
-          resolvedGrams = applied.resolved_grams;
-          massSource = 'edible_yield';
+        const hasIssue = adoptCookingAdjustment(applied);
+        if (!hasIssue && applied?.resolved_grams !== undefined) {
+          if (applied.mass_source === 'edible_yield') {
+            resolvedGrams = applied.resolved_grams;
+            massSource = 'edible_yield';
+          } else if (applied.mass_source === 'direct_mass') {
+            resolvedGrams = applied.resolved_grams;
+            massSource = 'direct_mass';
+          }
         }
+      } else if (cookingAdjustmentChoice !== undefined || cookingAdjustmentIssueChoice !== undefined) {
+        adjustmentVerificationFailed();
       }
     }
     const representative = measurement?.range_representative;
@@ -384,35 +444,40 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
       ingredients: [lineCalculationInput(entry, state, row)],
     });
     if (dry.ok) {
-      const evidence = dry.preview.ingredients[0];
+      const appliedEvidence = dry.preview.ingredients[0];
+      const hasIssue = adoptCookingAdjustment(appliedEvidence);
       if (
-        evidence.resolved_grams !== undefined &&
-        evidence.mass_source !== undefined &&
-        (evidence.mass_source === 'user_mass' ||
-          evidence.mass_source === 'source_portion' ||
-          evidence.mass_source === 'count_portion' ||
-          evidence.mass_source === 'household_portion' ||
-          evidence.mass_source === 'ai_estimate')
+        !hasIssue &&
+        appliedEvidence !== undefined &&
+        appliedEvidence.resolved_grams !== undefined &&
+        appliedEvidence.mass_source !== undefined &&
+        (appliedEvidence.mass_source === 'user_mass' ||
+          appliedEvidence.mass_source === 'source_portion' ||
+          appliedEvidence.mass_source === 'count_portion' ||
+          appliedEvidence.mass_source === 'household_portion' ||
+          appliedEvidence.mass_source === 'ai_estimate')
       ) {
-        resolvedGrams = evidence.resolved_grams;
-        massSource = evidence.mass_source;
-        portionIndex = evidence.portion_index;
-        if (evidence.mass_source === 'user_mass') {
-          userMassQuantity = evidence.user_mass_quantity;
-          userMassUnit = evidence.user_mass_unit;
+        resolvedGrams = appliedEvidence.resolved_grams;
+        massSource = appliedEvidence.mass_source;
+        portionIndex = appliedEvidence.portion_index;
+        if (appliedEvidence.mass_source === 'user_mass') {
+          userMassQuantity = appliedEvidence.user_mass_quantity;
+          userMassUnit = appliedEvidence.user_mass_unit;
         }
-        if (evidence.mass_source === 'source_portion') {
+        if (appliedEvidence.mass_source === 'source_portion') {
           sourcePortionAutomatic = portion?.automatic === true;
         }
-        if (evidence.mass_source === 'household_portion') {
-          householdUnit = evidence.household_unit;
-          householdSizeClass = evidence.household_size_class ?? undefined;
-          householdRequiresState = evidence.household_requires_state ?? undefined;
-          householdAuthorityClass = evidence.household_authority_class;
+        if (appliedEvidence.mass_source === 'household_portion') {
+          householdUnit = appliedEvidence.household_unit;
+          householdSizeClass = appliedEvidence.household_size_class ?? undefined;
+          householdRequiresState = appliedEvidence.household_requires_state ?? undefined;
+          householdAuthorityClass = appliedEvidence.household_authority_class;
           // Display-only provenance; the mass is the verified registry grams.
           householdAiAssisted = household?.aiAssisted === true;
         }
       }
+    } else if (cookingAdjustmentChoice !== undefined || cookingAdjustmentIssueChoice !== undefined) {
+      adjustmentVerificationFailed();
     }
   } else if (authority.kind === 'none' && selectedFdcId !== undefined && entry) {
     // Automatic count resolution (the calculator resolves a unique authenticated
@@ -501,6 +566,8 @@ export function projectLiveRow(input: LiveRowProjectionInput): LiveRowState {
     selected_description: selectedDescription,
     resolved_grams: resolvedGrams,
     mass_source: massSource,
+    ...(cookingAdjustment !== undefined ? { cooking_adjustment: cookingAdjustment } : {}),
+    ...(cookingAdjustmentIssue !== undefined ? { cooking_adjustment_issue: cookingAdjustmentIssue } : {}),
     ...(evidence?.mass_basis_issue !== undefined ? { mass_basis_issue: evidence.mass_basis_issue } : {}),
     portion_index: portionIndex,
     user_mass_quantity: userMassQuantity,

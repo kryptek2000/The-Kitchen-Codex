@@ -300,6 +300,7 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'search_usda_foods',
   'inspect_usda_food',
   'select_usda_nutrition_source',
+  'set_cooking_adjustment',
   'investigate_ingredient_amount',
   'investigate_unresolved_ingredients',
   'run_nutrition_analysis',
@@ -452,6 +453,20 @@ export type ShisoToolArgs =
       readonly edible_yield_percent?: number;
       /** Bounded disclosure of how the edible-yield assumption was chosen. */
       readonly edible_yield_rationale?: string;
+    }
+  | {
+      /**
+       * ASA-06. Records one bounded post-mass cooking-retention judgment for
+       * an already-resolved ingredient line. The application converts it into
+       * the digest-bound calculator selection through a genuine dry run; the
+       * model never supplies grams, source bindings or nutritional totals.
+       */
+      readonly tool: 'set_cooking_adjustment';
+      readonly line_ref: string;
+      readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+      readonly retention_percent?: number;
+      readonly rationale: string;
+      readonly limitations?: string;
     }
   | {
       readonly tool: 'investigate_ingredient_amount';
@@ -894,6 +909,23 @@ export interface ShisoNutritionSourceSelectionOutcome {
   };
   /** True only when the working selection actually changed. */
   readonly changed?: boolean;
+  readonly summary: string;
+  readonly recalculation: 'complete' | 'partial' | 'absent';
+  readonly working_unsaved: boolean;
+  readonly code?: string;
+}
+
+/** ASA-06 result of one validated cooking-retention adjustment. */
+export interface ShisoCookingAdjustmentOutcome {
+  readonly ok: boolean;
+  readonly line_ref: string;
+  readonly decision?: 'retained_percent' | 'discarded' | 'unresolved';
+  readonly source_grams?: number;
+  readonly retention_percent?: number | null;
+  readonly consumed_grams?: number | null;
+  readonly basis?: 'owner_measurement' | 'authenticated_reference' | 'sourced_reference' | 'shiso_estimate';
+  readonly rationale?: string;
+  readonly limitations?: string;
   readonly summary: string;
   readonly recalculation: 'complete' | 'partial' | 'absent';
   readonly working_unsaved: boolean;
@@ -1353,6 +1385,10 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         portion_index: { type: 'integer' },
         edible_yield_percent: { type: 'number' },
         edible_yield_rationale: { type: 'string', maxLength: 240 },
+        decision: { type: 'string', enum: ['retained_percent', 'discarded', 'unresolved'] },
+        retention_percent: { type: 'number' },
+        rationale: { type: 'string', maxLength: 240 },
+        limitations: { type: 'string', maxLength: 240 },
         recipe_id: { type: 'string' },
         line_ref: { type: 'string' },
         cursor: { type: 'string' },

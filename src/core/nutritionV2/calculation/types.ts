@@ -144,6 +144,18 @@ export interface CalculationIngredientInput {
   /** Explicit user-entered total ingredient-line weight (optional). */
   readonly user_mass_selection?: unknown;
   /**
+   * Post-mass cooking contribution adjustment. It transforms the resolved
+   * source/edible mass into a retained/consumed mass for nutrient contribution
+   * only; it is not a competing mass authority and never replaces authored text.
+   */
+  readonly cooking_adjustment_selection?: unknown;
+  /**
+   * Explicit unresolved cooking-retention decision. It withholds this line from
+   * nutrient contribution (partial coverage) instead of counting the full
+   * source quantity or inventing a factor.
+   */
+  readonly cooking_adjustment_issue?: unknown;
+  /**
    * Justified edible-yield assumption over the AUTHORED purchased mass. It is
    * a transformation of direct mass, never a competing mass claim: the
    * purchased quantity stays authored and this records how much of it is
@@ -235,6 +247,60 @@ export interface EdibleYieldEvidence {
   readonly basis: 'shiso_estimate' | 'authenticated_source';
 }
 
+export const COOKING_ADJUSTMENT_BASES = Object.freeze([
+  'owner_measurement',
+  'authenticated_reference',
+  'sourced_reference',
+  'shiso_estimate',
+] as const);
+export type CookingAdjustmentBasis = (typeof COOKING_ADJUSTMENT_BASES)[number];
+
+/**
+ * A validated post-mass cooking contribution adjustment. `source_grams` is the
+ * already-resolved source/edible mass; `consumed_grams` is what contributes
+ * nutrients. `resolved_grams` on the calculation evidence keeps its historical
+ * source/edible-mass meaning and is never silently redefined.
+ */
+export interface CookingAdjustmentSelection {
+  readonly adjustment_version: string;
+  readonly calculation_version: string;
+  readonly line_ref: string;
+  readonly ingredient_identity_digest: string;
+  readonly bundle_release: string;
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly source_grams: number;
+  readonly retention_percent: number;
+  readonly consumed_grams: number;
+  readonly basis: CookingAdjustmentBasis;
+  readonly rationale_digest: string;
+  readonly limitations_digest?: string;
+  readonly selection_digest: string;
+}
+
+/** Explicit unresolved cooking-retention decision (withholds contribution). */
+export interface CookingAdjustmentIssueSelection {
+  readonly issue_version: string;
+  readonly calculation_version: string;
+  readonly line_ref: string;
+  readonly ingredient_identity_digest: string;
+  readonly bundle_release: string;
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly source_grams: number;
+  readonly reason: string;
+  readonly rationale_digest: string;
+  readonly selection_digest: string;
+}
+
+/** Bounded calculation evidence for a resolved post-mass cooking adjustment. */
+export interface CookingAdjustmentEvidence {
+  readonly source_grams: number;
+  readonly retention_percent: number;
+  readonly consumed_grams: number;
+  readonly basis: CookingAdjustmentBasis;
+}
+
 export type MassSource =
   | 'direct_mass'
   /**
@@ -302,6 +368,19 @@ export interface IngredientCalculationEvidence {
    */
   readonly edible_yield?: EdibleYieldEvidence;
   /**
+   * Cooking contribution adjustment applied AFTER source/edible mass
+   * resolution. `resolved_grams` still reports the source/edible mass.
+   */
+  readonly cooking_adjustment?: CookingAdjustmentEvidence;
+  /**
+   * Explicit unresolved cooking retention. The line contributes nothing and
+   * the whole recipe stays partial until this is resolved.
+   */
+  readonly cooking_adjustment_issue?: string;
+  /** Resolved source mass retained for display/persistence even when cooking
+   * retention is unresolved and no nutrient contribution is made. */
+  readonly cooking_adjustment_source_grams?: number;
+  /**
    * Actionable purchased-versus-edible measurement-basis uncertainty. Present
    * when the selected record names an edible fraction but the authored direct
    * mass is a whole/purchased form and no justified yield resolves it. The line
@@ -337,6 +416,10 @@ export interface UnresolvedIngredient {
   readonly outcome: IngredientOutcome;
   /** Review-only actionable basis issue; never persisted as schema evidence. */
   readonly mass_basis_issue?: string;
+  /** Bounded unresolved cooking-retention limitation for this line. */
+  readonly cooking_adjustment_issue?: string;
+  /** Resolved source mass for an unresolved cooking-retention line. */
+  readonly cooking_adjustment_source_grams?: number;
 }
 
 export interface NutrientTotalResult {

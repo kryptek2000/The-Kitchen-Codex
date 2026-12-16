@@ -49,6 +49,7 @@ import { buildRecipeRelationshipIndex, recipeIdentity } from '../utils/recipeRel
 import { storedRecipeDescription, visibleRecipeTags } from '../utils/recipePresentation';
 import {
   type AdvancedNutritionAiResolveHandler,
+  type AdvancedNutritionCookingAdjustmentHandler,
   type AdvancedNutritionResearchHandler,
   type AdvancedNutritionBrandedLookupHandler,
   type AdvancedNutritionAiEstimateHandler,
@@ -129,6 +130,8 @@ interface RecipeDetailViewProps {
   onResolveAdvancedNutritionAi?: AdvancedNutritionAiResolveHandler;
   /** Optional AI-FIRST Generate resolution port (browser shell only). */
   onResolveAdvancedNutritionAiFirst?: AdvancedNutritionAiResolveHandler;
+  /** Optional ASA-06 cooking-adjustment evaluation port. */
+  onEvaluateAdvancedNutritionCooking?: AdvancedNutritionCookingAdjustmentHandler;
   /** Optional external nutrition research port (browser shell only). */
   onResearchAdvancedNutritionAi?: AdvancedNutritionResearchHandler;
   /** Optional explicit USDA Branded Foods lookup port (browser shell only). */
@@ -172,6 +175,7 @@ export function RecipeDetailView({
   nutritionAuthority,
   onResolveAdvancedNutritionAi,
   onResolveAdvancedNutritionAiFirst,
+  onEvaluateAdvancedNutritionCooking,
   onResearchAdvancedNutritionAi,
   onSearchBrandedFoods,
   onEstimateMassesWithAi,
@@ -1115,6 +1119,7 @@ export function RecipeDetailView({
                 nutritionAuthority={nutritionAuthority}
                 onResolveAdvancedNutritionAi={onResolveAdvancedNutritionAi}
                 onResolveAdvancedNutritionAiFirst={onResolveAdvancedNutritionAiFirst}
+                onEvaluateAdvancedNutritionCooking={onEvaluateAdvancedNutritionCooking}
                 onResearchAdvancedNutritionAi={onResearchAdvancedNutritionAi}
                 onSearchBrandedFoods={onSearchBrandedFoods}
                 onEstimateMassesWithAi={onEstimateMassesWithAi}

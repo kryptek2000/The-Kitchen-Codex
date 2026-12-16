@@ -180,6 +180,7 @@ const GATED_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['/api/nutrition/resolve-whole-recipe', 'ai_interpretation'],
   ['/api/nutrition/evaluate-candidates', 'ai_interpretation'],
   ['/api/nutrition/research-ingredients', 'ai_interpretation'],
+  ['/api/nutrition/evaluate-cooking-adjustments', 'ai_interpretation'],
   // SHISO-C1: the conversational turn is a NINTH transport for AI
   // interpretation under the SAME existing `ai_interpretation` product
   // feature. It introduces no fifth feature and no new entitlement vocabulary.
@@ -234,6 +235,14 @@ function requestBody(path: string, overrides: Record<string, unknown> = {}): unk
         instructions: INSTRUCTIONS,
         targets: [],
         candidate_sets: [],
+        ...overrides,
+      };
+    case '/api/nutrition/evaluate-cooking-adjustments':
+      return {
+        request_version: 'nutrition_ai_cooking_adjustment_request_v1',
+        recipe: AUTHORED_RECIPE,
+        instructions: INSTRUCTIONS,
+        targets: [],
         ...overrides,
       };
     case '/api/nutrition/resolve-whole-recipe':
@@ -805,7 +814,7 @@ describe('AI-5E — the twelve gates follow the authority decision', () => {
     );
     // The SHISO conversational and nutrition routes both reuse the existing
     // `ai_interpretation` feature; no fifth feature is introduced.
-    expect(gateCalls).toHaveLength(12);
+    expect(gateCalls).toHaveLength(13);
     const features = new Set(
       gateCalls.map((call) => /"([a-z_]+)"\)/.exec(call)?.[1]).filter(Boolean),
     );

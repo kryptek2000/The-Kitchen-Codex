@@ -34,6 +34,7 @@ import type {
   ShisoNutritionCorrectionsOutcome,
   ShisoNutritionIngredientCorrectionOutcome,
   ShisoNutritionSourceSelectionOutcome,
+  ShisoCookingAdjustmentOutcome,
   ShisoRecipeEditOutcome,
   ShisoRecipeInstructionEditArgs,
   ShisoRecipeScaleAdjustmentArgs,
@@ -305,6 +306,23 @@ export interface ShisoEntryPoints {
       readonly edibleYieldRationale?: string;
     }) => Promise<ShisoNutritionSourceSelectionOutcome>,
   ) => () => void;
+  readonly applyNutritionCookingAdjustment: (input: {
+    readonly lineRef: string;
+    readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+    readonly retentionPercent?: number;
+    readonly rationale: string;
+    readonly limitations?: string;
+  }) => Promise<ShisoCookingAdjustmentOutcome>;
+  readonly canApplyNutritionCookingAdjustment: boolean;
+  readonly registerNutritionCookingAdjustmentApplier: (
+    applier: (input: {
+      readonly lineRef: string;
+      readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+      readonly retentionPercent?: number;
+      readonly rationale: string;
+      readonly limitations?: string;
+    }) => Promise<ShisoCookingAdjustmentOutcome>,
+  ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;
   readonly canAcceptAiNutrition: boolean;
   readonly registerAiNutritionApplier: (applier: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) => () => void;
@@ -397,6 +415,16 @@ const INERT: ShisoEntryPoints = {
   }),
   canApplyNutritionSourceSelection: false,
   registerNutritionSourceSelectionApplier: () => () => {},
+  applyNutritionCookingAdjustment: async (input) => ({
+    ok: false,
+    line_ref: input.lineRef,
+    summary: 'The nutrition review owner is not available.',
+    recalculation: 'absent',
+    working_unsaved: false,
+    code: 'no_active_review',
+  }),
+  canApplyNutritionCookingAdjustment: false,
+  registerNutritionCookingAdjustmentApplier: () => () => {},
   acceptAiNutrition: () => false,
   canAcceptAiNutrition: false,
   registerAiNutritionApplier: () => () => {},
@@ -427,6 +455,15 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
   >(null);
   const [nutritionSourceSelectionApplier, setNutritionSourceSelectionApplier] = useState<
     ((input: { readonly lineRef: string; readonly fdcId: number; readonly portionIndex?: number }) => Promise<ShisoNutritionSourceSelectionOutcome>) | null
+  >(null);
+  const [nutritionCookingAdjustmentApplier, setNutritionCookingAdjustmentApplier] = useState<
+    ((input: {
+      readonly lineRef: string;
+      readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+      readonly retentionPercent?: number;
+      readonly rationale: string;
+      readonly limitations?: string;
+    }) => Promise<ShisoCookingAdjustmentOutcome>) | null
   >(null);
   const [aiNutritionApplier, setAiNutritionApplier] = useState<((contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) | null>(null);
   const [workingRecipe, setWorkingRecipe] = useState<ShisoWorkingRecipeSummary | null>(null);
@@ -522,6 +559,41 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       return () => setNutritionSourceSelectionApplier((current) => current === next ? null : current);
     },
     [],
+  );
+  const registerNutritionCookingAdjustmentApplier = useCallback(
+    (next: (input: {
+      readonly lineRef: string;
+      readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+      readonly retentionPercent?: number;
+      readonly rationale: string;
+      readonly limitations?: string;
+    }) => Promise<ShisoCookingAdjustmentOutcome>) => {
+      setNutritionCookingAdjustmentApplier(() => next);
+      return () => setNutritionCookingAdjustmentApplier((current) => current === next ? null : current);
+    },
+    [],
+  );
+  const applyNutritionCookingAdjustment = useCallback(
+    async (input: {
+      readonly lineRef: string;
+      readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+      readonly retentionPercent?: number;
+      readonly rationale: string;
+      readonly limitations?: string;
+    }): Promise<ShisoCookingAdjustmentOutcome> => {
+      if (nutritionCookingAdjustmentApplier === null) {
+        return {
+          ok: false,
+          line_ref: input.lineRef,
+          summary: 'The nutrition review is not open for this recipe.',
+          recalculation: 'absent',
+          working_unsaved: false,
+          code: 'no_active_review',
+        };
+      }
+      return nutritionCookingAdjustmentApplier(input);
+    },
+    [nutritionCookingAdjustmentApplier],
   );
   const registerAiNutritionApplier = useCallback((next: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) => {
     setAiNutritionApplier(() => next);
@@ -798,6 +870,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyNutritionSourceSelection,
       canApplyNutritionSourceSelection: nutritionSourceSelectionApplier !== null,
       registerNutritionSourceSelectionApplier,
+      applyNutritionCookingAdjustment,
+      canApplyNutritionCookingAdjustment: nutritionCookingAdjustmentApplier !== null,
+      registerNutritionCookingAdjustmentApplier,
       acceptAiNutrition,
       canAcceptAiNutrition: aiNutritionApplier !== null,
       registerAiNutritionApplier,
@@ -815,6 +890,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       workingRecipe, publishWorkingRecipe, applyNutritionCorrections,
       correctionsApplier, registerCorrectionsApplier,
       applyNutritionSourceSelection, nutritionSourceSelectionApplier, registerNutritionSourceSelectionApplier,
+      applyNutritionCookingAdjustment, nutritionCookingAdjustmentApplier, registerNutritionCookingAdjustmentApplier,
       acceptAiNutrition, aiNutritionApplier, registerAiNutritionApplier,
     ],
   );

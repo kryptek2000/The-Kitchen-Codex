@@ -264,6 +264,7 @@ const GATED_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['/api/nutrition/recipe-context/reconcile', 'ai_recipe_context_review'],
   ['/api/nutrition/evaluate-candidates', 'ai_interpretation'],
   ['/api/nutrition/research-ingredients', 'ai_interpretation'],
+  ['/api/nutrition/evaluate-cooking-adjustments', 'ai_interpretation'],
   ['/api/shiso/nutrition', 'ai_interpretation'],
 ];
 
@@ -301,6 +302,14 @@ function requestBody(path: string, overrides: Record<string, unknown> = {}): unk
     case '/api/nutrition/research-ingredients':
       return {
         request_version: 'nutrition_ai_web_research_request_v1',
+        targets: [],
+        ...overrides,
+      };
+    case '/api/nutrition/evaluate-cooking-adjustments':
+      return {
+        request_version: 'nutrition_ai_cooking_adjustment_request_v1',
+        recipe: AUTHORED_RECIPE,
+        instructions: INSTRUCTIONS,
         targets: [],
         ...overrides,
       };
@@ -740,7 +749,7 @@ describe('AI-5B — middleware order is structural, not incidental', () => {
   it('gates exactly the four AI-5A features and nothing else', () => {
     const gateCalls = [...APP_SOURCE.matchAll(/requireNutritionProductFeature\([^)]*\)/g)].map((m) => m[0]);
     // The SHISO estimator adds one route while reusing the four AI-5A features.
-    expect(gateCalls).toHaveLength(12);
+    expect(gateCalls).toHaveLength(13);
     const features = new Set(gateCalls.map((call) => /"([a-z_]+)"\)$/.exec(call)![1]));
     expect([...features].sort()).toEqual([
       'ai_bounded_mass_estimation',

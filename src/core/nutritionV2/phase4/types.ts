@@ -541,6 +541,12 @@ export interface Phase4State {
    * is a transformation of direct mass, never a competing mass claim.
    */
   readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
+  /**
+   * ASA-06 post-mass cooking contribution adjustments (one per line) and
+   * explicit unresolved cooking-retention limitations (partial coverage).
+   */
+  readonly cookingAdjustments?: Readonly<Record<string, CookingAdjustmentChoice>>;
+  readonly cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
   readonly aiNutrition?: { readonly recipe_key: string; readonly servings: number; readonly contributions: ReadonlyArray<AiNutrientContribution>; readonly supplements?: ReadonlyArray<AiNutrientSupplement> };
   readonly basis: BasisMode;
   readonly selectedServings: number;
@@ -571,6 +577,37 @@ export interface EdibleYieldChoice {
   readonly snapshot_binding: string;
   /** The Phase 3 selection re-verified by the calculator. */
   readonly selection: import('../calculation/types').EdibleYieldSelection;
+}
+
+/**
+ * One accepted ASA-06 post-mass cooking contribution adjustment. The numeric
+ * evidence is rebuilt through the genuine calculation dry-run; the model never
+ * supplies these bindings or grams directly.
+ */
+export interface CookingAdjustmentChoice {
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly review_digest: string;
+  /** Resolved source/edible mass before the cooking adjustment. */
+  readonly source_grams: number;
+  readonly retention_percent: number;
+  /** Derived source_grams × retention_percent / 100 (re-verified). */
+  readonly consumed_grams: number;
+  readonly basis: 'owner_measurement' | 'authenticated_reference' | 'sourced_reference' | 'shiso_estimate';
+  readonly rationale: string;
+  readonly limitations?: string;
+  readonly snapshot_binding: string;
+  readonly selection: import('../calculation/types').CookingAdjustmentSelection;
+}
+
+/** One explicit unresolved cooking-retention limitation for a line. */
+export interface CookingAdjustmentIssueChoice {
+  readonly fdc_id: number;
+  readonly record_digest: string;
+  readonly source_grams: number;
+  readonly reason: string;
+  readonly snapshot_binding: string;
+  readonly selection: import('../calculation/types').CookingAdjustmentIssueSelection;
 }
 
 export type Phase4Action =
@@ -624,6 +661,8 @@ export type Phase4Action =
       readonly userMasses: Readonly<Record<string, UserMassChoice>>;
       readonly householdPortions: Readonly<Record<string, HouseholdPortionChoice>>;
       readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
+      readonly cookingAdjustments?: Readonly<Record<string, CookingAdjustmentChoice>>;
+      readonly cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
       readonly aiNutrition?: { readonly recipe_key: string; readonly servings: number; readonly contributions: ReadonlyArray<AiNutrientContribution>; readonly supplements?: ReadonlyArray<AiNutrientSupplement> };
     }
   | {
@@ -646,8 +685,22 @@ export type Phase4Action =
        */
       readonly userMasses?: Readonly<Record<string, UserMassChoice>>;
       readonly edibleYields?: Readonly<Record<string, EdibleYieldChoice>>;
+      readonly cookingAdjustments?: Readonly<Record<string, CookingAdjustmentChoice>>;
+      readonly cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
       readonly preview: AdvisoryNutritionPreview | undefined;
     }
+  | {
+      /**
+       * Replaces the line-keyed cooking contribution adjustments and unresolved
+       * cooking-retention limitations in one authoritative working-state step.
+       * The calculator independently validates every entry; this action only
+       * stores application-built choices for rows that still exist.
+       */
+      readonly type: 'set_cooking_adjustments';
+      readonly cookingAdjustments: Readonly<Record<string, CookingAdjustmentChoice>>;
+      readonly cookingAdjustmentIssues?: Readonly<Record<string, CookingAdjustmentIssueChoice>>;
+    }
+  | { readonly type: 'clear_cooking_adjustment'; readonly lineRef: string }
   | {
       /**
        * Records ONE justified edible-yield assumption over the authored direct
@@ -707,6 +760,15 @@ export interface IngredientEvidenceView {
   readonly fdc_id: number | undefined;
   readonly mass_source: string | undefined;
   readonly resolved_grams: number | undefined;
+  /** ASA-06 resolved post-mass cooking contribution adjustment evidence. */
+  readonly cooking_adjustment?: {
+    readonly source_grams: number;
+    readonly retention_percent: number;
+    readonly consumed_grams: number;
+    readonly basis: string;
+  };
+  /** ASA-06 unresolved cooking-retention limitation (line contributes nothing). */
+  readonly cooking_adjustment_issue?: string;
   /** Actionable purchased-versus-edible basis uncertainty, if unresolved. */
   readonly mass_basis_issue?: string;
   readonly portion_index: number | undefined;

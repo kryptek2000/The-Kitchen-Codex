@@ -74,7 +74,7 @@ import type {
   CodexNutritionV3,
   CodexNutritionV4,
   CodexNutritionV5,
-  CodexNutritionV6, CodexNutritionV7,
+  CodexNutritionV6, CodexNutritionV7, CodexNutritionV8,
   WrittenMassRangeEvidence,
 } from '../../src/core/nutritionV2/schema';
 import type { ObsidianRecipe } from '../../src/types';
@@ -223,7 +223,7 @@ function authorize(reviewed: Reviewed) {
   });
 }
 
-function candidateOf(reviewed: Reviewed): CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 {
+function candidateOf(reviewed: Reviewed): CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8 {
   const result = authorize(reviewed);
   if (!result.ok) {
     throw new Error(
@@ -284,7 +284,7 @@ function reload(markdown: string, recipe: ObsidianRecipe) {
 /** Re-projects the live rows of a reloaded recipe through genuine hydration. */
 function liveRowsAfterReload(
   recipe: ObsidianRecipe,
-  savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7
+  savedBlock: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8
 ): ReadonlyArray<LiveRowState> {
   const adaptation = adaptRecipe(recipe);
   if (!adaptation.ok) throw new Error('adapt failed');
@@ -321,7 +321,7 @@ function liveRowsAfterReload(
 }
 
 function markerOf(
-  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7
+  block: CodexNutritionV1 | CodexNutritionV2 | CodexNutritionV3 | CodexNutritionV4 | CodexNutritionV5 | CodexNutritionV6 | CodexNutritionV7 | CodexNutritionV8
 ): WrittenMassRangeEvidence | undefined {
   return (block.ingredients[0] as { range_representative?: WrittenMassRangeEvidence })
     .range_representative;

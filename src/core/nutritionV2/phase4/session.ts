@@ -451,6 +451,10 @@ export function recomputeReviewedNutrition(
     if (!aiEstimates.ok) return { ok: false, failure: phase4Failure(selectionReadFailure(aiEstimates)) };
     const edibleYields = readSelectionField(state, 'edibleYields');
     if (!edibleYields.ok) return { ok: false, failure: phase4Failure(selectionReadFailure(edibleYields)) };
+    const cookingAdjustments = readSelectionField(state, 'cookingAdjustments');
+    if (!cookingAdjustments.ok) return { ok: false, failure: phase4Failure(selectionReadFailure(cookingAdjustments)) };
+    const cookingAdjustmentIssues = readSelectionField(state, 'cookingAdjustmentIssues');
+    if (!cookingAdjustmentIssues.ok) return { ok: false, failure: phase4Failure(selectionReadFailure(cookingAdjustmentIssues)) };
     const scope = readStateNutrientScope(state);
 
     const rows = buildReviewRows(session, adapted.adapted as ReadonlyArray<AdaptedIngredient>);
@@ -468,6 +472,8 @@ export function recomputeReviewedNutrition(
       householdPortions: householdPortions.value,
       aiEstimates: aiEstimates.value,
       edibleYields: edibleYields.value,
+      cookingAdjustments: cookingAdjustments.value,
+      cookingAdjustmentIssues: cookingAdjustmentIssues.value,
       basis: 'entire_recipe',
       selectedServings: adapted.base_servings,
       preview: null,

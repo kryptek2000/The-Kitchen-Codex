@@ -73,6 +73,14 @@ export const CODEX_NUTRITION_SCHEMA_V6 = 6;
  * fraction), never USDA nutrient evidence.
  */
 export const CODEX_NUTRITION_SCHEMA_V7 = 7;
+/**
+ * Schema v8 adds ONE disclosed post-mass cooking contribution adjustment (or
+ * explicit unresolved-retention limitation) on top of every v7 meaning. It
+ * records the resolved source grams, the retained percentage, the contributing
+ * consumed grams, its evidence basis and bounded rationale. It never rewrites
+ * the authored line or `amount` (the resolved source/edible mass).
+ */
+export const CODEX_NUTRITION_SCHEMA_V8 = 8;
 export const CODEX_NUTRITION_BASIS_TOTAL = 'total';
 export const CODEX_NUTRITION_FRONTMATTER_KEY = 'codex_nutrition';
 
@@ -336,6 +344,36 @@ export interface IngredientEvidenceV7 extends IngredientEvidenceV6 {
   /** Disclosed edible-yield assumption; only on a resolved direct-mass line. */
   readonly edible_yield?: EdibleYieldEvidencePersisted;
 }
+export type CookingAdjustmentBasisPersisted =
+  | 'owner_measurement'
+  | 'authenticated_reference'
+  | 'sourced_reference'
+  | 'shiso_estimate';
+export interface CookingAdjustmentEvidencePersisted {
+  readonly source_grams: number;
+  readonly retention_percent: number;
+  readonly consumed_grams: number;
+  readonly basis: CookingAdjustmentBasisPersisted;
+  readonly rationale: string;
+  readonly limitations?: string;
+}
+export interface CookingAdjustmentIssuePersisted {
+  readonly source_grams: number;
+  readonly reason: string;
+}
+export interface IngredientEvidenceV8 extends IngredientEvidenceV7 {
+  /** Disclosed post-mass cooking contribution adjustment on a resolved line. */
+  readonly cooking_adjustment?: CookingAdjustmentEvidencePersisted;
+}
+export interface UnresolvedIngredientRefV8 extends UnresolvedIngredientRef {
+  /** Explicit unresolved cooking retention with the known source mass. */
+  readonly cooking_adjustment_issue?: CookingAdjustmentIssuePersisted;
+}
+export interface CodexNutritionV8 extends Omit<CodexNutritionV6, 'schema' | 'ingredients' | 'unresolved'> {
+  schema: 8;
+  ingredients: IngredientEvidenceV8[];
+  unresolved: UnresolvedIngredientRefV8[];
+}
 export interface CodexNutritionV7 extends Omit<CodexNutritionV6, 'schema' | 'ingredients'> {
   schema: 7;
   ingredients: IngredientEvidenceV7[];
@@ -370,6 +408,7 @@ export type AdvancedNutritionBlock =
   | CodexNutritionV5
   | CodexNutritionV6
   | CodexNutritionV7
+  | CodexNutritionV8
   | OpaqueCodexNutrition;
 
 export const MAX_SERVINGS = 1000;

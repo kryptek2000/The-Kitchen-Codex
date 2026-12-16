@@ -1553,6 +1553,7 @@ const NOTE_LEAD_INS: ReadonlyArray<string> = [
   'for dredging',
   'plus more',
   'or more',
+  'or enough',
   'optional',
   'divided',
   'reserved',
@@ -2241,9 +2242,15 @@ export interface IngredientAlternativeProjection {
  */
 export function projectIngredientAlternatives(text: string): IngredientAlternativeProjection | null {
   const bounded = String(text).normalize('NFKC').slice(0, 500);
-  const parenthetical = /\(\s*or\s+([^()]{1,160})\)/i.exec(bounded);
+  // A trailing sufficiency / usage note (`..., or enough for a 1/2-inch depth
+  // in the skillet`, `..., or more as needed`) describes quantity adequacy or
+  // cooking setup, not an alternative food choice. Strip the SAME bounded
+  // trailing-note grammar `projectQueryText` already owns before decomposing
+  // alternatives, so the note can never become a fake food branch.
+  const withoutTrailingNote = stripTrailingNote(bounded).text;
+  const parenthetical = /\(\s*or\s+([^()]{1,160})\)/i.exec(withoutTrailingNote);
   if (parenthetical) {
-    const primaryText = bounded.replace(parenthetical[0], ' ');
+    const primaryText = withoutTrailingNote.replace(parenthetical[0], ' ');
     const primary = projectQueryText(primaryText).food_identity.trim();
     const alternate = projectQueryText(parenthetical[1] ?? '').food_identity.trim();
     if (primary.length > 0 && alternate.length > 0 && primary !== alternate) {
@@ -2251,7 +2258,7 @@ export function projectIngredientAlternatives(text: string): IngredientAlternati
     }
     return null;
   }
-  const directParts = bounded.split(/\s+or\s+/i);
+  const directParts = withoutTrailingNote.split(/\s+or\s+/i);
   if (directParts.length >= 2 && directParts.length <= 4) {
     const stripLeadingMeasure = (value: string): string => value
       .replace(/^\s*(?:\d+(?:\.\d+)?|\d+\s*\/\s*\d+|\d+\s+\d+\s*\/\s*\d+)\s*/, '')

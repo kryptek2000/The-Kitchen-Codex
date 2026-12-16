@@ -274,6 +274,8 @@ export function ingredientEvidenceViews(
         fdc_id: entry.fdc_id,
         mass_source: entry.mass_source,
         resolved_grams: entry.resolved_grams,
+        ...(entry.cooking_adjustment !== undefined ? { cooking_adjustment: entry.cooking_adjustment } : {}),
+        ...(entry.cooking_adjustment_issue !== undefined ? { cooking_adjustment_issue: entry.cooking_adjustment_issue } : {}),
         mass_basis_issue: entry.mass_basis_issue,
         portion_index: entry.portion_index,
         count_ingredient_amount: entry.count_ingredient_amount,
@@ -300,6 +302,8 @@ export function ingredientEvidenceViews(
  */
 export function massSourceLabel(entry: IngredientEvidenceView): string {
   switch (entry.mass_source) {
+    case 'edible_yield':
+      return 'edible yield';
     case 'direct_mass':
       return 'direct mass';
     case 'source_portion':
@@ -344,6 +348,38 @@ export function householdPortionEvidenceLabel(entry: IngredientEvidenceView): st
     return `Kitchen Codex household estimate${suffix}`;
   }
   return `Kitchen Codex household portion${suffix}`;
+}
+
+/** Bounded, user-facing ASA-06 cooking-adjustment evidence label. */
+export function cookingAdjustmentLabel(entry: {
+  readonly cooking_adjustment?: {
+    readonly source_grams: number;
+    readonly retention_percent: number;
+    readonly consumed_grams: number;
+    readonly basis: string;
+  };
+  readonly cooking_adjustment_issue?: string;
+}): string | undefined {
+  const adjustment = entry.cooking_adjustment;
+  if (adjustment !== undefined) {
+    const source = Math.round(adjustment.source_grams * 10) / 10;
+    const consumed = Math.round(adjustment.consumed_grams * 10) / 10;
+    const percent = Math.round(adjustment.retention_percent * 100) / 100;
+    const basis = adjustment.basis === 'shiso_estimate'
+      ? 'AI culinary estimate'
+      : adjustment.basis === 'owner_measurement'
+        ? 'owner measurement'
+        : adjustment.basis === 'authenticated_reference'
+          ? 'authenticated reference'
+          : 'sourced reference';
+    return adjustment.consumed_grams === 0
+      ? `discarded/not consumed · 0 g of ${source} g contributes · ${basis}`
+      : `${consumed} g of ${source} g retained (${percent}%) · ${basis}`;
+  }
+  if (entry.cooking_adjustment_issue !== undefined) {
+    return `cooking retention unresolved: ${entry.cooking_adjustment_issue}`;
+  }
+  return undefined;
 }
 
 /**
