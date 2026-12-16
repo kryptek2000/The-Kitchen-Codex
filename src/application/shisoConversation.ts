@@ -351,7 +351,8 @@ const QUANTITY_RESTATEMENT_UNITS: ReadonlyArray<string> = Object.freeze([
   'tablespoons', 'tablespoon', 'teaspoons', 'teaspoon',
   'kilograms', 'kilogram', 'milliliters', 'milliliter',
   'pounds', 'pound', 'ounces', 'ounce', 'liters', 'liter',
-  'cups', 'cup', 'tbsp', 'tsp', 'lbs', 'lb', 'kg', 'ml', 'oz', 'g', 'l',
+  'cups', 'cup', 'tbsp', 'tsp', 'lbs', 'lb', 'kg', 'ml', 'oz',
+  'grams', 'gram', 'g', 'l',
 ]);
 const QUANTITY_UNICODE_FRACTIONS: ReadonlySet<string> = new Set([
   '¼', '½', '¾', '⅐', '⅑', '⅒', '⅓', '⅔', '⅕', '⅖', '⅗', '⅘', '⅙', '⅚', '⅛', '⅜', '⅝', '⅞',

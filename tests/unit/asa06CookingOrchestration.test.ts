@@ -774,6 +774,7 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
     } as unknown as NetworkAdapter;
     const applyReview = { calls: 0 };
     const save = { calls: 0, ok: true };
+    const adjustmentCalls = { calls: 0 };
     let proposalCalls = 0;
     const ctx = {
       session: ASA06_SESSION,
@@ -879,8 +880,10 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
               }),
         };
       },
-      applyNutritionCookingAdjustment: async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingAdjustment']>>[0]) =>
-        controller.applyCookingAdjustment(input),
+      applyNutritionCookingAdjustment: async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingAdjustment']>>[0]) => {
+        adjustmentCalls.calls += 1;
+        return controller.applyCookingAdjustment(input);
+      },
       applyNutritionReview: async () => {
         applyReview.calls += 1;
         return { ok: true, applied: true, message: 'Applied to the unsaved working recipe.' };
@@ -892,7 +895,7 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
           : { ok: false, saved: false, summary: 'Save failed.' };
       },
     } as unknown as ShisoToolContext;
-    return { controller, ctx, network, calls, applyReview, save, proposalCalls: () => proposalCalls };
+    return { controller, ctx, network, calls, applyReview, save, adjustmentCalls, proposalCalls: () => proposalCalls };
   }
 
   it('treats "2 cups" and "2 cups of canola oil" as quantity confirmation, not retained oil; asks one retention question without re-reading', async () => {
@@ -920,6 +923,35 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
     expect(controller.getSnapshot().preview?.totals.calories?.amount).toBeGreaterThan(2000);
   });
 
+  it('accepts spelled-out gram units and gram abbreviation through the pending local clarification path with no network or mutation', async () => {
+    for (const reply of ['1 gram', '448 grams of canola oil', '448 g of canola oil']) {
+      const { controller, ctx, network, calls, applyReview, save, adjustmentCalls, proposalCalls } = buildControllerContext();
+      const oilRef = controller.getSnapshot().rows.find((row) => /canola oil/.test(row.original_text))!.line_ref;
+      let state = initialShisoConversation();
+      state = appendShisoMessage(state, { role: 'user', text: 'Analyze the catfish nutrition.', proposalCount: 0 });
+      state = appendShisoMessage(state, {
+        role: 'assistant',
+        text: 'For “2 cups canola oil, or enough for a 1/2-inch depth in the skillet”, how much of that oil actually ends up in the fish?',
+        proposalCount: 0,
+      });
+      const beforeState = controller.getState();
+      const beforeSnapshot = JSON.stringify(controller.getSnapshot());
+      const outcome = await runShisoConversationTurn({ network, context: CONTEXT, toolContext: ctx }, state, reply);
+      expect(outcome.ok, reply).toBe(true);
+      expect(outcome.toolsUsed, reply).toEqual([]);
+      expect(calls, reply).toHaveLength(0);
+      expect(proposalCalls(), reply).toBe(0);
+      expect(adjustmentCalls.calls, reply).toBe(0);
+      expect(applyReview.calls, reply).toBe(0);
+      expect(save.calls, reply).toBe(0);
+      expect(controller.getState(), reply).toBe(beforeState);
+      expect(JSON.stringify(controller.getSnapshot()), reply).toBe(beforeSnapshot);
+      expect(controller.getSnapshot().rows.find((row) => row.line_ref === oilRef)?.cooking_adjustment, reply).toBeUndefined();
+      expect(outcome.message, reply).toContain('not the amount retained');
+      expect(outcome.message, reply).toMatch(/how much actually ends up eaten/i);
+    }
+  });
+
   it('parseQuantityRestatement preserves quantity formats and handles malformed/long inputs linearly', () => {
     const supported: ReadonlyArray<readonly [string, string]> = [
       ['2 cups', '2 cups'],
@@ -940,6 +972,10 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
       ['4 tsp', '4 tsp'],
       ['5 lb', '5 lb'],
       ['6 oz', '6 oz'],
+      ['1 gram', '1 gram'],
+      ['2 grams', '2 grams'],
+      ['448 grams of canola oil', '448 grams of canola oil'],
+      ['448 g of canola oil', '448 g of canola oil'],
       ['7 g', '7 g'],
       ['8 kg', '8 kg'],
       ['9 ml', '9 ml'],
