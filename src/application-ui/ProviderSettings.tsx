@@ -226,7 +226,7 @@ export function credentialSourceControlLabel(source: SavedCredentialSource | und
 
 /** Concise explanation for the session-key option. */
 export const SESSION_KEY_EXPLANATION =
-  'Provider-scoped credentials are never saved to your browser or vault. Their persistence is shown below.';
+  'API keys are never saved to your browser or vault. Storage is shown below.';
 
 /** Truthful, friendly primary status for a surface card (never secret). */
 export function surfaceStatusLabel(
@@ -939,8 +939,8 @@ export function SelectionControlCard({
           <h4 className="mt-1 font-serif text-[20px] font-semibold leading-tight text-[var(--text-primary,#F3F4F6)]">{label}</h4>
           <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
             {kind === 'image'
-              ? 'The provider and model used for explicitly approved recipe-image generation.'
-              : 'The text provider and model powering SHISO conversation.'}
+              ? 'Used for approved recipe images.'
+              : 'Powers SHISO conversation.'}
           </p>
         </div>
         {!allowed && (
@@ -955,13 +955,14 @@ export function SelectionControlCard({
         data-active-summary={kind}
         className="space-y-1 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-3"
       >
-        <p className="kc-studio-eyebrow">Effective assignment</p>
-        <div className="text-[14px] font-medium text-[var(--text-primary,#F3F4F6)]">
-          {summaryProviderName ?? 'Server default'}
+        <div className="break-words font-serif text-[17px] leading-snug text-[var(--text-primary,#F3F4F6)]">
+          {summaryModelId
+            ? (providers.find((p) => p.providerId === summaryProviderId)?.models.find((m) => m.id === summaryModelId)?.displayName || friendlyModelName(summaryModelId))
+            : summaryProviderName ?? 'Server default'}
         </div>
-        {summaryModelId && (
-          <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
-            {providers.find((p) => p.providerId === summaryProviderId)?.models.find((m) => m.id === summaryModelId)?.displayName || friendlyModelName(summaryModelId)}
+        {summaryModelId && summaryProviderName && (
+          <div className="break-words text-[12px] text-[var(--text-secondary,#9CA3AF)]">
+            {summaryProviderName}
           </div>
         )}
         <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
@@ -982,8 +983,8 @@ export function SelectionControlCard({
           className="space-y-3 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-3"
         >
           <p className="text-[12px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
-            ChatGPT plan is selected as the Default Text AI. The connected account and available
-            model are managed in AI Studio → Connections → Native ChatGPT subscription. No API key is used.
+            ChatGPT plan is selected for Culinary Intelligence. Manage the connected account under
+            Native ChatGPT subscription in Connections. No API key is used.
           </p>
           <button
             type="button"
@@ -1546,10 +1547,10 @@ export function ProviderSelectionPanel({
     >
       <div className="border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-4">
         <p className="kc-studio-eyebrow">AI Settings</p>
-        <h3 className="mt-1 font-serif text-[22px] font-semibold leading-snug text-[var(--text-primary,#F3F4F6)]">Assignment controls</h3>
+        <h3 className="mt-1 font-serif text-[22px] font-semibold leading-snug text-[var(--text-primary,#F3F4F6)]">Configure your assignment</h3>
         <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-          Choose the provider, model and credential source for this assignment. Preferences are stored
-          in this browser only — never API keys.
+          Choose a provider, model and how it connects. Preferences stay in this browser; keys follow
+          the storage shown below.
         </p>
       </div>
 
@@ -1569,7 +1570,7 @@ export function ProviderSelectionPanel({
           operator pin is removed.
         </div>
       ) : (
-        <div className={`grid gap-4 ${showText && showImage ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+        <div className={`grid items-start gap-4 ${showText && showImage ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
           {showText && (
           <SelectionControlCard
             kind="text"
@@ -1618,7 +1619,7 @@ export function ProviderSelectionPanel({
       )}
 
       <p className="border-l-2 border-[var(--border-subtle,rgba(255,255,255,0.08))] pl-3 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-        Text and image credentials are kept separate for security. Opening this view never triggers inference or image generation.
+        Text and image credentials stay separate. Opening this view never starts inference or image generation.
       </p>
 
       <details data-advanced-diagnostics="true" className="kc-studio-details border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-2">

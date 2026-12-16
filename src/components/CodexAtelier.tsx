@@ -4,9 +4,13 @@ import {
   BrainCircuit,
   CheckCircle2,
   ChevronDown,
+  CircleDashed,
+  CircleHelp,
+  CircleSlash,
   Image as ImageIcon,
   KeyRound,
   LibraryBig,
+  Link2Off,
   RefreshCw,
   Settings2,
   ShieldCheck,
@@ -67,12 +71,24 @@ interface SessionStatusSnapshot {
 
 
 function StatusMark({ state }: { state: AssignmentPresentation['readiness'] }) {
-  if (state === 'ready') return <CheckCircle2 className="h-4 w-4" aria-hidden="true" />;
-  if (state === 'unavailable' || state === 'model_unavailable' || state === 'disconnected') {
-    return <TriangleAlert className="h-4 w-4" aria-hidden="true" />;
+  switch (state) {
+    case 'ready':
+      return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'available':
+      return <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'disconnected':
+      return <Link2Off className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'unavailable':
+      return <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'model_unavailable':
+      return <CircleSlash className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'loading':
+      return <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />;
+    case 'not_configured':
+      return <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'unknown':
+      return <CircleHelp className="h-3.5 w-3.5" aria-hidden="true" />;
   }
-  if (state === 'loading') return <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />;
-  return <ShieldCheck className="h-4 w-4" aria-hidden="true" />;
 }
 
 function AssignmentCard({
@@ -92,10 +108,12 @@ function AssignmentCard({
   const Icon = isImage ? ImageIcon : BrainCircuit;
   const title = isImage ? 'The Image Atelier' : 'Culinary Intelligence';
   const description = isImage
-    ? 'The image provider used for explicitly approved recipe-image generation.'
-    : 'The effective text intelligence powering SHISO conversation.';
-  const configLabel = expanded ? 'Close assignment controls' : 'Configure assignment';
-  const detailsId = `atelier-${surface}-controls`;
+    ? 'Creates images for approved recipe work, with pricing confirmed before each request.'
+    : 'Powers SHISO conversation using your selected provider and model.';
+  const configLabel = expanded
+    ? (isImage ? 'Close image controls' : 'Close intelligence controls')
+    : (isImage ? 'Configure images' : 'Configure intelligence');
+  const controlsId = `atelier-${surface}-controls`;
 
   return (
     <article
@@ -103,23 +121,27 @@ function AssignmentCard({
       aria-labelledby={`atelier-${surface}-title`}
       className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)]"
     >
-      <div className="border-b border-[var(--border-subtle,rgba(255,255,255,0.08))] px-4 py-4 sm:px-5">
+      <div className="px-4 py-4 sm:px-5 sm:py-5">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] text-[var(--accent-text,#F59E0B)]">
-              <Icon className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted,#6B7280)]">
-                {isImage ? 'Image generation' : 'Text intelligence'}
-              </p>
-              <h2 id={`atelier-${surface}-title`} className="mt-1 font-serif text-[21px] leading-tight text-[var(--text-primary,#F3F4F6)] sm:text-[23px]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
+              <h2 id={`atelier-${surface}-title`} className="kc-studio-eyebrow">
                 {title}
               </h2>
-              <p className="mt-1 max-w-prose text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-                {description}
-              </p>
             </div>
+            <p
+              data-assignment-model={surface}
+              className="mt-2 break-words font-serif text-[26px] leading-[1.15] text-[var(--text-primary,#F3F4F6)] sm:text-[28px]"
+            >
+              {assignment.modelName}
+            </p>
+            <p
+              data-assignment-provider={surface}
+              className="mt-1 break-words text-[13px] font-medium leading-snug text-[var(--text-secondary,#9CA3AF)]"
+            >
+              {assignment.providerName}
+            </p>
           </div>
           <span
             data-assignment-status={surface}
@@ -130,66 +152,96 @@ function AssignmentCard({
             {assignment.readinessLabel}
           </span>
         </div>
-      </div>
 
-      <div className="space-y-4 px-4 py-4 sm:px-5">
-        <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted,#6B7280)]">Effective assignment</p>
-          <p data-assignment-provider={surface} className="mt-1 break-words text-[16px] font-semibold leading-snug text-[var(--text-primary,#F3F4F6)]">
-            {assignment.providerName}
-          </p>
-          <p data-assignment-model={surface} className="mt-0.5 break-words text-[13px] font-medium leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-            {assignment.modelName}
-          </p>
-        </div>
-
-        <p data-assignment-readiness-detail={surface} className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+        <p
+          data-assignment-readiness-detail={surface}
+          className="mt-3 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]"
+        >
           {assignment.readinessDetail}
         </p>
 
-        <dl className="grid grid-cols-1 gap-x-4 gap-y-3 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-3 sm:grid-cols-2">
+        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-4">
           <div className="min-w-0">
-            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted,#6B7280)]">Selection source</dt>
-            <dd data-assignment-selection-source={surface} className="mt-0.5 break-words text-[12px] text-[var(--text-primary,#F3F4F6)]">{assignment.selectionSource}</dd>
+            <dt className="kc-studio-meta-label">Access</dt>
+            <dd
+              data-assignment-credential-source={surface}
+              className="mt-0.5 break-words text-[13px] leading-snug text-[var(--text-primary,#F3F4F6)]"
+            >
+              {assignment.credentialSource}
+            </dd>
           </div>
           <div className="min-w-0">
-            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted,#6B7280)]">Access</dt>
-            <dd data-assignment-credential-source={surface} className="mt-0.5 break-words text-[12px] text-[var(--text-primary,#F3F4F6)]">{assignment.credentialSource}</dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted,#6B7280)]">Credential persistence</dt>
-            <dd data-assignment-persistence={surface} className="mt-0.5 break-words text-[12px] text-[var(--text-primary,#F3F4F6)]">{assignment.credentialPersistence}</dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted,#6B7280)]">Pricing</dt>
-            <dd data-assignment-pricing={surface} className="mt-0.5 break-words text-[12px] text-[var(--text-primary,#F3F4F6)]">{assignment.pricing}</dd>
+            <dt className="kc-studio-meta-label">Credential storage</dt>
+            <dd
+              data-assignment-persistence={surface}
+              className="mt-0.5 break-words text-[13px] leading-snug text-[var(--text-primary,#F3F4F6)]"
+            >
+              {assignment.credentialPersistence}
+            </dd>
           </div>
         </dl>
 
-        <div className="flex flex-col gap-1 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted,#6B7280)]">Usage</p>
-            <p data-assignment-usage={surface} className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">{assignment.usage}</p>
+        <details
+          data-assignment-details={surface}
+          className="kc-studio-details mt-4 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))]"
+        >
+          <summary className="flex min-h-11 cursor-pointer select-none items-center justify-between gap-2 py-2.5 text-[12px] font-medium text-[var(--text-secondary,#9CA3AF)]">
+            <span>Pricing, usage &amp; selection</span>
+            <ChevronDown className="kc-studio-chevron h-4 w-4 shrink-0" aria-hidden="true" />
+          </summary>
+          <div className="space-y-3 pb-1 pt-1">
+            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
+                <dt className="kc-studio-meta-label">Selected by</dt>
+                <dd
+                  data-assignment-selection-source={surface}
+                  className="mt-0.5 break-words text-[12px] leading-relaxed text-[var(--text-primary,#F3F4F6)]"
+                >
+                  {assignment.selectionSource}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="kc-studio-meta-label">Pricing</dt>
+                <dd
+                  data-assignment-pricing={surface}
+                  className="mt-0.5 break-words text-[12px] leading-relaxed text-[var(--text-primary,#F3F4F6)]"
+                >
+                  {assignment.pricing}
+                </dd>
+              </div>
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="kc-studio-meta-label">Usage</dt>
+                <dd
+                  data-assignment-usage={surface}
+                  className="mt-0.5 break-words text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]"
+                >
+                  {assignment.usage}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+              {description}
+            </p>
+            {surface === 'text' && assignment.providerId === 'chatgpt-plan' && (
+              <button
+                type="button"
+                onClick={onManageConnections}
+                className="inline-flex min-h-11 items-center gap-1.5 text-left text-[12px] font-semibold text-[var(--accent-text,#F59E0B)] underline-offset-2 hover:underline"
+              >
+                Manage ChatGPT access <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
-          {surface === 'text' && assignment.providerId === 'chatgpt-plan' && (
-            <button
-              type="button"
-              onClick={onManageConnections}
-              className="inline-flex min-h-10 shrink-0 items-center gap-1.5 text-left text-[12px] font-semibold text-[var(--accent-text,#F59E0B)] hover:underline focus-visible:underline"
-            >
-              Manage ChatGPT access <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        </details>
 
-        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-3">
+        <div className="mt-4 flex flex-col gap-2 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-4 sm:flex-row sm:items-center">
           <button
             type="button"
             data-assignment-configure={surface}
             aria-expanded={expanded}
-            aria-controls={detailsId}
+            aria-controls={controlsId}
             onClick={() => onConfigure(surface)}
-            className="kc-studio-button kc-studio-button--primary"
+            className="kc-studio-button kc-studio-button--primary w-full sm:w-auto sm:flex-1"
           >
             <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
             {configLabel}
@@ -198,7 +250,7 @@ function AssignmentCard({
           <button
             type="button"
             onClick={onManageConnections}
-            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-2 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-elevated,#1E1E1E)]"
+            className="kc-studio-button w-full sm:w-auto"
           >
             <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
             Connection details
@@ -376,18 +428,18 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
   };
 
   return (
-    <section data-codex-atelier="true" className="kc-vault-surface mx-auto max-w-6xl space-y-5 py-5 sm:space-y-6 sm:py-7">
-      <header className="flex flex-col gap-4 border-b border-[var(--border-subtle,rgba(255,255,255,0.08))] pb-5 sm:flex-row sm:items-end sm:justify-between">
+    <section data-codex-atelier="true" className="kc-vault-surface mx-auto max-w-6xl space-y-4 py-4 sm:space-y-5 sm:py-6">
+      <header className="flex flex-col gap-3 border-b border-[var(--border-subtle,rgba(255,255,255,0.08))] pb-4 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-muted,#6B7280)]">
+          <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">
             <BrainCircuit className="h-4 w-4 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
             <span>AI Studio</span>
           </div>
           <h1 className="mt-2 font-serif text-[30px] leading-tight tracking-[-0.025em] text-[var(--text-primary,#F3F4F6)] sm:text-[36px]">
             The Codex Atelier
           </h1>
-          <p className="mt-1 max-w-3xl text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-            Two independent assignments, one considered workspace. Provider truth and model authority remain server-owned.
+          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+            Choose the intelligence and artistry behind your kitchen.
           </p>
         </div>
         <button
@@ -395,10 +447,10 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
           data-studio-refresh="true"
           onClick={() => refreshAfterChange()}
           disabled={catalogState === 'loading' || readinessState === 'loading'}
-          className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-elevated,#1E1E1E)] disabled:cursor-wait disabled:opacity-60"
+          className="kc-studio-button w-full shrink-0 disabled:cursor-wait sm:w-auto"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${(catalogState === 'loading' || readinessState === 'loading') ? 'animate-spin' : ''}`} aria-hidden="true" />
-          Refresh status
+          Refresh
         </button>
       </header>
 
@@ -410,13 +462,13 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
 
       {selectionError && (
         <div role="status" data-selection-readiness-error="true" className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] px-3 py-2 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-          Saved assignment preferences could not be read. AI Studio will not describe a default assignment until the read succeeds.
+          Saved assignment preferences could not be read. No default assignment will be shown until the read succeeds.
         </div>
       )}
 
       {section === 'assignments' && (
-        <div role="tabpanel" id="ai-studio-panel-assignments" aria-labelledby="ai-studio-tab-assignments" data-studio-panel="assignments" className="space-y-4">
-          <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
+        <div role="tabpanel" id="ai-studio-panel-assignments" aria-labelledby="ai-studio-tab-assignments" data-studio-panel="assignments" className="space-y-3">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2">
             <AssignmentCard
               surface="text"
               assignment={textAssignment}
@@ -454,7 +506,7 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
 
           <p className="flex items-start gap-2 border-l-2 border-[var(--accent-text,#F59E0B)]/50 pl-3 text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
-            Assignment preferences remain independent. Opening AI Studio performs no inference or image generation; paid image work keeps its separate quote and confirmation flow.
+            Your choices stay independent. Opening AI Studio never starts inference or image generation; paid images keep their separate quote and confirmation.
           </p>
         </div>
       )}
@@ -466,14 +518,38 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
       )}
 
       {section === 'connections' && (
-        <div role="tabpanel" id="ai-studio-panel-connections" aria-labelledby="ai-studio-tab-connections" data-studio-panel="connections" className="space-y-5">
+        <div role="tabpanel" id="ai-studio-panel-connections" aria-labelledby="ai-studio-tab-connections" data-studio-panel="connections" className="space-y-4">
           <header className="max-w-3xl space-y-1">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted,#6B7280)]">Provider and account access</p>
-            <h2 className="font-serif text-[23px] text-[var(--text-primary,#F3F4F6)]">Connections &amp; credentials</h2>
+            <p className="kc-studio-eyebrow">Connections</p>
+            <h2 className="font-serif text-[24px] leading-tight text-[var(--text-primary,#F3F4F6)]">Connections &amp; credentials</h2>
             <p className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-              Manage user-selected assignments, provider-scoped credentials, explicit checks and supported native account access. Secrets are never shown again after entry.
+              Manage keys, connection checks and your ChatGPT account. Secrets are never shown again after entry.
             </p>
           </header>
+          <details
+            data-chatgpt-connection-details="true"
+            className="kc-studio-details rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)]"
+          >
+            <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 sm:px-5">
+              <span className="flex min-w-0 items-start gap-3">
+                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--accent-text,#F59E0B)]">
+                  <KeyRound className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-semibold text-[var(--text-primary,#F3F4F6)]">Native ChatGPT subscription</span>
+                  <span className="mt-0.5 block text-[12px] font-normal leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                    Connect an eligible plan for Culinary Intelligence.
+                  </span>
+                </span>
+              </span>
+              <ChevronDown className="kc-studio-chevron h-4 w-4 shrink-0 text-[var(--text-secondary,#9CA3AF)]" aria-hidden="true" />
+            </summary>
+            <div className="border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] px-4 py-4 sm:px-5">
+              {chatGptEnabled
+                ? <ChatGptSubscriptionPanel network={network} settings={settings} onTextAiRuntimeChanged={onTextAiRuntimeChanged} onSelectionChanged={() => refreshAfterChange('text')} />
+                : <p data-native-chatgpt-unavailable="true" className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">The native ChatGPT subscription bridge is not available in this runtime. Other supported provider and credential controls remain available below.</p>}
+            </div>
+          </details>
           <ProviderSettings
             network={network}
             settings={settings}
@@ -482,17 +558,6 @@ export function CodexAtelier({ network, settings, onTextAiRuntimeChanged }: Code
             onSurfaceRuntimeChanged={refreshAfterChange}
             onConnectionTestSettled={refreshAfterChange}
           />
-          <details data-chatgpt-connection-details="true" className="rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] px-4 sm:px-5">
-            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 text-[13px] font-semibold text-[var(--text-primary,#F3F4F6)] focus-visible:outline-none">
-              <span className="flex items-center gap-2"><KeyRound className="h-4 w-4 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" /> Native ChatGPT subscription</span>
-              <ChevronDown className="h-4 w-4 text-[var(--text-secondary,#9CA3AF)]" aria-hidden="true" />
-            </summary>
-            <div className="border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] py-4">
-              {chatGptEnabled
-                ? <ChatGptSubscriptionPanel network={network} settings={settings} onTextAiRuntimeChanged={onTextAiRuntimeChanged} onSelectionChanged={() => refreshAfterChange('text')} />
-                : <p data-native-chatgpt-unavailable="true" className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">The native ChatGPT subscription bridge is not available in this runtime. Other supported provider and credential controls remain available above.</p>}
-            </div>
-          </details>
         </div>
       )}
     </section>

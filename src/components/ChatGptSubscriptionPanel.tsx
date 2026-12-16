@@ -402,14 +402,14 @@ export function ChatGptSubscriptionPanel({
   const storageUnavailable = status.error?.code === 'SECURE_STORAGE_UNAVAILABLE';
 
   return (
-    <div className="space-y-5" data-chatgpt-subscription="true">
-      <div className="space-y-4 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4 sm:p-5">
+    <div className="space-y-4" data-chatgpt-subscription="true">
+      <div className="space-y-4">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-subtle,rgba(245,158,11,0.15))] text-[var(--accent-text,#F59E0B)]">
-            <Sparkles className="h-5 w-5" aria-hidden="true" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-subtle,rgba(245,158,11,0.15))] text-[var(--accent-text,#F59E0B)]">
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-1">
-            <h2 className="font-serif text-[22px] text-[var(--text-primary,#F3F4F6)]">
+            <h2 className="font-serif text-[20px] text-[var(--text-primary,#F3F4F6)]">
               Use ChatGPT subscription
             </h2>
             <p className="text-[13px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
@@ -422,13 +422,13 @@ export function ChatGptSubscriptionPanel({
         <div className="space-y-2 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
           <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)]">
             <ShieldCheck className="h-4 w-4 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
-            Local-only experimental connection
+            Private connection on this device
           </div>
           <p className="text-[11px] leading-[1.5] text-[var(--text-muted,#6B7280)]">
             {status.sessionOnly
-              ? 'OAuth runs in your system browser. Access, refresh, and ID tokens stay only in trusted Electron main-process memory for this session. They are never exposed to the React renderer, written to disk, or stored in the Recipe Vault. Sign-in is required again after the application restarts.'
-              : 'OAuth runs in your system browser. Access, refresh, and ID tokens remain in the trusted Electron main process and are stored only in an OS-keyring-encrypted desktop envelope. They are never exposed to the React renderer, written to the Recipe Vault, or stored in plaintext. The account is restored after restart when secure storage is available.'}{' '}
-            Plain-text ChatGPT plan requests, Shiso conversation, and Create for Me recipe drafts
+              ? 'Sign-in runs in your system browser. Access stays only in trusted Electron main-process memory for this session — never in the React renderer, on disk, or in the Recipe Vault — so sign-in is required again after restart.'
+              : 'Sign-in runs in your system browser. Access remains in the trusted Electron main process and is stored only in an OS-keyring-encrypted desktop envelope — never in the React renderer, the Recipe Vault, or plaintext. The account is restored after restart when secure storage is available.'}{' '}
+            Plain-text ChatGPT plan requests, SHISO conversation, and Create for Me recipe drafts
             are supported. Structured nutrition, metadata recovery, web search, and general
             structured-output operations are not enabled for this connection.
           </p>

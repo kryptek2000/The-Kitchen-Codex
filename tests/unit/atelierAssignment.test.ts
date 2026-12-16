@@ -141,7 +141,8 @@ describe('ASA-05 assignment presentation contracts', () => {
     });
     expect(localCredential.readiness).toBe('available');
     expect(localCredential.readinessLabel).toBe('Available');
-    expect(localCredential.readinessDetail).toContain('remote connection has not been probed');
+    expect(localCredential.readinessDetail).toContain('remote connection has not been tested');
+    expect(localCredential.readinessDetail).toContain('Configured here');
     expect(localCredential.providerName).toBe('Google Gemini');
     expect(localCredential.modelName).toBe('Gemini Flash');
     expect(localCredential.credentialPersistence).toBe('Managed by the server');
@@ -219,7 +220,8 @@ describe('ASA-05 assignment presentation contracts', () => {
     expect(disconnected.readiness).toBe('disconnected');
     expect(disconnected.providerId).toBe('chatgpt-plan');
     expect(disconnected.modelId).toBe('gpt-plan-test');
-    expect(disconnected.readinessDetail).toContain('no other provider will be substituted');
+    expect(disconnected.readinessDetail).toContain('No other provider will be used');
+    expect(disconnected.readinessDetail).toContain("ChatGPT isn't connected");
   });
 
   it('preserves a stale text-model assignment and reports Model unavailable', () => {
@@ -279,7 +281,7 @@ describe('ASA-05 assignment presentation contracts', () => {
     });
     expect(pinned.providerId).toBe('gemini');
     expect(pinned.selectionSource).toBe('Managed by the server');
-    expect(pinned.credentialSource).toBe('Server-managed key');
+    expect(pinned.credentialSource).toBe('Server API key');
   });
 
   it('uses a user-selected image session credential and reports its actual persistence', () => {
@@ -308,7 +310,8 @@ describe('ASA-05 assignment presentation contracts', () => {
     expect(image.modelName).toBe('Gemini 2.5 Flash Image');
     expect(image.credentialSource).toBe('Your API key');
     expect(image.credentialPersistence).toBe('Encrypted on this device');
-    expect(image.readinessDetail).toContain('no image is generated');
+    expect(image.readinessDetail).toContain('API key configured');
+    expect(image.readinessDetail).toContain('not yet verified remotely');
     expect(image.pricing).toContain('not reported');
   });
 
@@ -378,7 +381,8 @@ describe('ASA-05 assignment presentation contracts', () => {
     expect(loadingText.readiness).toBe('loading');
     expect(loadingText.readinessLabel).toBe('Loading');
     expect(loadingImage.readiness).toBe('loading');
-    expect(loadingImage.providerName).toBe('No effective provider');
+    expect(loadingImage.providerName).toBe('No provider available');
+    expect(loadingImage.modelName).toBe('Checking…');
   });
 
   it('does not substitute any assignment while catalog or readiness is unknown', () => {
@@ -398,5 +402,9 @@ describe('ASA-05 assignment presentation contracts', () => {
     expect(unknownImage.readiness).toBe('unknown');
     expect(unknownText.providerId).toBeUndefined();
     expect(unknownImage.providerId).toBeUndefined();
+    expect(unknownText.providerName).toBe('No provider available');
+    expect(unknownText.modelName).toBe('No model selected');
+    expect(unknownText.readinessDetail).toContain('Nothing else will be used');
+    expect(unknownImage.readinessDetail).toContain("couldn't verify this assignment");
   });
 });

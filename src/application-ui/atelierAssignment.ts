@@ -45,7 +45,7 @@ function sourceLabel(
     case 'server_managed': return 'Managed by the server';
     case 'user_selected': return 'Your selection';
     case 'server_default': return 'Application default';
-    default: return 'Assignment unavailable';
+    default: return 'Not available';
   }
 }
 
@@ -53,7 +53,7 @@ function credentialLabel(source: string | undefined): string {
   switch (source) {
     case 'native_plan': return 'ChatGPT subscription';
     case 'session_only': return 'Your API key';
-    case 'server_environment': return 'Server-managed key';
+    case 'server_environment': return 'Server API key';
     default: return 'Not reported';
   }
 }
@@ -97,9 +97,9 @@ function basePresentation(input: {
 }): AssignmentPresentation {
   return {
     providerId: input.providerId,
-    providerName: input.providerName || 'No effective provider',
+    providerName: input.providerName || 'No provider available',
     modelId: input.modelId,
-    modelName: input.modelName || (input.modelId ? input.modelId : 'No effective model'),
+    modelName: input.modelName || (input.modelId ? input.modelId : 'No model selected'),
     selectionSource: sourceLabel(input.source),
     credentialSource: credentialLabel(input.credentialSource),
     credentialPersistence: persistenceLabel(input.credentialPersistence),
@@ -145,15 +145,16 @@ export function resolveTextAssignmentPresentation(input: {
   const { loadState, catalog, savedSelection, operationReadiness: readiness } = input;
   if (loadState === 'loading') {
     return basePresentation({
+      modelName: 'Checking…',
       readiness: 'loading',
-      readinessDetail: 'Reading the effective SHISO assignment.',
+      readinessDetail: 'Checking your current assignment.',
       usage: 'Usage totals are not reported in AI Studio.',
     });
   }
   if (loadState === 'error' || !catalog || !readiness) {
     return basePresentation({
       readiness: 'unknown',
-      readinessDetail: 'Assignment readiness could not be verified. No alternate provider is assumed.',
+      readinessDetail: "We couldn't verify this assignment. Nothing else will be used in its place.",
     });
   }
 
@@ -181,37 +182,37 @@ export function resolveTextAssignmentPresentation(input: {
   const modelUnavailable = Boolean(modelId && !model);
 
   let state: AssignmentReadiness = 'unknown';
-  let detail = 'The server did not provide a complete readiness result.';
+  let detail = 'Assignment status is not confirmed yet.';
   if (readiness.catalog.state === 'unavailable') {
     state = 'unavailable';
-    detail = 'The provider catalog is unavailable; execution readiness is not confirmed.';
+    detail = "Provider status is unavailable right now, so readiness can't be confirmed.";
   } else if (
     (readiness.policy.selectionMode === 'server_managed' && !readiness.policy.valid) ||
     readiness.failure?.domainCode === 'POLICY_CONFLICT' ||
     readiness.failure?.domainCode === 'TEMPORARY_UNAVAILABLE'
   ) {
     state = 'unavailable';
-    detail = 'The effective assignment is not executable. No alternate provider is assumed.';
+    detail = "This assignment can't be used right now. Nothing else will be used in its place.";
   } else if (readiness.credential.authorization === 'missing') {
     state = credentialSource === 'native_plan' ? 'disconnected' : 'not_configured';
     detail = credentialSource === 'native_plan'
-      ? 'Connect or select the authorized ChatGPT account; no other provider will be substituted.'
-      : 'The selected credential source has no configured credential.';
+      ? "ChatGPT isn't connected. No other provider will be used in its place."
+      : 'No API key is configured for this selection.';
   } else if (modelUnavailable || readiness.catalog.modelAvailable === false) {
     state = 'model_unavailable';
-    detail = 'The selected model is not currently available in the authoritative catalog.';
+    detail = "This model isn't available in the current catalog. Nothing else will be used in its place.";
   } else if (
     readiness.credential.authorization === 'rejected' ||
     readiness.credential.authorization === 'restricted'
   ) {
     state = 'unavailable';
-    detail = 'The selected credential is not authorized for this assignment.';
+    detail = "This credential isn't authorized for the selected model.";
   } else if (readiness.failure?.domainCode === 'MODEL_UNSUPPORTED') {
     state = 'model_unavailable';
-    detail = 'The selected model cannot satisfy the current SHISO operation.';
+    detail = "This model can't handle the current SHISO request. Nothing else will be used in its place.";
   } else if (readiness.catalog.state === 'stale') {
     state = 'unknown';
-    detail = 'The model catalog is stale; refresh before relying on this assignment.';
+    detail = 'The model catalog is out of date. Refresh before relying on this assignment.';
   } else if (readiness.capability.ready && readiness.effective) {
     if (
       credentialSource === 'native_plan' &&
@@ -219,20 +220,20 @@ export function resolveTextAssignmentPresentation(input: {
       readiness.catalog.modelAvailable === true
     ) {
       state = 'ready';
-      detail = 'The native subscription, account authorization, model catalog and SHISO capability checks pass.';
+      detail = 'Connected and authorized for SHISO conversation.';
     } else if (readiness.credential.configured) {
       state = 'available';
-      detail = 'Local provider, credential and SHISO capability checks pass. The remote connection has not been probed.';
+      detail = 'Configured here. The remote connection has not been tested yet.';
     } else {
       state = 'unknown';
-      detail = 'Credential readiness is not confirmed by the server.';
+      detail = 'Credential status has not been confirmed.';
     }
   }
 
   const providerName = provider?.name ?? providerId;
   const modelName = model?.displayName ?? model?.id ?? modelId;
   const usage = credentialSource === 'native_plan'
-    ? 'Remaining plan usage is not reported here. Usage management is available in the ChatGPT connection controls.'
+    ? 'Remaining plan usage is not reported. Manage usage is available in the ChatGPT connection controls.'
     : 'Usage totals are not reported by this provider.';
   return basePresentation({
     providerId,
@@ -269,15 +270,16 @@ export function resolveImageAssignmentPresentation(input: {
   const { loadState, catalog, savedSelection, sessionStatus } = input;
   if (loadState === 'loading') {
     return basePresentation({
+      modelName: 'Checking…',
       readiness: 'loading',
-      readinessDetail: 'Reading the effective image assignment.',
+      readinessDetail: 'Checking your current assignment.',
       usage: 'Generation totals are not reported by this provider catalog.',
     });
   }
   if (loadState === 'error' || !catalog) {
     return basePresentation({
       readiness: 'unknown',
-      readinessDetail: 'The image assignment could not be verified. No alternate provider is assumed.',
+      readinessDetail: "We couldn't verify this assignment. Nothing else will be used in its place.",
     });
   }
 
@@ -313,14 +315,14 @@ export function resolveImageAssignmentPresentation(input: {
   const modelUnavailable = !providerId || !provider || !model;
 
   let state: AssignmentReadiness = 'unknown';
-  let detail = 'Image-provider status could not be verified.';
+  let detail = 'Image assignment status is not confirmed yet.';
   let persistence: string | undefined;
   if (locked && !catalog.selection.image.valid) {
     state = 'unavailable';
-    detail = 'The server-managed image assignment is invalid; the app will not substitute another provider.';
+    detail = 'This server-managed image assignment is invalid. Nothing else will be used in its place.';
   } else if (modelUnavailable) {
     state = 'model_unavailable';
-    detail = 'The selected image provider or model is not in the current authoritative catalog.';
+    detail = "This image provider or model isn't in the current catalog. Nothing else will be used in its place.";
   } else if (credentialSource === 'session_only') {
     if (
       catalog.sessionByokSupported !== true ||
@@ -328,13 +330,13 @@ export function resolveImageAssignmentPresentation(input: {
       (sessionStatus && !sessionStatus.ok && sessionStatus.status === 503)
     ) {
       state = 'unavailable';
-      detail = 'Session-only credentials are unavailable in this deployment.';
+      detail = "Personal API keys aren't available in this deployment.";
     } else if (!sessionStatus) {
       state = 'unknown';
-      detail = 'Session credential status has not been verified.';
+      detail = "API key status hasn't been checked yet.";
     } else if (!sessionStatus.ok) {
       state = 'unknown';
-      detail = 'Session credential status could not be read.';
+      detail = 'API key status could not be read.';
     } else {
       const credential = sessionStatus.providers?.find((row) => row.providerId === providerId);
       persistence = credential?.storageScope === 'desktop_persistent'
@@ -346,23 +348,23 @@ export function resolveImageAssignmentPresentation(input: {
             : 'session_memory';
       if (!credential?.configured) {
         state = 'not_configured';
-        detail = 'No credential is configured for this exact image provider.';
+        detail = 'No API key is configured for this provider.';
       } else {
         state = 'available';
-        detail = 'A provider-scoped credential is present. Use the explicit credential check to validate access; no image is generated.';
+        detail = 'API key configured; not yet verified remotely.';
       }
     }
   } else if (!provider?.configured) {
     state = 'not_configured';
-    detail = 'No server-managed credential is configured for this image provider.';
+    detail = 'No server API key is configured for this image provider.';
     persistence = 'server_environment';
   } else if (!provider.enabled || !provider.available || (locked && !catalog.selection.executable.image)) {
     state = 'unavailable';
-    detail = 'The selected image provider is configured but not currently available.';
+    detail = 'This image provider is configured but currently unavailable.';
     persistence = 'server_environment';
   } else {
     state = 'available';
-    detail = 'The provider is locally available. Its connection has not been probed; use the explicit credential check to validate access.';
+    detail = 'Available on this server; not yet verified remotely.';
     persistence = 'server_environment';
   }
 

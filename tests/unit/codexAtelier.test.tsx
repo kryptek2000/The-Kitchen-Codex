@@ -384,7 +384,7 @@ describe('ASA-05 Codex Atelier primary experience', () => {
     expect(document.querySelector('[data-assignment-provider="image"]')?.textContent).toContain('OpenRouter Image');
     expect(document.querySelector('[data-assignment-model="image"]')?.textContent).toContain('removed-image-model');
     expect(document.querySelector('[data-assignment-status="image"]')?.textContent).toContain('Unavailable');
-    expect(document.querySelector('[data-assignment-readiness-detail="image"]')?.textContent).toContain('will not substitute another provider');
+    expect(document.querySelector('[data-assignment-readiness-detail="image"]')?.textContent).toContain('Nothing else will be used in its place');
   });
 
   it('distinguishes a disconnected native ChatGPT account from a configured provider', async () => {
@@ -429,7 +429,7 @@ describe('ASA-05 Codex Atelier primary experience', () => {
     await screen.findByText('Culinary Intelligence');
     await waitFor(() => expect(document.querySelector('[data-assignment-status="text"]')?.textContent).toContain('Disconnected'));
     expect(document.querySelector('[data-assignment-provider="text"]')?.textContent).toContain('ChatGPT plan');
-    expect(document.querySelector('[data-assignment-readiness-detail="text"]')?.textContent).toContain('no other provider will be substituted');
+    expect(document.querySelector('[data-assignment-readiness-detail="text"]')?.textContent).toContain('No other provider will be used');
   });
 
   it('opens the actual per-surface controls and saves only the selected surface preference', async () => {
@@ -500,7 +500,56 @@ describe('ASA-05 Codex Atelier primary experience', () => {
     await screen.findByText('Culinary Intelligence');
     await waitFor(() => expect(document.querySelector('[data-assignment-status="text"]')?.textContent).toContain('Unknown'));
     expect(document.querySelector('[data-assignment-status="image"]')?.textContent).toContain('Unknown');
-    expect(document.querySelector('[data-assignment-provider="text"]')?.textContent).toContain('No effective provider');
-    expect(document.querySelector('[data-assignment-provider="image"]')?.textContent).toContain('No effective provider');
+    expect(document.querySelector('[data-assignment-provider="text"]')?.textContent).toContain('No provider available');
+    expect(document.querySelector('[data-assignment-provider="image"]')?.textContent).toContain('No provider available');
+    expect(document.querySelector('[data-assignment-model="text"]')?.textContent).toContain('No model selected');
+    expect(document.querySelector('[data-assignment-model="image"]')?.textContent).toContain('No model selected');
+  });
+
+  it('presents model-first hierarchy, consumer copy and progressive disclosure without losing controls', async () => {
+    const initial: SavedAiSelections = {
+      textAi: { mode: 'user_selected', providerId: 'gemini', modelId: 'gemini-3.7-flash', credentialSource: 'server_environment' },
+      imageAi: { mode: 'user_selected', providerId: 'openrouter-image', modelId: 'google/gemini-2.5-flash-image', credentialSource: 'session_only' },
+    };
+    const settings = memorySettings(initial);
+    await hydrateAiSelections(settings.adapter);
+    const { network, calls } = makeNetwork();
+    installDesktopBridge();
+    render(<CodexAtelier network={network} settings={settings.adapter} />);
+
+    expect(await screen.findByText('Choose the intelligence and artistry behind your kitchen.')).toBeTruthy();
+    await screen.findByText('Culinary Intelligence');
+    await waitFor(() => {
+      expect(document.querySelector('[data-assignment-model="text"]')?.textContent).toBe('Gemini Flash');
+      expect(document.querySelector('[data-assignment-provider="text"]')?.textContent).toBe('Google Gemini');
+      expect(document.querySelector('[data-assignment-model="image"]')?.textContent).toBe('Gemini 2.5 Flash Image');
+      expect(document.querySelector('[data-assignment-provider="image"]')?.textContent).toBe('OpenRouter Image');
+    });
+
+    const textCard = document.querySelector('[data-assignment-surface="text"]')!;
+    const imageCard = document.querySelector('[data-assignment-surface="image"]')!;
+    expect(textCard.textContent).not.toContain('EFFECTIVE ASSIGNMENT');
+    expect(textCard.querySelector('[data-assignment-model]')?.compareDocumentPosition(
+      textCard.querySelector('[data-assignment-provider]')!,
+    )).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(textCard.querySelector('[data-assignment-model]')?.className).toContain('font-serif');
+    expect(textCard.textContent).toContain('Credential storage');
+    expect(textCard.textContent).toContain('Selected by');
+    expect(imageCard.textContent).toContain('API key configured; not yet verified remotely.');
+    expect(imageCard.querySelector('[data-assignment-persistence]')?.textContent).toBe('Encrypted on this device');
+
+    const details = textCard.querySelector('[data-assignment-details="text"]') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')?.textContent).toContain('Pricing, usage & selection');
+    expect(details.textContent).toContain('Your selection');
+    expect(details.textContent).toContain('Catalog pricing');
+    expect(details.textContent).toContain('not reported');
+    expect(imageCard.querySelector('[data-assignment-details="image"] summary')?.textContent).toContain('Pricing, usage & selection');
+
+    expect(textCard.querySelector('[data-assignment-configure="text"]')?.textContent).toContain('Configure intelligence');
+    expect(imageCard.querySelector('[data-assignment-configure="image"]')?.textContent).toContain('Configure images');
+    expect(textCard.textContent).toContain('Connection details');
+    expect(imageCard.textContent).toContain('Connection details');
+    expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
   });
 });
