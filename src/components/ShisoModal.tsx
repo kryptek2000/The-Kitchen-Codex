@@ -211,6 +211,7 @@ import {
 } from '../core/shiso/creationTaskIdentity';
 import { buildIdentityDisclosure } from '../core/shiso/disclosure';
 import { classifySaveIntent, recipeIdentityOf } from '../core/shiso/saveAuthorization';
+import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
 import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../schema/generatedRecipe';
 import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE, generatedDraftToObsidianRecipe } from '../application/createForMe';
@@ -377,6 +378,7 @@ export interface ShisoModalProps {
     readonly retentionPercent?: number;
     readonly rationale: string;
     readonly limitations?: string;
+    readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
   }) => import('../core/shiso/protocol').ShisoCookingAdjustmentOutcome;
   readonly requestIndependentNutritionCookingProposals?: (input: {
     readonly signal?: AbortSignal;
@@ -1385,6 +1387,7 @@ export function ShisoModal({
     applied: false,
     recipeIdentity: '',
     vaultScope: '',
+    restrictions: null as ShisoTurnRestrictions | null,
   });
   const activeTurnControllerRef = useRef<AbortController | null>(null);
   // One non-revivable transcript owner per mounted surface. Compact/full
@@ -2321,7 +2324,10 @@ export function ShisoModal({
     nutritionPreview: shiso.snapshot?.preview ?? null,
     nutritionWorkingApplied: shiso.workingRecipe?.nutrition_unsaved === true,
     recipeDigest: shiso.snapshot?.recipeDigest ?? null,
+    recipeKey: shiso.snapshot?.recipeKey ?? null,
+    sessionIdentity: shiso.snapshot?.sessionIdentity ?? null,
     reviewIdentity: shiso.snapshot?.reviewIdentity,
+    reviewRevision: shiso.snapshot?.reviewRevision ?? null,
     researchEligibleRefs: shiso.snapshot?.researchEligibleRefs ?? [],
     brandedEligibleRefs: shiso.snapshot?.brandedEligibleRefs ?? [],
     nutrientCoverage: shiso.snapshot?.nutrientCoverage ?? [],
@@ -2344,7 +2350,10 @@ export function ShisoModal({
     nutritionPreview: shiso.snapshot?.preview ?? null,
     nutritionWorkingApplied: shiso.workingRecipe?.nutrition_unsaved === true,
     recipeDigest: shiso.snapshot?.recipeDigest ?? null,
+    recipeKey: shiso.snapshot?.recipeKey ?? null,
+    sessionIdentity: shiso.snapshot?.sessionIdentity ?? null,
     reviewIdentity: shiso.snapshot?.reviewIdentity,
+    reviewRevision: shiso.snapshot?.reviewRevision ?? null,
     researchEligibleRefs: shiso.snapshot?.researchEligibleRefs ?? [],
     brandedEligibleRefs: shiso.snapshot?.brandedEligibleRefs ?? [],
     nutrientCoverage: shiso.snapshot?.nutrientCoverage ?? [],
@@ -2461,7 +2470,10 @@ export function ShisoModal({
               unsaved: current.nutritionUnsaved,
               workingCopyApplied: workingApplied,
               recipeDigest: current.recipeDigest,
+              recipeKey: current.recipeKey,
+              sessionIdentity: current.sessionIdentity,
               reviewIdentity: current.reviewIdentity,
+              reviewRevision: current.reviewRevision,
               nutrientCoverage: current.nutrientCoverage,
               nutrientSupplements: current.nutrientSupplements,
               preview: current.nutritionPreview,
@@ -2734,6 +2746,20 @@ export function ShisoModal({
           return undefined;
         }
         return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingAdjustment']>>[0]) => {
+          const restrictions = nutritionSavePolicyRef.current.restrictions;
+          if (
+            restrictions !== null &&
+            (restrictions.readOnly || restrictions.prohibitWorkingReviewMutation)
+          ) {
+            return {
+              ok: false,
+              line_ref: input.lineRef,
+              summary: 'The current instruction is read-only or prohibits changing the nutrition review; nothing was changed, applied, or saved.',
+              recalculation: 'absent' as const,
+              working_unsaved: false,
+              code: 'operation_prohibited',
+            };
+          }
           if (preferIndependent && applyIndependentNutritionCookingAdjustment !== undefined) {
             const result = await applyIndependentNutritionCookingAdjustment(input);
             if (
@@ -2816,6 +2842,22 @@ export function ShisoModal({
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionReview;
         if (!cardOwnerAvailable && applyIndependentNutritionReview === undefined) return undefined;
         return async (): Promise<ShisoNutritionReviewApplyResult> => {
+          const restrictions = nutritionSavePolicyRef.current.restrictions;
+          if (
+            restrictions !== null &&
+            (
+              restrictions.readOnly ||
+              restrictions.prohibitWorkingReviewMutation ||
+              restrictions.prohibitApply ||
+              restrictions.prohibitRecipeMutation
+            )
+          ) {
+            return {
+              ok: false,
+              applied: false,
+              message: 'The current instruction prohibits applying changes to the recipe in this turn. Nothing was applied or saved.',
+            };
+          }
           // A correction owns a freshly recalculated independent review. The
           // mounted card may still hold the pre-correction saved review; using it
           // here was the stale-review registration failure. The same owner rule
@@ -3337,6 +3379,23 @@ export function ShisoModal({
         if (!shisoRef.current.canSaveWorkingRecipe) return undefined;
         return () => {
           const policy = nutritionSavePolicyRef.current;
+          const restrictions = policy.restrictions;
+          if (
+            restrictions !== null &&
+            (
+              restrictions.readOnly ||
+              restrictions.prohibitSave ||
+              restrictions.prohibitApply ||
+              restrictions.prohibitRecipeMutation
+            )
+          ) {
+            return Promise.resolve({
+              ok: false,
+              saved: false,
+              reason_code: 'not_authorized' as const,
+              message: 'The current instruction prohibits saving in this turn. Nothing was saved.',
+            });
+          }
           if (policy.allowed && policy.applied) {
             return shisoRef.current.saveWorkingRecipe({
               via: 'standing_nutrition',
@@ -4157,6 +4216,7 @@ export function ShisoModal({
     // message that does not ask to save, which clears any previous turn's
     // authorization. The model never sees or influences this decision.
     const saveIntent = classifySaveIntent(message);
+    const turnRestrictions = classifyTurnRestrictions(message);
     if (saveIntent.authorized && imageState.phase !== 'idle') {
       const report = await saveActiveImagePreview();
       setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: report, tools: ['image workflow'] }]);
@@ -4173,10 +4233,12 @@ export function ShisoModal({
       allowed:
         nutritionAuthority.enabled &&
         nutritionAuthority.vaultScope.length > 0 &&
-        saveIntent.reason !== 'save_negated',
+        saveIntent.reason !== 'save_negated' &&
+        !turnRestrictions.restricted,
       applied: false,
       recipeIdentity: authorizationRecipeIdentity,
       vaultScope: nutritionAuthority.vaultScope,
+      restrictions: turnRestrictions,
     };
     shisoRef.current.issueSaveAuthorization({
       authorized: saveIntent.authorized,

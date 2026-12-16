@@ -38,6 +38,12 @@ import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
 import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
 import { selectAuthenticatedNutritionSource } from '../core/nutritionV2/phase4/sourceSelection';
+import {
+  captureCookingEvidenceFromPhase4,
+  cookingEvidenceBindingMatchesForTarget,
+  cookingReviewSourceRevision,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
 
 export interface ShisoNutritionReviewSeed {
   /**
@@ -77,9 +83,14 @@ export interface ShisoNutritionReviewController {
     readonly retentionPercent?: number;
     readonly rationale: string;
     readonly limitations?: string;
+    readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
   }) => ShisoCookingAdjustmentOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
+  /** Application-controlled evidence binding for pending culinary judgments. */
+  readonly getCookingEvidenceBinding?: (
+    lineRefs?: readonly string[],
+  ) => ShisoCookingEvidenceBinding | null;
 }
 
 function buildAnalysisOutcome(
@@ -502,6 +513,21 @@ export function createShisoNutritionReviewController(
     }
   }
 
+  const getCookingEvidenceBinding = (
+    lineRefs?: readonly string[],
+  ): ShisoCookingEvidenceBinding | null => {
+    const refs = lineRefs !== undefined
+      ? lineRefs
+      : (state.preview?.ingredients.map((entry) => entry.line_ref) ?? []);
+    if (refs.length === 0) return null;
+    return captureCookingEvidenceFromPhase4({
+      state,
+      recipe,
+      reviewIdentity: `${identity}|${recipeKey}|${state.baseServings}`,
+      lineRefs: refs,
+    });
+  };
+
   const getSnapshot = (): ShisoNutritionSnapshot => {
     const rowsForDisplay = getLiveRows();
     const contributions = state.aiNutrition?.recipe_key === recipeKey && state.aiNutrition.servings === state.baseServings
@@ -519,6 +545,7 @@ export function createShisoNutritionReviewController(
       aiContributions: contributions,
       recipeDigest: state.preview?.ingredient_digest ?? null,
       reviewIdentity: `${identity}|${recipeKey}|${state.baseServings}`,
+      reviewRevision: cookingReviewSourceRevision(state, recipeKey),
       nutrientCoverage,
       preview: state.preview,
     };
@@ -626,7 +653,14 @@ export function createShisoNutritionReviewController(
         working_unsaved: true,
       };
     },
-    applyCookingAdjustment: ({ lineRef, decision, retentionPercent, rationale, limitations }) => {
+    applyCookingAdjustment: ({
+      lineRef,
+      decision,
+      retentionPercent,
+      rationale,
+      limitations,
+      expectedEvidenceBinding,
+    }) => {
       const failed = (code: string, summary: string): ShisoCookingAdjustmentOutcome => ({
         ok: false,
         line_ref: lineRef,
@@ -637,6 +671,18 @@ export function createShisoNutritionReviewController(
       });
       if (!state.rows.some((row) => row.line_ref === lineRef)) {
         return failed('stale_recipe', 'That ingredient line is no longer part of the current nutrition review.');
+      }
+      if (expectedEvidenceBinding !== undefined) {
+        const currentBinding = getCookingEvidenceBinding([lineRef]);
+        if (
+          currentBinding === null ||
+          !cookingEvidenceBindingMatchesForTarget(expectedEvidenceBinding, currentBinding, lineRef)
+        ) {
+          return failed(
+            'stale_recipe',
+            'The nutrition evidence changed while the culinary estimate was running; the obsolete cooking-retention decision was discarded and nothing was applied or saved.',
+          );
+        }
       }
       const result = applyCookingAdjustmentProposals(session, adapted, state, [{
         line_ref: lineRef,
@@ -672,5 +718,6 @@ export function createShisoNutritionReviewController(
     },
     getState: () => state,
     getSnapshot,
+    getCookingEvidenceBinding,
   };
 }

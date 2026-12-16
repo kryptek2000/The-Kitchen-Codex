@@ -139,6 +139,7 @@ import {
   verifyUsdaBrandedContributionsForApply,
 } from './application/nutritionBrandedFoods';
 import { brandedReviewIdentity } from './core/nutritionV2/brandedEvidenceTrust';
+import { sameCookingEvidenceBinding } from './core/shiso/cookingEvidenceBinding';
 import {
   NUTRITION_AI_REFRESHING_MESSAGE,
   UNAVAILABLE_EFFECTIVE_CAPABILITIES,
@@ -4780,6 +4781,7 @@ export default function App({
     readonly retentionPercent?: number;
     readonly rationale: string;
     readonly limitations?: string;
+    readonly expectedEvidenceBinding?: import('./core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
   }): import('./core/shiso/protocol').ShisoCookingAdjustmentOutcome => {
     const controller = shisoNutritionReviewRef.current;
     const currentRecipe = shisoSelectedRecipeForReviewRef.current;
@@ -5262,6 +5264,8 @@ export default function App({
         code: 'stale_recipe',
       };
     }
+    const supportsBinding = typeof controller.getCookingEvidenceBinding === 'function';
+    const bindingBefore = supportsBinding ? controller.getCookingEvidenceBinding!() : null;
     const outcome = await handleEvaluateAdvancedNutritionCooking({
       session: controller.session,
       adapted: adaptation.recipe.adapted,
@@ -5269,6 +5273,27 @@ export default function App({
       recipe: controller.recipe,
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
     });
+    if (supportsBinding) {
+      const afterController = shisoNutritionReviewRef.current;
+      const afterRecipe = shisoSelectedRecipeForReviewRef.current;
+      const sameOwner = afterController === controller
+        && afterRecipe !== null
+        && sameCanonicalRecipeIdentity(controller.recipe, afterRecipe);
+      const bindingAfter = sameOwner ? controller.getCookingEvidenceBinding!() : null;
+      if (
+        bindingBefore === null ||
+        !sameOwner ||
+        bindingAfter === null ||
+        !sameCookingEvidenceBinding(bindingBefore, bindingAfter)
+      ) {
+        return {
+          ok: false,
+          message: 'The recipe, review, source, or Vault evidence changed while the culinary estimate was running; the obsolete estimate was discarded and nothing was applied or saved.',
+          aiAttempted: outcome.aiAttempted === true,
+          code: 'stale_evidence',
+        };
+      }
+    }
     return {
       ok: outcome.ok,
       ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),

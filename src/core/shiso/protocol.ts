@@ -1230,6 +1230,7 @@ export type ShisoObservation = ShisoObservationOk | ShisoObservationFail;
 export type ShisoObservationFailureCode =
   | 'invalid_request'
   | 'invalid_arguments'
+  | 'operation_prohibited'
   | 'vault_unavailable'
   | 'vault_recipe_not_found'
   | 'vault_selection_rejected'

@@ -57,12 +57,53 @@ import {
 } from './shisoTaskEvidence';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
+import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
+import {
+  sameCookingEvidenceBinding,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
+import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
+import { cookingAdjustedGrams } from '../core/nutritionV2/calculation/cookingAdjustment';
 import {
   projectIngredientAlternatives,
   selectDeterministicVolumePortionIndex,
 } from '../core/nutritionV2/phase4';
 import { parseIngredient } from '../core/nutritionV2/matching/parse';
 import { selectCookingRetentionCandidateTargets } from './nutritionAiCooking';
+
+function contextualToolContext(
+  ctx: ShisoToolContext,
+  overrides: {
+    readonly turnRestrictions?: ShisoTurnRestrictions;
+    readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding;
+  },
+): ShisoToolContext {
+  const hasRestrictions = overrides.turnRestrictions !== undefined;
+  const hasBinding = overrides.trustedCookingEvidenceBinding !== undefined;
+  if (!hasRestrictions && !hasBinding) return ctx;
+  return new Proxy(ctx, {
+    get(target, property, receiver) {
+      if (property === 'turnRestrictions' && hasRestrictions) return overrides.turnRestrictions;
+      if (property === 'trustedCookingEvidenceBinding' && hasBinding) return overrides.trustedCookingEvidenceBinding;
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (property === 'turnRestrictions' && hasRestrictions) {
+        return { value: overrides.turnRestrictions, enumerable: true, configurable: true, writable: false };
+      }
+      if (property === 'trustedCookingEvidenceBinding' && hasBinding) {
+        return { value: overrides.trustedCookingEvidenceBinding, enumerable: true, configurable: true, writable: false };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    ownKeys(target) {
+      const keys = Reflect.ownKeys(target);
+      if (hasRestrictions && !keys.includes('turnRestrictions')) keys.push('turnRestrictions');
+      if (hasBinding && !keys.includes('trustedCookingEvidenceBinding')) keys.push('trustedCookingEvidenceBinding');
+      return keys;
+    },
+  }) as ShisoToolContext;
+}
 
 /** How many verified findings survive across turns for continuation. */
 const MAX_RETAINED_FINDINGS = 12;
@@ -82,6 +123,12 @@ async function tryDeterministicEdit(
 ): Promise<{ readonly message: string; readonly summary: string } | null> {
   const recipe = toolContext.recipe;
   if (recipe === null || toolContext.applyIngredientEdits === undefined) return null;
+  const restrictions = toolContext.turnRestrictions;
+  if (
+    restrictions !== undefined &&
+    restrictions.restricted &&
+    (restrictions.readOnly || restrictions.prohibitRecipeMutation)
+  ) return null;
   // A message that asks to save goes through the full conversation + the save
   // authorization gate; this path never writes to the Vault.
   if (classifySaveIntent(userMessage).authorized) return null;
@@ -251,6 +298,7 @@ async function tryDeterministicNutritionSourceSelection(
       if (portionIndex === undefined) continue;
       const trustedContext: ShisoToolContext = {
         ...toolContext,
+        ...(toolContext.turnRestrictions !== undefined ? { turnRestrictions: toolContext.turnRestrictions } : {}),
         isTrustedNutritionSourceSelection: (lineRef, description) =>
           (toolContext.isTrustedNutritionSourceSelection?.(lineRef, description) === true) ||
           (lineRef === line.line_ref && userNamedBranch(userMessage, description)),
@@ -391,9 +439,49 @@ interface CookingRetentionProgress {
   readonly responded: boolean;
 }
 
+function buildReadOnlyAdvisoryMessage(
+  resultMessage: string,
+  proposals: ReadonlyArray<import('../core/shiso/protocol').ShisoCookingRetentionProposal>,
+  targets: ReadonlyArray<CookingRetentionTarget>,
+): string {
+  const round = (value: number): number => Math.round(value * 10) / 10;
+  const actionable = proposals.filter((proposal) => proposal.decision !== 'no_adjustment');
+  if (actionable.length === 0) {
+    return `${resultMessage} Read-only advisory: no cooking-retention adjustment was suggested; the authored quantities remain unchanged. The active nutrition review, recipe, and Vault were not changed; nothing was applied or saved.`.replace(/\s+/g, ' ').trim();
+  }
+  const lines = actionable.map((proposal) => {
+    const target = targets.find((entry) => entry.line_ref === proposal.line_ref);
+    const source = target !== undefined && Number.isFinite(target.resolved_grams)
+      ? round(target.resolved_grams)
+      : null;
+    const rationale = proposal.rationale.trim().length > 0
+      ? ` Rationale: ${proposal.rationale.trim()}`
+      : '';
+    const limitations = proposal.limitations !== undefined && proposal.limitations.trim().length > 0
+      ? ` Limitation: ${proposal.limitations.trim()}`
+      : '';
+    if (proposal.decision === 'retained_percent') {
+      const percent = proposal.retention_percent;
+      const consumed = typeof percent === 'number' && source !== null
+        ? cookingAdjustedGrams(source, percent)
+        : undefined;
+      if (typeof percent === 'number' && consumed !== undefined && source !== null) {
+        return `${proposal.line_ref}: ${round(consumed)} g of ${source} g retained (${Math.round(percent * 100) / 100}%) (disclosed SHISO culinary estimate, not USDA evidence).${rationale}${limitations}`;
+      }
+      return `${proposal.line_ref}: advisory retained percentage ${typeof percent === 'number' ? `${percent}%` : 'unavailable'} could not be safely calculated against the current source mass; no value was applied.${rationale}${limitations}`;
+    }
+    if (proposal.decision === 'discarded') {
+      return `${proposal.line_ref}: discarded/not consumed (0 g${source !== null ? ` of ${source} g` : ''} contributes).${rationale}${limitations}`;
+    }
+    return `${proposal.line_ref}: cooking retention unresolved; the line would be withheld from definitive totals and coverage remains partial.${rationale}${limitations}`;
+  });
+  return `${resultMessage} Read-only advisory (no active review, recipe, or Vault changes): ${lines.join(' ')} The active nutrition review remains unchanged; nothing was applied or saved.`.replace(/\s+/g, ' ').trim();
+}
+
 async function applyCookingRetentionEstimate(
   ctx: ShisoToolContext,
   targets: ReadonlyArray<CookingRetentionTarget>,
+  restrictions: ShisoTurnRestrictions,
   signal?: AbortSignal,
 ): Promise<CookingRetentionProgress> {
   const respondedFailure = (message: string, toolsUsed: readonly string[] = [], observations: readonly ShisoObservation[] = []): CookingRetentionProgress => ({
@@ -407,11 +495,16 @@ async function applyCookingRetentionEstimate(
   if (ctx.recipe === null || ctx.recipe === undefined || targets.length === 0) {
     return respondedFailure('No resolved cooking-retention line is available to estimate.');
   }
-  if (ctx.applyNutritionCookingAdjustment === undefined) {
+  if (!restrictions.prohibitWorkingReviewMutation && ctx.applyNutritionCookingAdjustment === undefined) {
     return respondedFailure('The application-owned nutrition review does not accept cooking adjustments right now.');
   }
   if (ctx.proposeNutritionCookingRetention === undefined) {
     return respondedFailure('The active nutrition owner cannot request culinary-model cooking-retention analysis right now; nothing was applied or saved.');
+  }
+  const targetRefs = targets.map((target) => target.line_ref);
+  const requestBinding = captureCookingEvidenceFromToolContext(ctx, targetRefs);
+  if (requestBinding === null) {
+    return respondedFailure('The nutrition evidence could not be bound before cooking-retention analysis; nothing was requested, applied, or saved.');
   }
   let result;
   try {
@@ -425,10 +518,25 @@ async function applyCookingRetentionEstimate(
   if (result.ok !== true) {
     return respondedFailure(result.message || 'SHISO culinary analysis failed; nothing was applied or saved.');
   }
+  const acceptanceBinding = captureCookingEvidenceFromToolContext(ctx, targetRefs);
+  if (!sameCookingEvidenceBinding(requestBinding, acceptanceBinding)) {
+    return respondedFailure('The recipe, review, source, or Vault evidence changed while the culinary estimate was running; the obsolete estimate was discarded and nothing was applied or saved.');
+  }
   const proposals = result.proposals ?? [];
+  if (restrictions.prohibitWorkingReviewMutation) {
+    return {
+      ok: true,
+      toolsUsed: Object.freeze([]),
+      observations: Object.freeze([]),
+      message: buildReadOnlyAdvisoryMessage(result.message, proposals, targets),
+      applied: false,
+      responded: true,
+    };
+  }
   const actionable = proposals.filter((proposal) => proposal.decision !== 'no_adjustment');
   const toolsUsed: string[] = [];
   const observations: ShisoObservation[] = [];
+  const trustedCtx = contextualToolContext(ctx, { trustedCookingEvidenceBinding: requestBinding });
   for (const proposal of actionable) {
     if (signal?.aborted) break;
     const observation = await executeShisoTool({
@@ -441,20 +549,24 @@ async function applyCookingRetentionEstimate(
         : {}),
       rationale: proposal.rationale,
       ...(proposal.limitations !== undefined ? { limitations: proposal.limitations } : {}),
-    }, ctx, signal);
+    }, trustedCtx, signal);
     toolsUsed.push('set_cooking_adjustment');
     observations.push(observation);
   }
   const succeeded = observations.filter((observation): observation is Extract<ShisoObservation, { ok: true }> => observation.ok);
-  if (actionable.length > 0 && succeeded.length === 0) {
-    const firstFailure = observations.find((observation) => !observation.ok) as Extract<ShisoObservation, { ok: false }> | undefined;
+  const failedAdjustment = observations.find((observation) => !observation.ok) as
+    | Extract<ShisoObservation, { ok: false }>
+    | undefined;
+  if (failedAdjustment !== undefined) {
+    // A batch is all-or-nothing at the Apply/Save boundary: any stale or
+    // rejected adjustment stops this turn without applying or saving it.
     return respondedFailure(
-      firstFailure?.message ?? 'The cooking-retention proposal could not be applied.',
+      failedAdjustment.message || 'The cooking-retention proposal could not be applied.',
       toolsUsed,
       observations,
     );
   }
-  const review = await executeShisoTool({ tool: 'get_nutrition_review', include_ingredients: false }, ctx, signal);
+  const review = await executeShisoTool({ tool: 'get_nutrition_review', include_ingredients: false }, trustedCtx, signal);
   toolsUsed.push('get_nutrition_review');
   observations.push(review);
   const reviewData = review.ok ? review.data : {};
@@ -1438,6 +1550,11 @@ export async function runShisoConversationTurn(
    * user message before model execution; the model cannot alter it.
    */
   const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
+  const turnRestrictions = classifyTurnRestrictions(trimmed);
+  const restrictedToolContext = contextualToolContext(deps.toolContext, { turnRestrictions });
+  if (restrictedToolContext !== deps.toolContext) {
+    deps = { ...deps, toolContext: restrictedToolContext };
+  }
   let working: ShisoConversationState = deps.retry === true
     ? state
     : appendShisoMessage(state, { role: 'user', text: trimmed });
@@ -1631,7 +1748,7 @@ export async function runShisoConversationTurn(
         }
         // Otherwise fall through to the existing nutrition-completion shortcut.
       } else {
-        const progress = await applyCookingRetentionEstimate(cookingContext, allCookingTargets, deps.signal);
+        const progress = await applyCookingRetentionEstimate(cookingContext, allCookingTargets, turnRestrictions, deps.signal);
         if (deps.signal?.aborted) return cancelled(working, [...toolsUsed, ...initTools, ...progress.toolsUsed]);
         if (progress.responded) {
           let next = working;
@@ -1645,28 +1762,43 @@ export async function runShisoConversationTurn(
           const explicitSave = saveIntent.authorized;
           const explicitApply = requestsAffirmativeNutritionApply(trimmed);
           const standingSave = deps.nutritionAuthority?.enabled === true;
-          if (progress.applied && (explicitSave || explicitApply || standingSave) && saveIntent.reason !== 'save_negated') {
+          const reviewMutationBlocked = turnRestrictions.readOnly || turnRestrictions.prohibitWorkingReviewMutation;
+          const applyBlocked = reviewMutationBlocked || turnRestrictions.prohibitApply || turnRestrictions.prohibitRecipeMutation;
+          const saveBlocked = turnRestrictions.readOnly || turnRestrictions.prohibitSave || turnRestrictions.prohibitRecipeMutation || turnRestrictions.prohibitApply;
+          const explicitApplyAllowed = progress.applied && explicitApply && !applyBlocked;
+          const autoStandingAllowed = progress.applied
+            && standingSave
+            && !turnRestrictions.restricted
+            && saveIntent.reason !== 'save_negated';
+          const explicitSaveAllowed = progress.applied
+            && explicitSave
+            && !turnRestrictions.restricted
+            && saveIntent.reason !== 'save_negated';
+          const mayApply = explicitApplyAllowed || autoStandingAllowed || explicitSaveAllowed;
+          const maySave = mayApply
+            && (explicitSave || standingSave)
+            && !saveBlocked
+            && saveIntent.reason !== 'save_negated';
+          if (mayApply) {
             message = message.replace(/The working review was recalculated; nothing was applied(?: to the recipe)? or saved yet\.?/i, '').trim();
-            if (explicitApply || explicitSave || standingSave) {
-              const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, cookingContext, deps.signal);
-              usedTools.push('apply_nutrition_review');
-              for (const observation of [applied]) {
-                if (observation.ok) next = recordFinding(next, { tool: observation.tool, ok: true, summary: observation.summary });
-              }
-              if (applied.ok) {
-                if (explicitSave || standingSave) {
-                  const saved = await executeShisoTool({ tool: 'save_working_recipe' }, cookingContext, deps.signal);
-                  usedTools.push('save_working_recipe');
-                  if (saved.ok) next = recordFinding(next, { tool: saved.tool, ok: true, summary: saved.summary });
-                  message = saved.ok && saved.data['saved'] === true
-                    ? `${message} ${standingSave ? 'Standing nutrition authority applied' : 'The explicit save applied'} the reviewed result and the canonical Vault save confirmed persistence.`.replace(/\s+/g, ' ').trim()
-                    : `${message} The review was applied to the working recipe, but Vault persistence was not confirmed: ${saved.ok ? saved.summary : (saved as Extract<ShisoObservation, { ok: false }>).message}`.replace(/\s+/g, ' ').trim();
-                } else {
-                  message = `${message} The reviewed cooking adjustment was applied to the working recipe (unsaved); nothing was saved.`.replace(/\s+/g, ' ').trim();
-                }
+            const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, cookingContext, deps.signal);
+            usedTools.push('apply_nutrition_review');
+            for (const observation of [applied]) {
+              if (observation.ok) next = recordFinding(next, { tool: observation.tool, ok: true, summary: observation.summary });
+            }
+            if (applied.ok) {
+              if (maySave) {
+                const saved = await executeShisoTool({ tool: 'save_working_recipe' }, cookingContext, deps.signal);
+                usedTools.push('save_working_recipe');
+                if (saved.ok) next = recordFinding(next, { tool: saved.tool, ok: true, summary: saved.summary });
+                message = saved.ok && saved.data['saved'] === true
+                  ? `${message} ${standingSave ? 'Standing nutrition authority applied' : 'The explicit save applied'} the reviewed result and the canonical Vault save confirmed persistence.`.replace(/\s+/g, ' ').trim()
+                  : `${message} The review was applied to the working recipe, but Vault persistence was not confirmed: ${saved.ok ? saved.summary : (saved as Extract<ShisoObservation, { ok: false }>).message}`.replace(/\s+/g, ' ').trim();
               } else {
-                message = `${message} The application could not apply this review: ${(applied as Extract<ShisoObservation, { ok: false }>).message} Nothing was saved.`.replace(/\s+/g, ' ').trim();
+                message = `${message} The reviewed cooking adjustment was applied to the working recipe (unsaved); nothing was saved.`.replace(/\s+/g, ' ').trim();
               }
+            } else {
+              message = `${message} The application could not apply this review: ${(applied as Extract<ShisoObservation, { ok: false }>).message} Nothing was saved.`.replace(/\s+/g, ' ').trim();
             }
           }
           next = appendShisoMessage(next, { role: 'assistant', text: message, proposalCount: 0 });
@@ -1904,7 +2036,7 @@ export async function runShisoConversationTurn(
     let cookingProgress: CookingRetentionProgress | null = null;
     if (result.ok && !requiresAlternativeChoice && cookingTargets.length > 0) {
       if (requestsCookingRetentionEstimate(trimmed)) {
-        cookingProgress = await applyCookingRetentionEstimate(deps.toolContext, cookingTargets, deps.signal);
+        cookingProgress = await applyCookingRetentionEstimate(deps.toolContext, cookingTargets, turnRestrictions, deps.signal);
         if (cookingProgress.responded) {
           cookingEstimateMessage = cookingProgress.message;
         } else {
@@ -1930,9 +2062,11 @@ export async function runShisoConversationTurn(
       ? `${selectedProgress}${pendingQuestion ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`
       : requiresCookingChoice
         ? `${selectedProgress}${cookingClarificationText} Nothing was applied or saved.`
-        : culinaryProgress.selected > 0
-          ? `${selectedProgress}The prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.`
-          : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
+        : (turnRestrictions.readOnly || turnRestrictions.prohibitWorkingReviewMutation)
+          ? 'Read-only instruction honored: the active nutrition review, recipe, and Vault were not changed; nothing was applied or saved.'
+          : culinaryProgress.selected > 0
+            ? `${selectedProgress}The prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.`
+            : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
     const shortcutTools = [
       ...culinaryProgress.tools,
       ...(ownerRefreshUsed && !culinaryProgress.tools.includes('run_nutrition_analysis')
@@ -1955,7 +2089,14 @@ export async function runShisoConversationTurn(
     const saveIntent = classifySaveIntent(trimmed);
     const explicitSave = saveIntent.authorized;
     const standingSave = deps.nutritionAuthority?.enabled === true;
-    if (!requiresAlternativeChoice && !requiresCookingChoice && result.ok && (explicitSave || standingSave) && saveIntent.reason !== 'save_negated') {
+    if (
+      !requiresAlternativeChoice &&
+      !requiresCookingChoice &&
+      result.ok &&
+      (explicitSave || standingSave) &&
+      saveIntent.reason !== 'save_negated' &&
+      !turnRestrictions.restricted
+    ) {
       shortcutTools.push('apply_nutrition_review');
       const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, deps.toolContext, deps.signal);
       const appliedSummary = applied.ok ? applied.summary : (applied as Extract<ShisoObservation, { ok: false }>).message;
@@ -2966,7 +3107,12 @@ export async function runShisoConversationTurn(
     // here. This is the same save tool and the same per-turn authorization slot;
     // it is a deterministic completion, not a new write authority.
     let saveFallbackText: string | null = null;
-    const saveRequested = classifySaveIntent(trimmed).authorized;
+    const saveRequested = classifySaveIntent(trimmed).authorized
+      && !turnRestrictions.readOnly
+      && !turnRestrictions.prohibitWorkingReviewMutation
+      && !turnRestrictions.prohibitRecipeMutation
+      && !turnRestrictions.prohibitApply
+      && !turnRestrictions.prohibitSave;
     // The ledger, not the cache, is authoritative for whether a Save was
     // already attempted. A failed Save is deliberately evicted from the cache
     // so it can be retried; that must not cause an automatic fallback Save.

@@ -51,6 +51,15 @@ import {
 } from '../core/shiso/protocol';
 
 import { buildKitchenTask } from './shisoKitchenTask';
+import {
+  cookingEvidenceBindingMatchesForTarget,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
+import {
+  prohibitedTurnOperation,
+  type ShisoTurnRestrictions,
+} from '../core/shiso/turnRestrictions';
+import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
 
@@ -201,8 +210,13 @@ export interface ShisoToolContext {
     readonly workingCopyApplied?: boolean;
     /** Canonical ingredient digest of the open review, when available. */
     readonly recipeDigest?: string | null;
+    /** Canonical review/recipe binding fields, when the owner publishes them. */
+    readonly recipeKey?: string | null;
+    readonly sessionIdentity?: string | null;
     /** Current review/session identity (same canonical binding as Apply). */
     readonly reviewIdentity?: string;
+    /** Authoritative source/review revision excluding cooking adjustments. */
+    readonly reviewRevision?: string | null;
     /** Whole-recipe 34-nutrient coverage from the existing calculated preview. */
     readonly nutrientCoverage?: ReadonlyArray<ShisoNutrientCoverageEntry>;
     /** Accepted supplemental AI estimates for source-backed nutrient gaps. */
@@ -321,6 +335,10 @@ export interface ShisoToolContext {
     | undefined;
   /** Internal per-turn grant id injected by the conversation runner, not the model. */
   trustedCorrectionGrantId?: string | undefined;
+  /** Internal primitive current-turn operation restrictions; never model-supplied. */
+  readonly turnRestrictions?: ShisoTurnRestrictions | undefined;
+  /** Internal accepted batch evidence binding for pending culinary judgments. */
+  readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding | undefined;
   /**
    * H-2. Applies every supported AUTHENTICATED nutrition correction to the
    * working review through the component that owns the Phase 4 reducer, then
@@ -349,6 +367,7 @@ export interface ShisoToolContext {
         readonly retentionPercent?: number;
         readonly rationale: string;
         readonly limitations?: string;
+        readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
       }) => Promise<ShisoCookingAdjustmentOutcome>)
     | undefined;
   /** ASA-06-F1. Requests bounded model/fallback cooking proposals through the active owner. */
@@ -4081,6 +4100,19 @@ async function setCookingAdjustment(
   } else {
     return failAdjust('invalid_request', 'That cooking-adjustment decision is not supported.');
   }
+  const expectedEvidenceBinding = ctx.trustedCookingEvidenceBinding;
+  if (expectedEvidenceBinding !== undefined) {
+    const currentBinding = captureCookingEvidenceFromToolContext(ctx, [lineRef]);
+    if (
+      currentBinding === null ||
+      !cookingEvidenceBindingMatchesForTarget(expectedEvidenceBinding, currentBinding, lineRef, { includeVault: true })
+    ) {
+      return failAdjust(
+        'stale_recipe',
+        'The nutrition evidence changed while the culinary estimate was running; the obsolete cooking-retention decision was discarded and nothing was applied or saved.',
+      );
+    }
+  }
   let outcome: ShisoCookingAdjustmentOutcome;
   try {
     outcome = await ctx.applyNutritionCookingAdjustment({
@@ -4091,6 +4123,7 @@ async function setCookingAdjustment(
         : {}),
       rationale,
       ...(limitations !== undefined ? { limitations } : {}),
+      ...(expectedEvidenceBinding !== undefined ? { expectedEvidenceBinding } : {}),
     });
   } catch {
     return failAdjust('selection_rejected', 'The cooking adjustment could not be applied.');
@@ -4466,6 +4499,17 @@ export function executeShisoTool(
   currentInstruction?: string,
 ): ShisoObservation | Promise<ShisoObservation> {
   try {
+    const prohibited = prohibitedTurnOperation(args.tool, ctx.turnRestrictions);
+    if (prohibited !== null) {
+      const message = prohibited === 'save'
+        ? 'The current instruction prohibits saving in this turn; nothing was saved.'
+        : prohibited === 'apply'
+          ? 'The current instruction prohibits applying changes in this turn; nothing was applied or saved.'
+          : prohibited === 'recipe'
+            ? 'The current instruction prohibits changing the recipe in this turn; nothing was changed.'
+            : 'The current instruction prohibits changing the nutrition review in this turn; nothing was changed.';
+      return fail(args.tool, 'operation_prohibited', message);
+    }
     switch (args.tool) {
       case 'get_current_recipe':
         return getCurrentRecipe(ctx, args.instruction_offset ?? 0, args.instruction_limit ?? 12);

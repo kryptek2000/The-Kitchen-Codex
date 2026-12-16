@@ -50,6 +50,13 @@ import type { CodexNutritionV1, CodexNutritionV2, CodexNutritionV3, CodexNutriti
 import { buildShisoNutrientCoverage } from '../core/shiso/nutritionCoverage';
 import { brandedReviewIdentity } from '../core/nutritionV2/brandedEvidenceTrust';
 import {
+  captureCookingEvidenceFromPhase4,
+  cookingEvidenceBindingMatchesForTarget,
+  cookingReviewSourceRevision,
+  sameCookingEvidenceBinding,
+  type ShisoCookingEvidenceBinding,
+} from '../core/shiso/cookingEvidenceBinding';
+import {
   actionableExceptionRows,
   buildUserChoiceFromAiAmountOffer,
   ingredientEvidenceViews,
@@ -1757,6 +1764,10 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     () => brandedReviewIdentity(state.sessionIdentity ?? '', state.recipeKey ?? '', state.baseServings),
     [state.sessionIdentity, state.recipeKey, state.baseServings]
   );
+  const shisoReviewRevision = useMemo(
+    () => cookingReviewSourceRevision(state, state.recipeKey ?? ''),
+    [state]
+  );
   useEffect(() => {
     if (!session || !adaptation.ok) {
       shisoPublishNutrition(null);
@@ -1772,6 +1783,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       aiContributions: acceptedShisoContributions,
       recipeDigest: state.preview?.ingredient_digest ?? null,
       reviewIdentity: shisoReviewIdentity,
+      reviewRevision: shisoReviewRevision,
       researchEligibleRefs: shisoResearchEligibleRefs,
       brandedEligibleRefs: shisoBrandedEligibleRefs,
       nutrientCoverage: shisoNutrientCoverage,
@@ -1780,7 +1792,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     });
     return () => shisoPublishNutrition(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, adaptation.ok, liveRows, nutritionSummaryText, workingDirty, state.recipeKey, state.sessionIdentity, state.rows, acceptedShisoContributions, acceptedShisoSupplements, shisoResearchEligibleRefs, shisoBrandedEligibleRefs, shisoNutrientCoverage, shisoReviewIdentity]);
+  }, [session, adaptation.ok, liveRows, nutritionSummaryText, workingDirty, state.recipeKey, state.sessionIdentity, state.rows, acceptedShisoContributions, acceptedShisoSupplements, shisoResearchEligibleRefs, shisoBrandedEligibleRefs, shisoNutrientCoverage, shisoReviewIdentity, shisoReviewRevision]);
 
   const shisoRegisterAiNutrition = shiso.registerAiNutritionApplier;
   useEffect(() => shisoRegisterAiNutrition((contributions, supplements) => {
@@ -2089,7 +2101,14 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // bounded decision/percentage/rationale; the owner supplies every binding.
   useEffect(() => {
     if (shisoRegisterCookingAdjustment === undefined) return undefined;
-    return shisoRegisterCookingAdjustment(async ({ lineRef, decision, retentionPercent, rationale, limitations }) => {
+    return shisoRegisterCookingAdjustment(async ({
+      lineRef,
+      decision,
+      retentionPercent,
+      rationale,
+      limitations,
+      expectedEvidenceBinding,
+    }) => {
       const currentState = phase4StateRef.current;
       const failOutcome = (code: string, summary: string) => ({
         ok: false as const,
@@ -2105,6 +2124,27 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       }
       if (!currentState.rows.some((row) => row.line_ref === lineRef)) {
         return failOutcome('stale_recipe', 'That ingredient line is no longer part of the current authenticated review.');
+      }
+      if (expectedEvidenceBinding !== undefined) {
+        const currentBinding = captureCookingEvidenceFromPhase4({
+          state: currentState,
+          recipe,
+          reviewIdentity: brandedReviewIdentity(
+            currentState.sessionIdentity ?? '',
+            currentState.recipeKey ?? '',
+            currentState.baseServings,
+          ),
+          lineRefs: [lineRef],
+        });
+        if (
+          currentBinding === null ||
+          !cookingEvidenceBindingMatchesForTarget(expectedEvidenceBinding, currentBinding, lineRef)
+        ) {
+          return failOutcome(
+            'stale_recipe',
+            'The nutrition evidence changed while the culinary estimate was running; the obsolete cooking-retention decision was discarded and nothing was applied or saved.',
+          );
+        }
       }
       const result = applyCookingAdjustmentProposals(session, adapted, currentState, [{
         line_ref: lineRef,
@@ -2185,6 +2225,17 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           code: 'stale_recipe',
         };
       }
+      const bindingFor = (candidate: Phase4State): ShisoCookingEvidenceBinding | null => captureCookingEvidenceFromPhase4({
+        state: candidate,
+        recipe,
+        reviewIdentity: brandedReviewIdentity(
+          candidate.sessionIdentity ?? '',
+          candidate.recipeKey ?? '',
+          candidate.baseServings,
+        ),
+        lineRefs: candidate.preview?.ingredients.map((entry) => entry.line_ref) ?? [],
+      });
+      const requestBinding = bindingFor(currentState);
       try {
         const outcome = await onEvaluateCookingAdjustments({
           session,
@@ -2193,6 +2244,15 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           recipe,
           ...(signal !== undefined ? { signal } : {}),
         });
+        const afterBinding = bindingFor(phase4StateRef.current);
+        if (!sameCookingEvidenceBinding(requestBinding, afterBinding)) {
+          return {
+            ok: false,
+            message: 'The recipe, review, source, or Vault evidence changed while the culinary estimate was running; the obsolete estimate was discarded and nothing was applied or saved.',
+            aiAttempted: outcome.aiAttempted === true,
+            code: 'stale_evidence',
+          };
+        }
         return {
           ok: outcome.ok,
           ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),
@@ -3440,6 +3500,17 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     if (onEvaluateCookingAdjustments === undefined || !session || !adaptation.ok || baseState.recipeKey === null) {
       return { state: baseState, appliedCount: 0, message: '', aiAttempted: false, evaluated: false, failed: false };
     }
+    const bindingFor = (candidate: Phase4State): ShisoCookingEvidenceBinding | null => captureCookingEvidenceFromPhase4({
+      state: candidate,
+      recipe,
+      reviewIdentity: brandedReviewIdentity(
+        candidate.sessionIdentity ?? '',
+        candidate.recipeKey ?? '',
+        candidate.baseServings,
+      ),
+      lineRefs: candidate.preview?.ingredients.map((entry) => entry.line_ref) ?? [],
+    });
+    const requestBinding = bindingFor(baseState);
     let outcome;
     try {
       outcome = await onEvaluateCookingAdjustments({
@@ -3476,6 +3547,17 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         message: outcome.message ?? 'SHISO culinary analysis failed; nothing was applied or saved.',
         aiAttempted: outcome.aiAttempted === true,
         evaluated: outcome.aiAttempted === true,
+        failed: true,
+      };
+    }
+    const afterBinding = bindingFor(phase4StateRef.current);
+    if (!sameCookingEvidenceBinding(requestBinding, afterBinding)) {
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message: 'The recipe, review, source, or Vault evidence changed while the culinary estimate was running; the obsolete estimate was discarded and nothing was applied or saved.',
+        aiAttempted: outcome.aiAttempted === true,
+        evaluated: true,
         failed: true,
       };
     }

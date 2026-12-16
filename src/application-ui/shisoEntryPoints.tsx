@@ -94,6 +94,8 @@ export interface ShisoNutritionSnapshot {
   readonly recipeDigest?: string | null;
   /** Current review/session identity (same canonical binding as Apply). */
   readonly reviewIdentity?: string;
+  /** Authoritative source/review revision (excluding cooking-adjustment choices). */
+  readonly reviewRevision?: string;
   /**
    * Live application truth: the current unsaved working draft carries applied
    * nutrition. The review owner's preview is the calculation; this flag is the
@@ -313,6 +315,7 @@ export interface ShisoEntryPoints {
     readonly retentionPercent?: number;
     readonly rationale: string;
     readonly limitations?: string;
+    readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
   }) => Promise<ShisoCookingAdjustmentOutcome>;
   readonly canApplyNutritionCookingAdjustment: boolean;
   readonly registerNutritionCookingAdjustmentApplier: (
@@ -322,6 +325,7 @@ export interface ShisoEntryPoints {
       readonly retentionPercent?: number;
       readonly rationale: string;
       readonly limitations?: string;
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
     }) => Promise<ShisoCookingAdjustmentOutcome>,
   ) => () => void;
   readonly requestNutritionCookingProposals: (
@@ -586,6 +590,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       readonly retentionPercent?: number;
       readonly rationale: string;
       readonly limitations?: string;
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
     }) => Promise<ShisoCookingAdjustmentOutcome>) => {
       setNutritionCookingAdjustmentApplier(() => next);
       return () => setNutritionCookingAdjustmentApplier((current) => current === next ? null : current);
@@ -599,6 +604,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       readonly retentionPercent?: number;
       readonly rationale: string;
       readonly limitations?: string;
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
     }): Promise<ShisoCookingAdjustmentOutcome> => {
       if (nutritionCookingAdjustmentApplier === null) {
         return {
