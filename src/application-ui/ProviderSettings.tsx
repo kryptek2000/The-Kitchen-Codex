@@ -863,7 +863,7 @@ export function SelectionControlCard({
   onVerifyModel?: (modelId: string, profile?: OpenRouterProfile) => void;
   recipeVerifications?: Record<string, ModelVerificationView>;
   onVerifyRecipeModel?: (modelId: string) => void;
-  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean) => void;
+  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean, revision?: number) => void;
   /** AI-5D: forward a surface runtime-selection change up to the shell. */
   onSurfaceRuntimeChanged?: (kind: 'text' | 'image') => void;
 }) {
@@ -873,24 +873,29 @@ export function SelectionControlCard({
   const activeSource = effective.credentialSource ?? 'server_environment';
   // Session-configured truth is scoped to the EXACT provider it was reported for.
   // A late/old provider's status can never be shown as the newly selected one.
-  const [sessionStatus, setSessionStatus] = useState<{ providerId: string; configured: boolean } | null>(
-    null
-  );
+  const [sessionStatus, setSessionStatus] = useState<{
+    providerId: string;
+    configured: boolean;
+    revision: number;
+  } | null>(null);
   const lockedProviderId = selectedProvider?.providerId;
+  const activeProviderRef = useRef<string | undefined>(lockedProviderId);
+  activeProviderRef.current = lockedProviderId;
   const lockedModelId = draft.modelId;
   const sessionConfigured = resolveSessionConfigured(sessionStatus, lockedProviderId);
 
   const handleSessionStatusChange = useCallback(
-    (configured: boolean) => {
-      if (!lockedProviderId) return;
-      setSessionStatus({ providerId: lockedProviderId, configured });
+    (configured: boolean, revision = 0) => {
+      if (!lockedProviderId || activeProviderRef.current !== lockedProviderId) return;
+      setSessionStatus({ providerId: lockedProviderId, configured, revision });
     },
     [lockedProviderId]
   );
 
   useEffect(() => {
-    onSessionStatusChange?.(kind, sessionConfigured);
-  }, [kind, sessionConfigured, onSessionStatusChange]);
+    if (!sessionStatus || sessionStatus.providerId !== lockedProviderId) return;
+    onSessionStatusChange?.(kind, sessionConfigured, sessionStatus.revision);
+  }, [kind, lockedProviderId, sessionStatus, sessionConfigured, onSessionStatusChange]);
 
   // Compact panels receive EXACTLY the selected provider (never the full surface
   // list) AND an explicit lock. Provider ordering is never trusted.
@@ -1210,7 +1215,7 @@ export function ProviderSelectionPanel({
    * AI-5D: a session-only key became configured or unconfigured. Carries NO secret.
    * The listener may only treat this as "readiness may be stale".
    */
-  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean) => void;
+  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean, revision?: number) => void;
   /** A bounded diagnostic probe settled for the selected surface. */
   onConnectionTestSettled?: (kind: 'text' | 'image') => void;
   /** AI-5D: a surface's provider/model/credential-source selection or reset changed. */
@@ -1593,6 +1598,7 @@ export function ProviderSelectionPanel({
             onVerifyModel={verifyModel}
             recipeVerifications={recipeVerifications}
             onVerifyRecipeModel={verifyRecipeModel}
+            onSessionStatusChange={onSessionStatusChange}
           />
           )}
           {showImage && (
@@ -1613,6 +1619,7 @@ export function ProviderSelectionPanel({
             onChangeDraft={(patch) => changeDraft('image', patch)}
             onReset={() => resetSelection('image')}
             onTestServerEnvironment={(providerId, modelId) => testConnection('image', providerId, modelId)}
+            onSessionStatusChange={onSessionStatusChange}
           />
           )}
         </div>
@@ -1753,10 +1760,11 @@ export function ProviderSettings({
   // BYOK-5E: incremented when the TEXT credential source switches away from
   // session_only, so the session panel clears any typed (in-memory) key.
   const [sessionClearSignal, setSessionClearSignal] = useState(0);
-  // AI-5D: remembers the last observed non-secret session-configured value so a
-  // RE-RENDER (not an actual transition) never triggers a readiness refresh. Only a
-  // real configured -> unconfigured / unconfigured -> configured edge notifies.
-  const lastSessionConfiguredRef = useRef<Record<'text' | 'image', boolean | null>>({
+  // AI-5D/F2: remembers the last non-secret session status signal (configured +
+  // settlement revision) per surface so a plain re-render never triggers a
+  // readiness refresh. Confirmed credential mutations increment the revision even
+  // when the configured boolean stays true (key replacement), so they still notify.
+  const lastSessionStatusRef = useRef<Record<'text' | 'image', { configured: boolean; revision: number } | null>>({
     text: null,
     image: null,
   });
@@ -1819,12 +1827,14 @@ export function ProviderSettings({
           onCredentialSourceChange={(source) => {
             if (shouldClearSessionKeyOnCredentialSource(source)) setSessionClearSignal((n) => n + 1);
           }}
-          onSessionStatusChange={(kind, configured) => {
+          onSessionStatusChange={(kind, configured, revision = 0) => {
             // Session status is provider-scoped. Only a text credential change
             // invalidates nutrition's text readiness; either surface can refresh
-            // its Studio assignment summary.
-            if (configured !== lastSessionConfiguredRef.current[kind]) {
-              lastSessionConfiguredRef.current[kind] = configured;
+            // its Studio assignment summary. Revision catches confirmed mutations
+            // (e.g. key replacement) whose configured boolean remains true.
+            const previous = lastSessionStatusRef.current[kind];
+            if (!previous || previous.configured !== configured || previous.revision !== revision) {
+              lastSessionStatusRef.current[kind] = { configured, revision };
               if (kind === 'text') onTextAiRuntimeChanged?.();
               onSurfaceRuntimeChanged?.(kind);
             }

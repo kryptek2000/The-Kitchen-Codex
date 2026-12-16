@@ -365,8 +365,13 @@ export function SessionKeyPanel({
   lockedModelId?: string;
   /** P2: explicit server-side reuse source (OpenAI text <-> image). */
   reuseSource?: { providerId: string; name: string };
-  /** Notifies the parent card whether a session key is configured (non-secret). */
-  onStatusChange?: (configured: boolean) => void;
+  /**
+   * Notifies the parent card whether a session key is configured (non-secret).
+   * `revision` is the controller's non-secret status-settlement counter; it
+   * changes on confirmed status reads and successful credential mutations even
+   * when the configured boolean stays the same (for example key replacement).
+   */
+  onStatusChange?: (configured: boolean, revision?: number) => void;
 }) {
   const controllerRef = useRef<SessionKeyController | null>(null);
   const controllerMountedRef = useRef(false);
@@ -423,10 +428,11 @@ export function SessionKeyPanel({
     if (lockedProviderId) controller.syncLockedModel(lockedModelId);
   }, [lockedProviderId, lockedModelId, controller]);
 
-  // Surface the non-secret "configured" truth to the parent card.
+  // Surface the non-secret "configured" truth + settlement revision to the parent.
   useEffect(() => {
-    onStatusChange?.(state.status === 'configured');
-  }, [state.status, onStatusChange]);
+    if (state.status === 'loading') return;
+    onStatusChange?.(state.status === 'configured', state.credentialRevision);
+  }, [state.status, state.credentialRevision, onStatusChange]);
 
   return (
     <SessionKeyPanelView

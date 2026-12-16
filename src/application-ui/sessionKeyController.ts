@@ -82,6 +82,13 @@ export interface SessionKeyState {
   reuseState: 'idle' | 'reusing';
   testResult?: ConnectionTestView;
   notice?: SessionKeyNotice;
+  /**
+   * Non-secret monotonic counter of confirmed credential status settlements.
+   * Bumped when an authoritative status read applies or a successful mutation
+   * settles (including when confirmation fails) so consumers can refresh even
+   * when the configured boolean is unchanged. Carries no secret material.
+   */
+  credentialRevision: number;
 }
 
 /** The non-secret status patch + version produced by a status read. */
@@ -128,6 +135,7 @@ export class SessionKeyController {
       revokeState: 'idle',
       testState: 'idle',
       reuseState: 'idle',
+      credentialRevision: 0,
     };
   }
 
@@ -175,6 +183,11 @@ export class SessionKeyController {
       generation === this.generation &&
       providerId === this.state.selectedProviderId
     );
+  }
+
+  /** A status read that could not confirm configured/unconfigured is not a success. */
+  private isUnconfirmedStatus(status: StatusRead): boolean {
+    return status.patch.status === 'error' || status.patch.status === 'unavailable';
   }
 
   /** Reads status WITHOUT mutating version/state (caller applies after epoch check). */
@@ -268,7 +281,10 @@ export class SessionKeyController {
     }
     if (!this.isCurrentOp(epoch, generation, providerId)) return;
     this.version = result.version ? { providerId, version: result.version } : null;
-    this.setState(result.patch);
+    this.setState({
+      ...result.patch,
+      credentialRevision: this.state.credentialRevision + 1,
+    });
   }
 
   /** Saves/rotates the active provider's session key. */
@@ -300,17 +316,29 @@ export class SessionKeyController {
       } catch {
         if (!this.isCurrentOp(epoch, generation, providerId)) return;
         this.setState({
+          status: 'error',
           saveState: 'idle',
+          credentialRevision: this.state.credentialRevision + 1,
           notice: { kind: 'error', text: 'The key was sent, but the session status could not be confirmed. Refresh and try again.' },
         });
         return;
       }
       if (!this.isCurrentOp(epoch, generation, providerId)) return;
       this.version = status.version ? { providerId, version: status.version } : null;
+      if (this.isUnconfirmedStatus(status)) {
+        this.setState({
+          ...status.patch,
+          saveState: 'idle',
+          credentialRevision: this.state.credentialRevision + 1,
+          notice: { kind: 'error', text: 'The key was sent, but the session status could not be confirmed. Refresh and try again.' },
+        });
+        return;
+      }
       this.setState({
         ...status.patch,
         apiKey: '',
         saveState: 'idle',
+        credentialRevision: this.state.credentialRevision + 1,
         notice: { kind: 'success', text: 'Session key saved. It is stored only in server memory.' },
       });
       return;
@@ -322,6 +350,7 @@ export class SessionKeyController {
       } catch {
         if (!this.isCurrentOp(epoch, generation, providerId)) return;
         this.setState({
+          status: 'error',
           saveState: 'idle',
           notice: { kind: 'error', text: 'The session key changed. Refresh the status and try again.' },
         });
@@ -332,6 +361,7 @@ export class SessionKeyController {
       this.setState({
         ...status.patch,
         saveState: 'idle',
+        credentialRevision: this.state.credentialRevision + 1,
         notice: { kind: 'error', text: 'The session key changed. Refresh the status and try again.' },
       });
       return;
@@ -383,7 +413,9 @@ export class SessionKeyController {
     } catch {
       if (!this.isCurrentOp(epoch, generation, providerId)) return;
       this.setState({
+        status: 'error',
         reuseState: 'idle',
+        credentialRevision: this.state.credentialRevision + 1,
         notice: {
           kind: 'error',
           text: 'The key was reused, but the session status could not be confirmed. Refresh and try again.',
@@ -393,10 +425,23 @@ export class SessionKeyController {
     }
     if (!this.isCurrentOp(epoch, generation, providerId)) return;
     this.version = status.version ? { providerId, version: status.version } : null;
+    if (this.isUnconfirmedStatus(status)) {
+      this.setState({
+        ...status.patch,
+        reuseState: 'idle',
+        credentialRevision: this.state.credentialRevision + 1,
+        notice: {
+          kind: 'error',
+          text: 'The key was reused, but the session status could not be confirmed. Refresh and try again.',
+        },
+      });
+      return;
+    }
     this.setState({
       ...status.patch,
       apiKey: '',
       reuseState: 'idle',
+      credentialRevision: this.state.credentialRevision + 1,
       notice: { kind: 'success', text: 'Session key reused for this provider. It is stored only in server memory.' },
     });
   }
@@ -426,9 +471,11 @@ export class SessionKeyController {
     } catch {
       if (!this.isCurrentOp(epoch, generation, providerId)) return;
       this.setState({
+        status: 'error',
         apiKey: '',
         testResult: undefined,
         revokeState: 'idle',
+        ...(res.ok ? { credentialRevision: this.state.credentialRevision + 1 } : {}),
         notice: res.ok
           ? { kind: 'error', text: 'The revoke request completed, but the session status could not be confirmed. Refresh and try again.' }
           : { kind: 'error', text: res.message ?? 'Could not revoke the session key.' },
@@ -437,11 +484,25 @@ export class SessionKeyController {
     }
     if (!this.isCurrentOp(epoch, generation, providerId)) return;
     this.version = status.version ? { providerId, version: status.version } : null;
+    if (this.isUnconfirmedStatus(status)) {
+      this.setState({
+        ...status.patch,
+        apiKey: '',
+        testResult: undefined,
+        revokeState: 'idle',
+        ...(res.ok ? { credentialRevision: this.state.credentialRevision + 1 } : {}),
+        notice: res.ok
+          ? { kind: 'error', text: 'The revoke request completed, but the session status could not be confirmed. Refresh and try again.' }
+          : { kind: 'error', text: res.message ?? 'Could not revoke the session key.' },
+      });
+      return;
+    }
     this.setState({
       ...status.patch,
       apiKey: '',
       testResult: undefined,
       revokeState: 'idle',
+      credentialRevision: this.state.credentialRevision + 1,
       notice: res.ok
         ? { kind: 'success', text: 'Session key revoked.' }
         : { kind: 'error', text: res.message ?? 'Could not revoke the session key.' },

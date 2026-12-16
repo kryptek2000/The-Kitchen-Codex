@@ -229,11 +229,17 @@ export function ChatGptSubscriptionPanel({
     }
   };
 
+  const notifyNativeAccountChanged = () => {
+    onTextAiRuntimeChanged?.();
+    onSelectionChanged?.();
+  };
+
   const connect = () => run('connect', async () => {
     const next = await unwrap(bridge.connect());
     setStatus(next);
     setNotice('ChatGPT account connected for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const reconnect = () => run('reconnect', async () => {
@@ -241,6 +247,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('ChatGPT connection renewed for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const addAccount = () => run('connect', async () => {
@@ -248,6 +255,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('Additional ChatGPT account connected for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const selectAccount = (accountKey: string) => run('account', async () => {
@@ -255,6 +263,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('Active ChatGPT account changed.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const disconnect = () => {
@@ -271,6 +280,7 @@ export function ChatGptSubscriptionPanel({
           : 'Local ChatGPT session cleared. Remote revocation was not confirmed.'
       );
       void refreshCatalogTruth();
+      notifyNativeAccountChanged();
     });
   };
 
