@@ -229,11 +229,17 @@ export function ChatGptSubscriptionPanel({
     }
   };
 
+  const notifyNativeAccountChanged = () => {
+    onTextAiRuntimeChanged?.();
+    onSelectionChanged?.();
+  };
+
   const connect = () => run('connect', async () => {
     const next = await unwrap(bridge.connect());
     setStatus(next);
     setNotice('ChatGPT account connected for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const reconnect = () => run('reconnect', async () => {
@@ -241,6 +247,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('ChatGPT connection renewed for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const addAccount = () => run('connect', async () => {
@@ -248,6 +255,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('Additional ChatGPT account connected for this session.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const selectAccount = (accountKey: string) => run('account', async () => {
@@ -255,6 +263,7 @@ export function ChatGptSubscriptionPanel({
     setStatus(next);
     setNotice('Active ChatGPT account changed.');
     void refreshCatalogTruth();
+    notifyNativeAccountChanged();
   });
 
   const disconnect = () => {
@@ -271,6 +280,7 @@ export function ChatGptSubscriptionPanel({
           : 'Local ChatGPT session cleared. Remote revocation was not confirmed.'
       );
       void refreshCatalogTruth();
+      notifyNativeAccountChanged();
     });
   };
 
@@ -402,14 +412,14 @@ export function ChatGptSubscriptionPanel({
   const storageUnavailable = status.error?.code === 'SECURE_STORAGE_UNAVAILABLE';
 
   return (
-    <div className="space-y-5" data-chatgpt-subscription="true">
-      <div className="rounded-2xl border border-[var(--color-rule,var(--bg-elevated))] bg-[var(--bg-surface,#141414)] p-5 sm:p-6 space-y-4">
+    <div className="space-y-4" data-chatgpt-subscription="true">
+      <div className="space-y-4">
         <div className="flex items-start gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-subtle,rgba(245,158,11,0.15))] text-[var(--accent-text,#F59E0B)]">
-            <Sparkles className="h-5 w-5" aria-hidden="true" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-subtle,rgba(245,158,11,0.15))] text-[var(--accent-text,#F59E0B)]">
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-1">
-            <h2 className="font-serif text-[22px] text-[var(--text-primary,#F3F4F6)]">
+            <h2 className="font-serif text-[20px] text-[var(--text-primary,#F3F4F6)]">
               Use ChatGPT subscription
             </h2>
             <p className="text-[13px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
@@ -419,16 +429,16 @@ export function ChatGptSubscriptionPanel({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-4 space-y-2">
+        <div className="space-y-2 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
           <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)]">
-            <ShieldCheck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
-            Local-only experimental connection
+            <ShieldCheck className="h-4 w-4 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
+            Private connection on this device
           </div>
           <p className="text-[11px] leading-[1.5] text-[var(--text-muted,#6B7280)]">
             {status.sessionOnly
-              ? 'OAuth runs in your system browser. Access, refresh, and ID tokens stay only in trusted Electron main-process memory for this session. They are never exposed to the React renderer, written to disk, or stored in the Recipe Vault. Sign-in is required again after the application restarts.'
-              : 'OAuth runs in your system browser. Access, refresh, and ID tokens remain in the trusted Electron main process and are stored only in an OS-keyring-encrypted desktop envelope. They are never exposed to the React renderer, written to the Recipe Vault, or stored in plaintext. The account is restored after restart when secure storage is available.'}{' '}
-            Plain-text ChatGPT plan requests, Shiso conversation, and Create for Me recipe drafts
+              ? 'Sign-in runs in your system browser. Access stays only in trusted Electron main-process memory for this session — never in the React renderer, on disk, or in the Recipe Vault — so sign-in is required again after restart.'
+              : 'Sign-in runs in your system browser. Access remains in the trusted Electron main process and is stored only in an OS-keyring-encrypted desktop envelope — never in the React renderer, the Recipe Vault, or plaintext. The account is restored after restart when secure storage is available.'}{' '}
+            Plain-text ChatGPT plan requests, SHISO conversation, and Create for Me recipe drafts
             are supported. Structured nutrition, metadata recovery, web search, and general
             structured-output operations are not enabled for this connection.
           </p>
@@ -436,11 +446,11 @@ export function ChatGptSubscriptionPanel({
 
         <div
           data-chatgpt-default-text-ai="true"
-          className="rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-4 space-y-3"
+          className="space-y-3 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
+              <div className="kc-studio-eyebrow">
                 Default Text AI
               </div>
               <div className="text-[14px] font-semibold text-[var(--text-primary,#F3F4F6)]">
@@ -455,7 +465,7 @@ export function ChatGptSubscriptionPanel({
               </p>
             </div>
             {chatGptDefault && defaultActive && (
-              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <span className="kc-studio-badge shrink-0" data-readiness="ready">
                 Active
               </span>
             )}
@@ -466,7 +476,7 @@ export function ChatGptSubscriptionPanel({
               data-chatgpt-use-default="true"
               onClick={useChatGptAsDefault}
               disabled={Boolean(busy) || !planReady || !model || serverManagedText || !catalogTruthLoaded || !nativePlanCatalogReady || !settings}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--accent,#F59E0B)] px-4 py-2 text-[13px] font-semibold text-[var(--color-on-accent,#0C0C0C)] disabled:opacity-60"
+              className="kc-studio-button kc-studio-button--primary"
             >
               Use as Default Text AI
             </button>
@@ -475,13 +485,13 @@ export function ChatGptSubscriptionPanel({
               data-chatgpt-reset-default="true"
               onClick={resetDefaultTextAi}
               disabled={Boolean(busy) || !chatGptDefault || !settings}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-surface,#141414)] px-4 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-60"
+              className="kc-studio-button"
             >
               Use configured server provider
             </button>
           </div>
           {selectionNotice && (
-            <p role="status" className="text-[12px] text-emerald-300">
+            <p role="status" className="text-[12px] text-[var(--accent-text,#F59E0B)]">
               {selectionNotice}
             </p>
           )}
@@ -493,7 +503,7 @@ export function ChatGptSubscriptionPanel({
         </div>
 
         {status.legacyCredentials === 'present_inert' && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-[12px] text-amber-100">
+          <div className="rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4 text-[12px] text-[var(--text-primary,#F3F4F6)]">
             An older credential file could not be deleted. It is not read and cannot authorize
             this session; sign out and restart still require a fresh sign-in.
           </div>
@@ -504,7 +514,7 @@ export function ChatGptSubscriptionPanel({
         )}
 
         {storageUnavailable && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-[12px] text-red-200">
+          <div className="rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4 text-[12px] text-[var(--text-primary,#F3F4F6)]">
             {status.error?.message}
           </div>
         )}
@@ -512,15 +522,15 @@ export function ChatGptSubscriptionPanel({
         {!storageUnavailable && (
           <>
             {!active && status.accounts.length > 0 && (
-              <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
+              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
                 <label className="block min-w-[240px] flex-1 space-y-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
+                  <span className="kc-studio-eyebrow">
                     {status.sessionOnly ? 'This-session ChatGPT accounts' : 'Saved ChatGPT accounts'}
                   </span>
                   <select
                     value={savedAccount}
                     onChange={(event) => setSavedAccount(event.target.value)}
-                    className="min-h-[44px] w-full rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-surface,#141414)] px-3 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)]"
+                    className="kc-studio-control"
                   >
                     {status.accounts.map((account) => (
                       <option key={account.accountKey} value={account.accountKey}>
@@ -533,7 +543,7 @@ export function ChatGptSubscriptionPanel({
                   type="button"
                   onClick={() => void selectAccount(savedAccount)}
                   disabled={Boolean(busy) || !savedAccount}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-surface,#141414)] px-4 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-60"
+                  className="kc-studio-button"
                 >
                   Use account
                 </button>
@@ -553,7 +563,7 @@ export function ChatGptSubscriptionPanel({
                   type="button"
                   onClick={connect}
                   disabled={Boolean(busy)}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[var(--accent,#F59E0B)] px-5 py-2 text-[14px] font-semibold text-[var(--color-on-accent,#0C0C0C)] disabled:opacity-60"
+                  className="kc-studio-button kc-studio-button--primary min-h-[48px] px-5 text-[14px]"
                 >
                   <Sparkles className="h-4 w-4" aria-hidden="true" />
                   {busy === 'connect' ? 'Waiting for ChatGPT…' : 'Continue with ChatGPT'}
@@ -565,30 +575,30 @@ export function ChatGptSubscriptionPanel({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                      planReady
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                        : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-                    }`}
+                    data-readiness={planReady ? 'ready' : 'unavailable'}
+                    className="kc-studio-badge"
                   >
                     {planReady ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
                     {planReady ? 'Plan usage enabled' : 'Plan usage disabled'}
                   </span>
                   <span className="text-[12px] text-[var(--text-muted,#6B7280)]">
-                    {active.email || 'ChatGPT account'} · Connected for this session
+                    {active.email || 'ChatGPT account'} · {status.sessionOnly ? 'Connected for this session' : 'Restored from secure desktop storage'}
                   </span>
                 </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                  Remaining plan usage and limits are not reported by this connection. Use Manage usage to review them in ChatGPT.
+                </p>
 
                 {status.accounts.length > 1 && (
                   <label className="block max-w-md space-y-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
+                    <span className="kc-studio-eyebrow">
                       Connected account
                     </span>
                     <select
                       value={active.accountKey}
                       onChange={(event) => void selectAccount(event.target.value)}
                       disabled={Boolean(busy)}
-                      className="min-h-[44px] w-full rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)]"
+                      className="kc-studio-control"
                     >
                       {status.accounts.map((account) => (
                         <option key={account.accountKey} value={account.accountKey}>
@@ -601,7 +611,7 @@ export function ChatGptSubscriptionPanel({
                 )}
 
                 {!planReady && (
-                  <p className="text-[12px] leading-[1.55] text-amber-200">
+                  <p className="text-[12px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
                     This account is signed in, but ChatGPT plan usage was not granted. Reconnect to
                     request the documented plan-usage scopes. No API key is used automatically.
                   </p>
@@ -612,7 +622,7 @@ export function ChatGptSubscriptionPanel({
                     type="button"
                     onClick={reconnect}
                     disabled={Boolean(busy)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-4 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-60"
+                    className="kc-studio-button"
                   >
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
                     Reconnect
@@ -621,7 +631,7 @@ export function ChatGptSubscriptionPanel({
                     type="button"
                     onClick={addAccount}
                     disabled={Boolean(busy)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-4 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-60"
+                    className="kc-studio-button"
                   >
                     Add another account
                   </button>
@@ -629,7 +639,7 @@ export function ChatGptSubscriptionPanel({
                     type="button"
                     onClick={manageUsage}
                     disabled={Boolean(busy)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-4 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-60"
+                    className="kc-studio-button"
                   >
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
                     Manage usage
@@ -638,7 +648,7 @@ export function ChatGptSubscriptionPanel({
                     type="button"
                     onClick={disconnect}
                     disabled={Boolean(busy)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-[13px] text-red-200 disabled:opacity-60"
+                    className="kc-studio-button"
                   >
                     <LogOut className="h-4 w-4" aria-hidden="true" />
                     Disconnect / Sign out
@@ -649,14 +659,14 @@ export function ChatGptSubscriptionPanel({
                   <div className="space-y-3 border-t border-[var(--color-rule,var(--bg-elevated))] pt-4">
                     <div className="flex flex-wrap items-end gap-3">
                       <label className="block min-w-[220px] flex-1 space-y-1">
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
+                        <span className="kc-studio-eyebrow">
                           Available model
                         </span>
                         <select
                           value={model}
                           onChange={(event) => setModel(event.target.value)}
                           disabled={Boolean(busy) || models.length === 0}
-                          className="min-h-[44px] w-full rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)]"
+                          className="kc-studio-control"
                         >
                           {models.length === 0 && <option value="">No models returned</option>}
                           {models.map((row) => (
@@ -674,7 +684,7 @@ export function ChatGptSubscriptionPanel({
                           setModel(rows[0]?.id || '');
                         })}
                         disabled={Boolean(busy)}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[12px] text-[var(--text-secondary,#9CA3AF)] disabled:opacity-60"
+                        className="kc-studio-button"
                       >
                         <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                         Refresh models
@@ -682,7 +692,7 @@ export function ChatGptSubscriptionPanel({
                     </div>
 
                     <label className="block space-y-1">
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
+                      <span className="kc-studio-eyebrow">
                         Basic text test
                       </span>
                       <textarea
@@ -690,7 +700,7 @@ export function ChatGptSubscriptionPanel({
                         onChange={(event) => setPrompt(event.target.value)}
                         rows={3}
                         disabled={Boolean(busy)}
-                        className="w-full rounded-lg border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[13px] text-[var(--text-primary,#F3F4F6)]"
+                        className="kc-studio-control"
                       />
                     </label>
 
@@ -699,7 +709,7 @@ export function ChatGptSubscriptionPanel({
                         type="button"
                         onClick={sendTest}
                         disabled={Boolean(busy) || !model}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--accent,#F59E0B)] px-4 py-2 text-[13px] font-semibold text-[var(--color-on-accent,#0C0C0C)] disabled:opacity-60"
+                        className="kc-studio-button kc-studio-button--primary"
                       >
                         <Send className="h-4 w-4" aria-hidden="true" />
                         {busy === 'infer' ? 'Waiting for response.completed…' : 'Send test request'}
@@ -708,7 +718,7 @@ export function ChatGptSubscriptionPanel({
                         <button
                           type="button"
                           onClick={cancelTest}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-[13px] text-red-200"
+                          className="kc-studio-button"
                         >
                           <X className="h-4 w-4" aria-hidden="true" />
                           Cancel
@@ -717,7 +727,7 @@ export function ChatGptSubscriptionPanel({
                     </div>
 
                     {result && (
-                      <div className="rounded-xl border border-[var(--color-control-border,rgba(255,255,255,0.1))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
+                      <div className="rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4">
                         <div className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
                           Completed response
                         </div>
@@ -735,13 +745,13 @@ export function ChatGptSubscriptionPanel({
               <button
                 type="button"
                 onClick={cancelConnect}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-[13px] text-red-200"
+                className="kc-studio-button"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
                 Cancel sign-in
               </button>
             )}
-            {notice && <p className="text-[12px] text-emerald-300">{notice}</p>}
+            {notice && <p className="text-[12px] text-[var(--accent-text,#F59E0B)]">{notice}</p>}
             {error && <ErrorBanner error={error} onManageUsage={manageUsage} />}
           </>
         )}
@@ -758,17 +768,17 @@ function ErrorBanner({
   onManageUsage: () => void;
 }) {
   return (
-    <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-[12px] text-red-200">
+    <div className="rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-4 text-[12px] text-[var(--text-primary,#F3F4F6)]">
       <div className="flex items-start gap-2">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
         <div className="min-w-0 space-y-2">
           <p>{error.message}</p>
-          <p className="font-mono text-[10px] text-red-300/80">{error.code}</p>
+          <p className="font-mono text-[10px] text-[var(--text-muted,#6B7280)]">{error.code}</p>
           {error.manageUsageUrl && (
             <button
               type="button"
               onClick={onManageUsage}
-              className="inline-flex items-center gap-1.5 rounded-md border border-red-400/30 px-3 py-1.5 text-[11px] font-medium text-red-100"
+              className="kc-studio-button min-h-9 py-1 text-[11px]"
             >
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               Manage usage

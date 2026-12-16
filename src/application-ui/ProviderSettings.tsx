@@ -27,6 +27,7 @@
  */
 
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import type { SettingsAdapter } from '../application/adapters/SettingsAdapter';
 import type { AiCapabilities } from '../core/ai/types';
@@ -194,6 +195,8 @@ const MODEL_DISPLAY_NAMES: Record<string, string> = {
   'bytedance-seed/seedream-4.5': 'Seedream 4.5',
   'deepseek-v4-flash': 'DeepSeek V4 Flash',
   'deepseek-v4-pro': 'DeepSeek V4 Pro',
+  'gpt-6.2-sol': 'GPT-6.2 Sol',
+  'gpt-6.2-terra': 'GPT-6.2 Terra',
   'gpt-6.1-terra': 'GPT-6.1 Terra',
   'gpt-6-luna': 'GPT-6 Luna',
   'gpt-image-2.6-flare': 'GPT Image 2.6 Flare',
@@ -213,7 +216,7 @@ export function friendlyModelName(modelId: string | undefined): string {
 /** Friendly user-facing label for WHOSE credential is active. */
 export function credentialUsageLabel(source: SavedCredentialSource | undefined): string {
   if (source === 'native_plan') return 'Using ChatGPT plan';
-  return source === 'session_only' ? 'Using your temporary API key' : 'Using server API key';
+  return source === 'session_only' ? 'Using your own API key' : 'Using server API key';
 }
 
 /** Friendly option label for the credential control. */
@@ -223,7 +226,7 @@ export function credentialSourceControlLabel(source: SavedCredentialSource | und
 
 /** Concise explanation for the session-key option. */
 export const SESSION_KEY_EXPLANATION =
-  'Stored temporarily in server memory. It expires automatically and is never saved to your browser or vault.';
+  'API keys are never saved to your browser or vault. Storage is shown below.';
 
 /** Truthful, friendly primary status for a surface card (never secret). */
 export function surfaceStatusLabel(
@@ -233,7 +236,7 @@ export function surfaceStatusLabel(
   if (selection.mode !== 'user_selected' || !selection.providerId) return 'Server default';
   if (selection.credentialSource === 'native_plan') return 'ChatGPT plan selected';
   if (selection.credentialSource === 'session_only') {
-    return sessionConfigured ? 'Connected' : 'Key required';
+    return sessionConfigured ? 'API key configured' : 'Key required';
   }
   return 'Using server API key';
 }
@@ -451,7 +454,7 @@ function ProviderCard({ status }: { status: ProviderStatusView }) {
   return (
     <article
       data-provider-id={status.providerId}
-      className="border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-2xl bg-[var(--bg-surface,#141414)] p-4 space-y-3"
+      className="space-y-3 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4"
     >
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold text-[var(--text-primary,#F3F4F6)]">{status.name}</h3>
@@ -565,7 +568,7 @@ function ModelCatalogTextCard({ provider }: { provider: ProviderCatalogTextProvi
   return (
     <article
       data-catalog-provider-id={provider.providerId}
-      className="border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-2xl bg-[var(--bg-surface,#141414)] p-4 space-y-3"
+      className="space-y-3 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4"
     >
       <div className="flex items-center justify-between gap-3">
         <h4 className="text-sm font-semibold text-[var(--text-primary,#F3F4F6)]">{provider.name}</h4>
@@ -617,7 +620,7 @@ function ImageModelCatalogCard({ provider }: { provider: ProviderCatalogImagePro
   return (
     <article
       data-catalog-provider-id={provider.providerId}
-      className="border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-2xl bg-[var(--bg-surface,#141414)] p-4 space-y-3"
+      className="space-y-3 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4"
     >
       <div className="flex items-center justify-between gap-3">
         <h4 className="text-sm font-semibold text-[var(--text-primary,#F3F4F6)]">{provider.name}</h4>
@@ -681,7 +684,7 @@ export function SelectionSummaryCard({
   return (
     <div
       data-selection-kind={kind}
-      className="border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-xl bg-[var(--bg-elevated,#1E1E1E)] p-3 space-y-1"
+      className="space-y-1 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] p-3"
     >
       <div className="text-[12px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] font-semibold">{label}</div>
       <div className="text-[12px] text-[var(--text-primary,#F3F4F6)]">{value}</div>
@@ -725,7 +728,7 @@ export function ProviderStatusPanel({
         </div>
         <button
           onClick={onRefresh}
-          className="min-h-[44px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-4 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-root,#0C0C0C)]"
+          className="kc-studio-button"
         >
           Refresh
         </button>
@@ -802,7 +805,7 @@ export function ProviderStatusError({ onRefresh }: { onRefresh: () => void }) {
         <p className="text-sm text-[var(--text-primary,#F3F4F6)]">Provider status unavailable.</p>
         <button
           onClick={onRefresh}
-          className="min-h-[44px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-4 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-root,#0C0C0C)]"
+          className="kc-studio-button"
         >
           Refresh
         </button>
@@ -860,7 +863,7 @@ export function SelectionControlCard({
   onVerifyModel?: (modelId: string, profile?: OpenRouterProfile) => void;
   recipeVerifications?: Record<string, ModelVerificationView>;
   onVerifyRecipeModel?: (modelId: string) => void;
-  onSessionStatusChange?: (configured: boolean) => void;
+  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean, revision?: number) => void;
   /** AI-5D: forward a surface runtime-selection change up to the shell. */
   onSurfaceRuntimeChanged?: (kind: 'text' | 'image') => void;
 }) {
@@ -870,24 +873,29 @@ export function SelectionControlCard({
   const activeSource = effective.credentialSource ?? 'server_environment';
   // Session-configured truth is scoped to the EXACT provider it was reported for.
   // A late/old provider's status can never be shown as the newly selected one.
-  const [sessionStatus, setSessionStatus] = useState<{ providerId: string; configured: boolean } | null>(
-    null
-  );
+  const [sessionStatus, setSessionStatus] = useState<{
+    providerId: string;
+    configured: boolean;
+    revision: number;
+  } | null>(null);
   const lockedProviderId = selectedProvider?.providerId;
+  const activeProviderRef = useRef<string | undefined>(lockedProviderId);
+  activeProviderRef.current = lockedProviderId;
   const lockedModelId = draft.modelId;
   const sessionConfigured = resolveSessionConfigured(sessionStatus, lockedProviderId);
 
   const handleSessionStatusChange = useCallback(
-    (configured: boolean) => {
-      if (!lockedProviderId) return;
-      setSessionStatus({ providerId: lockedProviderId, configured });
+    (configured: boolean, revision = 0) => {
+      if (!lockedProviderId || activeProviderRef.current !== lockedProviderId) return;
+      setSessionStatus({ providerId: lockedProviderId, configured, revision });
     },
     [lockedProviderId]
   );
 
   useEffect(() => {
-    onSessionStatusChange?.(sessionConfigured);
-  }, [sessionConfigured, onSessionStatusChange]);
+    if (!sessionStatus || sessionStatus.providerId !== lockedProviderId) return;
+    onSessionStatusChange?.(kind, sessionConfigured, sessionStatus.revision);
+  }, [kind, lockedProviderId, sessionStatus, sessionConfigured, onSessionStatusChange]);
 
   // Compact panels receive EXACTLY the selected provider (never the full surface
   // list) AND an explicit lock. Provider ordering is never trusted.
@@ -928,12 +936,20 @@ export function SelectionControlCard({
     <div
       data-selection-control-kind={kind}
       data-ai-surface-card={kind}
-      className="border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-2xl bg-[var(--bg-surface,#141414)] p-4 sm:p-5 space-y-4 flex flex-col"
+      className="flex min-w-0 flex-col space-y-4 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4 sm:p-5"
     >
-      <div className="flex items-center justify-between gap-3">
-        <h4 className="font-serif text-base font-semibold text-[var(--text-primary,#F3F4F6)]">{label}</h4>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="kc-studio-eyebrow">{kind === 'image' ? 'Image generation' : 'Text intelligence'}</p>
+          <h4 className="mt-1 font-serif text-[20px] font-semibold leading-tight text-[var(--text-primary,#F3F4F6)]">{label}</h4>
+          <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+            {kind === 'image'
+              ? 'Used for approved recipe images.'
+              : 'Powers SHISO conversation.'}
+          </p>
+        </div>
         {!allowed && (
-          <span className="px-2 py-0.5 rounded-md text-[12px] font-semibold border bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--text-primary,#F3F4F6)] border-[var(--border-subtle,rgba(255,255,255,0.08))]">
+          <span className="kc-studio-badge shrink-0" data-readiness="unavailable">
             Server locked
           </span>
         )}
@@ -942,13 +958,17 @@ export function SelectionControlCard({
       {/* Friendly active summary (never secret). */}
       <div
         data-active-summary={kind}
-        className="rounded-xl bg-[var(--bg-elevated,#1E1E1E)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-2.5 space-y-0.5"
+        className="space-y-1 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-3"
       >
-        <div className="text-[13px] text-[var(--text-primary,#F3F4F6)]">
-          {summaryProviderName ?? 'Server default'}
+        <div className="break-words font-serif text-[17px] leading-snug text-[var(--text-primary,#F3F4F6)]">
+          {summaryModelId
+            ? (providers.find((p) => p.providerId === summaryProviderId)?.models.find((m) => m.id === summaryModelId)?.displayName || friendlyModelName(summaryModelId))
+            : summaryProviderName ?? 'Server default'}
         </div>
-        {summaryModelId && (
-          <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">{friendlyModelName(summaryModelId)}</div>
+        {summaryModelId && summaryProviderName && (
+          <div className="break-words text-[12px] text-[var(--text-secondary,#9CA3AF)]">
+            {summaryProviderName}
+          </div>
         )}
         <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">
           {!allowed
@@ -957,7 +977,7 @@ export function SelectionControlCard({
             ? credentialUsageLabel(activeSource)
             : 'Server default'}
         </div>
-        <div data-surface-status={kind} className="text-[12px] text-[var(--text-primary,#F3F4F6)]">
+        <div data-surface-status={kind} className="text-[12px] font-medium text-[var(--text-primary,#F3F4F6)]">
           {activeStatus}
         </div>
       </div>
@@ -965,16 +985,16 @@ export function SelectionControlCard({
       {allowed && kind === 'text' && (effective.providerId === 'chatgpt-plan' || draft.providerId === 'chatgpt-plan') ? (
         <div
           data-native-chatgpt-default={kind}
-          className="space-y-3 rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-3"
+          className="space-y-3 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-3"
         >
           <p className="text-[12px] leading-[1.55] text-[var(--text-secondary,#9CA3AF)]">
-            ChatGPT plan is selected as the Default Text AI. The connected account and available
-            model are managed in AI Studio → ChatGPT plan. No API key is used.
+            ChatGPT plan is selected for Culinary Intelligence. Manage the connected account under
+            Native ChatGPT subscription in Connections. No API key is used.
           </p>
           <button
             type="button"
             onClick={onReset}
-            className="min-h-[44px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] px-3 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)]"
+            className="kc-studio-button"
           >
             Use configured server provider
           </button>
@@ -988,7 +1008,7 @@ export function SelectionControlCard({
           {invalid && (
             <div
               data-selection-invalid={kind}
-              className="text-[12px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--text-primary,#F3F4F6)] px-2.5 py-2"
+              className="rounded-lg border border-[var(--accent-text,#F59E0B)]/35 bg-[var(--accent-subtle,rgba(245,158,11,0.12))] px-3 py-2 text-[12px] leading-relaxed text-[var(--text-primary,#F3F4F6)]"
             >
               Your saved selection is no longer available. It fails closed — no other provider is
               used — until you choose another provider or reset to server default.
@@ -996,7 +1016,7 @@ export function SelectionControlCard({
           )}
 
           <label className="block space-y-1">
-            <span className="text-[12px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] font-semibold">Provider</span>
+            <span className="kc-studio-eyebrow">Provider</span>
             <select
               data-surface-provider-select={kind}
               value={draft.providerId ?? ''}
@@ -1007,7 +1027,7 @@ export function SelectionControlCard({
                 const defaultCost = p?.models.find((m) => m.id === defaultModel)?.costClass;
                 onChangeDraft({ mode: 'user_selected', providerId: id, modelId: defaultModel, selectedCostClass: defaultCost });
               }}
-              className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2.5 text-[12px] text-[var(--text-primary,#F3F4F6)]"
+              className="kc-studio-control"
             >
               <option value="">Choose a provider…</option>
               {providers.map((p) => (
@@ -1020,7 +1040,7 @@ export function SelectionControlCard({
 
           {selectedProvider && selectedProvider.models.length > 0 && (
             <div className="block space-y-1">
-              <span className="text-[12px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] font-semibold">Model</span>
+              <span className="kc-studio-eyebrow">Model</span>
               {selectedProvider.providerId === 'openrouter' ||
               selectedProvider.providerId === 'openrouter-image' ? (
                 <ModelPicker
@@ -1050,7 +1070,7 @@ export function SelectionControlCard({
                   data-surface-model-select={kind}
                   value={draft.modelId ?? ''}
                   onChange={(e) => onChangeDraft({ modelId: e.target.value || undefined })}
-                  className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2.5 text-[12px] text-[var(--text-primary,#F3F4F6)]"
+                  className="kc-studio-control"
                 >
                   <option value="">Provider default</option>
                   {selectedProvider.models.map((m) => (
@@ -1064,7 +1084,7 @@ export function SelectionControlCard({
           )}
 
           <label className="block space-y-1">
-            <span className="text-[12px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] font-semibold">
+            <span className="kc-studio-eyebrow">
               Credential
             </span>
             <select
@@ -1076,7 +1096,7 @@ export function SelectionControlCard({
                     e.target.value === 'session_only' ? 'session_only' : 'server_environment',
                 })
               }
-              className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2.5 text-[12px] text-[var(--text-primary,#F3F4F6)]"
+              className="kc-studio-control"
             >
               <option value="server_environment">Server API key</option>
               <option value="session_only">Use my API key</option>
@@ -1085,7 +1105,7 @@ export function SelectionControlCard({
 
           {source === 'session_only' ? (
             <div className="space-y-2" data-surface-key-panel={kind}>
-              <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">{SESSION_KEY_EXPLANATION}</div>
+              <div className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">{SESSION_KEY_EXPLANATION}</div>
               {selectedProvider && (
                 <SessionKeyPanel
                   key={selectedProvider.providerId}
@@ -1114,12 +1134,12 @@ export function SelectionControlCard({
                   if (draft.providerId) onTestServerEnvironment(draft.providerId, draft.modelId);
                 }}
                 disabled={envTest?.state === 'testing'}
-                className="min-h-[44px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-root,#0C0C0C)] disabled:cursor-not-allowed disabled:opacity-40"
+                className="kc-studio-button"
               >
                 {envTest?.state === 'testing' ? 'Testing…' : 'Test Connection'}
               </button>
               {envTest?.state === 'success' && (
-                <div data-surface-test-result={kind} className="text-[12px] text-[var(--text-primary,#F3F4F6)]">
+                <div data-surface-test-result={kind} className="text-[12px] leading-relaxed text-[var(--text-primary,#F3F4F6)]">
                   Connection passed
                   {envTest.model ? ` · ${friendlyModelName(envTest.model)}` : ''}
                   {envTest.latencyMs !== undefined ? ` · ${envTest.latencyMs} ms` : ''}
@@ -1140,7 +1160,7 @@ export function SelectionControlCard({
               session-key panel, a Test Connection result, or a notice is shown. */}
           <div
             data-surface-footer={kind}
-            className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1"
+            className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-[var(--border-subtle,rgba(255,255,255,0.08)) pt-3"
           >
             <div
               data-surface-notice={kind}
@@ -1175,6 +1195,7 @@ export function ProviderSelectionPanel({
   sessionClearSignal = 0,
   onCredentialSourceChange,
   onSessionStatusChange,
+  onConnectionTestSettled,
   onSurfaceRuntimeChanged,
   onTextConnectionTestSettled,
   showText = true,
@@ -1194,7 +1215,9 @@ export function ProviderSelectionPanel({
    * AI-5D: a session-only key became configured or unconfigured. Carries NO secret.
    * The listener may only treat this as "readiness may be stale".
    */
-  onSessionStatusChange?: (configured: boolean) => void;
+  onSessionStatusChange?: (kind: 'text' | 'image', configured: boolean, revision?: number) => void;
+  /** A bounded diagnostic probe settled for the selected surface. */
+  onConnectionTestSettled?: (kind: 'text' | 'image') => void;
   /** AI-5D: a surface's provider/model/credential-source selection or reset changed. */
   onSurfaceRuntimeChanged?: (kind: 'text' | 'image') => void;
   /** AI-5D: a TEXT connection test settled and may indicate changed availability. */
@@ -1375,10 +1398,11 @@ export function ProviderSelectionPanel({
         // AI-5D: a connection test is a DIAGNOSTIC probe, never an entitlement. It may
         // indicate recovered OR lost availability, so a settled TEXT test asks the
         // shell to re-read readiness. It never sets a nutrition capability itself.
+        onConnectionTestSettled?.(kind);
         if (kind === 'text') onTextConnectionTestSettled?.();
       }
     },
-    [network, onTextConnectionTestSettled]
+    [network, onTextConnectionTestSettled, onConnectionTestSettled]
   );
 
   /**
@@ -1501,6 +1525,20 @@ export function ProviderSelectionPanel({
       defaultModelId: p.models.find((m) => m.default)?.id ?? p.models[0]?.id,
     })),
   ];
+  const visibleProviders = allProviders.filter((provider) =>
+    provider.kind === 'text' ? showText : showImage
+  );
+  const visibleStatuses = statuses.filter((status) =>
+    (showText && catalog.textProviders.some((provider) => provider.providerId === status.providerId)) ||
+    (showImage && catalog.imageProviders.some((provider) => provider.providerId === status.providerId))
+  );
+  const diagnosticCatalog = showText && showImage
+    ? catalog
+    : {
+        ...catalog,
+        textProviders: showText ? catalog.textProviders : [],
+        imageProviders: showImage ? catalog.imageProviders : [],
+      };
 
   const envTestFor = (kind: 'text' | 'image'): ConnectionTestView | undefined => {
     const pid = drafts[kind].providerId;
@@ -1510,13 +1548,14 @@ export function ProviderSelectionPanel({
   return (
     <section
       data-selection-panel="provider-selection"
-      className="space-y-6"
+      className="min-w-0 space-y-5"
     >
-      <div className="pt-4 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))]">
-        <h3 className="font-serif text-[20px] font-semibold leading-snug text-[var(--text-primary,#F3F4F6)]">AI Settings</h3>
+      <div className="border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-4">
+        <p className="kc-studio-eyebrow">AI Settings</p>
+        <h3 className="mt-1 font-serif text-[22px] font-semibold leading-snug text-[var(--text-primary,#F3F4F6)]">Configure your assignment</h3>
         <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-          Choose the AI provider and model Kitchen Codex uses. Preferences are stored in this browser
-          only — never API keys.
+          Choose a provider, model and how it connects. Preferences stay in this browser; keys follow
+          the storage shown below.
         </p>
       </div>
 
@@ -1536,11 +1575,11 @@ export function ProviderSelectionPanel({
           operator pin is removed.
         </div>
       ) : (
-        <div className={`grid gap-4 ${showText && showImage ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+        <div className={`grid items-start gap-4 ${showText && showImage ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
           {showText && (
           <SelectionControlCard
             kind="text"
-            label="Text AI"
+            label="Culinary Intelligence"
             allowed={catalog.selection.userSelectionAllowed.text}
             effective={saved.textAi}
             lockedPin={catalog.selection.text}
@@ -1559,12 +1598,13 @@ export function ProviderSelectionPanel({
             onVerifyModel={verifyModel}
             recipeVerifications={recipeVerifications}
             onVerifyRecipeModel={verifyRecipeModel}
+            onSessionStatusChange={onSessionStatusChange}
           />
           )}
           {showImage && (
           <SelectionControlCard
             kind="image"
-            label="Image AI"
+            label="The Image Atelier"
             allowed={catalog.selection.userSelectionAllowed.image}
             effective={saved.imageAi}
             lockedPin={catalog.selection.image}
@@ -1579,37 +1619,39 @@ export function ProviderSelectionPanel({
             onChangeDraft={(patch) => changeDraft('image', patch)}
             onReset={() => resetSelection('image')}
             onTestServerEnvironment={(providerId, modelId) => testConnection('image', providerId, modelId)}
+            onSessionStatusChange={onSessionStatusChange}
           />
           )}
         </div>
       )}
 
-      <p className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">Text and image credentials are kept separate for security.</p>
+      <p className="border-l-2 border-[var(--border-subtle,rgba(255,255,255,0.08))] pl-3 text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+        Text and image credentials stay separate. Opening this view never starts inference or image generation.
+      </p>
 
-      <details data-advanced-diagnostics="true" className="pt-2 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))]">
-        <summary className="flex min-h-[44px] cursor-pointer items-center text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] select-none">
-          Advanced / Server Diagnostics
+      <details data-advanced-diagnostics="true" className="kc-studio-details border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-2">
+        <summary className="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary,#9CA3AF)] focus-visible:outline-none">
+          <span>Advanced / Server Diagnostics</span>
+          <ChevronDown className="kc-studio-chevron h-4 w-4" aria-hidden="true" />
         </summary>
         <div className="mt-3 space-y-5">
           <ProviderStatusPanel
-            statuses={statuses}
-            catalog={catalog}
+            statuses={visibleStatuses}
+            catalog={diagnosticCatalog}
             onRefresh={onRefresh ?? (() => {})}
           />
 
           <div>
             <h4 className="text-[12px] uppercase tracking-wide text-[var(--text-secondary,#9CA3AF)] font-semibold">
-              Server Environment Connection Tests
+              Explicit Connection Checks
             </h4>
             <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-              These tests check credentials configured by the server operator (the environment
-              credential source). Text providers execute a minimal chat call; image providers run a
-              quota-free credential check. Session credentials are tested beside the provider in the
-              cards above. Results never include API keys or raw provider errors, and tests are
-              rate-limited server-side.
+              Checks are user-triggered. Text providers make a minimal text request; image providers
+              perform a credential check only and never generate an image. Session credentials are
+              checked beside their assignment. Results never include API keys or raw provider errors.
             </p>
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {allProviders.map((p) => {
+              {visibleProviders.map((p) => {
                 const key = `${p.kind}:${p.providerId}`;
                 const result = envTests[key];
                 const unavailable = p.connectionTest === 'unavailable';
@@ -1634,7 +1676,7 @@ export function ProviderSelectionPanel({
                         onClick={() => testConnection(p.kind, p.providerId, p.defaultModelId)}
                         disabled={result?.state === 'testing' || unavailable}
                         title={unavailable ? 'No server operator key is configured for this provider (environment test unavailable).' : undefined}
-                        className="min-h-[44px] rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 text-[12px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-root,#0C0C0C)] disabled:cursor-not-allowed disabled:opacity-40"
+                        className="kc-studio-button"
                       >
                         {result?.state === 'testing' ? 'Testing…' : 'Test Connection'}
                       </button>
@@ -1679,6 +1721,8 @@ export function ProviderSettings({
   network,
   settings,
   onTextAiRuntimeChanged,
+  onSurfaceRuntimeChanged,
+  onConnectionTestSettled,
   focus,
 }: {
   network: NetworkAdapter;
@@ -1699,12 +1743,16 @@ export function ProviderSettings({
    * depends on TEXT AI only.
    */
   onTextAiRuntimeChanged?: () => void;
-  /** Visual focus: 'image' hides text surfaces/catalog for the Image configuration section. Default 'all'. */
-  focus?: 'all' | 'image';
+  /** Visual focus for the independently configurable assignment surface. */
+  focus?: 'all' | 'text' | 'image';
+  /** Non-secret notification that a saved assignment or explicit check changed. */
+  onSurfaceRuntimeChanged?: (kind: 'text' | 'image') => void;
+  /** A test/credential check settled; no provider result is granted authority. */
+  onConnectionTestSettled?: (kind: 'text' | 'image') => void;
 }) {
   const resolvedFocus = focus ?? 'all';
   const showText = resolvedFocus !== 'image';
-  const showImage = true;
+  const showImage = resolvedFocus !== 'text';
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [statuses, setStatuses] = useState<ProviderStatusView[]>([]);
   const [catalog, setCatalog] = useState<ProviderCatalogView | null>(null);
@@ -1712,10 +1760,14 @@ export function ProviderSettings({
   // BYOK-5E: incremented when the TEXT credential source switches away from
   // session_only, so the session panel clears any typed (in-memory) key.
   const [sessionClearSignal, setSessionClearSignal] = useState(0);
-  // AI-5D: remembers the last observed non-secret session-configured value so a
-  // RE-RENDER (not an actual transition) never triggers a readiness refresh. Only a
-  // real configured -> unconfigured / unconfigured -> configured edge notifies.
-  const lastSessionConfiguredRef = useRef<boolean | null>(null);
+  // AI-5D/F2: remembers the last non-secret session status signal (configured +
+  // settlement revision) per surface so a plain re-render never triggers a
+  // readiness refresh. Confirmed credential mutations increment the revision even
+  // when the configured boolean stays true (key replacement), so they still notify.
+  const lastSessionStatusRef = useRef<Record<'text' | 'image', { configured: boolean; revision: number } | null>>({
+    text: null,
+    image: null,
+  });
 
   const load = useCallback(() => {
     const requestId = sequencerRef.current.begin();
@@ -1775,13 +1827,16 @@ export function ProviderSettings({
           onCredentialSourceChange={(source) => {
             if (shouldClearSessionKeyOnCredentialSource(source)) setSessionClearSignal((n) => n + 1);
           }}
-          onSessionStatusChange={(configured) => {
-            // AI-5D: a session-only key became configured or revoked. This can flip
-            // TEXT operational readiness, so notify the shell. The value carries no
-            // secret and grants no authority.
-            if (configured !== lastSessionConfiguredRef.current) {
-              lastSessionConfiguredRef.current = configured;
-              onTextAiRuntimeChanged?.();
+          onSessionStatusChange={(kind, configured, revision = 0) => {
+            // Session status is provider-scoped. Only a text credential change
+            // invalidates nutrition's text readiness; either surface can refresh
+            // its Studio assignment summary. Revision catches confirmed mutations
+            // (e.g. key replacement) whose configured boolean remains true.
+            const previous = lastSessionStatusRef.current[kind];
+            if (!previous || previous.configured !== configured || previous.revision !== revision) {
+              lastSessionStatusRef.current[kind] = { configured, revision };
+              if (kind === 'text') onTextAiRuntimeChanged?.();
+              onSurfaceRuntimeChanged?.(kind);
             }
           }}
           onSurfaceRuntimeChanged={(kind) => {
@@ -1789,6 +1844,7 @@ export function ProviderSettings({
             // resets change the surface's runtime truth. IMAGE-only mutations are
             // ignored, because Advanced Nutrition depends on TEXT AI only.
             if (kind === 'text') onTextAiRuntimeChanged?.();
+            onSurfaceRuntimeChanged?.(kind);
           }}
           onTextConnectionTestSettled={() => {
             // AI-5D: a connection test is a DIAGNOSTIC probe. It may indicate
@@ -1796,6 +1852,7 @@ export function ProviderSettings({
             // it must never set a nutrition capability directly.
             onTextAiRuntimeChanged?.();
           }}
+          onConnectionTestSettled={onConnectionTestSettled}
           showText={showText}
           showImage={showImage}
         />

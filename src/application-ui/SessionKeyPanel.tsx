@@ -99,10 +99,10 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
 
   const wrapperClass = props.compact
     ? 'space-y-3'
-    : 'max-w-7xl mx-auto px-4 sm:px-6 pt-4 border-t border-white/5 space-y-4';
+    : 'max-w-7xl mx-auto px-4 sm:px-6 pt-4 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] space-y-4';
   const innerClass = props.compact
-    ? 'border border-white/10 rounded-xl bg-white/[0.02] p-3 space-y-3'
-    : 'border border-white/10 rounded-2xl bg-[#141414] p-4 space-y-4 max-w-2xl';
+    ? 'border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-lg bg-[var(--bg-elevated,#1E1E1E)] p-3 space-y-3'
+    : 'border border-[var(--border-subtle,rgba(255,255,255,0.08))] rounded-xl bg-[var(--bg-surface,#141414)] p-4 space-y-4 max-w-2xl';
 
   return (
     <section
@@ -113,8 +113,8 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
     >
       {!props.compact && (
         <div>
-          <h3 className="font-serif font-semibold text-sm text-white">{persistent ? 'Secure API Keys' : 'Session API Keys'}</h3>
-          <p className="text-xs text-gray-400 mt-1 max-w-2xl">
+          <h3 className="font-serif font-semibold text-sm text-[var(--text-primary,#F3F4F6)]">{persistent ? 'Secure API Keys' : 'Session API Keys'}</h3>
+          <p className="mt-1 max-w-2xl text-xs text-[var(--text-secondary,#9CA3AF)]">
             {persistent
               ? 'The key is encrypted with your operating-system keyring and restored when the desktop app restarts. It is never written to your browser, Vault, settings, or logs.'
               : 'Store an API key in this server process memory only. It expires automatically and is lost when the server restarts. The key is never saved to your browser, vault, or this preference store.'}
@@ -125,7 +125,7 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
       {props.persistenceError && props.sessionByokSupported && (
         <div
           data-session-persistence-error="true"
-          className="text-[11px] rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 px-3 py-2"
+          className="rounded-md border border-[var(--accent-text,#F59E0B)]/35 bg-[var(--accent-subtle,rgba(245,158,11,0.12))] px-3 py-2 text-[11px] text-[var(--text-primary,#F3F4F6)]"
         >
           Secure credential persistence is unavailable: {props.persistenceError} Keys remain session-only and will not survive an app restart.
         </div>
@@ -134,7 +134,7 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
       {!props.sessionByokSupported && (
         <div
           data-session-unavailable="true"
-          className="text-[11px] rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 px-3 py-2"
+          className="rounded-md border border-[var(--accent-text,#F59E0B)]/35 bg-[var(--accent-subtle,rgba(245,158,11,0.12))] px-3 py-2 text-[11px] text-[var(--text-primary,#F3F4F6)]"
         >
           Session-only BYOK is available only in local, single-user deployments.
         </div>
@@ -144,12 +144,12 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
         {!props.compact && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1">
-              <span className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold">Provider</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">Provider</span>
               <select
                 data-session-provider-select="true"
                 value={props.selectedProviderId}
                 onChange={(e) => props.onSelectProvider(e.target.value)}
-                className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] text-gray-200"
+                className="min-h-10 w-full rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[12px] text-[var(--text-primary,#F3F4F6)]"
               >
                 <option value="">Choose a provider…</option>
                 {props.providers.map((p) => (
@@ -162,12 +162,12 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
 
             {selectedProvider && selectedProvider.models.length > 0 && (
               <label className="block space-y-1">
-                <span className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold">Model</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">Model</span>
                 <select
                   data-session-model-select="true"
                   value={props.selectedModelId}
                   onChange={(e) => props.onSelectModel(e.target.value)}
-                  className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] text-gray-200"
+                  className="min-h-10 w-full rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[12px] text-[var(--text-primary,#F3F4F6)]"
                 >
                   {selectedProvider.models.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -182,20 +182,20 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
         )}
 
         {isImage && !props.compact && (
-          <div className="text-[11px] rounded-lg border border-white/10 bg-white/[0.03] text-gray-300 px-3 py-2">
+          <div className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[11px] text-[var(--text-secondary,#9CA3AF)]">
             Session keys are supported for this image provider (credential validation and
             image generation).
           </div>
         )}
 
         {!selectedProvider ? (
-          <div className="text-[12px] text-gray-500">Choose a provider to manage its session key.</div>
+          <div className="text-[12px] text-[var(--text-secondary,#9CA3AF)]">Choose a provider to manage its session key.</div>
         ) : (
           <>
             <div className="space-y-1">
               <label
                 htmlFor="session-api-key-input"
-                className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold"
+                className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]"
               >
                 Session API key
               </label>
@@ -211,14 +211,14 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                   value={props.apiKey}
                   onChange={(e) => props.onChangeApiKey(e.target.value)}
                   disabled={unavailable || busy}
-                  className="flex-1 min-w-[12rem] bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] text-gray-200"
+                  className="min-h-10 min-w-[12rem] flex-1 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[12px] text-[var(--text-primary,#F3F4F6)]"
                 />
                 <button
                   type="button"
                   data-session-save="true"
                   onClick={props.onSave}
                   disabled={!canSave}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-gray-200 hover:bg-white/15 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="min-h-10 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-xs font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {props.saveState === 'saving' ? 'Saving…' : configured ? (persistent ? 'Update secure key' : 'Update session key') : (persistent ? 'Save secure key' : 'Save session key')}
                 </button>
@@ -228,13 +228,13 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                     data-session-revoke="true"
                     onClick={props.onRevoke}
                     disabled={busy}
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-gray-300 hover:bg-white/10 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="min-h-10 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-2 text-xs font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors hover:bg-[var(--bg-elevated,#1E1E1E)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {props.revokeState === 'revoking' ? 'Forgetting…' : (persistent ? 'Forget API key' : 'Revoke session key')}
                   </button>
                 )}
               </div>
-              <div className="text-[11px] text-gray-500">
+              <div className="text-[11px] text-[var(--text-muted,#6B7280)]">
                 {persistent ? 'Encrypted with the OS keyring. Restored after restart. Never re-displayed.' : 'Stored only in server memory. Lost on restart. Never re-displayed.'}
               </div>
             </div>
@@ -245,12 +245,12 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
               role="status"
               aria-live="polite"
             >
-              {props.status === 'loading' && <span className="text-gray-400">Checking session key…</span>}
-              {props.status === 'unavailable' && <span className="text-amber-300">Unavailable in this deployment.</span>}
-              {props.status === 'error' && <span className="text-red-300">Could not read session key status.</span>}
-              {props.status === 'not-configured' && <span className="text-gray-400">Not configured</span>}
+              {props.status === 'loading' && <span className="text-[var(--text-secondary,#9CA3AF)]">Checking session key…</span>}
+              {props.status === 'unavailable' && <span className="text-[var(--text-secondary,#9CA3AF)]">Unavailable in this deployment.</span>}
+              {props.status === 'error' && <span className="text-[var(--text-primary,#F3F4F6)]">Could not read session key status.</span>}
+              {props.status === 'not-configured' && <span className="text-[var(--text-secondary,#9CA3AF)]">Not configured</span>}
               {props.status === 'configured' && (
-                <span className="text-emerald-300">
+                <span className="text-[var(--accent-text,#F59E0B)]">
                   {persistent ? 'Configured securely · restored on restart' : 'Configured for this session'}
                   {!persistent && sessionExpiryText(props.expiresAt) ? ` · ${sessionExpiryText(props.expiresAt)}` : ''}
                 </span>
@@ -264,12 +264,12 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                 onClick={props.onTest}
                 disabled={!canTest}
                 title={!configured ? 'Save a session key before testing the connection.' : undefined}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-gray-200 hover:bg-white/15 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                className="min-h-10 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-xs font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {props.testState === 'testing' ? 'Testing…' : 'Test Connection'}
               </button>
               {!configured && (
-                <span className="text-[11px] text-gray-500">Save a session key before testing the connection.</span>
+                <span className="text-[11px] text-[var(--text-muted,#6B7280)]">Save a session key before testing the connection.</span>
               )}
             </div>
 
@@ -277,19 +277,19 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                 key never leaves server memory; source and target stay separately
                 revocable. Hidden when this provider already has its own key. */}
             {!configured && !unavailable && props.reuseSource && props.onReuse && (
-              <div className="space-y-1 rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2">
+              <div className="space-y-1 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2">
                 <button
                   type="button"
                   data-session-reuse="true"
                   onClick={props.onReuse}
                   disabled={busy || props.reuseState === 'reusing'}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-gray-200 hover:bg-white/10 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="min-h-10 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-2 text-xs font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {props.reuseState === 'reusing'
                     ? 'Reusing…'
                     : `Use the ${props.reuseSource.name} session key`}
                 </button>
-                <div className="text-[11px] text-gray-500">
+                <div className="text-[11px] text-[var(--text-muted,#6B7280)]">
                   Copies the key already saved for {props.reuseSource.name} inside server memory. It is never sent
                   back to the browser, and either provider can still be revoked separately.
                 </div>
@@ -301,7 +301,7 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                 data-session-test-result={props.testResult.ok ? 'success' : 'failure'}
                 role="status"
                 aria-live="polite"
-                className={`text-[11px] ${props.testResult.ok ? 'text-emerald-300' : 'text-red-300'}`}
+                className={`text-[11px] ${props.testResult.ok ? 'text-[var(--accent-text,#F59E0B)]' : 'text-[var(--text-primary,#F3F4F6)]'}`}
               >
                 {props.testResult.ok
                   ? `Credential check passed${props.testResult.model ? ` · ${props.testResult.model}` : ''}${
@@ -318,10 +318,10 @@ export function SessionKeyPanelView(props: SessionKeyPanelViewProps) {
                 data-session-notice={props.notice.kind}
                 role={props.notice.kind === 'error' ? 'alert' : 'status'}
                 aria-live={props.notice.kind === 'error' ? 'assertive' : 'polite'}
-                className={`text-[11px] rounded-lg px-3 py-2 border ${
+                className={`rounded-md border px-3 py-2 text-[11px] ${
                   props.notice.kind === 'error'
-                    ? 'border-red-500/30 bg-red-500/10 text-red-200'
-                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    ? 'border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] text-[var(--text-primary,#F3F4F6)]'
+                    : 'border-[var(--accent-text,#F59E0B)]/35 bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--text-primary,#F3F4F6)]'
                 }`}
               >
                 {props.notice.text}
@@ -365,8 +365,13 @@ export function SessionKeyPanel({
   lockedModelId?: string;
   /** P2: explicit server-side reuse source (OpenAI text <-> image). */
   reuseSource?: { providerId: string; name: string };
-  /** Notifies the parent card whether a session key is configured (non-secret). */
-  onStatusChange?: (configured: boolean) => void;
+  /**
+   * Notifies the parent card whether a session key is configured (non-secret).
+   * `revision` is the controller's non-secret status-settlement counter; it
+   * changes on confirmed status reads and successful credential mutations even
+   * when the configured boolean stays the same (for example key replacement).
+   */
+  onStatusChange?: (configured: boolean, revision?: number) => void;
 }) {
   const controllerRef = useRef<SessionKeyController | null>(null);
   const controllerMountedRef = useRef(false);
@@ -423,10 +428,11 @@ export function SessionKeyPanel({
     if (lockedProviderId) controller.syncLockedModel(lockedModelId);
   }, [lockedProviderId, lockedModelId, controller]);
 
-  // Surface the non-secret "configured" truth to the parent card.
+  // Surface the non-secret "configured" truth + settlement revision to the parent.
   useEffect(() => {
-    onStatusChange?.(state.status === 'configured');
-  }, [state.status, onStatusChange]);
+    if (state.status === 'loading') return;
+    onStatusChange?.(state.status === 'configured', state.credentialRevision);
+  }, [state.status, state.credentialRevision, onStatusChange]);
 
   return (
     <SessionKeyPanelView

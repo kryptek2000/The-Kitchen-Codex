@@ -451,8 +451,8 @@ describe("BYOK-5F — credential-source-aware provider selection", () => {
     const html = render(
       <ProviderSelectionPanel catalog={sessionCapableCatalog()} settings={stubSettings()} network={stubNetwork()} />
     );
-    expect(html).toContain("Server Environment Connection Tests");
-    expect(html).toContain("Session credentials are tested beside the provider in the");
+    expect(html).toContain("Explicit Connection Checks");
+    expect(html).toContain("Session credentials are checked beside their assignment.");
     // A session-capable provider with no env key is NOT generically "unavailable".
     expect(html).toContain("Environment credential unavailable. This provider is session-capable");
   });
@@ -638,7 +638,7 @@ describe("BYOK-5F — Provider Selection Apply/Reset control UX", () => {
     // Friendly user-facing summary (no internal ids / terminology).
     expect(html).toContain("OpenRouter");
     expect(html).toContain("GPT-4o Mini");
-    expect(html).toContain("Using your temporary API key");
+    expect(html).toContain("Using your own API key");
     // Within the PRIMARY text card, raw ids / internal terminology never appear as
     // VISIBLE text (they may remain as exact <option> values, required for correct
     // persistence; Advanced diagnostics legitimately show raw ids).
@@ -844,7 +844,7 @@ describe("BYOK-5F — ProviderSelectionPanel interaction (render + Apply + Reset
     // Friendly active summary (no internal ids / terminology).
     expect(html).toContain("OpenRouter");
     expect(html).toContain("GPT-4o Mini");
-    expect(html).toContain("Using your temporary API key");
+    expect(html).toContain("Using your own API key");
     expect(html).toContain("Selection applied");
     expect(html).not.toContain(">openai/gpt-4o-mini<");
 
@@ -1002,12 +1002,12 @@ describe("BYOK-5F — AI Settings UX (friendly, advanced, credentials)", () => {
     expect(friendlyModelName("gemini-3.1-flash-lite-image")).toBe("Nano Banana 2 Lite");
     expect(friendlyModelName("gemini-3-pro-image")).toBe("Nano Banana Pro");
     expect(friendlyModelName("google/gemini-2.5-flash-image")).toBe("Gemini 2.5 Flash Image");
-    expect(credentialUsageLabel("session_only")).toBe("Using your temporary API key");
+    expect(credentialUsageLabel("session_only")).toBe("Using your own API key");
     expect(credentialUsageLabel("server_environment")).toBe("Using server API key");
     expect(surfaceStatusLabel({ mode: "server_default" }, false)).toBe("Server default");
     expect(
       surfaceStatusLabel({ mode: "user_selected", providerId: "openrouter", credentialSource: "session_only" }, true)
-    ).toBe("Connected");
+    ).toBe("API key configured");
     expect(
       surfaceStatusLabel({ mode: "user_selected", providerId: "openrouter", credentialSource: "session_only" }, false)
     ).toBe("Key required");
@@ -1024,10 +1024,10 @@ describe("BYOK-5F — AI Settings UX (friendly, advanced, credentials)", () => {
     const image = html.slice(html.indexOf('data-ai-surface-card="image"'));
     expect(text).toContain("OpenRouter");
     expect(text).toContain("GPT-4o Mini");
-    expect(text).toContain("Using your temporary API key");
+    expect(text).toContain("Using your own API key");
     expect(image).toContain("OpenRouter Image");
     expect(image).toContain("Gemini 2.5 Flash Image");
-    expect(image).toContain("Using your temporary API key");
+    expect(image).toContain("Using your own API key");
   });
 
   it("shows session-key controls ONLY when 'Use my API key' is selected", async () => {
@@ -1070,7 +1070,7 @@ describe("BYOK-5F — AI Settings UX (friendly, advanced, credentials)", () => {
     expect(html).toContain("Advanced / Server Diagnostics");
     expect(html).toContain("Provider Model Catalog");
     expect(html).toContain("Server Text AI");
-    expect(html).toContain("Server Environment Connection Tests");
+    expect(html).toContain("Explicit Connection Checks");
   });
 
   it("Test Connection follows the currently selected credential source", async () => {

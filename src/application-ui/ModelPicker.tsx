@@ -13,7 +13,7 @@
  *     when the live catalog proves no free image model.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { STRICT_JSON_SCHEMA_PROFILE, APPLICATION_VALIDATED_JSON_PROFILE, type OpenRouterProfile } from '../core/ai/openRouterProfile';
 import {
   countFreeModels,
@@ -77,6 +77,8 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
   const [open, setOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState<ModelPickerGroup>('free');
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const selected = findModel(models, value);
   const freeCount = useMemo(() => countFreeModels(models), [models]);
@@ -89,40 +91,59 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
   const priceLabel = (m: SurfaceModelOption) =>
     kind === 'image' ? formatImageModelPrice(m) : formatModelPrice(m);
 
+  useEffect(() => {
+    if (open) searchRef.current?.focus();
+  }, [open]);
+
   return (
     <div className="space-y-1" data-model-picker={kind}>
       <button
+        ref={triggerRef}
         type="button"
         data-surface-model-select={kind}
         data-model-picker-trigger={kind}
         aria-expanded={open}
+        aria-controls={`model-picker-panel-${kind}`}
+        aria-label={`${kind === 'image' ? 'Image' : 'Text'} model selection: ${selectedLabel}`}
         onClick={() => setOpen((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] text-gray-200 hover:bg-white/10"
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-left text-[12px] text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)]"
       >
         <span className="truncate text-left">
           {selectedLabel}
-          {selected ? <span className="text-gray-500"> · {priceLabel(selected)}</span> : null}
+          {selected ? <span className="text-[var(--text-secondary,#9CA3AF)]"> · {priceLabel(selected)}</span> : null}
         </span>
-        <span aria-hidden="true" className="text-gray-500">
+        <span aria-hidden="true" className="text-[var(--text-secondary,#9CA3AF)]">
           {open ? '▲' : '▼'}
         </span>
       </button>
 
       {open && (
         <div
+          id={`model-picker-panel-${kind}`}
+          role="region"
+          aria-label={`${kind === 'image' ? 'Image' : 'Text'} model options`}
           data-model-picker-panel={kind}
-          className="border border-white/10 rounded-xl bg-[#141414] p-2 space-y-2"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setOpen(false);
+              triggerRef.current?.focus();
+            }
+          }}
+          className="space-y-2 rounded-lg border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-3"
         >
           <input
+            ref={searchRef}
             type="text"
             data-model-picker-search={kind}
+            aria-label={`Search ${kind === 'image' ? 'image' : 'text'} models`}
             placeholder="Search by name or model ID"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] text-gray-200"
+            className="min-h-10 w-full rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[12px] text-[var(--text-primary,#F3F4F6)] placeholder:text-[var(--text-muted,#6B7280)]"
           />
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter models by price">
             {GROUP_LABELS.map((g) => (
               <button
                 key={g.key}
@@ -130,10 +151,10 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                 data-model-picker-group={`${kind}:${g.key}`}
                 aria-pressed={group === g.key}
                 onClick={() => setGroup(g.key)}
-                className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors ${
+                className={`min-h-9 rounded-md border px-3 py-1 text-[11px] transition-colors ${
                   group === g.key
-                    ? 'bg-white/15 text-white border-white/20'
-                    : 'bg-white/5 text-gray-400 border-white/10 hover:text-gray-200'
+                    ? 'border-[var(--accent-text,#F59E0B)] bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--text-primary,#F3F4F6)]'
+                    : 'border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] text-[var(--text-secondary,#9CA3AF)] hover:text-[var(--text-primary,#F3F4F6)]'
                 }`}
               >
                 {g.label}
@@ -142,7 +163,7 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
           </div>
 
           {group === 'free' && freeCount === 0 && (
-            <div data-model-picker-empty={kind} className="text-[11px] text-gray-400 px-1 py-2">
+            <div data-model-picker-empty={kind} className="px-1 py-2 text-[11px] text-[var(--text-secondary,#9CA3AF)]">
               {kind === 'image'
                 ? 'No free image-generation models currently available.'
                 : 'No free models currently available.'}
@@ -156,12 +177,12 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
               onChange(undefined);
               setOpen(false);
             }}
-            className="w-full text-left px-2 py-1.5 rounded-lg text-[12px] text-gray-300 hover:bg-white/5"
+            className="min-h-10 w-full rounded-md px-2 text-left text-[12px] text-[var(--text-secondary,#9CA3AF)] hover:bg-[var(--bg-elevated,#1E1E1E)] hover:text-[var(--text-primary,#F3F4F6)]"
           >
             Provider default
           </button>
 
-          <ul className="max-h-64 overflow-y-auto space-y-0.5">
+            <ul className="max-h-64 space-y-0.5 overflow-y-auto" aria-label="Selectable models">
             {visible.map((model) => {
               const badges = modelBadges(model);
               const isSelected = model.id === value;
@@ -180,28 +201,28 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                       onChange(model.id);
                       setOpen(false);
                     }}
-                    className={`w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/5 ${
-                      isSelected ? 'bg-white/10' : ''
+                    className={`min-h-12 w-full rounded-md px-2 py-2 text-left hover:bg-[var(--bg-elevated,#1E1E1E)] ${
+                      isSelected ? 'bg-[var(--accent-subtle,rgba(245,158,11,0.12))]' : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] text-gray-100 truncate">
+                      <span className="truncate text-[12px] text-[var(--text-primary,#F3F4F6)]">
                         {model.displayName || model.id}
                       </span>
-                      <span className="text-[11px] text-gray-400 shrink-0">
+                      <span className="shrink-0 text-[11px] text-[var(--text-secondary,#9CA3AF)]">
                         {priceLabel(model)}
                       </span>
                     </div>
-                    <div className="text-[10px] text-gray-500 font-mono truncate">{model.id}</div>
+                    <div className="truncate font-mono text-[10px] text-[var(--text-muted,#6B7280)]">{model.id}</div>
                     {badges.length > 0 && (
                       <div className="flex flex-wrap gap-1 mt-0.5">
                         {badges.map((badge) => (
                           <span
                             key={badge}
-                            className={`px-1.5 py-0.5 rounded text-[9px] border ${
+                            className={`rounded border px-1.5 py-0.5 text-[9px] ${
                               badge === 'FREE'
-                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                                : 'bg-white/5 text-gray-400 border-white/10'
+                                ? 'border-[var(--accent-text,#F59E0B)]/40 bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--accent-text,#F59E0B)]'
+                                : 'border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] text-[var(--text-secondary,#9CA3AF)]'
                             }`}
                           >
                             {badge}
@@ -214,12 +235,10 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                     <div className="px-2 pb-1 flex flex-wrap items-center gap-2">
                       <span
                         data-model-recipe-state={model.id}
-                        className={`text-[10px] ${
+                      className={`text-[10px] ${
                           recipeState === 'verified'
-                            ? 'text-emerald-300'
-                            : recipeState === 'failed'
-                            ? 'text-red-300'
-                            : 'text-gray-400'
+                            ? 'text-[var(--accent-text,#F59E0B)]'
+                            : 'text-[var(--text-secondary,#9CA3AF)]'
                         }`}
                       >
                         {recipeVerificationLabel(model, recipeVerification)}
@@ -230,7 +249,7 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                         onClick={() => onVerifyRecipeModel?.(model.id)}
                         disabled={recipeState === 'verifying'}
                         title="Makes exactly one free capability probe."
-                        className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-white/10 text-gray-200 hover:bg-white/15 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="min-h-9 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-1 text-[10px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         {recipeState === 'verifying' ? 'Verifying…' : 'Verify recipe creation'}
                       </button>
@@ -239,7 +258,7 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                   {recipeEligible && recipeState === 'failed' && (
                     <div
                       data-model-recipe-error={model.id}
-                      className="px-2 pb-1 text-[10px] text-red-300/90"
+                      className="px-2 pb-1 text-[10px] text-[var(--text-secondary,#9CA3AF)]"
                     >
                       {recipeVerification?.classification
                         ? probeFailureMessage(recipeVerification.classification)
@@ -250,13 +269,13 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
               );
             })}
             {visible.length === 0 && group !== 'free' && (
-              <li className="text-[11px] text-gray-500 px-2 py-2">No models match.</li>
+              <li className="px-2 py-2 text-[11px] text-[var(--text-secondary,#9CA3AF)]">No models match.</li>
             )}
           </ul>
 
           {discovered.length > 0 && (
-            <div data-model-picker-discovered={kind} className="pt-1 border-t border-white/5">
-              <div className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold px-1 py-1">
+            <div data-model-picker-discovered={kind} className="border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] pt-2">
+              <div className="px-1 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted,#6B7280)]">
                 Discovered — not supported by the current Kitchen Codex runtime
               </div>
               <ul className="max-h-40 overflow-y-auto space-y-0.5">
@@ -277,21 +296,21 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                       key={`discovered:${model.id}`}
                       data-model-option-discovered={model.id}
                       aria-disabled={!(eligible || jsonEligible)}
-                      className="px-2 py-1.5 rounded-lg opacity-80"
+                      className="rounded-md px-2 py-2 opacity-90"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] text-gray-300 truncate">
+                        <span className="truncate text-[12px] text-[var(--text-primary,#F3F4F6)]">
                           {model.displayName || model.id}
                         </span>
-                        <span className="text-[11px] text-gray-500 shrink-0">
+                        <span className="shrink-0 text-[11px] text-[var(--text-secondary,#9CA3AF)]">
                           {priceLabel(model)}
                         </span>
                       </div>
-                      <div className="text-[10px] text-gray-500 font-mono truncate">{model.id}</div>
+                      <div className="truncate font-mono text-[10px] text-[var(--text-muted,#6B7280)]">{model.id}</div>
                       {incompatible && (
                         <div
                           data-model-incompatible={model.id}
-                          className="mt-1 text-[10px] text-amber-300/90"
+                          className="mt-1 text-[10px] text-[var(--text-secondary,#9CA3AF)]"
                         >
                           Strict structured output is unsupported by this model.
                           {jsonEligible ? ' Application-validated JSON can be tested separately.' : ''}
@@ -303,10 +322,8 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                             data-model-verification-state={model.id}
                             className={`text-[10px] ${
                               state === 'verified'
-                                ? 'text-emerald-300'
-                                : state === 'failed'
-                                ? 'text-red-300'
-                                : 'text-gray-400'
+                                ? 'text-[var(--accent-text,#F59E0B)]'
+                                : 'text-[var(--text-secondary,#9CA3AF)]'
                             }`}
                           >
                             {freeVerificationLabel(model, verification)}
@@ -316,11 +333,11 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                             data-model-verify={model.id}
                             onClick={() => onVerifyModel?.(model.id, STRICT_JSON_SCHEMA_PROFILE)}
                             disabled={state === 'verifying'}
-                            className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-white/10 text-gray-200 hover:bg-white/15 border border-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="min-h-9 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-1 text-[10px] font-medium text-[var(--text-primary,#F3F4F6)] transition-colors hover:bg-[var(--bg-surface,#141414)] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             {state === 'verifying' ? 'Verifying…' : 'Verify for Kitchen Codex'}
                           </button>
-                          <span className="text-[10px] text-gray-400">Strict schema request · one free probe · application checks every answer</span>
+                          <span className="text-[10px] text-[var(--text-secondary,#9CA3AF)]">Strict schema request · one free probe · application checks every answer</span>
                         </div>
                       )}
                       {jsonEligible && (
@@ -328,16 +345,16 @@ export function ModelPicker({ kind, models, discoveredModels = [], value, onChan
                           <button type="button" data-model-verify-json={model.id}
                             disabled={state === 'verifying'}
                             onClick={() => onVerifyModel?.(model.id, APPLICATION_VALIDATED_JSON_PROFILE)}
-                            className="px-2 py-1 rounded border border-white/10 text-[10px] disabled:opacity-40">
+                            className="min-h-9 rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1 text-[10px] text-[var(--text-primary,#F3F4F6)] disabled:opacity-40">
                             Verify application-validated JSON
                           </button>
-                          <div className="text-[10px] text-gray-400">One free probe. JSON mode; Kitchen Codex validates the schema. No provider schema-enforcement claim.</div>
+                          <div className="text-[10px] text-[var(--text-secondary,#9CA3AF)]">One free probe. JSON mode; Kitchen Codex validates the schema. No provider schema-enforcement claim.</div>
                         </div>
                       )}
                       {(eligible || jsonEligible) && state === 'failed' && (
                         <div
                           data-model-verification-error={model.id}
-                          className="text-[10px] text-red-300/90 mt-0.5"
+                          className="mt-0.5 text-[10px] text-[var(--text-secondary,#9CA3AF)]"
                         >
                           {verification?.classification
                             ? probeFailureMessage(verification.classification)
