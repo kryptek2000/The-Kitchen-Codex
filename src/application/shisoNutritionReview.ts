@@ -662,7 +662,7 @@ export function createShisoNutritionReviewController(
         source_grams: applied.source_grams,
         retention_percent: applied.retention_percent,
         consumed_grams: applied.consumed_grams,
-        basis: applied.basis,
+        ...(applied.basis !== undefined ? { basis: applied.basis } : {}),
         rationale: applied.rationale,
         ...(applied.limitations !== undefined ? { limitations: applied.limitations } : {}),
         summary,

@@ -62,7 +62,7 @@ import {
   selectDeterministicVolumePortionIndex,
 } from '../core/nutritionV2/phase4';
 import { parseIngredient } from '../core/nutritionV2/matching/parse';
-import { deriveLocalCookingAdjustmentProposals } from './nutritionAiCooking';
+import { selectCookingRetentionCandidateTargets } from './nutritionAiCooking';
 
 /** How many verified findings survive across turns for continuation. */
 const MAX_RETAINED_FINDINGS = 12;
@@ -354,7 +354,7 @@ function cookingRelevantTargets(
   targets: ReadonlyArray<CookingRetentionTarget>,
 ): ReadonlyArray<CookingRetentionTarget> {
   if (ctx.recipe === null || ctx.recipe === undefined) return Object.freeze([]);
-  const proposals = deriveLocalCookingAdjustmentProposals({
+  const candidates = selectCookingRetentionCandidateTargets({
     recipe: { instructions: ctx.recipe.instructions },
     targets: targets.map((target) => ({
       line_ref: target.line_ref,
@@ -363,21 +363,8 @@ function cookingRelevantTargets(
       resolved_grams: target.resolved_grams,
     })),
   });
-  const refs = new Set(proposals.map((proposal) => proposal.line_ref));
-  const matched = targets.filter((target) => refs.has(target.line_ref));
-  if (matched.length > 0) return Object.freeze(matched);
-  // No broad fallback for ordinary sauté/drizzle oil. Surface a line only when
-  // it explicitly declares a frying/marinade use or the instructions mention
-  // frying/coating/marinating — then an authorized estimate can record an
-  // unresolved-retention limitation instead of guessing 0 or full.
-  const instructions = ctx.recipe.instructions.map((step) => step.text).join(' ').toLowerCase();
-  const hasCookingContext = /\b(?:fry|frying|fried|deep[- ]?fr|shallow[- ]?fr|pan[- ]?fr|fryer|temperature|375|350|360|marinade|marinating|marinate|dredg|breading|battered|coated)\b/.test(instructions);
-  const hasExplicitCookingLine = targets.some((target) => /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr(?:y|ying)|shallow[- ]?fr(?:y|ying)|depth\s+in\s+the)\b/i.test(target.original_text));
-  if (!hasCookingContext && !hasExplicitCookingLine) return Object.freeze([]);
-  return Object.freeze(targets.filter((target) => {
-    const text = `${target.original_text} ${target.source_description ?? ''}`.toLowerCase();
-    return /\b(?:oil|shortening|lard|ghee|frying fat|marinade)\b/.test(text) || /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr|shallow[- ]?fr|depth\s+in\s+the)\b/.test(text);
-  }));
+  const refs = new Set(candidates.map((candidate) => candidate.line_ref));
+  return Object.freeze(targets.filter((target) => refs.has(target.line_ref)));
 }
 
 function cookingClarificationMessage(
@@ -401,6 +388,7 @@ interface CookingRetentionProgress {
   readonly observations: readonly ShisoObservation[];
   readonly message: string;
   readonly applied: boolean;
+  readonly responded: boolean;
 }
 
 async function applyCookingRetentionEstimate(
@@ -408,66 +396,63 @@ async function applyCookingRetentionEstimate(
   targets: ReadonlyArray<CookingRetentionTarget>,
   signal?: AbortSignal,
 ): Promise<CookingRetentionProgress> {
+  const respondedFailure = (message: string, toolsUsed: readonly string[] = [], observations: readonly ShisoObservation[] = []): CookingRetentionProgress => ({
+    ok: false,
+    toolsUsed: Object.freeze([...toolsUsed]),
+    observations: Object.freeze([...observations]),
+    message,
+    applied: false,
+    responded: true,
+  });
   if (ctx.recipe === null || ctx.recipe === undefined || targets.length === 0) {
-    return { ok: false, toolsUsed: [], observations: [], message: 'No resolved cooking-retention line is available to estimate.', applied: false };
+    return respondedFailure('No resolved cooking-retention line is available to estimate.');
   }
   if (ctx.applyNutritionCookingAdjustment === undefined) {
-    return { ok: false, toolsUsed: [], observations: [], message: 'The application-owned nutrition review does not accept cooking adjustments right now.', applied: false };
+    return respondedFailure('The application-owned nutrition review does not accept cooking adjustments right now.');
   }
-  const proposals = deriveLocalCookingAdjustmentProposals({
-    recipe: { instructions: ctx.recipe.instructions },
-    targets: targets.map((target) => ({
-      line_ref: target.line_ref,
-      original_text: target.original_text,
-      ...(target.source_description !== undefined ? { source_description: target.source_description } : {}),
-      resolved_grams: target.resolved_grams,
-    })),
-  });
+  if (ctx.proposeNutritionCookingRetention === undefined) {
+    return respondedFailure('The active nutrition owner cannot request culinary-model cooking-retention analysis right now; nothing was applied or saved.');
+  }
+  let result;
+  try {
+    result = await ctx.proposeNutritionCookingRetention({
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch {
+    return respondedFailure('SHISO culinary analysis could not be completed; nothing was applied or saved.');
+  }
+  if (signal?.aborted) return respondedFailure('Cooking-retention analysis was cancelled.');
+  if (result.ok !== true) {
+    return respondedFailure(result.message || 'SHISO culinary analysis failed; nothing was applied or saved.');
+  }
+  const proposals = result.proposals ?? [];
+  const actionable = proposals.filter((proposal) => proposal.decision !== 'no_adjustment');
   const toolsUsed: string[] = [];
   const observations: ShisoObservation[] = [];
-  const relevant = proposals;
-  if (relevant.length === 0) {
-    // Explicitly record unresolved retention (never 0 and never full) when the
-    // recipe/instructions do not support a defensible quantity.
-    for (const target of targets.slice(0, 4)) {
-      const observation = await executeShisoTool({
-        tool: 'set_cooking_adjustment',
-        line_ref: target.line_ref,
-        decision: 'unresolved',
-        rationale: 'The recipe and instructions do not support a defensible retained quantity.',
-        limitations: 'Retention is unknown; the line is withheld from definitive nutrient totals rather than treated as zero or fully eaten.',
-      }, ctx, signal);
-      toolsUsed.push('set_cooking_adjustment');
-      observations.push(observation);
-    }
-  } else {
-    for (const proposal of relevant) {
-      if (signal?.aborted) break;
-      const observation = await executeShisoTool({
-        tool: 'set_cooking_adjustment',
-        line_ref: proposal.line_ref,
-        decision: proposal.decision === 'retained_percent' ? 'retained_percent'
-          : proposal.decision === 'discarded' ? 'discarded' : 'unresolved',
-        ...(proposal.retention_percent !== null && proposal.decision === 'retained_percent'
-          ? { retention_percent: proposal.retention_percent }
-          : {}),
-        rationale: proposal.rationale,
-        ...(proposal.limitations !== undefined ? { limitations: proposal.limitations } : {}),
-      }, ctx, signal);
-      toolsUsed.push('set_cooking_adjustment');
-      observations.push(observation);
-    }
+  for (const proposal of actionable) {
+    if (signal?.aborted) break;
+    const observation = await executeShisoTool({
+      tool: 'set_cooking_adjustment',
+      line_ref: proposal.line_ref,
+      decision: proposal.decision === 'retained_percent' ? 'retained_percent'
+        : proposal.decision === 'discarded' ? 'discarded' : 'unresolved',
+      ...(proposal.decision === 'retained_percent' && proposal.retention_percent !== null
+        ? { retention_percent: proposal.retention_percent }
+        : {}),
+      rationale: proposal.rationale,
+      ...(proposal.limitations !== undefined ? { limitations: proposal.limitations } : {}),
+    }, ctx, signal);
+    toolsUsed.push('set_cooking_adjustment');
+    observations.push(observation);
   }
   const succeeded = observations.filter((observation): observation is Extract<ShisoObservation, { ok: true }> => observation.ok);
-  if (succeeded.length === 0) {
+  if (actionable.length > 0 && succeeded.length === 0) {
     const firstFailure = observations.find((observation) => !observation.ok) as Extract<ShisoObservation, { ok: false }> | undefined;
-    return {
-      ok: false,
-      toolsUsed: Object.freeze(toolsUsed),
-      observations: Object.freeze(observations),
-      message: firstFailure?.message ?? 'The cooking-retention estimate could not be applied.',
-      applied: false,
-    };
+    return respondedFailure(
+      firstFailure?.message ?? 'The cooking-retention proposal could not be applied.',
+      toolsUsed,
+      observations,
+    );
   }
   const review = await executeShisoTool({ tool: 'get_nutrition_review', include_ingredients: false }, ctx, signal);
   toolsUsed.push('get_nutrition_review');
@@ -494,18 +479,35 @@ async function applyCookingRetentionEstimate(
       ? reviewData['canonical_totals'] as Record<string, unknown>
       : null);
   const totalsLine = totalsObject !== null ? formatCookingTotals(totalsObject) : '';
+  if (succeeded.length === 0) {
+    const message = `${result.message} No cooking-retention adjustment was needed; the authored quantities remain unchanged. ${totalsLine} The working review remains unchanged; nothing was applied to the recipe or saved.`.replace(/\s+/g, ' ').trim();
+    return {
+      ok: true,
+      toolsUsed: Object.freeze(toolsUsed),
+      observations: Object.freeze(observations),
+      message,
+      applied: false,
+      responded: true,
+    };
+  }
   const lines = succeeded.map((observation) => {
     const data = observation.data;
     const label = typeof data['line_ref'] === 'string' ? data['line_ref'] : 'ingredient line';
     const decision = data['decision'];
+    const rationale = typeof data['rationale'] === 'string' && data['rationale'].trim().length > 0
+      ? ` Rationale: ${data['rationale'].trim()}`
+      : '';
+    const limitations = typeof data['limitations'] === 'string' && data['limitations'].trim().length > 0
+      ? ` Limitation: ${data['limitations'].trim()}`
+      : '';
     if (decision === 'retained_percent') {
       const consumed = typeof data['consumed_grams'] === 'number' ? Math.round(data['consumed_grams'] * 10) / 10 : null;
       const source = typeof data['source_grams'] === 'number' ? Math.round(data['source_grams'] * 10) / 10 : null;
       const percent = typeof data['retention_percent'] === 'number' ? data['retention_percent'] : null;
-      return `${label}: ${consumed ?? '?'} g of ${source ?? '?'} g retained${percent !== null ? ` (${percent}%)` : ''} (disclosed AI culinary estimate, not USDA evidence).`;
+      return `${label}: ${consumed ?? '?'} g of ${source ?? '?'} g retained${percent !== null ? ` (${percent}%)` : ''} (disclosed SHISO culinary estimate, not USDA evidence).${rationale}${limitations}`;
     }
-    if (decision === 'discarded') return `${label}: discarded/not consumed (0 g contributes).`;
-    return `${label}: cooking retention unresolved; the line is withheld from definitive totals and coverage is partial.`;
+    if (decision === 'discarded') return `${label}: discarded/not consumed (0 g contributes).${rationale}${limitations}`;
+    return `${label}: cooking retention unresolved; the line is withheld from definitive totals and coverage is partial.${rationale}${limitations}`;
   });
   const failures = observations.filter((observation) => !observation.ok) as Extract<ShisoObservation, { ok: false }>[];
   const failureNote = failures.length > 0 ? ` ${failures.map((failure) => failure.message).slice(0, 2).join(' ')}` : '';
@@ -513,8 +515,9 @@ async function applyCookingRetentionEstimate(
     ok: true,
     toolsUsed: Object.freeze(toolsUsed),
     observations: Object.freeze(observations),
-    message: `SHISO recorded a disclosed culinary retention estimate in the working review: ${lines.join(' ')}${failureNote} ${totalsLine} The working review was recalculated; nothing was applied to the recipe or saved yet.`.replace(/\s+/g, ' ').trim(),
+    message: `${result.message} ${lines.join(' ')}${failureNote} ${totalsLine} The working review was recalculated; nothing was applied to the recipe or saved yet.`.replace(/\s+/g, ' ').trim(),
     applied: true,
+    responded: true,
   };
 }
 
@@ -1630,7 +1633,7 @@ export async function runShisoConversationTurn(
       } else {
         const progress = await applyCookingRetentionEstimate(cookingContext, allCookingTargets, deps.signal);
         if (deps.signal?.aborted) return cancelled(working, [...toolsUsed, ...initTools, ...progress.toolsUsed]);
-        if (progress.applied || progress.observations.length > 0) {
+        if (progress.responded) {
           let next = working;
           for (const observation of progress.observations) {
             if (!observation.ok) continue;
@@ -1902,7 +1905,7 @@ export async function runShisoConversationTurn(
     if (result.ok && !requiresAlternativeChoice && cookingTargets.length > 0) {
       if (requestsCookingRetentionEstimate(trimmed)) {
         cookingProgress = await applyCookingRetentionEstimate(deps.toolContext, cookingTargets, deps.signal);
-        if (cookingProgress.applied) {
+        if (cookingProgress.responded) {
           cookingEstimateMessage = cookingProgress.message;
         } else {
           requiresCookingChoice = true;

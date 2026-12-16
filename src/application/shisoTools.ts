@@ -32,6 +32,7 @@ import {
   type ShisoNutritionIngredientCorrectionOutcome,
   type ShisoNutritionSourceSelectionOutcome,
   type ShisoCookingAdjustmentOutcome,
+  type ShisoCookingRetentionProposalOutcome,
   type ShisoObservation,
   type ShisoObservationFailureCode,
   type ShisoRecipeEditOutcome,
@@ -349,6 +350,10 @@ export interface ShisoToolContext {
         readonly rationale: string;
         readonly limitations?: string;
       }) => Promise<ShisoCookingAdjustmentOutcome>)
+    | undefined;
+  /** ASA-06-F1. Requests bounded model/fallback cooking proposals through the active owner. */
+  readonly proposeNutritionCookingRetention?:
+    | ((input: { readonly signal?: AbortSignal }) => Promise<ShisoCookingRetentionProposalOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
   readonly applyNutritionReview?: (() => Promise<{
@@ -4104,7 +4109,7 @@ async function setCookingAdjustment(
     ...(outcome.source_grams !== undefined ? { source_grams: outcome.source_grams } : {}),
     ...(outcome.retention_percent !== undefined ? { retention_percent: outcome.retention_percent } : null),
     ...(outcome.consumed_grams !== undefined ? { consumed_grams: outcome.consumed_grams } : null),
-    basis: outcome.basis ?? 'shiso_estimate',
+    ...(outcome.basis !== undefined ? { basis: outcome.basis } : {}),
     ...(outcome.rationale !== undefined ? { rationale: outcome.rationale } : {}),
     ...(outcome.limitations !== undefined ? { limitations: outcome.limitations } : {}),
     recalculation: outcome.recalculation,

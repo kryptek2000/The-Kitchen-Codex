@@ -2,20 +2,19 @@
  * The Kitchen Codex — ASA-06 application orchestration for cooking-aware
  * nutrition.
  *
- * Two explicit layers:
- *   1. `requestCookingAdjustmentProposals` performs ONE bounded provider call
- *      to `/api/nutrition/evaluate-cooking-adjustments` for the resolved lines
- *      of the current live review. The server re-derives whole-recipe context;
- *      the model returns bounded decisions only; this client re-sanitizes
- *      against its own line refs.
- *   2. `deriveLocalCookingAdjustmentProposals` is a conservative, clearly
- *      disclosed rule-based culinary fallback for obvious cooking-medium
- *      situations when the model is unavailable or the owner explicitly asks
- *      SHISO to estimate. It never invents USDA evidence; proposals are always
- *      labeled `shiso_estimate` and applied through `applyCookingAdjustmentProposals`.
+ * This module owns ONE bounded provider request boundary:
+ * `requestCookingAdjustmentProposals` sends the resolved lines of the current
+ * live review to `/api/nutrition/evaluate-cooking-adjustments`. The server
+ * re-derives whole-recipe context; the selected culinary model returns bounded
+ * decisions only; this client re-sanitizes them against its own line refs.
+ * Nothing is applied here — bounded proposals reach the calculator only through
+ * the Phase 4 dry-run builder.
  *
- * Neither layer is a second nutrition engine. Both submit proposals to the
- * genuine Phase 4 calculator dry run before the working review changes.
+ * No local rule assigns a retention percentage. When a culinary model is
+ * unavailable, `buildUnresolvedCookingRetentionFallbackProposals` can only
+ * record an explicit unresolved-retention limitation for a conservatively
+ * identified cooking-relevant line (never 0 or full source mass and never a
+ * fabricated `shiso_estimate`).
  */
 
 import type { NetworkAdapter } from './adapters/NetworkAdapter';
@@ -39,7 +38,7 @@ export const NUTRITION_AI_COOKING_ADJUSTMENT_ENDPOINT =
   '/api/nutrition/evaluate-cooking-adjustments';
 
 export const COOKING_ADJUSTMENT_UNAVAILABLE_MESSAGE =
-  'SHISO cooking analysis is unavailable. The deterministic review remains unchanged.';
+  'SHISO culinary model is unavailable; no cooking-retention percentage was estimated.';
 
 export interface CookingAdjustmentTarget {
   readonly line_ref: string;
@@ -242,86 +241,8 @@ export interface LocalCookingProposalTarget {
   readonly resolved_grams: number;
 }
 
-/**
- * Conservative rule-based culinary proposals used ONLY when the owner
- * explicitly asks SHISO to estimate/analyze cooking retention without a model
- * (or when the provider is unavailable). Every output is a disclosed
- * `shiso_estimate`; ordinary dishes return no proposals so no blanket factors
- * are applied.
- */
-export function deriveLocalCookingAdjustmentProposals(args: {
-  readonly recipe: { readonly instructions: ReadonlyArray<{ readonly text: string }> };
-  readonly targets: ReadonlyArray<LocalCookingProposalTarget>;
-}): ReadonlyArray<AiCookingAdjustmentProposal> {
-  const instructions = args.recipe.instructions
-    .map((step) => step.text)
-    .join(' ')
-    .toLowerCase();
-  const fryingContext = /\b(?:deep[- ]?fr(?:y|ied|ying)|shallow[- ]?fr(?:y|ied|ying)|pan[- ]?fr(?:y|ied|ying)|fry(?:ing)?|fried|skillet|dutch\s+oven|fryer|half[- ]?inch\s+depth|inch\s+depth)\b/.test(instructions);
-  const deepFrying = /\b(?:deep[- ]?fr(?:y|ied|ying)|deep\s+fryer|submerged|filled?\s+(?:halfway|to\s+half)|350\s*°|360\s*°|375\s*°)\b/.test(instructions);
-  const marinadeDiscarded = /\b(?:discard(?:ed|ing)?|throw\s+away)\s+(?:the\s+)?marinade\b|\bdrain\s+(?:and\s+)?discard\s+(?:the\s+)?marinade\b/.test(instructions);
-  const marinadeRetained = /\b(?:use|using|reduce|boil|simmer|serve|reserved?|reserve)\b[^.]{0,60}\bmarinade\b/.test(instructions);
-  const dredgeContext = /\b(?:dredg(?:e|ing|ed)|bread(?:ed|ing)?|coat(?:ed|ing)?|batter(?:ed)?)\b/.test(instructions);
-  const proposals: AiCookingAdjustmentProposal[] = [];
-  const seen = new Set<string>();
-
-  for (const target of args.targets) {
-    if (seen.has(target.line_ref)) continue;
-    if (!Number.isFinite(target.resolved_grams) || target.resolved_grams <= 0) continue;
-    const text = `${target.original_text} ${target.source_description ?? ''}`.toLowerCase();
-    const isOil = /\b(?:canola|vegetable|peanut|soybean|corn|sunflower|safflower|avocado|sesame|olive|coconut)?\s*oil\b|\bshortening\b|\blard\b|\bfrying fat\b/.test(text);
-    if (isOil && fryingContext) {
-      const explicitlyForFrying = /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr|shallow[- ]?fr|depth\s+in\s+the)\b/.test(text);
-      if (target.resolved_grams >= 100 || explicitlyForFrying) {
-        const preservation = deepFrying ? 5 : 10;
-        proposals.push(Object.freeze({
-          line_ref: target.line_ref,
-          decision: 'retained_percent',
-          retention_percent: preservation,
-          rationale: deepFrying
-            ? 'Estimated about 5% of deep-frying oil is retained on drained food; most remains in the fryer.'
-            : 'Estimated about 10% of shallow-frying oil is absorbed/retained by the food; most remains in the skillet.',
-          limitations:
-            'Generic culinary estimate; oil uptake varies with food, temperature, and draining. Water loss is not nutrient loss and nutrient-specific cooking losses are not modeled.',
-        }));
-        seen.add(target.line_ref);
-        continue;
-      }
-    }
-    if (marinadeDiscarded && !marinadeRetained) {
-      const isMarinadeComponent = /\b(?:soy sauce|tamari|vinegar|lemon juice|lime juice|orange juice|yogurt|buttermilk|wine|beer|oil|honey|maple syrup|mustard|worcestershire|hot sauce|milk)\b/.test(text);
-      if (isMarinadeComponent) {
-        proposals.push(Object.freeze({
-          line_ref: target.line_ref,
-          decision: 'retained_percent',
-          retention_percent: 10,
-          rationale: 'Estimated about 10% of this marinade component remains on the food after the marinade is discarded.',
-          limitations:
-            'Generic estimate; residue depends on the food surface, marinade viscosity, and draining. Discarded marinade is never assumed to be fully eaten or automatically zero.',
-        }));
-        seen.add(target.line_ref);
-        continue;
-      }
-    }
-    if (dredgeContext && fryingContext) {
-      const isCoating = /\b(?:flour|cornmeal|breadcrumbs?|panko|starch|breading|dredging)\b/.test(text);
-      if (isCoating) {
-        proposals.push(Object.freeze({
-          line_ref: target.line_ref,
-          decision: 'retained_percent',
-          retention_percent: 50,
-          rationale: 'Estimated about half of the dredging/coating ingredient adheres to the food; the remainder stays in the dish or oil.',
-          limitations:
-            'Generic estimate; adherence varies with moisture, coating thickness, and handling. Excess coating left behind is not counted as eaten.',
-        }));
-        seen.add(target.line_ref);
-      }
-    }
-  }
-  return Object.freeze(proposals);
-}
-
-export function buildLocalCookingProposalTargets(args: {
+/** Resolved review lines with their authenticated source descriptions. */
+export function buildResolvedCookingLineTargets(args: {
   readonly session: AdvancedNutritionSession;
   readonly adapted: ReadonlyArray<AdaptedIngredient>;
   readonly state: Phase4State;
@@ -351,4 +272,53 @@ export function buildLocalCookingProposalTargets(args: {
     });
   }
   return Object.freeze(targets);
+}
+
+/**
+ * Conservative candidate detection used ONLY to decide whether a missing
+ * culinary model should record an unresolved-retention limitation or whether
+ * SHISO should ask one clarification. It NEVER assigns a retention percentage
+ * and never claims culinary judgment authority.
+ */
+export function selectCookingRetentionCandidateTargets(args: {
+  readonly recipe: { readonly instructions: ReadonlyArray<{ readonly text: string }> } | null | undefined;
+  readonly targets: ReadonlyArray<LocalCookingProposalTarget>;
+}): Readonly<Array<LocalCookingProposalTarget>> {
+  if (args.recipe === null || args.recipe === undefined) return Object.freeze([]);
+  const instructions = args.recipe.instructions.map((step) => step.text).join(' ').toLowerCase();
+  const hasCookingContext = /\b(?:fry|frying|fried|deep[- ]?fr|shallow[- ]?fr|pan[- ]?fr|fryer|temperature|375|350|360|marinade|marinating|marinate|dredg(?:e|ed|ing)?|breading|battered|coated|discard(?:ed|ing)?\s+(?:the\s+)?marinade)\b/.test(instructions);
+  const hasExplicitCookingLine = args.targets.some((target) =>
+    /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr(?:y|ying)|shallow[- ]?fr(?:y|ying)|depth\s+in\s+the)\b/i.test(target.original_text)
+  );
+  if (!hasCookingContext && !hasExplicitCookingLine) return Object.freeze([]);
+  const discardMarinadeContext = /\b(?:discard(?:ed|ing)?|throw\s+away)\s+(?:the\s+)?marinade\b|\bdrain\s+(?:and\s+)?discard\s+(?:the\s+)?marinade\b/.test(instructions);
+  const coatingContext = /\b(?:dredg(?:e|ed|ing)?|bread(?:ed|ing)?|coat(?:ed|ing)?|batter(?:ed)?)\b/.test(instructions);
+  return Object.freeze(args.targets.filter((target) => {
+    const text = `${target.original_text} ${target.source_description ?? ''}`.toLowerCase();
+    if (/\b(?:oil|shortening|lard|ghee|frying fat)\b/.test(text)) return true;
+    if (/\bmarinade\b/.test(text)) return true;
+    if (/\b(?:for\s+frying|frying\s+oil|deep[- ]?fr|shallow[- ]?fr|depth\s+in\s+the)\b/.test(text)) return true;
+    if (discardMarinadeContext && /\b(?:buttermilk|soy sauce|tamari|vinegar|yogurt|wine|beer|juice|lemon|lime)\b/.test(text)) return true;
+    if (coatingContext && /\b(?:flour|cornmeal|breadcrumbs?|panko|starch|breading|dredging)\b/.test(text)) return true;
+    return false;
+  }));
+}
+
+/**
+ * Truthful disconnected-provider fallback: record an explicit UNRESOLVED
+ * retention limitation for cooking-relevant lines. It never invents a
+ * percentage, never claims `shiso_estimate`, and preserves partial coverage.
+ */
+export function buildUnresolvedCookingRetentionFallbackProposals(args: {
+  readonly recipe: { readonly instructions: ReadonlyArray<{ readonly text: string }> } | null | undefined;
+  readonly targets: ReadonlyArray<LocalCookingProposalTarget>;
+}): ReadonlyArray<AiCookingAdjustmentProposal> {
+  const candidates = selectCookingRetentionCandidateTargets(args);
+  return Object.freeze(candidates.map((target) => Object.freeze({
+    line_ref: target.line_ref,
+    decision: 'unresolved' as const,
+    retention_percent: null,
+    rationale: 'A culinary model was unavailable to estimate how much of this ingredient is retained after cooking.',
+    limitations: 'Retention is unknown; the line is withheld from definitive nutrient totals rather than treated as zero or fully eaten.',
+  })));
 }

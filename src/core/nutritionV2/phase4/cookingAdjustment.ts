@@ -354,7 +354,8 @@ export interface AppliedCookingAdjustmentSummary {
   readonly source_grams: number;
   readonly retention_percent: number | null;
   readonly consumed_grams: number | null;
-  readonly basis: CookingAdjustmentBasis;
+  /** Present only for numeric retained/discarded estimates; unresolved has no estimate basis. */
+  readonly basis?: CookingAdjustmentBasis;
   readonly rationale: string;
   readonly limitations?: string;
 }
@@ -423,7 +424,6 @@ export function applyCookingAdjustmentProposals(
         source_grams: built.choice.source_grams,
         retention_percent: null,
         consumed_grams: null,
-        basis,
         rationale: built.choice.reason,
         ...(limitations !== undefined ? { limitations } : {}),
       });
@@ -459,7 +459,7 @@ export function applyCookingAdjustmentProposals(
       source_grams: built.choice.source_grams,
       retention_percent: built.choice.retention_percent,
       consumed_grams: built.choice.consumed_grams,
-      basis: built.choice.basis,
+      ...(built.choice.basis !== undefined ? { basis: built.choice.basis } : {}),
       rationale: built.choice.rationale,
       ...(built.choice.limitations !== undefined ? { limitations: built.choice.limitations } : {}),
     });

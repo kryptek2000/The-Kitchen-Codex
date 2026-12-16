@@ -932,6 +932,23 @@ export interface ShisoCookingAdjustmentOutcome {
   readonly code?: string;
 }
 
+/** ASA-06-F1. Bounded cooking-retention proposal returned to SHISO continuation. */
+export interface ShisoCookingRetentionProposal {
+  readonly line_ref: string;
+  readonly decision: 'no_adjustment' | 'retained_percent' | 'discarded' | 'unresolved';
+  readonly retention_percent: number | null;
+  readonly rationale: string;
+  readonly limitations?: string;
+}
+
+export interface ShisoCookingRetentionProposalOutcome {
+  readonly ok: boolean;
+  readonly proposals?: readonly ShisoCookingRetentionProposal[];
+  readonly message: string;
+  readonly aiAttempted: boolean;
+  readonly code?: string;
+}
+
 /** One exact affirmative correction intent derived from the current user turn. */
 export interface ShisoNutritionCorrectionIntent {
   readonly line_ref: string;

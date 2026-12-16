@@ -67,7 +67,7 @@ export const ASA06_FOODS: ReadonlyArray<CalcRecordSpec> = [
   {
     fdcId: 7007,
     dataType: 'sr_legacy',
-    description: 'Chicken thighs, bone-in, skin-on',
+    description: 'Chicken, broilers or fryers, thigh, meat and skin, raw',
     nutrients: { calories: 206, protein: 17, fat: 15 },
   },
   {
@@ -116,6 +116,12 @@ export const ASA06_FOODS: ReadonlyArray<CalcRecordSpec> = [
     nutrients: { calories: 149, protein: 6.4, carbohydrates: 33, fat: 0.5 },
     portions: [{ usda_portion_id: 9, amount: 1, measure: 'clove', gram_weight: 3, sequence: 1 }],
   },
+  {
+    fdcId: 7015,
+    dataType: 'sr_legacy',
+    description: 'Chicken, fried, cooked',
+    nutrients: { calories: 250, protein: 18, carbohydrates: 9, fat: 15 },
+  },
 ];
 
 export const ASA06_BUNDLE = buildCalculationBundle(ASA06_FOODS);
@@ -158,14 +164,24 @@ export function makeRecipe(
   } as unknown as ObsidianRecipe;
 }
 
-const FDC_BY_LINE: ReadonlyArray<[RegExp, { readonly fdcId: number; readonly portionIndex?: number }]> = [
+const FDC_BY_LINE: ReadonlyArray<[RegExp, {
+  readonly fdcId: number;
+  readonly portionIndex?: number;
+  readonly edibleYieldPercent?: number;
+  readonly edibleYieldRationale?: string;
+}]> = [
   [/canola oil/i, { fdcId: 7001, portionIndex: 0 }],
   [/catfish/i, { fdcId: 7002 }],
   [/salt/i, { fdcId: 7003, portionIndex: 0 }],
   [/olive oil/i, { fdcId: 7004, portionIndex: 0 }],
   [/buttermilk/i, { fdcId: 7005, portionIndex: 0 }],
   [/flour/i, { fdcId: 7006, portionIndex: 0 }],
-  [/chicken thighs/i, { fdcId: 7007 }],
+  [/chicken thighs/i, {
+    fdcId: 7007,
+    edibleYieldPercent: 70,
+    edibleYieldRationale: 'Bone and some skin are removed; about 70% of the purchased bone-in mass is edible meat and skin.',
+  }],
+  [/fried chicken/i, { fdcId: 7015 }],
   [/shrimp/i, { fdcId: 7008 }],
   [/dry.*pasta|pasta.*dry/i, { fdcId: 7009 }],
   [/cooked.*pasta|pasta.*cooked/i, { fdcId: 7010 }],
@@ -224,6 +240,12 @@ export function prepareReview(
       fdcId,
       ...(selectedPortion !== undefined ? { portionIndex: selectedPortion } : {}),
       selectionOrigin: 'shiso_user_directed',
+      ...(match[1].edibleYieldPercent !== undefined
+        ? {
+            edibleYieldPercent: match[1].edibleYieldPercent,
+            edibleYieldRationale: match[1].edibleYieldRationale ?? '',
+          }
+        : {}),
     });
     if (!outcome.ok) {
       throw new Error(`ASA-06 source selection failed for ${row.original_text}: ${outcome.summary}`);
@@ -286,5 +308,25 @@ export function ordinarySoupRecipe(): ObsidianRecipe {
     ['1 tbsp olive oil', '2 cups carrot, raw', '2 cloves garlic', '1 tsp salt'],
     ['Add the oil, carrot, and garlic to the pot and simmer until tender.'],
     4,
+  );
+}
+
+export function preparedFriedChickenRecipe(): ObsidianRecipe {
+  return makeRecipe(
+    'Prepared Fried Chicken with Oil',
+    ['200 g fried chicken, cooked', '2 cups canola oil, for frying'],
+    ['Reheat the prepared fried chicken; discard any oil used for frying.'],
+    2,
+  );
+}
+
+export function dredgedFriedCatfishRecipe(): ObsidianRecipe {
+  return makeRecipe(
+    'Dredged Fried Catfish',
+    ['2 cups canola oil, for frying', '600 g catfish fillets', '1 cup flour', '1 tsp salt'],
+    [
+      'Dredge the catfish fillets in the flour, shaking off the excess.',
+      'Heat the oil 1/2-inch deep in a skillet and shallow-fry the catfish until crisp and golden.',
+    ],
   );
 }

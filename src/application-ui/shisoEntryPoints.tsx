@@ -35,6 +35,7 @@ import type {
   ShisoNutritionIngredientCorrectionOutcome,
   ShisoNutritionSourceSelectionOutcome,
   ShisoCookingAdjustmentOutcome,
+  ShisoCookingRetentionProposalOutcome,
   ShisoRecipeEditOutcome,
   ShisoRecipeInstructionEditArgs,
   ShisoRecipeScaleAdjustmentArgs,
@@ -323,6 +324,13 @@ export interface ShisoEntryPoints {
       readonly limitations?: string;
     }) => Promise<ShisoCookingAdjustmentOutcome>,
   ) => () => void;
+  readonly requestNutritionCookingProposals: (
+    signal?: AbortSignal,
+  ) => Promise<ShisoCookingRetentionProposalOutcome>;
+  readonly canRequestNutritionCookingProposals: boolean;
+  readonly registerNutritionCookingProposalRequester: (
+    requester: (signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>,
+  ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;
   readonly canAcceptAiNutrition: boolean;
   readonly registerAiNutritionApplier: (applier: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) => () => void;
@@ -425,6 +433,14 @@ const INERT: ShisoEntryPoints = {
   }),
   canApplyNutritionCookingAdjustment: false,
   registerNutritionCookingAdjustmentApplier: () => () => {},
+  requestNutritionCookingProposals: async () => ({
+    ok: false,
+    message: 'The nutrition review owner is not available.',
+    aiAttempted: false,
+    code: 'no_active_review',
+  }),
+  canRequestNutritionCookingProposals: false,
+  registerNutritionCookingProposalRequester: () => () => {},
   acceptAiNutrition: () => false,
   canAcceptAiNutrition: false,
   registerAiNutritionApplier: () => () => {},
@@ -464,6 +480,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       readonly rationale: string;
       readonly limitations?: string;
     }) => Promise<ShisoCookingAdjustmentOutcome>) | null
+  >(null);
+  const [nutritionCookingProposalRequester, setNutritionCookingProposalRequester] = useState<
+    ((signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>) | null
   >(null);
   const [aiNutritionApplier, setAiNutritionApplier] = useState<((contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) | null>(null);
   const [workingRecipe, setWorkingRecipe] = useState<ShisoWorkingRecipeSummary | null>(null);
@@ -594,6 +613,27 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       return nutritionCookingAdjustmentApplier(input);
     },
     [nutritionCookingAdjustmentApplier],
+  );
+  const registerNutritionCookingProposalRequester = useCallback(
+    (next: (signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>) => {
+      setNutritionCookingProposalRequester(() => next);
+      return () => setNutritionCookingProposalRequester((current) => current === next ? null : current);
+    },
+    [],
+  );
+  const requestNutritionCookingProposals = useCallback(
+    async (signal?: AbortSignal): Promise<ShisoCookingRetentionProposalOutcome> => {
+      if (nutritionCookingProposalRequester === null) {
+        return {
+          ok: false,
+          message: 'The nutrition review owner is not available.',
+          aiAttempted: false,
+          code: 'no_active_review',
+        };
+      }
+      return nutritionCookingProposalRequester(signal);
+    },
+    [nutritionCookingProposalRequester],
   );
   const registerAiNutritionApplier = useCallback((next: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) => {
     setAiNutritionApplier(() => next);
@@ -873,6 +913,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyNutritionCookingAdjustment,
       canApplyNutritionCookingAdjustment: nutritionCookingAdjustmentApplier !== null,
       registerNutritionCookingAdjustmentApplier,
+      requestNutritionCookingProposals,
+      canRequestNutritionCookingProposals: nutritionCookingProposalRequester !== null,
+      registerNutritionCookingProposalRequester,
       acceptAiNutrition,
       canAcceptAiNutrition: aiNutritionApplier !== null,
       registerAiNutritionApplier,
@@ -891,6 +934,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       correctionsApplier, registerCorrectionsApplier,
       applyNutritionSourceSelection, nutritionSourceSelectionApplier, registerNutritionSourceSelectionApplier,
       applyNutritionCookingAdjustment, nutritionCookingAdjustmentApplier, registerNutritionCookingAdjustmentApplier,
+      requestNutritionCookingProposals, nutritionCookingProposalRequester, registerNutritionCookingProposalRequester,
       acceptAiNutrition, aiNutritionApplier, registerAiNutritionApplier,
     ],
   );

@@ -17,6 +17,8 @@ import {
   ordinarySoupRecipe,
   prepareReview,
   shrimpPastaRecipe,
+  preparedFriedChickenRecipe,
+  dredgedFriedCatfishRecipe,
 } from '../fixtures/asa06CookingFixtures';
 import { buildCalculationBundle } from '../fixtures/usdaCalculationFixtures';
 import {
@@ -48,7 +50,11 @@ import { applyAdvancedNutrition } from '../../src/application/advancedNutritionA
 import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
 import { resolveRecipeNutritionPresentation, deriveAdvancedCompactNutrition } from '../../src/core/nutritionV2/phase5c/presentation';
 import { deriveSavedReportNutrients, savedReportMeta } from '../../src/core/nutritionV2/phase5c/savedReport';
-import { deriveLocalCookingAdjustmentProposals } from '../../src/application/nutritionAiCooking';
+import {
+  buildResolvedCookingLineTargets,
+  buildUnresolvedCookingRetentionFallbackProposals,
+  selectCookingRetentionCandidateTargets,
+} from '../../src/application/nutritionAiCooking';
 import { createHash } from 'node:crypto';
 import { canonicalStringify } from '../../src/core/nutritionV2/usda/digest';
 
@@ -67,24 +73,6 @@ function lineFor(prepared: ReturnType<typeof prepareReview>, pattern: RegExp): s
   const row = prepared.state.rows.find((candidate) => pattern.test(candidate.original_text));
   if (!row) throw new Error(`no line matching ${pattern}`);
   return row.line_ref;
-}
-
-function localProposals(prepared: ReturnType<typeof prepareReview>) {
-  const calculated = prepared.session.calculate(buildCalculationRequest(prepared.adapted, prepared.state));
-  if (!calculated.ok) throw new Error('calculation failed');
-  const targets = calculated.preview.ingredients
-    .filter((entry) => entry.outcome === 'calculated' && entry.fdc_id !== undefined && entry.resolved_grams !== undefined)
-    .map((entry) => {
-      const search = prepared.session.searchFoods(String(entry.fdc_id), 1);
-      const hit = search.ok ? search.results.find((result) => result.fdc_id === entry.fdc_id) : undefined;
-      return {
-        line_ref: entry.line_ref,
-        original_text: entry.original_text,
-        ...(hit?.description !== undefined ? { source_description: hit.description } : {}),
-        resolved_grams: entry.resolved_grams as number,
-      };
-    });
-  return deriveLocalCookingAdjustmentProposals({ recipe: prepared.recipe, targets });
 }
 
 describe('ASA-06A parser and authored preservation', () => {
@@ -578,39 +566,117 @@ describe('ASA-06A persistence, Apply, reopen, serving scaling and hydration fail
   });
 });
 
-describe('ASA-06A cooking fixtures', () => {
-  it('F1 catfish: local culinary estimate retains 44.8 g of 448 g (not zero, not full oil)', () => {
+describe('ASA-06A cooking fixtures (model decisions; no fixed rule percentages)', () => {
+  it('F1 catfish: accepts the culinary model decision and preserves authored 448 g source mass', () => {
     const prepared = prepareReview(catfishRecipe());
-    const proposals = localProposals(prepared);
-    expect(proposals).toHaveLength(1);
-    expect(proposals[0]).toMatchObject({
-      decision: 'retained_percent',
-      retention_percent: 10,
-    });
     const oilRef = lineFor(prepared, /canola oil/i);
-    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, proposals);
+    const baseline = prepared.state.preview?.totals.calories?.amount as number;
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, [{
+      line_ref: oilRef,
+      decision: 'retained_percent',
+      retention_percent: 12,
+      rationale: 'Model judgment: most skillet oil remains behind; a small fraction stays on the fish.',
+      limitations: 'Synthetic model fixture; actual uptake varies with preparation and draining.',
+    }]);
+    expect(applied.ok).toBe(true);
     const oil = applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
-    expect(oil?.cooking_adjustment?.consumed_grams).toBeCloseTo(44.8, 6);
-    expect(oil?.cooking_adjustment?.consumed_grams).not.toBe(0);
-    expect(oil?.cooking_adjustment?.consumed_grams).not.toBe(448);
-    const calories = applied.state.preview?.totals.calories?.amount ?? 0;
-    // Full-oil total would be ~4,530 kcal; retained-oil total is ~966 kcal.
-    expect(calories).toBeLessThan(2000);
-    expect(calories).toBeGreaterThan(500);
+    expect(oil?.resolved_grams).toBe(448);
+    expect(oil?.cooking_adjustment?.consumed_grams).toBeCloseTo(448 * 0.12, 6);
+    expect(oil?.cooking_adjustment?.basis).toBe('shiso_estimate');
+    const calories = applied.state.preview?.totals.calories?.amount as number;
+    expect(calories).toBeCloseTo(baseline - 448 * (1 - 0.12) * 8.84, 2);
+    const block = authorizeNutritionPersistence({
+      session: prepared.session,
+      recipe: prepared.recipe,
+      state: applied.state,
+      computedAt: '2026-12-16T00:00:00.000Z',
+    });
+    expect(block.ok).toBe(true);
+    if (block.ok) expect(block.candidate.block.schema).toBe(8);
   });
 
-  it('F2 buttermilk fried chicken: marinade discard + dredging + frying oil each adjust independently', () => {
+  it('F1 no_adjustment leaves the authored quantity untouched (no hidden preset percentage)', () => {
+    const prepared = prepareReview(catfishRecipe());
+    const oilRef = lineFor(prepared, /canola oil/i);
+    const baseline = prepared.state.preview?.totals.calories?.amount as number;
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, [{
+      line_ref: oilRef,
+      decision: 'no_adjustment',
+      retention_percent: null,
+      rationale: '',
+    }]);
+    expect(applied.ok).toBe(true);
+    expect(applied.applied).toEqual([]);
+    expect(applied.state).toBe(prepared.state);
+    expect(applied.state.preview?.totals.calories?.amount).toBe(baseline);
+    expect(applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef)?.cooking_adjustment).toBeUndefined();
+  });
+
+  it('F1 disconnected fallback: records unresolved retention only, never a local percentage or AI estimate', () => {
+    const prepared = prepareReview(catfishRecipe());
+    const targets = buildResolvedCookingLineTargets({
+      session: prepared.session,
+      adapted: prepared.adapted,
+      state: prepared.state,
+    });
+    const candidates = selectCookingRetentionCandidateTargets({ recipe: prepared.recipe, targets });
+    expect(candidates.some((candidate) => /canola oil/i.test(candidate.original_text))).toBe(true);
+    const fallback = buildUnresolvedCookingRetentionFallbackProposals({ recipe: prepared.recipe, targets });
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0]).toMatchObject({ decision: 'unresolved', retention_percent: null });
+    expect(fallback[0]).not.toHaveProperty('basis');
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, fallback);
+    expect(applied.ok).toBe(true);
+    const oilRef = lineFor(prepared, /canola oil/i);
+    const oil = applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
+    expect(oil?.cooking_adjustment).toBeUndefined();
+    expect(oil?.cooking_adjustment_issue).toContain('culinary model was unavailable');
+    expect(applied.state.preview?.status).toBe('partial');
+    expect(applied.applied[0]?.basis).toBeUndefined();
+  });
+
+  it('F2 buttermilk fried chicken: bone-in chicken uses the edible-yield basis; three other lines carry independent model decisions', () => {
     const prepared = prepareReview(buttermilkFriedChickenRecipe());
-    const proposals = localProposals(prepared);
-    const byDecision = new Map(proposals.map((proposal) => [proposal.line_ref, proposal]));
-    expect(byDecision.size).toBe(3);
-    expect([...byDecision.values()].map((proposal) => proposal.retention_percent).sort((a, b) => (a ?? 0) - (b ?? 0)))
-      .toEqual([10, 10, 50]);
+    const chickenRef = lineFor(prepared, /chicken thighs/i);
+    const oilRef = lineFor(prepared, /canola oil/i);
+    const buttermilkRef = lineFor(prepared, /buttermilk/i);
+    const flourRef = lineFor(prepared, /flour/i);
+    const chicken = prepared.state.preview?.ingredients.find((entry) => entry.line_ref === chickenRef);
+    expect(chicken?.mass_source).toBe('edible_yield');
+    expect(chicken?.edible_yield?.yield_percent).toBe(70);
+    expect(chicken?.resolved_grams).toBeCloseTo(907.18474 * 0.70, 3);
+    // Existing edible-yield basis handles bone-in meat; no second yield or cooking adjustment is added.
+    expect(chicken?.cooking_adjustment).toBeUndefined();
+    const proposals = [
+      {
+        line_ref: oilRef,
+        decision: 'retained_percent' as const,
+        retention_percent: 11,
+        rationale: 'Model judgment: shallow-frying oil retains a small fraction on the chicken.',
+        limitations: 'Synthetic model fixture.',
+      },
+      {
+        line_ref: buttermilkRef,
+        decision: 'retained_percent' as const,
+        retention_percent: 23,
+        rationale: 'Model judgment: some marinade remains on the chicken after discarding the rest.',
+        limitations: 'Synthetic model fixture.',
+      },
+      {
+        line_ref: flourRef,
+        decision: 'retained_percent' as const,
+        retention_percent: 37,
+        rationale: 'Model judgment: only part of the dredging flour adheres to the chicken.',
+        limitations: 'Synthetic model fixture.',
+      },
+    ];
     const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, proposals);
     expect(applied.ok).toBe(true);
     expect(applied.applied).toHaveLength(3);
-    const chickenRef = lineFor(prepared, /chicken thighs/i);
+    expect(applied.applied.map((entry) => entry.retention_percent).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([11, 23, 37]);
     expect(applied.state.preview?.ingredients.find((entry) => entry.line_ref === chickenRef)?.cooking_adjustment).toBeUndefined();
+    const chickenCalories = (chicken!.resolved_grams as number) * (206 / 100);
+    expect(chickenCalories).toBeCloseTo((907.18474 * 0.70) * 2.06, 2);
     const block = authorizeNutritionPersistence({
       session: prepared.session,
       recipe: prepared.recipe,
@@ -624,6 +690,15 @@ describe('ASA-06A cooking fixtures', () => {
         (entry as { cooking_adjustment?: unknown }).cooking_adjustment !== undefined
       );
       expect(adjusted).toHaveLength(3);
+      const savedChicken = block.candidate.block.ingredients.find((entry) => entry.line_ref === chickenRef) as {
+        amount: { value: number };
+        edible_yield?: { purchased_grams: number; yield_percent: number; edible_grams: number };
+        cooking_adjustment?: unknown;
+      };
+      expect(savedChicken.edible_yield?.purchased_grams).toBeCloseTo(907.18474, 3);
+      expect(savedChicken.edible_yield?.yield_percent).toBe(70);
+      expect(savedChicken.amount.value).toBeCloseTo(chicken!.resolved_grams as number, 6);
+      expect(savedChicken.cooking_adjustment).toBeUndefined();
     }
   });
 
@@ -653,8 +728,8 @@ describe('ASA-06A cooking fixtures', () => {
     const oil = stateWithYield.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
     const cooking = buildCookingAdjustmentChoice(prepared.session, prepared.adapted, stateWithYield, {
       lineRef: oilRef,
-      retentionPercent: 10,
-      rationale: 'Shallow-frying oil retained on the chicken.',
+      retentionPercent: 14,
+      rationale: 'Model fixture retention judgment.',
     });
     expect(cooking.ok).toBe(true);
     if (!cooking.ok) return;
@@ -704,7 +779,6 @@ describe('ASA-06A cooking fixtures', () => {
     expect(sauce.cooking_adjustment).toBeUndefined();
     expect(dry.state.preview?.ingredients.find((entry) => entry.line_ref === sauceRef)?.outcome).toBe('calculated');
 
-    // Equal inputs and timestamp => identical candidate digest.
     const dryAuthAgain = authorizeNutritionPersistence({
       session: dry.session,
       recipe: dry.recipe,
@@ -714,7 +788,6 @@ describe('ASA-06A cooking fixtures', () => {
     if (!dryAuthAgain.ok) throw new Error('dry auth again');
     expect(dryAuthAgain.candidate.identity.candidate_digest).toBe(dryAuth.candidate.identity.candidate_digest);
 
-    // Same totals on a different timestamp are a different canonical block.
     const sameTotalsLater = authorizeNutritionPersistence({
       session: dry.session,
       recipe: dry.recipe,
@@ -736,9 +809,11 @@ describe('ASA-06A cooking fixtures', () => {
     expect(cookedAuth.candidate.block.ingredients.find((entry) => entry.line_ref === cookedPastaRef)?.amount?.value).toBe(400);
   });
 
-  it('F4 ordinary soup: no unnecessary cooking adjustment is proposed or applied', () => {
+  it('F4 ordinary soup: no cooking candidate/adjustment', () => {
     const prepared = prepareReview(ordinarySoupRecipe());
-    expect(localProposals(prepared)).toEqual([]);
+    const targets = buildResolvedCookingLineTargets({ session: prepared.session, adapted: prepared.adapted, state: prepared.state });
+    expect(selectCookingRetentionCandidateTargets({ recipe: prepared.recipe, targets })).toEqual([]);
+    expect(buildUnresolvedCookingRetentionFallbackProposals({ recipe: prepared.recipe, targets })).toEqual([]);
     const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, []);
     expect(applied.applied).toEqual([]);
     expect(applied.state).toBe(prepared.state);
@@ -749,14 +824,19 @@ describe('ASA-06A cooking fixtures', () => {
       computedAt: '2026-12-16T00:00:00.000Z',
     });
     if (!authorized.ok) throw new Error('soup auth');
-    // No cooking adjustment means the existing schema level is preserved.
     expect(authorized.candidate.block.schema).toBeLessThan(8);
   });
 
-  it('F5 paired oil scenarios: shallow (10%), deep (5%), incorporated (none), discarded (0)', () => {
+  it('F5 paired oil scenarios: accepts different model decisions and no_adjustment/0 appropriately', () => {
     const shallow = prepareReview(catfishRecipe());
-    const shallowProposal = localProposals(shallow).find((proposal) => proposal.line_ref === lineFor(shallow, /canola oil/i));
-    expect(shallowProposal?.retention_percent).toBe(10);
+    const shallowOil = lineFor(shallow, /canola oil/i);
+    const shallowApplied = applyCookingAdjustmentProposals(shallow.session, shallow.adapted, shallow.state, [{
+      line_ref: shallowOil,
+      decision: 'retained_percent',
+      retention_percent: 17,
+      rationale: 'Model fixture: shallow skillet retention differs by preparation.',
+    }]);
+    expect(shallowApplied.applied[0]?.consumed_grams).toBeCloseTo(448 * 0.17, 6);
 
     const deepRecipe = makeRecipe(
       'Deep Fried Catfish',
@@ -764,8 +844,14 @@ describe('ASA-06A cooking fixtures', () => {
       ['Heat the oil to 350°F in a deep fryer and deep-fry the catfish until crisp.'],
     );
     const deep = prepareReview(deepRecipe);
-    const deepProposal = localProposals(deep).find((proposal) => proposal.line_ref === lineFor(deep, /canola oil/i));
-    expect(deepProposal?.retention_percent).toBe(5);
+    const deepOil = lineFor(deep, /canola oil/i);
+    const deepApplied = applyCookingAdjustmentProposals(deep.session, deep.adapted, deep.state, [{
+      line_ref: deepOil,
+      decision: 'retained_percent',
+      retention_percent: 4,
+      rationale: 'Model fixture: deep-fryer retention differs from shallow frying.',
+    }]);
+    expect(deepApplied.applied[0]?.consumed_grams).toBeCloseTo(448 * 0.04, 6);
 
     const incorporatedRecipe = makeRecipe(
       'Olive Oil Dressing',
@@ -773,7 +859,14 @@ describe('ASA-06A cooking fixtures', () => {
       ['Whisk the olive oil into the dressing and serve.'],
     );
     const incorporated = prepareReview(incorporatedRecipe);
-    expect(localProposals(incorporated)).toEqual([]);
+    const incorporatedOil = lineFor(incorporated, /olive oil/i);
+    const incorporatedApplied = applyCookingAdjustmentProposals(incorporated.session, incorporated.adapted, incorporated.state, [{
+      line_ref: incorporatedOil,
+      decision: 'no_adjustment',
+      retention_percent: null,
+      rationale: 'Model fixture: oil is incorporated into the dressing and fully consumed.',
+    }]);
+    expect(incorporatedApplied.applied).toEqual([]);
     const incorporatedAuth = authorizeNutritionPersistence({
       session: incorporated.session,
       recipe: incorporated.recipe,
@@ -784,25 +877,36 @@ describe('ASA-06A cooking fixtures', () => {
     expect(incorporatedAuth.candidate.block.schema).toBeLessThan(8);
 
     const discarded = applyCookingAdjustmentProposals(deep.session, deep.adapted, deep.state, [{
-      line_ref: lineFor(deep, /canola oil/i),
+      line_ref: deepOil,
       decision: 'discarded',
-      rationale: 'The oil was discarded after use and none was eaten.',
+      rationale: 'Model fixture: the oil was discarded after use and none was eaten.',
     }]);
     expect(discarded.applied[0]?.retention_percent).toBe(0);
     expect(discarded.applied[0]?.consumed_grams).toBe(0);
     expect(discarded.state.preview?.totals.calories?.amount).toBeCloseTo(600 * 0.95, 2);
   });
 
-  it('F6 paired marinade scenarios: discarded retains residue; retained sauce is consumed', () => {
+  it('F6 paired marinade scenarios: accepts discarded-marinade residue and retained-sauce no_adjustment', () => {
     const discardedRecipe = makeRecipe(
       'Soy Marinade Chicken',
       ['1 cup soy sauce', '600 g chicken thighs'],
       ['Marinate the chicken in the soy sauce for 2 hours, then drain and discard the marinade.', 'Grill the chicken.'],
     );
     const discarded = prepareReview(discardedRecipe);
-    const discardedProposals = localProposals(discarded);
     const soyRef = lineFor(discarded, /soy sauce/i);
-    expect(discardedProposals.find((proposal) => proposal.line_ref === soyRef)?.retention_percent).toBe(10);
+    const soyEvidence = discarded.state.preview?.ingredients.find((entry) => entry.line_ref === soyRef);
+    const soySourceGrams = soyEvidence?.resolved_grams as number;
+    const discardedApplied = applyCookingAdjustmentProposals(discarded.session, discarded.adapted, discarded.state, [{
+      line_ref: soyRef,
+      decision: 'retained_percent',
+      retention_percent: 8,
+      rationale: 'Model fixture: residue remains on the food after the marinade is discarded.',
+      limitations: 'Synthetic model fixture.',
+    }]);
+    expect(discardedApplied.ok).toBe(true);
+    const soyAdjusted = discardedApplied.state.preview?.ingredients.find((entry) => entry.line_ref === soyRef);
+    expect(soyAdjusted?.resolved_grams).toBeCloseTo(soySourceGrams, 6);
+    expect(soyAdjusted?.cooking_adjustment?.consumed_grams).toBeCloseTo(soySourceGrams * 0.08, 6);
 
     const retainedRecipe = makeRecipe(
       'Soy Glazed Chicken',
@@ -810,7 +914,15 @@ describe('ASA-06A cooking fixtures', () => {
       ['Marinate the chicken in the soy sauce, then simmer and use the marinade as a sauce.', 'Grill the chicken.'],
     );
     const retained = prepareReview(retainedRecipe);
-    expect(localProposals(retained)).toEqual([]);
+    const retainedSoy = lineFor(retained, /soy sauce/i);
+    const retainedApplied = applyCookingAdjustmentProposals(retained.session, retained.adapted, retained.state, [{
+      line_ref: retainedSoy,
+      decision: 'no_adjustment',
+      retention_percent: null,
+      rationale: 'Model fixture: the marinade is used as sauce and fully consumed.',
+    }]);
+    expect(retainedApplied.applied).toEqual([]);
+    expect(retainedApplied.state).toBe(retained.state);
   });
 
   it('F7 insufficient evidence records unresolved retention (partial), never 0 or full', () => {
@@ -820,26 +932,24 @@ describe('ASA-06A cooking fixtures', () => {
       ['Cook the fish until done.'],
     );
     const prepared = prepareReview(recipe);
-    // No defensible fry/shallow/deep instruction: local rules propose nothing.
-    expect(localProposals(prepared)).toEqual([]);
     const oilRef = lineFor(prepared, /canola oil/i);
-    const issue = buildCookingAdjustmentIssueChoice(prepared.session, prepared.adapted, prepared.state, {
-      lineRef: oilRef,
-      reason: 'The instructions do not describe how the oil is used or drained.',
-    });
-    if (issue.ok !== true) throw new Error(issue.reason);
-    let state = phase4Reducer(prepared.state, {
-      type: 'set_cooking_adjustments',
-      cookingAdjustments: {},
-      cookingAdjustmentIssues: { [oilRef]: issue.choice },
-    });
-    state = finalized(prepared, state);
-    expect(state.preview?.status).toBe('partial');
-    expect(state.preview?.totals.calories?.amount).toBeCloseTo(600 * 0.95, 2);
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, [{
+      line_ref: oilRef,
+      decision: 'unresolved',
+      retention_percent: null,
+      rationale: 'The instructions do not describe how the oil is used or drained.',
+    }]);
+    expect(applied.ok).toBe(true);
+    const oil = applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
+    expect(oil?.cooking_adjustment).toBeUndefined();
+    expect(oil?.cooking_adjustment_issue).toContain('do not describe');
+    expect(applied.applied[0]?.basis).toBeUndefined();
+    expect(applied.state.preview?.status).toBe('partial');
+    expect(applied.state.preview?.totals.calories?.amount).toBeCloseTo(600 * 0.95, 2);
     const auth = authorizeNutritionPersistence({
       session: prepared.session,
       recipe,
-      state,
+      state: applied.state,
       computedAt: '2026-12-16T00:00:00.000Z',
     });
     expect(auth.ok).toBe(true);
@@ -847,6 +957,96 @@ describe('ASA-06A cooking fixtures', () => {
       expect(auth.candidate.block.status).toBe('partial');
       expect(auth.candidate.block.schema).toBe(8);
     }
+  });
+
+  it('same shallow-frying method with a different preparation (flour dredge) takes independent model decisions', () => {
+    const naked = prepareReview(catfishRecipe());
+    const dredged = prepareReview(dredgedFriedCatfishRecipe());
+    const nakedOil = lineFor(naked, /canola oil/i);
+    const dredgedOil = lineFor(dredged, /canola oil/i);
+    const dredgedFlour = lineFor(dredged, /flour/i);
+    const nakedApplied = applyCookingAdjustmentProposals(naked.session, naked.adapted, naked.state, [{
+      line_ref: nakedOil,
+      decision: 'retained_percent',
+      retention_percent: 12,
+      rationale: 'Model fixture: whole fillets shallow-fried in a skillet.',
+    }]);
+    expect(nakedApplied.applied[0]?.consumed_grams).toBeCloseTo(448 * 0.12, 6);
+    const dredgedApplied = applyCookingAdjustmentProposals(dredged.session, dredged.adapted, dredged.state, [
+      {
+        line_ref: dredgedOil,
+        decision: 'retained_percent',
+        retention_percent: 17,
+        rationale: 'Model fixture: flour-coated fillets shallow-fried in a skillet.',
+      },
+      {
+        line_ref: dredgedFlour,
+        decision: 'retained_percent',
+        retention_percent: 38,
+        rationale: 'Model fixture: only part of the dredging flour adheres.',
+      },
+    ]);
+    expect(dredgedApplied.ok).toBe(true);
+    expect(dredgedApplied.applied).toHaveLength(2);
+    expect(dredgedApplied.applied.find((entry) => entry.line_ref === dredgedOil)?.consumed_grams)
+      .toBeCloseTo(448 * 0.17, 6);
+    expect(dredgedApplied.applied.find((entry) => entry.line_ref === dredgedFlour)?.consumed_grams)
+      .toBeCloseTo(125 * 0.38, 6);
+  });
+
+  it('prepared-food record with existing fat is not double-counted by a separate frying-oil adjustment', () => {
+    const prepared = prepareReview(preparedFriedChickenRecipe());
+    const chickenRef = lineFor(prepared, /fried chicken/i);
+    const oilRef = lineFor(prepared, /canola oil/i);
+    const targets = buildResolvedCookingLineTargets({ session: prepared.session, adapted: prepared.adapted, state: prepared.state });
+    const chickenTarget = targets.find((target) => target.line_ref === chickenRef);
+    expect(chickenTarget?.source_description).toBe('Chicken, fried, cooked');
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, [
+      {
+        line_ref: chickenRef,
+        decision: 'no_adjustment',
+        retention_percent: null,
+        rationale: 'The prepared fried-chicken record already includes absorbed cooking fat.',
+      },
+      {
+        line_ref: oilRef,
+        decision: 'discarded',
+        rationale: 'The separate frying oil is discarded and not consumed with the prepared chicken.',
+      },
+    ]);
+    expect(applied.ok).toBe(true);
+    const chicken = applied.state.preview?.ingredients.find((entry) => entry.line_ref === chickenRef);
+    const oil = applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
+    expect(chicken?.cooking_adjustment).toBeUndefined();
+    expect(oil?.cooking_adjustment?.retention_percent).toBe(0);
+    expect(oil?.cooking_adjustment?.consumed_grams).toBe(0);
+    // Fat total is the prepared-food record's own fat (200 g × 15 g/100 g = 30 g), not plus oil.
+    expect(applied.state.preview?.totals.fat?.amount).toBeCloseTo(30, 4);
+  });
+
+  it('prepared-food record: disconnected fallback withholds only the separate frying oil, not the prepared line', () => {
+    const prepared = prepareReview(preparedFriedChickenRecipe());
+    const chickenRef = lineFor(prepared, /fried chicken/i);
+    const oilRef = lineFor(prepared, /canola oil/i);
+    const targets = buildResolvedCookingLineTargets({ session: prepared.session, adapted: prepared.adapted, state: prepared.state });
+    const candidates = selectCookingRetentionCandidateTargets({ recipe: prepared.recipe, targets });
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.line_ref).toBe(oilRef);
+    const fallback = buildUnresolvedCookingRetentionFallbackProposals({ recipe: prepared.recipe, targets });
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0]).toMatchObject({ line_ref: oilRef, decision: 'unresolved', retention_percent: null });
+    const applied = applyCookingAdjustmentProposals(prepared.session, prepared.adapted, prepared.state, fallback);
+    expect(applied.ok).toBe(true);
+    expect(applied.applied).toHaveLength(1);
+    expect(applied.applied[0]?.basis).toBeUndefined();
+    const chicken = applied.state.preview?.ingredients.find((entry) => entry.line_ref === chickenRef);
+    const oil = applied.state.preview?.ingredients.find((entry) => entry.line_ref === oilRef);
+    expect(chicken?.resolved_grams).toBe(200);
+    expect(chicken?.cooking_adjustment).toBeUndefined();
+    expect(oil?.cooking_adjustment).toBeUndefined();
+    expect(oil?.cooking_adjustment_issue).toContain('culinary model was unavailable');
+    expect(applied.state.preview?.totals.fat?.amount).toBeCloseTo(30, 4);
+    expect(applied.state.preview?.status).toBe('partial');
   });
 });
 

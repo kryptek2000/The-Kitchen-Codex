@@ -2016,6 +2016,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // grams or digests and verifies the resulting preview before dispatching.
   const shisoRegisterSourceSelection = shiso.registerNutritionSourceSelectionApplier;
   const shisoRegisterCookingAdjustment = shiso.registerNutritionCookingAdjustmentApplier;
+  const shisoRegisterCookingProposalRequester = shiso.registerNutritionCookingProposalRequester;
   useEffect(() => {
     return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex, selectionOrigin, edibleYieldPercent, edibleYieldRationale }): Promise<ShisoNutritionSourceSelectionOutcome> => {
       const currentState = phase4StateRef.current;
@@ -2147,7 +2148,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         source_grams: applied.source_grams,
         retention_percent: applied.retention_percent,
         consumed_grams: applied.consumed_grams,
-        basis: applied.basis,
+        ...(applied.basis !== undefined ? { basis: applied.basis } : {}),
         rationale: applied.rationale,
         ...(applied.limitations !== undefined ? { limitations: applied.limitations } : {}),
         summary,
@@ -2156,6 +2157,59 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       };
     });
   }, [shisoRegisterCookingAdjustment, session, adaptation, adapted, workingDispatch]);
+
+  // ASA-06-F1: SHISO natural continuation asks the ACTIVE owner for bounded
+  // culinary-model (or truthful unresolved fallback) proposals. The model
+  // never applies anything directly; proposals are validated through the
+  // Phase 4 calculator before entering the working review.
+  useEffect(() => {
+    if (shisoRegisterCookingProposalRequester === undefined) return undefined;
+    return shisoRegisterCookingProposalRequester(async (signal) => {
+      const currentState = phase4StateRef.current;
+      if (onEvaluateCookingAdjustments === undefined || !session || !adaptation.ok) {
+        return {
+          ok: false,
+          message: 'The culinary nutrition owner is not available for cooking retention.',
+          aiAttempted: false,
+          code: 'no_nutrition_review',
+        };
+      }
+      if (
+        currentState.recipeKey !== adaptation.recipe.recipe_key ||
+        currentState.sessionIdentity === null
+      ) {
+        return {
+          ok: false,
+          message: 'The recipe or review changed; stale cooking-retention analysis was discarded.',
+          aiAttempted: false,
+          code: 'stale_recipe',
+        };
+      }
+      try {
+        const outcome = await onEvaluateCookingAdjustments({
+          session,
+          adapted,
+          state: currentState,
+          recipe,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+        return {
+          ok: outcome.ok,
+          ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),
+          message: outcome.message,
+          aiAttempted: outcome.aiAttempted === true,
+          ...(outcome.ok ? {} : { code: 'cooking_unavailable' }),
+        };
+      } catch {
+        return {
+          ok: false,
+          message: 'SHISO culinary analysis could not be completed; nothing was applied or saved.',
+          aiAttempted: true,
+          code: 'cooking_unavailable',
+        };
+      }
+    });
+  }, [shisoRegisterCookingProposalRequester, onEvaluateCookingAdjustments, session, adaptation, adapted, recipe]);
 
   /** The actionable exception rows derived from the SAME live projection. */
   const actionableRows = useMemo(
@@ -3296,9 +3350,18 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     readonly appliedCount: number;
     readonly message: string;
     readonly aiAttempted: boolean;
+    readonly evaluated: boolean;
+    readonly failed: boolean;
   } => {
     if (!session || !adaptation.ok || baseState.recipeKey === null) {
-      return { state: baseState, appliedCount: 0, message: sourceMessage, aiAttempted: true };
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message: sourceMessage,
+        aiAttempted: true,
+        evaluated: false,
+        failed: true,
+      };
     }
     if (
       baseState.recipeKey !== adaptation.recipe.recipe_key ||
@@ -3309,6 +3372,8 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         appliedCount: 0,
         message: 'The recipe or review changed while the cooking analysis was running; the result was discarded. Nothing was applied to the recipe or saved.',
         aiAttempted: true,
+        evaluated: true,
+        failed: true,
       };
     }
     const result = applyCookingAdjustmentProposals(session, adapted, baseState, proposals, {
@@ -3336,13 +3401,29 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       });
       const message = [sourceMessage, result.message].filter((part) => typeof part === 'string' && part.length > 0).join(' ');
       setAiMessage(message);
-      return { state: next, appliedCount: result.applied.length, message, aiAttempted: true };
+      return {
+        state: next,
+        appliedCount: result.applied.length,
+        message,
+        aiAttempted: true,
+        evaluated: true,
+        failed: result.rejected.length > 0,
+      };
     }
-    const message = result.rejected.length > 0
-      ? `${sourceMessage} ${result.rejected.map((entry) => entry.reason).slice(0, 3).join(' ')}`.trim()
-      : sourceMessage;
+    const baseMessage = sourceMessage.trim();
+    const detail = result.message.trim();
+    const message = detail.length > 0 && detail !== baseMessage
+      ? [baseMessage, detail].filter(Boolean).join(' ')
+      : (baseMessage || detail);
     if (message.length > 0) setAiMessage(message);
-    return { state: baseState, appliedCount: 0, message, aiAttempted: true };
+    return {
+      state: baseState,
+      appliedCount: 0,
+      message,
+      aiAttempted: true,
+      evaluated: true,
+      failed: result.rejected.length > 0,
+    };
   }, [session, adaptation, adapted, workingDispatch]);
 
   const runCookingAdjustmentPass = useCallback(async (
@@ -3353,9 +3434,11 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     readonly appliedCount: number;
     readonly message: string;
     readonly aiAttempted: boolean;
+    readonly evaluated: boolean;
+    readonly failed: boolean;
   }> => {
     if (onEvaluateCookingAdjustments === undefined || !session || !adaptation.ok || baseState.recipeKey === null) {
-      return { state: baseState, appliedCount: 0, message: '', aiAttempted: false };
+      return { state: baseState, appliedCount: 0, message: '', aiAttempted: false, evaluated: false, failed: false };
     }
     let outcome;
     try {
@@ -3367,17 +3450,43 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         ...(signal !== undefined ? { signal } : {}),
       });
     } catch {
-      return { state: baseState, appliedCount: 0, message: '', aiAttempted: false };
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message: 'SHISO culinary analysis could not be completed; nothing was applied or saved.',
+        aiAttempted: true,
+        evaluated: false,
+        failed: true,
+      };
     }
     if (signal?.aborted) {
-      return { state: baseState, appliedCount: 0, message: '', aiAttempted: outcome.aiAttempted === true };
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message: '',
+        aiAttempted: outcome.aiAttempted === true,
+        evaluated: false,
+        failed: false,
+      };
     }
-    if (outcome.ok !== true || outcome.proposals === undefined || outcome.proposals.length === 0) {
+    if (outcome.ok !== true) {
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message: outcome.message ?? 'SHISO culinary analysis failed; nothing was applied or saved.',
+        aiAttempted: outcome.aiAttempted === true,
+        evaluated: outcome.aiAttempted === true,
+        failed: true,
+      };
+    }
+    if (outcome.proposals === undefined || outcome.proposals.length === 0) {
       return {
         state: baseState,
         appliedCount: 0,
         message: outcome.message ?? '',
         aiAttempted: outcome.aiAttempted === true,
+        evaluated: true,
+        failed: false,
       };
     }
     const applied = applyCookingProposalResult(baseState, outcome.proposals, outcome.message ?? '');
@@ -3446,7 +3555,11 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         operation.coverage = coverage;
         operation.fallbackMessage = limitation;
       }
-      const cookingNote = cooking.appliedCount > 0 ? ` ${cooking.message}` : '';
+      const cookingNote = cooking.message.trim().length > 0
+        ? ` ${cooking.message}`
+        : cooking.appliedCount > 0
+          ? ' Cooking-retention adjustments were recorded in the working review.'
+          : '';
       const honestMessage = `${message}${cookingNote} ${intelligentCoverageText(coverage)} ${
         standingNutritionEnabled
           ? 'Standing nutrition authority will apply and save the eligible partial review.'
@@ -3488,13 +3601,15 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       completeIntelligentOperation(operationId, 'completed');
       const operation = intelligentOperationRef.current;
       if (operation !== null && operation.id === operationId) operation.coverage = coverage;
-      const cookingNote = cooking.appliedCount > 0
+      const cookingNote = cooking.message.trim().length > 0
         ? ` ${cooking.message}`
-        : ' No cooking-retention adjustment was needed beyond the authored quantities.';
+        : cooking.failed
+          ? ' SHISO cooking analysis failed; no adjustment was applied.'
+          : ' No cooking-retention adjustment was needed beyond the authored quantities.';
       const message = `The deterministic review resolved every ingredient.${cookingNote} ${intelligentCoverageText(coverage)} ${
         standingNutritionEnabled ? 'Standing nutrition authority will apply and save the eligible review.' : 'Review before Apply. Nothing was saved.'
       }`.replace(/\s+/g, ' ').trim();
-      setGenerateAiFeedback({ kind: coverage.partialKnown === 0 ? 'success' : 'partial', message });
+      setGenerateAiFeedback({ kind: cooking.failed ? 'partial' : coverage.partialKnown === 0 ? 'success' : 'partial', message });
       setShisoNutritionState({ kind: 'success', message });
       if (standingNutritionEnabled && isIntelligentOperationCurrent(operationId)) setStandingTransactionPending(operationId);
       return;
@@ -3647,7 +3762,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         if (cooking.appliedCount > 0) {
           finalState = cooking.state;
           cookingMessage = cooking.message;
-        } else if (cooking.message.length > 0 && cooking.message.includes('rejected')) {
+        } else if (cooking.failed || (cooking.evaluated && cooking.message.length > 0)) {
           cookingMessage = cooking.message;
         }
       }
