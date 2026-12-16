@@ -3379,3 +3379,144 @@ summary:focus-visible,
   }
   .kc-shiso-kitchen-receipt-title { font-size: 14px; }
 }
+
+/* =========================================================================
+   ASA-05 — AI Studio (The Codex Atelier)
+   Theme-token-only presentation primitives. No per-theme literal colors are
+   declared here: every surface inherits Obsidian, Parchment, Nordic and Blood
+   Moon from the existing semantic roles.
+   ========================================================================= */
+.kc-studio-eyebrow {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  color: var(--text-muted, #6B7280);
+}
+
+.kc-studio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--bg-elevated, #1E1E1E);
+  color: var(--text-secondary, #9CA3AF);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.kc-studio-badge[data-readiness="ready"],
+.kc-studio-badge[data-readiness="available"] {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-subtle, rgba(245, 158, 11, 0.12));
+  color: var(--accent-text, #F59E0B);
+}
+
+.kc-studio-badge[data-readiness="not_configured"],
+.kc-studio-badge[data-readiness="disconnected"],
+.kc-studio-badge[data-readiness="model_unavailable"],
+.kc-studio-badge[data-readiness="unavailable"] {
+  border-color: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+  background: var(--bg-elevated, #1E1E1E);
+  color: var(--text-primary, #F3F4F6);
+}
+
+.kc-studio-badge[data-readiness="loading"],
+.kc-studio-badge[data-readiness="unknown"] {
+  color: var(--text-secondary, #9CA3AF);
+}
+
+.kc-studio-rule {
+  height: 1px;
+  width: 100%;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.kc-studio-control {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 0.375rem;
+  background: var(--bg-elevated, #1E1E1E);
+  padding: 0.5rem 0.75rem;
+  color: var(--text-primary, #F3F4F6);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.kc-studio-control::placeholder {
+  color: var(--text-muted, #6B7280);
+}
+
+.kc-studio-control:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.kc-studio-button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 0.375rem;
+  background: var(--bg-elevated, #1E1E1E);
+  padding: 0.5rem 0.75rem;
+  color: var(--text-primary, #F3F4F6);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.kc-studio-button:hover:not(:disabled) {
+  background: var(--bg-surface, #141414);
+  border-color: color-mix(in srgb, var(--accent-text) 38%, var(--border-subtle));
+}
+
+.kc-studio-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.kc-studio-button--primary {
+  border-color: var(--accent, #F59E0B);
+  background: var(--accent, #F59E0B);
+  color: var(--accent-contrast, #0C0C0C);
+  font-weight: 600;
+}
+
+.kc-studio-button--primary:hover:not(:disabled) {
+  background: var(--accent-hover, #D97706);
+  border-color: var(--accent-hover, #D97706);
+}
+
+.kc-studio-details > summary {
+  list-style: none;
+}
+
+.kc-studio-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.kc-studio-details[open] > summary .kc-studio-chevron {
+  transform: rotate(180deg);
+}
+
+.kc-studio-chevron {
+  transition: transform 140ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kc-studio-button,
+  .kc-studio-chevron {
+    transition: none;
+  }
+}
