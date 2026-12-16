@@ -18,6 +18,7 @@ describe('ASA-06 cooking route and inert AI-4 boundary', () => {
     expect(at).toBeGreaterThan(0);
     const line = app.split('\n').find((entry) => entry.includes(marker)) as string;
     expect(line).toContain('routeCancellationMiddleware');
+    expect(line.indexOf('routeCancellationMiddleware')).toBeLessThan(line.indexOf('requireAiAccessToken'));
     expect(line).toContain('requireAiAccessToken');
     expect(line).toContain('requireNutritionProductFeature(nutritionProductAccessAuthority, "ai_interpretation")');
     expect(line).toContain('textPricingGuard');
@@ -28,6 +29,10 @@ describe('ASA-06 cooking route and inert AI-4 boundary', () => {
     const block = app.slice(at, at + 2400);
     expect(block).toContain('Cache-Control", "no-store"');
     expect(block).toContain('evaluateCookingAdjustments');
+    expect(block).toContain('parseTextSelectionHeader(req.headers)');
+    expect(block).toContain('userSelection,');
+    expect(block).toContain('INVALID_COOKING_ADJUSTMENT_REQUEST');
+    expect(block).toContain('res.status(400)');
     expect(block).toContain('contract_version: result.contract_version,');
     expect(block).toContain('adjustments: result.adjustments,');
     expect(block).not.toContain('provider_id: result.provider_id');

@@ -87,6 +87,15 @@ describe('ASA-06A parser and authored preservation', () => {
       'brown sugar',
     ]);
     expect(projectIngredientAlternatives('1 cup flour, or more as needed')).toBeNull();
+    // Genuine parenthetical and direct alternatives survive preparation clauses.
+    expect(projectIngredientAlternatives('150 g guanciale, cut into 1/4-inch lardons (or thick-cut pancetta)')).toMatchObject({
+      primary_index: 0,
+      alternatives: [expect.stringContaining('guanciale'), expect.stringContaining('pancetta')],
+    });
+    expect(projectIngredientAlternatives('150 g guanciale, cut into lardons or thick-cut pancetta')).toMatchObject({
+      primary_index: null,
+      alternatives: [expect.stringContaining('guanciale'), expect.stringContaining('pancetta')],
+    });
   });
 
   it('preserves authored quantity/instructions while resolving source/edible mass separately', () => {

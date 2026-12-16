@@ -413,10 +413,12 @@ describe('AI-5E — AI-5A invariance', () => {
     ]) {
       expect(app).toContain(ungated);
     }
-    // The server now registers twelve paid nutrition gates, including SHISO's
-    // AI-first nutrition estimator and the AI-first candidate evaluation route;
-    // deterministic/manual routes remain free.
-    expect([...app.matchAll(/requireNutritionProductFeature\(/g)]).toHaveLength(12);
+    // The server now registers thirteen paid nutrition gates, including SHISO's
+    // AI-first nutrition estimator, the AI-first candidate evaluation route and
+    // the ASA-06 `/api/nutrition/evaluate-cooking-adjustments` route; all reuse
+    // the same `nutritionProductAccessAuthority` feature gate and middleware
+    // order, while deterministic/manual routes remain free.
+    expect([...app.matchAll(/requireNutritionProductFeature\(/g)]).toHaveLength(13);
   });
 });
 
