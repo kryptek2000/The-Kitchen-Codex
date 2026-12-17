@@ -96,6 +96,7 @@ import {
   shisoRecipeRevision,
   shisoVaultScopeFingerprint,
   type ShisoVaultCapability,
+  type ShisoVaultInvestigationRequest,
 } from './shisoVaultCapabilities';
 import type { ShisoKitchenCapability } from './shisoKitchen';
 
@@ -645,6 +646,143 @@ function selectVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObserv
   if (selection === null) return fail('select_vault_recipe', 'vault_selection_rejected', 'That recipe could not be selected from the active Vault.');
   ctx.onVaultRecipeSelected?.(selection.recipe_id);
   return ok('select_vault_recipe', `Selected ${selection.title} as the current SHISO recipe subject.`, selection as unknown as Record<string, unknown>);
+}
+
+function investigateVaultRecipes(
+  ctx: ShisoToolContext,
+  args: Extract<ShisoToolArgs, { tool: 'investigate_vault_recipes' }>,
+  signal?: AbortSignal,
+): ShisoObservation {
+  if (ctx.vault?.investigateRecipes === undefined) {
+    return fail(
+      'investigate_vault_recipes',
+      'vault_unavailable',
+      'The active Vault capability does not expose composite recipe investigation.',
+    );
+  }
+  if (signal?.aborted) {
+    return fail('investigate_vault_recipes', 'investigation_cancelled', 'The Vault investigation was cancelled before it started.');
+  }
+  const mode = args.mode;
+  if (mode !== 'compare' && mode !== 'similar' && mode !== 'shared') {
+    return fail('investigate_vault_recipes', 'invalid_arguments', 'The Vault investigation mode is invalid.');
+  }
+  let recipeIds: string[] | undefined;
+  if (args.recipe_ids !== undefined) {
+    if (!Array.isArray(args.recipe_ids) || args.recipe_ids.length === 0 || args.recipe_ids.length > SHISO_LIMITS.maxVaultInvestigationRecipes) {
+      return fail('investigate_vault_recipes', 'invalid_arguments', 'Provide between one and six exact canonical recipe ids.');
+    }
+    const normalized: string[] = [];
+    for (const entry of args.recipe_ids) {
+      if (typeof entry !== 'string') {
+        return fail('investigate_vault_recipes', 'invalid_arguments', 'The recipe id list is invalid.');
+      }
+      const id = entry.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+      if (!id) return fail('investigate_vault_recipes', 'invalid_arguments', 'The recipe id list is invalid.');
+      if (!normalized.includes(id)) normalized.push(id);
+    }
+    if (normalized.length === 0) {
+      return fail('investigate_vault_recipes', 'invalid_arguments', 'The recipe id list is invalid.');
+    }
+    recipeIds = normalized;
+  }
+  if (args.query !== undefined && typeof args.query !== 'string') {
+    return fail('investigate_vault_recipes', 'invalid_arguments', 'The investigation query is invalid.');
+  }
+  const query = typeof args.query === 'string' ? args.query.trim().slice(0, 160) : '';
+  const field = args.field === 'title'
+    || args.field === 'ingredient'
+    || args.field === 'category'
+    || args.field === 'metadata'
+    ? args.field
+    : 'all';
+  let sourceId = typeof args.source_recipe_id === 'string'
+    ? args.source_recipe_id.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars)
+    : '';
+  if (mode === 'similar' && !sourceId) {
+    sourceId = typeof ctx.recipe?.identity === 'string'
+      ? ctx.recipe.identity.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars)
+      : '';
+    if (!sourceId) {
+      try {
+        sourceId = ctx.vault.getSelectedRecipe()?.id?.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars) ?? '';
+      } catch {
+        sourceId = '';
+      }
+    }
+  }
+  if (mode === 'compare' && (recipeIds === undefined || recipeIds.length === 0) && query.length === 0) {
+    return fail('investigate_vault_recipes', 'invalid_arguments', 'Compare mode requires exact recipe_ids or a non-empty query.');
+  }
+  if (mode === 'similar' && sourceId.length === 0) {
+    return fail('investigate_vault_recipes', 'invalid_arguments', 'Similar mode requires a canonical source recipe id or an active recipe.');
+  }
+  const maxLimit = mode === 'similar'
+    ? SHISO_LIMITS.maxVaultInvestigationSimilarResults
+    : SHISO_LIMITS.maxVaultInvestigationRecipes;
+  const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
+    ? Math.floor(args.limit)
+    : undefined;
+  const limit = rawLimit === undefined ? undefined : Math.max(1, Math.min(maxLimit, rawLimit));
+  const request: ShisoVaultInvestigationRequest = {
+    mode,
+    ...(recipeIds !== undefined ? { recipe_ids: recipeIds } : {}),
+    ...(mode !== 'similar' && query.length > 0 ? { query } : {}),
+    field,
+    ...(mode === 'similar' ? { source_recipe_id: sourceId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+  let result;
+  try {
+    result = ctx.vault.investigateRecipes(request, signal);
+  } catch {
+    return fail('investigate_vault_recipes', 'vault_read_failed', 'The active Vault could not be read. No evidence was returned and nothing was changed.');
+  }
+  if (signal?.aborted || result.termination === 'cancelled') {
+    return fail('investigate_vault_recipes', 'investigation_cancelled', 'The Vault investigation was cancelled. No evidence was accepted and nothing was changed.');
+  }
+  if (result.termination === 'changed_source') {
+    return fail('investigate_vault_recipes', 'vault_changed', 'The active Vault or source recipe changed during the investigation. The stale result was discarded; nothing was changed.');
+  }
+  if (result.termination === 'read_failed') {
+    return fail('investigate_vault_recipes', 'vault_read_failed', 'The active Vault could not be read. No evidence was returned and nothing was changed.');
+  }
+  if (result.termination === 'source_not_found') {
+    return fail('investigate_vault_recipes', 'vault_recipe_not_found', 'The source recipe is not present in the active Vault.');
+  }
+  if (result.termination === 'invalid_request') {
+    return fail('investigate_vault_recipes', 'invalid_arguments', result.message ?? 'The Vault investigation request is invalid.');
+  }
+  const coverageLabel = result.scan_complete
+    ? 'complete collection scan'
+    : `partial coverage: scanned ${result.scanned_recipes} of ${result.total_recipes} Vault recipes`;
+  let summary: string;
+  if (mode === 'compare') {
+    const missingCount = result.missing_recipe_ids?.length ?? 0;
+    if (result.termination === 'exhausted_matches') {
+      summary = `No recipes matched within ${coverageLabel}.${missingCount > 0 ? ` ${missingCount} requested recipe(s) were not found.` : ''}`;
+    } else {
+      summary = `Compared ${result.included_recipes} recipe(s) from ${result.total_matches} match(es) within ${coverageLabel}` +
+        `${result.omitted_matches > 0 ? `; ${result.omitted_matches} match(es) omitted` : ''}` +
+        `${missingCount > 0 ? `; ${missingCount} requested recipe(s) missing` : ''}` +
+        `${result.truncated ? ' (result partial)' : ''}.`;
+    }
+  } else if (mode === 'similar') {
+    const sourceTitle = result.source_recipe?.title ?? sourceId;
+    summary = result.termination === 'exhausted_matches'
+      ? `No recipes related to ${sourceTitle} were found within ${coverageLabel}.`
+      : `Found ${result.total_matches} related recipe(s) for ${sourceTitle} within ${coverageLabel}; showing ${result.included_recipes}` +
+        `${result.omitted_matches > 0 ? ` (${result.omitted_matches} omitted)` : ''}${result.truncated ? ' (result partial)' : ''}.`;
+  } else {
+    summary = result.termination === 'exhausted_matches'
+      ? (result.scanned_recipes === 0
+          ? `No recipes matched within ${coverageLabel}.`
+          : `No meaningful shared ingredients were found across ${result.scanned_recipes} scanned recipe(s).`)
+      : `Shared-ingredient investigation within ${coverageLabel} found ${result.total_matches} participating recipe(s), ` +
+        `${result.shared_ingredients?.length ?? 0} shared ingredient group(s) and ${result.pairs?.length ?? 0} recipe pair(s); ` +
+        `${result.included_recipes} recipe summaries included${result.truncated ? ' (result partial)' : ''}.`;
+  }
+  return ok('investigate_vault_recipes', summary, result as unknown as Record<string, unknown>);
 }
 
 async function loadUsdaCatalog(ctx: ShisoToolContext, signal?: AbortSignal): Promise<ShisoObservation> {
@@ -4535,6 +4673,8 @@ export function executeShisoTool(
         return getVaultRecipe(ctx, args.recipe_id);
       case 'select_vault_recipe':
         return selectVaultRecipe(ctx, args.recipe_id);
+      case 'investigate_vault_recipes':
+        return investigateVaultRecipes(ctx, args, signal);
       case 'inventory_vault_images':
         return inventoryVaultImages(
           ctx,

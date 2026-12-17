@@ -183,6 +183,21 @@ export const SHISO_LIMITS = Object.freeze({
   maxTimerLabelChars: 120,
   /** Bound for one authenticated SHISO-directed USDA source selection. */
   maxSelectionLineRefChars: 240,
+  /**
+   * CKI-01 read-only composite Vault investigation. These are response-size
+   * bounds for ONE capability call; they do not raise global model or tool
+   * execution budgets.
+   */
+  maxVaultInvestigationRecipes: 6,
+  maxVaultInvestigationSimilarResults: 8,
+  maxVaultInvestigationScan: 1000,
+  maxVaultInvestigationSharedGroups: 8,
+  maxVaultInvestigationSharedRecipesPerGroup: 6,
+  maxVaultInvestigationPairs: 10,
+  maxVaultInvestigationRecipeSummaries: 16,
+  maxVaultInvestigationRecipeIngredients: 24,
+  maxVaultInvestigationRecipeInstructions: 12,
+  maxVaultInvestigationRecipeTextChars: 300,
   /** Instruction steps returned by one bounded recipe read. */
   maxInstructionPage: 20,
   /** Characters retained for one instruction step. */
@@ -291,6 +306,8 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'search_vault_recipes',
   'get_vault_recipe',
   'select_vault_recipe',
+  // CKI-01 read-only composite investigation across multiple Vault recipes.
+  'investigate_vault_recipes',
   'inventory_vault_images',
   'generate_recipe_image',
   'localize_recipe_images',
@@ -392,6 +409,27 @@ export type ShisoToolArgs =
     }
   | { readonly tool: 'get_vault_recipe'; readonly recipe_id: string }
   | { readonly tool: 'select_vault_recipe'; readonly recipe_id: string }
+  | {
+      /**
+       * CKI-01 read-only bounded composite Vault investigation. The model names
+       * the culinary objective; the application resolves canonical recipes and
+       * returns verified evidence from the existing recipe-relationship
+       * authority. `compare` inspects a bounded recipe set, `similar` uses
+       * `findSimilarRecipes` for one exact source recipe, and `shared` reports
+       * meaningful shared ingredients and recipe pairs across a bounded scan.
+       * This capability never changes selection, recipes, plans or nutrition.
+       */
+      readonly tool: 'investigate_vault_recipes';
+      readonly mode: 'compare' | 'similar' | 'shared';
+      /** Exact canonical recipe ids (compare/shared subset). */
+      readonly recipe_ids?: readonly string[];
+      /** Bounded text discovery when exact ids are not yet known. */
+      readonly query?: string;
+      readonly field?: 'all' | 'title' | 'ingredient' | 'category' | 'metadata';
+      /** Exact canonical source for `similar`; omitted may use active recipe. */
+      readonly source_recipe_id?: string;
+      readonly limit?: number;
+    }
   | {
       /** Read-only image inventory over the live Vault snapshot. */
       readonly tool: 'inventory_vault_images';
@@ -1266,6 +1304,9 @@ export type ShisoObservationFailureCode =
   | 'vault_unavailable'
   | 'vault_recipe_not_found'
   | 'vault_selection_rejected'
+  | 'investigation_cancelled'
+  | 'vault_changed'
+  | 'vault_read_failed'
   | 'no_active_recipe'
   | 'no_nutrition_review'
   | 'unknown_line_ref'
@@ -1440,6 +1481,9 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         rationale: { type: 'string', maxLength: 240 },
         limitations: { type: 'string', maxLength: 240 },
         recipe_id: { type: 'string' },
+        // CKI-01 bounded composite Vault investigation.
+        mode: { type: 'string', enum: ['compare', 'similar', 'shared'] },
+        source_recipe_id: { type: 'string', maxLength: 240 },
         line_ref: { type: 'string' },
         cursor: { type: 'string' },
         // ACI-04 bounded research request. The tool returns evidence only; it

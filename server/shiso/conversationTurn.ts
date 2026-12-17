@@ -94,7 +94,7 @@ export const SHISO_CORE_PROMPT = [
   "",
   "CAPABILITY INDEX",
   "The application may expose these bounded capabilities. Use only the ones relevant to the current objective:",
-  "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, inventory_vault_images",
+  "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, investigate_vault_recipes, inventory_vault_images",
   "- generate_recipe_image (explicit image request; exact targets, consolidated batch approval, quote/confirmation/save; never saves)",
   "- localize_recipe_images (explicitly approved external-image localization; no generation fallback)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
@@ -193,7 +193,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "",
   "CAPABILITY INDEX",
   "The application may expose these bounded capabilities. Use only the ones relevant to the current objective:",
-  "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, inventory_vault_images",
+  "- get_current_recipe, get_vault_status, get_vault_index, search_vault_recipes, get_vault_recipe, select_vault_recipe, investigate_vault_recipes, inventory_vault_images",
   "- generate_recipe_image (explicit image request; exact targets, consolidated batch approval, quote/confirmation/save; never saves)",
   "- localize_recipe_images (explicitly approved external-image localization; no generation fallback)",
   "- load_usda_catalog, get_nutrition_review, get_branded_evidence, search_usda_foods, inspect_usda_food",
@@ -321,10 +321,11 @@ function shisoNeedsResearchModule(body: ShisoTurnRequestBody): boolean {
  */
 export const SHISO_VAULT_MODULE = [
   "VAULT DISCOVERY MODULE",
-  "- For whole-Vault coverage use get_vault_index. Read total_recipes, complete, has_more and aggregates; a row page that is not complete is a sample, never the collection.",
+  "- For whole-Vault coverage use get_vault_index; read total_recipes, complete and has_more. An incomplete page is a sample, never the collection.",
+  "- investigate_vault_recipes is read-only; never change selection/recipes/plans/nutrition; partial is not complete.",
   "- General or absent cuisine is unknown authored metadata, not a cuisine. Label any inferred classification as inference.",
   "- An allergy or dietary constraint the owner states is a HARD active-task constraint, not a preference and not a permanent medical record. Check ACTUAL ingredient evidence; never infer suitability from a title, category or course name. Consider derived ingredients, shared equipment and individual variation; state what cannot be verified and never guarantee that a dish is medically safe.",
-  "- A search summary is only a bounded preview. Read the full recipe before recommending for a constrained task; say when composition or cross-contact cannot be verified.",
+  "- A search summary preview is not full evidence. Read the full recipe before recommending for a constrained task; say when composition or cross-contact cannot be verified.",
 ].join('\n');
 
 function shisoNeedsVaultModule(body: ShisoTurnRequestBody): boolean {
@@ -334,6 +335,7 @@ function shisoNeedsVaultModule(body: ShisoTurnRequestBody): boolean {
     'search_vault_recipes',
     'get_vault_recipe',
     'select_vault_recipe',
+    'investigate_vault_recipes',
     'inventory_vault_images',
   ]);
   if (body.observation !== undefined && vaultTools.has(body.observation.tool)) return true;
@@ -347,7 +349,6 @@ function shisoNeedsVaultModule(body: ShisoTurnRequestBody): boolean {
  */
 export const SHISO_KITCHEN_MODULE = [
   "AGENTIC KITCHEN MODULE",
-  "Coordinates existing owners; no new engine or authority.",
   "",
   "PLAN AND SHOPPING",
   "- Read get_kitchen_context first; use actual saved recipes and live revisions. Never invent recipes, ids, pantry items or nutrition totals.",
@@ -387,25 +388,26 @@ const SHISO_CAPABILITY_CONTRACTS = [
   'CAPABILITY CONTRACTS (closed vocabulary; application executes)',
   'Read-only unless marked MUTATING. Arguments are exact; omit optional ones.',
   '- get_current_recipe {instruction_offset?, instruction_limit?}: current recipe + bounded instructions.',
-  '- get_vault_status {}; get_vault_index {offset?, limit?}: identity/counts; complete collection index (aggregates, total, has_more, complete) for coverage, not a search sample.',
-  '- search_vault_recipes {query, field?, limit?}: bounded text search (max 20, no pagination); lookup, not coverage.',
+  '- get_vault_status {}; get_vault_index {offset?, limit?}: counts; full index for coverage, not a sample.',
+  '- search_vault_recipes {query, field?, limit?}: bounded lookup (max 20, no pagination); not coverage.',
   '- get_vault_recipe {recipe_id} / select_vault_recipe {recipe_id}: read one / bind current.',
-  '- inventory_vault_images: image inventory (status/counts/coverage).',
+  '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: read-only compare/similar/shared; honor coverage, termination, omissions, missing ids; partial≠complete.',
+  '- inventory_vault_images: image status/counts/coverage.',
   '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
   '- load_usda_catalog {}; get_nutrition_review {include_ingredients?}; get_branded_evidence {}: catalogue/review/branded.',
   '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search / record + portions.',
-  '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING working review; never invent grams.',
+  '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING review; never invent grams.',
   '- set_cooking_adjustment {line_ref,decision,retention_percent?,rationale}: MUTATING retention only.',
   '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: bounded diagnosis.',
-  '- run_nutrition_analysis {} / complete_nutrition {}: MUTATING working review; Apply/Save separate.',
+  '- run_nutrition_analysis {} / complete_nutrition {}: MUTATING review; Apply/Save separate.',
   '- get_capability_status {}: missing nutrition prerequisite.',
   '- research_culinary {question, aspects?, context?}: read-only bounded evidence; never authority.',
   '- get_kitchen_context {}: live planner/shopping/Cooking Mode/timers/saved recipes.',
-  '- propose_kitchen_task {expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers?}: validate exact task; application owns approval/standing grant and execution.',
-  '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: existing owners; use propose_kitchen_task for material changes.',
+  '- propose_kitchen_task {expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers?}: validate task; app owns approval/grant/execution.',
+  '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: existing owners; material changes use propose_kitchen_task.',
   '- apply_ingredient_edits {edits} / scale_recipe {target_servings, adjustments?, instruction_edits?}: MUTATING unsaved working copy.',
   '- correct_nutrition_ingredient {line_ref, corrected_text} / apply_nutrition_corrections {line_refs?}: MUTATING unsaved review; current correction authorization required.',
-  '- apply_nutrition_review {} / save_working_recipe {}: MUTATING; Apply is not Save; Save needs explicit authorization or standing grant.',
+  '- apply_nutrition_review {} / save_working_recipe {}: MUTATING; Apply is not Save; Save needs current authorization or standing grant.',
 ].join('\n');
 
 function capabilityAvailabilitySection(available: readonly ShisoToolName[] | undefined): string {
@@ -434,11 +436,11 @@ function capabilityAvailabilitySection(available: readonly ShisoToolName[] | und
  */
 export const SHISO_OBJECTIVE_COMPLETION = [
   'OBJECTIVE COMPLETION',
-  '- Explicit quantities are completion contracts. Count distinct verified items from the current observation, VERIFIED APPLICATION EVIDENCE and FINDINGS; an unread search row is not an item.',
-  '- A search result is a discovery lead, not a completed item. Read each candidate before comparing, recommending or claiming it satisfies the request.',
-  '- If short, adapt with a materially different query/field, get_vault_index, or returned next_actions; do not ask the owner for facts the Vault can retrieve.',
-  '- Partial is not complete. Preserve verified findings and state the actual limitation and one useful next action.',
-  '- Stop when complete or evidence is exhausted; do not repeat identical work.',
+  '- Explicit quantities are completion contracts. Count verified items from the observation, VERIFIED APPLICATION EVIDENCE and FINDINGS; an unread search row is not an item.',
+  '- A search result is a lead, not a completed item. Read each candidate before comparing, recommending or claiming it satisfies the request.',
+  '- If short, adapt query/field, get_vault_index or returned next_actions; do not ask the owner for Vault facts.',
+  '- Partial is not complete. Preserve findings and state the limitation and one next action.',
+  '- Stop when complete or evidence is exhausted; never repeat identical work.',
 ].join('\n');
 
 /**
@@ -931,6 +933,7 @@ const SYSTEM_PROMPT = [
     "search_vault_recipes      search the active Vault by title, ingredient, category, or metadata",
     "get_vault_recipe          retrieve a bounded recipe detail from the active Vault",
     "select_vault_recipe       bind an authorized Vault recipe as the current SHISO subject",
+    "investigate_vault_recipes  read-only composite Vault investigation: compare a bounded recipe set, find similar recipes from an exact source, or find meaningful shared ingredients and recipe pairs; always inspect coverage/termination/missing ids and never call partial coverage complete",
     "inventory_vault_images    read the live Vault image inventory (missing/broken/valid/external/unknown) with counts, coverage and pagination",
     "generate_recipe_image     start the application's existing image-generation flow for exact recipe target(s) (single quote/confirmation or consolidated batch approval; preview/approval; never auto-saves)",
     "localize_recipe_images    download and save externally linked recipe images after explicit target-set approval (SSRF-safe; never substitutes generation)",
@@ -980,6 +983,9 @@ const SYSTEM_PROMPT = [
   "- {\"tool\":\"search_vault_recipes\",\"query\":\"chicken\",\"field\":\"ingredient\"}",
   "- {\"tool\":\"get_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
   "- {\"tool\":\"select_vault_recipe\",\"recipe_id\":\"<id from search_vault_recipes>\"}",
+  "- {\"tool\":\"investigate_vault_recipes\",\"mode\":\"compare\",\"query\":\"chicken\",\"limit\":5} (or recipe_ids:[...] for exact canonical ids)",
+  "- {\"tool\":\"investigate_vault_recipes\",\"mode\":\"similar\",\"source_recipe_id\":\"<exact canonical id>\"} (omit source_recipe_id to use the active recipe)",
+  "- {\"tool\":\"investigate_vault_recipes\",\"mode\":\"shared\"} (optionally recipe_ids:[...] or query:\"...\")",
   "- {\"tool\":\"inventory_vault_images\",\"status\":\"missing\",\"limit\":20,\"offset\":0}",
   "- {\"tool\":\"generate_recipe_image\"} (current/contextual target; operation defaults to generate)",
   "- {\"tool\":\"generate_recipe_image\",\"recipe_ids\":[\"<canonical id from inventory/search>\"],\"operation\":\"generate\",\"visual_direction\":\"<bounded owner styling direction>\"}",
@@ -1121,6 +1127,52 @@ function compactObservationDataForPrompt(
         };
       });
     }
+    return source;
+  }
+  if (tool === "investigate_vault_recipes") {
+    const compactRecipe = (value: unknown): unknown => {
+      const row = objectRecord(value) ?? {};
+      return {
+        id: row["id"],
+        title: row["title"],
+        file_path: row["file_path"],
+        recipe_revision: row["recipe_revision"],
+        category: row["category"],
+        cuisine: row["cuisine"],
+        tags: Array.isArray(row["tags"]) ? row["tags"].slice(0, 12) : [],
+        servings: row["servings"],
+        dish_family: row["dish_family"],
+        ingredients_total: row["ingredients_total"],
+        ingredients_truncated: row["ingredients_truncated"] === true,
+        ingredients: Array.isArray(row["ingredients"])
+          ? row["ingredients"].slice(0, 16).map((entry) => {
+              const ingredient = objectRecord(entry) ?? {};
+              return {
+                text: String(ingredient["text"] ?? "").slice(0, 220),
+                name: String(ingredient["name"] ?? "").slice(0, 120),
+                ...(ingredient["amount"] !== undefined ? { amount: ingredient["amount"] } : {}),
+                ...(ingredient["unit"] !== undefined ? { unit: ingredient["unit"] } : {}),
+              };
+            })
+          : [],
+        instructions_total: row["instructions_total"],
+        instructions_truncated: row["instructions_truncated"] === true,
+        instructions: Array.isArray(row["instructions"])
+          ? row["instructions"].slice(0, 10).map((entry) => {
+              const step = objectRecord(entry) ?? {};
+              return { text: String(step["text"] ?? "").slice(0, 260) };
+            })
+          : [],
+      };
+    };
+    if (Array.isArray(source["recipes"])) source["recipes"] = source["recipes"].slice(0, 6).map(compactRecipe);
+    if (source["source_recipe"] !== undefined && source["source_recipe"] !== null) {
+      source["source_recipe"] = compactRecipe(source["source_recipe"]);
+    }
+    if (Array.isArray(source["similar"])) source["similar"] = source["similar"].slice(0, 8);
+    if (Array.isArray(source["recipe_summaries"])) source["recipe_summaries"] = source["recipe_summaries"].slice(0, 16);
+    if (Array.isArray(source["shared_ingredients"])) source["shared_ingredients"] = source["shared_ingredients"].slice(0, 8);
+    if (Array.isArray(source["pairs"])) source["pairs"] = source["pairs"].slice(0, 10);
     return source;
   }
   if (tool === "get_vault_index") {
@@ -1316,6 +1368,7 @@ function ledgerCoversObservation(ledger: ShisoEvidenceLedger, observation: Shiso
   if (observation.tool === "get_vault_index") return ledger.i !== undefined;
   if (observation.tool === "get_kitchen_context") return ledger.k?.st !== undefined || ledger.k?.mp !== undefined;
   if (observation.tool === "get_nutrition_review") return ledger.n !== undefined;
+  if (observation.tool === "investigate_vault_recipes") return ledger.x !== undefined;
   // Recipe observations are matched by canonical identity, Vault scope and
   // revision AND by whether the final rendered ledger actually includes the
   // full recipe record; display title equality is never sufficient.
@@ -1355,6 +1408,21 @@ function renderObservationReference(observation: ShisoObservation): string {
         ai_estimated: data["ai_estimated"] ?? null,
         unresolved: data["unresolved_count"] ?? null,
         note: "Compact nutrition evidence is carried in VERIFIED APPLICATION EVIDENCE below; duplicate payload omitted.",
+      };
+    } else if (observation.tool === "investigate_vault_recipes") {
+      metadata = {
+        mode: data["mode"] ?? null,
+        termination: data["termination"] ?? null,
+        total_recipes: data["total_recipes"] ?? null,
+        scanned_recipes: data["scanned_recipes"] ?? null,
+        scan_complete: data["scan_complete"] === true,
+        total_matches: data["total_matches"] ?? null,
+        included_recipes: data["included_recipes"] ?? null,
+        omitted_matches: data["omitted_matches"] ?? null,
+        coverage_complete: data["coverage_complete"] === true,
+        truncated: data["truncated"] === true,
+        missing_recipe_ids: Array.isArray(data["missing_recipe_ids"]) ? data["missing_recipe_ids"] : [],
+        note: "Verified recipe details and application-derived relationship evidence are carried in VERIFIED APPLICATION EVIDENCE below; duplicate payload omitted.",
       };
     }
   }
@@ -2008,6 +2076,8 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool, recipe_id: '' };
     case 'select_vault_recipe':
       return { tool, recipe_id: '' };
+    case 'investigate_vault_recipes':
+      return { tool, mode: 'compare' };
     case 'inventory_vault_images':
       return { tool, status: 'all', offset: 0, limit: 20 };
     case 'generate_recipe_image':
@@ -2308,6 +2378,58 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       if (typeof recipeId !== 'string') return null;
       const trimmed = recipeId.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
       return trimmed.length > 0 ? { tool, recipe_id: trimmed } : null;
+    }
+    case 'investigate_vault_recipes': {
+      const mode = rec['mode'];
+      if (mode !== 'compare' && mode !== 'similar' && mode !== 'shared') return null;
+      let recipe_ids: string[] | undefined;
+      if (rec['recipe_ids'] !== undefined) {
+        const rawIds = rec['recipe_ids'];
+        if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > SHISO_LIMITS.maxVaultInvestigationRecipes) return null;
+        const normalized: string[] = [];
+        for (const entry of rawIds) {
+          if (typeof entry !== 'string') return null;
+          const id = entry.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+          if (!id) return null;
+          if (!normalized.includes(id)) normalized.push(id);
+        }
+        if (normalized.length === 0) return null;
+        recipe_ids = normalized;
+      }
+      let query: string | undefined;
+      if (rec['query'] !== undefined) {
+        if (typeof rec['query'] !== 'string') return null;
+        const trimmed = rec['query'].trim().slice(0, 160);
+        if (trimmed.length > 0) query = trimmed;
+      }
+      const rawField = rec['field'];
+      const field = rawField === 'title' || rawField === 'ingredient' || rawField === 'category' || rawField === 'metadata'
+        ? rawField
+        : 'all';
+      let source_recipe_id: string | undefined;
+      if (rec['source_recipe_id'] !== undefined) {
+        if (typeof rec['source_recipe_id'] !== 'string') return null;
+        const trimmed = rec['source_recipe_id'].trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+        if (!trimmed) return null;
+        source_recipe_id = trimmed;
+      }
+      if (mode === 'compare' && (recipe_ids === undefined || recipe_ids.length === 0) && query === undefined) return null;
+      const maxLimit = mode === 'similar'
+        ? SHISO_LIMITS.maxVaultInvestigationSimilarResults
+        : SHISO_LIMITS.maxVaultInvestigationRecipes;
+      const rawLimit = rec['limit'];
+      const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.max(1, Math.min(maxLimit, Math.floor(rawLimit)))
+        : undefined;
+      return {
+        tool,
+        mode,
+        ...(recipe_ids !== undefined ? { recipe_ids } : {}),
+        ...(query !== undefined ? { query } : {}),
+        field,
+        ...(source_recipe_id !== undefined ? { source_recipe_id } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      };
     }
     case 'inventory_vault_images': {
       const rawStatus = rec['status'];

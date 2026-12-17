@@ -1667,6 +1667,7 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
   search_vault_recipes: 'Vault search',
   get_vault_recipe: 'recipe read',
   select_vault_recipe: 'recipe selection',
+  investigate_vault_recipes: 'Vault investigation',
   inventory_vault_images: 'image inventory',
   generate_recipe_image: 'image request',
   localize_recipe_images: 'image localization',
@@ -1716,6 +1717,7 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
     tools.add('search_vault_recipes');
     tools.add('get_vault_recipe');
     tools.add('select_vault_recipe');
+    if (ctx.vault.investigateRecipes !== undefined) tools.add('investigate_vault_recipes');
     if (ctx.vault.inventoryImages !== undefined) tools.add('inventory_vault_images');
   }
   if (ctx.kitchen !== undefined) {
@@ -1873,6 +1875,7 @@ export async function runShisoConversationTurn(
     'get_vault_index',
     'get_vault_recipe',
     'select_vault_recipe',
+    'investigate_vault_recipes',
     'inventory_vault_images',
     'get_capability_status',
     'load_usda_catalog',
@@ -1907,6 +1910,7 @@ export async function runShisoConversationTurn(
     'get_vault_index',
     'search_vault_recipes',
     'get_vault_recipe',
+    'investigate_vault_recipes',
     'get_capability_status',
   ]);
   /** H-2S: tool signature -> how many times an EQUIVALENT failure occurred. */
