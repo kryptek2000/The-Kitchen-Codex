@@ -245,11 +245,23 @@ describe('ASA-06-L2 native ChatGPT Shiso conversation compatibility', () => {
     expect(String(lastInfer?.instructions ?? '')).toContain('You are SHISO');
   });
 
-  it('rejects multiple payloads, malformed JSON and truncated JSON as bounded invalid responses without accepting a decision', async () => {
+  it('accepts natural conversational prose as a non-executable reply and rejects decision-envelope malformation', async () => {
+    inferText = 'I recommend the lemon chicken skillet for a weeknight: it is bright, quick and forgiving.';
+    const prose = await runShisoTurn(turnBody(), {
+      registry: getRegisteredProviders(),
+      userSelection: nativeSelection(),
+    });
+    expect(prose).toMatchObject({
+      ok: true,
+      kind: 'reply',
+      text: 'I recommend the lemon chicken skillet for a weeknight: it is bright, quick and forgiving.',
+    });
+    expect(inferCalls).toBe(1);
+
     const invalidOutputs = [
       '```json\n{"kind":"reply","text":"one"}\n```\n```json\n{"kind":"reply","text":"two"}\n```',
-      'not json',
       '{"kind":"reply","text":"truncated"',
+      '{"kind":"tool_request","tool":"get_current_recipe","args":{}} trailing prose',
     ];
     for (const text of invalidOutputs) {
       inferCalls = 0;

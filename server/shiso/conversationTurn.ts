@@ -637,14 +637,19 @@ export function buildShisoPrompt(
 }
 
 /**
- * Compact JSON contract for plain-text providers without a native schema
- * channel. The application parser and tool-argument validators remain
- * authoritative; this is not a second capability registry.
+ * Compact contract for plain-text providers without a native schema channel.
+ * Executable tool requests keep a strict standalone JSON envelope; ordinary
+ * conversational answers may be natural prose (and structured proposals still
+ * use the reply envelope). The application parser, tool-argument validators and
+ * browser authorities remain authoritative; this is not a second capability
+ * registry and prose is never executable authority.
  */
 export const SHISO_TEXT_DECISION_CONTRACT = [
-  'Return exactly one JSON object and no Markdown or prose:',
-  '{"kind":"reply","text":"natural user-facing prose"} OR {"kind":"tool_request","tool":"<capability name>","args":{...}}.',
-  'Use only a named capability. The application validates every tool and argument and refuses invalid requests.',
+  'Return exactly one JSON object, no Markdown or prose, for tool requests:',
+  '{"kind":"tool_request","tool":"<name>","args":{...}}.',
+  'Named capabilities only; invalid requests refused.',
+  'Structured proposals: {"kind":"reply","text":"...","proposals":[...]}.',
+  'Otherwise answer in natural prose; no JSON.',
 ].join('\n');
 
 const SYSTEM_PROMPT = [
@@ -2150,28 +2155,59 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
 }
 
 /**
- * Normalizes a plain-text SHISO response with an explicit execution boundary.
+ * Normalizes a plain-text SHISO response with an explicit separation between
+ * ordinary conversation and executable authority.
  *
- * Executable `tool_request` decisions are accepted ONLY from a standalone bare
- * JSON object or one standalone Markdown-fenced JSON object. Surrounding
- * explanatory prose, quotations, examples and demonstrations are rejected for
- * executable decisions. Benign `reply` objects keep bounded surrounding-text
- * tolerance because they cannot dispatch a tool and the existing parser still
- * validates their schema.
+ * - Executable `tool_request` decisions are accepted ONLY from one standalone
+ *   bare JSON object or one standalone Markdown-fenced JSON object. No
+ *   surrounding prose, suffix, lead-in, punctuation or newline can widen that
+ *   boundary: prose-embedded tool JSON remains non-executable and fails closed.
+ * - Structured `reply` envelopes (bare, fenced, or benignly surrounded) remain
+ *   supported, including structured proposals. A `tool_request` surrounded by
+ *   prose is never returned as a decision.
+ * - Natural conversational prose with no executable decision object is accepted
+ *   as a bounded non-executable reply. It can never dispatch a tool or mutate
+ *   application state; strict schema/tool authority still applies to JSON.
+ * - Malformed, truncated or ambiguous decision-envelope-shaped output remains a
+ *   bounded invalid response rather than being reinterpreted as prose.
  */
 export function normalizeShisoPlainTextDecisionResponse(
   raw: unknown,
   options: { readonly maxChars?: number } = {},
 ): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false } {
   const maxChars = options.maxChars ?? MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS;
+  if (typeof raw !== 'string' || raw.length > maxChars) return { ok: false };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: false };
   const standalone = extractPlainTextJsonObject(raw, { maxChars });
   if (!('reason' in standalone)) return { ok: true, value: standalone.value };
-  if (standalone.reason !== 'surrounding_text') return { ok: false };
-  const surrounded = extractPlainTextJsonObject(raw, { maxChars, allowSurroundingText: true });
-  if (!surrounded.ok) return { ok: false };
-  const decision = parseShisoDecision(surrounded.value);
-  if (decision !== null && decision.kind === 'reply') {
-    return { ok: true, value: surrounded.value };
+  if (standalone.reason === 'surrounding_text') {
+    const surrounded = extractPlainTextJsonObject(raw, { maxChars, allowSurroundingText: true });
+    if (surrounded.ok) {
+      const decision = parseShisoDecision(surrounded.value);
+      if (decision !== null) {
+        // Non-executable reply envelopes keep bounded surrounding-text
+        // compatibility. Embedded tool requests are never executable.
+        if (decision.kind === 'reply') return { ok: true, value: surrounded.value };
+        return { ok: false };
+      }
+      const envelopeShaped = 'kind' in surrounded.value
+        || 'tool' in surrounded.value
+        || 'args' in surrounded.value;
+      if (envelopeShaped) return { ok: false };
+      // One complete non-decision JSON object is simply part of the prose.
+      return { ok: true, value: { kind: 'reply', text: trimmed } };
+    }
+  }
+  if (
+    standalone.reason === 'malformed_json'
+    && !trimmed.startsWith('{')
+    && !trimmed.startsWith('[')
+    && !trimmed.startsWith('```')
+  ) {
+    // Ordinary prose may contain non-JSON braces (for example "{optional}").
+    // Output beginning as structured JSON or a Markdown fence fails closed.
+    return { ok: true, value: { kind: 'reply', text: trimmed } };
   }
   return { ok: false };
 }

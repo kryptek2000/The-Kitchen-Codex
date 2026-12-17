@@ -162,7 +162,7 @@ describe('ASA-02 SHISO recovery', () => {
 
   it('classifies unvalidated model output as an invalid response without retry', async () => {
     const fake = fakeProvider([
-      { text: 'this is not json' },
+      { text: '{"kind":"reply","text":"cut off"' },
       { text: '{"kind":"reply","text":"must not run"}' },
     ], { structuredOutput: false });
     const response = await runShisoTurn(body(), {
