@@ -5181,6 +5181,7 @@ export default function App({
     state,
     recipe,
     signal,
+    targetLineRefs,
   }: Parameters<AdvancedNutritionCookingAdjustmentHandler>[0]): ReturnType<AdvancedNutritionCookingAdjustmentHandler> => {
     let aiResult;
     try {
@@ -5192,6 +5193,7 @@ export default function App({
         state,
         capabilities: await resolveEffectiveNutritionCapabilitiesOnce(),
         ...(signal !== undefined ? { signal } : {}),
+        ...(targetLineRefs !== undefined ? { targetLineRefs } : {}),
       });
     } catch {
       aiResult = {
@@ -5212,9 +5214,19 @@ export default function App({
     // A malformed/invalid model response fails closed; it is never replaced by a
     // rule-based or alternate-provider estimate.
     if (aiResult.code !== 'unavailable' && aiResult.code !== 'rate_limited') {
-      return { ok: false, message: aiResult.message, aiAttempted: aiResult.aiAttempted };
+      return {
+        ok: false,
+        message: aiResult.message,
+        aiAttempted: aiResult.aiAttempted,
+        ...(aiResult.code !== undefined ? { code: aiResult.code } : {}),
+      };
     }
-    const targets = buildResolvedCookingLineTargets({ session, adapted, state });
+    const allTargets = buildResolvedCookingLineTargets({ session, adapted, state })
+      .filter((target) => target.has_cooking_decision !== true);
+    const authorized = targetLineRefs !== undefined ? new Set(targetLineRefs) : null;
+    const targets = authorized === null
+      ? allTargets
+      : allTargets.filter((target) => authorized.has(target.line_ref));
     const unresolved = buildUnresolvedCookingRetentionFallbackProposals({ recipe, targets });
     if (unresolved.length === 0) {
       return {
@@ -5235,6 +5247,7 @@ export default function App({
   /** ASA-06-F1: bounded culinary-model cooking proposals for the independent SHISO review owner. */
   const requestIndependentShisoNutritionCookingProposals = useCallback(async (input: {
     readonly signal?: AbortSignal;
+    readonly targetLineRefs?: readonly string[];
   }): Promise<import('./core/shiso/protocol').ShisoCookingRetentionProposalOutcome> => {
     const controller = shisoNutritionReviewRef.current;
     const currentRecipe = shisoSelectedRecipeForReviewRef.current;
@@ -5272,7 +5285,16 @@ export default function App({
       state,
       recipe: controller.recipe,
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      ...(input.targetLineRefs !== undefined ? { targetLineRefs: input.targetLineRefs } : {}),
     });
+    if (outcome.code === 'invalid_target') {
+      return {
+        ok: false,
+        message: outcome.message,
+        aiAttempted: outcome.aiAttempted === true,
+        code: 'invalid_target',
+      };
+    }
     if (supportsBinding) {
       const afterController = shisoNutritionReviewRef.current;
       const afterRecipe = shisoSelectedRecipeForReviewRef.current;
@@ -5299,9 +5321,29 @@ export default function App({
       ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),
       message: outcome.message,
       aiAttempted: outcome.aiAttempted === true,
-      ...(outcome.ok ? {} : { code: 'cooking_unavailable' }),
+      ...(outcome.ok ? {} : { code: outcome.code ?? 'cooking_unavailable' }),
     };
   }, [handleEvaluateAdvancedNutritionCooking]);
+
+  const applyIndependentShisoNutritionCookingBatch = useCallback(async (input: {
+    readonly proposals: readonly import('./core/shiso/protocol').ShisoCookingBatchProposal[];
+    readonly expectedTargetRefs: readonly string[];
+    readonly expectedEvidenceBinding?: import('./core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+  }): Promise<import('./core/shiso/protocol').ShisoCookingBatchOutcome> => {
+    const controller = shisoNutritionReviewRef.current;
+    const currentRecipe = shisoSelectedRecipeForReviewRef.current;
+    if (controller === null || currentRecipe === null || !sameCanonicalRecipeIdentity(controller.recipe, currentRecipe)) {
+      return {
+        ok: false,
+        applied: [],
+        summary: 'No current SHISO nutrition review is available for that cooking adjustment.',
+        recalculation: 'absent',
+        working_unsaved: false,
+        code: 'no_active_review',
+      };
+    }
+    return controller.applyCookingAdjustmentBatch(input);
+  }, []);
 
   /**
    * AN-WEB-1 — explicit external nutrition research.
@@ -7595,6 +7637,7 @@ export default function App({
         applyIndependentNutritionReview={applyIndependentShisoNutritionReview}
         applyIndependentNutritionSourceSelection={applyIndependentShisoNutritionSourceSelection}
         applyIndependentNutritionCookingAdjustment={applyIndependentShisoNutritionCookingAdjustment}
+        applyIndependentNutritionCookingBatch={applyIndependentShisoNutritionCookingBatch}
         requestIndependentNutritionCookingProposals={requestIndependentShisoNutritionCookingProposals}
         correctIndependentNutritionIngredient={applyIndependentNutritionIngredientCorrection}
         issueCorrectionAuthorization={issueCorrectionAuthorization}

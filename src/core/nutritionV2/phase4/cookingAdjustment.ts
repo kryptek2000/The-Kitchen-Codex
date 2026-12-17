@@ -393,9 +393,10 @@ export function applyCookingAdjustmentProposals(
   adapted: ReadonlyArray<AdaptedIngredient>,
   state: Phase4State,
   proposals: ReadonlyArray<CookingAdjustmentProposalInput>,
-  options?: { readonly basis?: CookingAdjustmentBasis },
+  options?: { readonly basis?: CookingAdjustmentBasis; readonly atomic?: boolean },
 ): CookingAdjustmentApplyResult {
   const basis: CookingAdjustmentBasis = options?.basis ?? 'shiso_estimate';
+  const atomic = options?.atomic === true;
   const nextAdjustments: Record<string, CookingAdjustmentChoice> = {
     ...(state.cookingAdjustments ?? {}),
   };
@@ -405,9 +406,17 @@ export function applyCookingAdjustmentProposals(
   const applied: AppliedCookingAdjustmentSummary[] = [];
   const rejected: Array<{ line_ref: string; reason: string }> = [];
   const rowRefs = new Set(state.rows.map((row) => row.line_ref));
+  const seenLineRefs = new Set<string>();
 
   for (const proposal of proposals) {
     const lineRef = typeof proposal.line_ref === 'string' ? proposal.line_ref : '';
+    if (atomic && lineRef.length > 0) {
+      if (seenLineRefs.has(lineRef)) {
+        rejected.push({ line_ref: lineRef, reason: 'The same ingredient line was proposed more than once.' });
+        continue;
+      }
+      seenLineRefs.add(lineRef);
+    }
     if (!rowRefs.has(lineRef)) {
       rejected.push({ line_ref: lineRef, reason: 'That ingredient line is no longer part of the current review.' });
       continue;
@@ -476,6 +485,16 @@ export function applyCookingAdjustmentProposals(
       ...(built.choice.basis !== undefined ? { basis: built.choice.basis } : {}),
       rationale: built.choice.rationale,
       ...(built.choice.limitations !== undefined ? { limitations: built.choice.limitations } : {}),
+    });
+  }
+
+  if (atomic && rejected.length > 0) {
+    return Object.freeze({
+      ok: false,
+      state,
+      applied: Object.freeze([]),
+      rejected: Object.freeze(rejected),
+      message: `No cooking adjustment was applied: ${rejected.slice(0, 3).map((entry) => entry.reason).join(' ')} The working review is unchanged.`,
     });
   }
 

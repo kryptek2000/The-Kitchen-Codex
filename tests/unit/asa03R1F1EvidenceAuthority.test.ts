@@ -512,7 +512,9 @@ describe('ASA-03-R1-F1 R1-1 — bounded evidence fidelity', () => {
       expect(result.outcome.message).toContain(method);
     }
     expect(result.outcome.message).toContain('2 tbsp smoked paprika');
-    expect(result.outcome.message).toContain('unique_rows_accumulated: 97');
+    expect(result.outcome.message).toContain('97 of 97 recipes');
+    expect(result.outcome.message).not.toContain('unique_rows_accumulated');
+    expect(result.outcome.message).not.toContain('VERIFIED APPLICATION EVIDENCE');
   });
 
   it('does not let a redundant single-page observation preview displace the complete 97-row ledger', async () => {
@@ -748,9 +750,10 @@ describe('ASA-03-R1-F1 R1-3 — bounded shopping coverage', () => {
     );
     expect(outcome.ok).toBe(true);
     expect(outcome.message).toContain('Friday dinner: Lemon Roast 000 (4 servings)');
-    expect(outcome.message).toContain('Shopping list coverage: total_entries: 10');
+    expect(outcome.message).toContain('Shopping list (10 items):');
     expect(outcome.message).toContain('- [ ] Market: 2 lb chicken');
     expect(outcome.message).toContain('- [x] Market: 3 tbsp olive oil');
+    expect(outcome.message).not.toContain('Shopping list coverage:');
     expect(outcome.message).not.toContain('plan_revision:');
     expect(outcome.message).not.toContain('shopping_revision:');
   });
@@ -1015,11 +1018,15 @@ describe('ASA-03-R1-F1 R1-4 — saved nutrition provenance', () => {
     );
     expect(outcome.ok).toBe(true);
     expect(mutations).toBe(0);
-    expect(outcome.message).toContain('provenance_source: saved');
-    expect(outcome.message).toContain('saved_coverage: resolved=6; source_backed=5; ai_estimated=1; unresolved=1; partial_known=6');
-    expect(outcome.message).toContain('1 cup blueberries (no_mass)');
-    expect(outcome.message).toContain('"calories":1667');
-    expect(outcome.message).not.toContain('NUTRITION READ EVIDENCE (application result; read-only)\nstate: none');
+    expect(outcome.message).toContain('Saved nutrition review: 6 resolved, 5 source-backed, 1 AI-estimated, 1 unresolved, 6 with partial known nutrients.');
+    expect(outcome.message).toContain('Still needs attention: 1 cup blueberries (no_mass).');
+    expect(outcome.message).toContain('calories: 1,667 kcal');
+    expect(outcome.message).not.toContain('provenance_source');
+    expect(outcome.message).not.toContain('saved_coverage');
+    expect(outcome.message).not.toContain('NUTRITION READ EVIDENCE');
+    expect(outcome.message).not.toContain('untrusted source data');
+    expect(outcome.message).not.toContain('Verified application facts already retrieved');
+    expect(outcome.message).not.toContain('These verified application facts remain available');
   });
 
   it('preserves saved and working coverage separately instead of conflating them', () => {

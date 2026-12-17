@@ -100,6 +100,11 @@ import {
 import { MAX_RESEARCH_TARGETS, type ResearchTarget } from '../core/nutritionV2/aiResearch';
 import type { AiEstimateSelectionEvidence } from '../core/nutritionV2/phase4/aiEstimateSelection';
 import { useShiso, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
+import { applyAuthorizedCookingBatch } from '../core/shiso/cookingBatch';
+import type {
+  ShisoCookingBatchOutcome,
+  ShisoCookingBatchProposal,
+} from '../core/shiso/protocol';
 import { selectAuthenticatedNutritionSource } from '../core/nutritionV2/phase4/sourceSelection';
 import type { ShisoAnalysisOutcome, ShisoNutritionCorrectionsOutcome } from '../core/shiso/protocol';
 import type { ShisoNutritionSourceSelectionOutcome } from '../core/shiso/protocol';
@@ -2028,6 +2033,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
   // grams or digests and verifies the resulting preview before dispatching.
   const shisoRegisterSourceSelection = shiso.registerNutritionSourceSelectionApplier;
   const shisoRegisterCookingAdjustment = shiso.registerNutritionCookingAdjustmentApplier;
+  const shisoRegisterCookingBatchAdjustment = shiso.registerNutritionCookingBatchApplier;
   const shisoRegisterCookingProposalRequester = shiso.registerNutritionCookingProposalRequester;
   useEffect(() => {
     return shisoRegisterSourceSelection(async ({ lineRef, fdcId, portionIndex, selectionOrigin, edibleYieldPercent, edibleYieldRationale }): Promise<ShisoNutritionSourceSelectionOutcome> => {
@@ -2176,11 +2182,12 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         preview: next.preview!,
       });
       const applied = result.applied[0];
+      const ingredientLabel = currentState.rows.find((row) => row.line_ref === lineRef)?.original_text ?? 'ingredient line';
       const summary = decision === 'unresolved'
-        ? `Recorded cooking retention as unresolved for ${lineRef}: ${applied.rationale}. The line is withheld from definitive totals and reported as partial coverage. The working review was recalculated; nothing was applied or saved.`
+        ? `Recorded cooking retention as unresolved for ${ingredientLabel}: ${applied.rationale}. The line is withheld from definitive totals and reported as partial coverage. The working review was recalculated; nothing was applied or saved.`
         : decision === 'discarded'
-          ? `Recorded ${lineRef} as discarded/not consumed (0 g of ${Math.round(applied.source_grams * 10) / 10} g contributes). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`
-          : `Recorded cooking retention for ${lineRef}: ${Math.round((applied.consumed_grams ?? 0) * 10) / 10} g of ${Math.round(applied.source_grams * 10) / 10} g retained (${applied.retention_percent}%). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`;
+          ? `Recorded ${ingredientLabel} as discarded/not consumed (0 g of ${Math.round(applied.source_grams * 10) / 10} g contributes). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`
+          : `Recorded cooking retention for ${ingredientLabel}: ${Math.round((applied.consumed_grams ?? 0) * 10) / 10} g of ${Math.round(applied.source_grams * 10) / 10} g retained (${applied.retention_percent}%). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`;
       return {
         ok: true as const,
         line_ref: lineRef,
@@ -2198,13 +2205,77 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     });
   }, [shisoRegisterCookingAdjustment, session, adaptation, adapted, workingDispatch]);
 
+  // ASA-06-L2: SHISO cooking-retention decisions execute as ONE coherent
+  // all-or-nothing batch. The working review is published at most once; a
+  // stale, invalid or unauthorized decision leaves the previous state intact.
+  useEffect(() => {
+    if (shisoRegisterCookingBatchAdjustment === undefined) return undefined;
+    return shisoRegisterCookingBatchAdjustment(async ({
+      proposals,
+      expectedTargetRefs,
+      expectedEvidenceBinding,
+    }: {
+      readonly proposals: readonly ShisoCookingBatchProposal[];
+      readonly expectedTargetRefs: readonly string[];
+      readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
+    }): Promise<ShisoCookingBatchOutcome> => {
+      const currentState = phase4StateRef.current;
+      const failOutcome = (code: string, summary: string): ShisoCookingBatchOutcome => ({
+        ok: false,
+        applied: [],
+        summary,
+        recalculation: 'absent',
+        working_unsaved: currentState.status === 'preview_stale' || currentState.status === 'preview_current',
+        code,
+      });
+      if (!session || !adaptation.ok) {
+        return failOutcome('no_nutrition_review', 'Advanced Nutrition is not available for that cooking adjustment.');
+      }
+      if (currentState.recipeKey !== adaptation.recipe.recipe_key || currentState.sessionIdentity === null) {
+        return failOutcome('stale_recipe', 'The recipe or review changed; the cooking-retention batch was discarded and the working review is unchanged.');
+      }
+      const batch = applyAuthorizedCookingBatch({
+        session,
+        adapted,
+        recipe,
+        state: currentState,
+        proposals,
+        expectedTargetRefs,
+        ...(expectedEvidenceBinding !== undefined ? { expectedEvidenceBinding } : {}),
+      });
+      if (batch.outcome.ok && batch.nextState !== undefined && batch.nextState !== currentState) {
+        const next = batch.nextState;
+        phase4StateRef.current = next;
+        shisoNutritionReviewApplyRef.current = {
+          ...shisoNutritionReviewApplyRef.current,
+          state: next,
+        };
+        workingDispatch({
+          type: 'apply_analysis',
+          matches: next.matches,
+          portions: next.portions,
+          countPortions: next.countPortions,
+          householdPortions: next.householdPortions,
+          userMasses: next.userMasses,
+          aiEstimates: next.aiEstimates,
+          edibleYields: next.edibleYields,
+          cookingAdjustments: next.cookingAdjustments,
+          cookingAdjustmentIssues: next.cookingAdjustmentIssues,
+          preview: next.preview!,
+        });
+      }
+      return batch.outcome;
+    });
+  }, [shisoRegisterCookingBatchAdjustment, session, adaptation, adapted, recipe, workingDispatch]);
+
   // ASA-06-F1: SHISO natural continuation asks the ACTIVE owner for bounded
   // culinary-model (or truthful unresolved fallback) proposals. The model
   // never applies anything directly; proposals are validated through the
   // Phase 4 calculator before entering the working review.
   useEffect(() => {
     if (shisoRegisterCookingProposalRequester === undefined) return undefined;
-    return shisoRegisterCookingProposalRequester(async (signal) => {
+    return shisoRegisterCookingProposalRequester(async (input) => {
+      const signal = input?.signal;
       const currentState = phase4StateRef.current;
       if (onEvaluateCookingAdjustments === undefined || !session || !adaptation.ok) {
         return {
@@ -2243,6 +2314,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           state: currentState,
           recipe,
           ...(signal !== undefined ? { signal } : {}),
+          ...(input?.targetLineRefs !== undefined ? { targetLineRefs: input.targetLineRefs } : {}),
         });
         const afterBinding = bindingFor(phase4StateRef.current);
         if (!sameCookingEvidenceBinding(requestBinding, afterBinding)) {
@@ -2258,7 +2330,7 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
           ...(outcome.proposals !== undefined ? { proposals: outcome.proposals } : {}),
           message: outcome.message,
           aiAttempted: outcome.aiAttempted === true,
-          ...(outcome.ok ? {} : { code: 'cooking_unavailable' }),
+          ...(outcome.ok ? {} : { code: outcome.code ?? 'cooking_unavailable' }),
         };
       } catch {
         return {
@@ -3438,7 +3510,20 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
     }
     const result = applyCookingAdjustmentProposals(session, adapted, baseState, proposals, {
       basis: 'shiso_estimate',
+      atomic: true,
     });
+    if (!result.ok || result.rejected.length > 0) {
+      const message = [sourceMessage, result.message].filter((part) => typeof part === 'string' && part.trim().length > 0).join(' ');
+      if (message.length > 0) setAiMessage(message);
+      return {
+        state: baseState,
+        appliedCount: 0,
+        message,
+        aiAttempted: true,
+        evaluated: true,
+        failed: true,
+      };
+    }
     if (result.applied.length > 0) {
       const next = result.state;
       phase4StateRef.current = next;
@@ -5316,10 +5401,12 @@ export type AdvancedNutritionCookingAdjustmentHandler = (args: {
   readonly state: Phase4State;
   readonly recipe: ObsidianRecipe;
   readonly signal?: AbortSignal;
+  readonly targetLineRefs?: readonly string[];
 }) => Promise<{
   readonly ok: boolean;
   readonly proposals?: ReadonlyArray<AiCookingAdjustmentProposal>;
   readonly message: string;
   readonly aiAttempted?: boolean;
+  readonly code?: string;
 }>;
 

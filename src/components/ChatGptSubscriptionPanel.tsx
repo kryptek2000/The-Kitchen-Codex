@@ -397,7 +397,7 @@ export function ChatGptSubscriptionPanel({
     ? `Text AI is server-managed (${serverManagedLabel || 'operator pin'}). A local default cannot override it.`
     : !chatGptDefault
     ? planReady
-      ? 'ChatGPT plan is connected but is not the default. Server selection remains in effect.'
+      ? 'ChatGPT plan is connected but is not selected as the Default Text AI. The effective server selection remains in effect; select Default Text AI below to use ChatGPT for supported SHISO and nutrition requests.'
       : 'Connect an eligible ChatGPT account to make it the Default Text AI.'
     : !planReady
     ? 'Saved, but ChatGPT plan is not connected. Reconnect this account; no other provider will be used automatically.'
@@ -406,7 +406,7 @@ export function ChatGptSubscriptionPanel({
     : !defaultSelection.modelId
     ? 'Saved without a model. Choose an available model and save the default again.'
     : defaultActive
-    ? 'Active for supported text requests, including Shiso conversation.'
+    ? 'Selected as Default Text AI and active for supported text requests, including SHISO conversation and supported nutrition analysis.'
     : 'Saved, but the selected model is not currently available. Choose another model or reset.';
 
   const storageUnavailable = status.error?.code === 'SECURE_STORAGE_UNAVAILABLE';
@@ -438,9 +438,11 @@ export function ChatGptSubscriptionPanel({
             {status.sessionOnly
               ? 'Sign-in runs in your system browser. Access stays only in trusted Electron main-process memory for this session — never in the React renderer, on disk, or in the Recipe Vault — so sign-in is required again after restart.'
               : 'Sign-in runs in your system browser. Access remains in the trusted Electron main process and is stored only in an OS-keyring-encrypted desktop envelope — never in the React renderer, the Recipe Vault, or plaintext. The account is restored after restart when secure storage is available.'}{' '}
-            Plain-text ChatGPT plan requests, SHISO conversation, and Create for Me recipe drafts
-            are supported. Structured nutrition, metadata recovery, web search, and general
-            structured-output operations are not enabled for this connection.
+            Plain-text ChatGPT plan requests are supported for SHISO conversation, Create for Me
+            recipe drafts, and supported nutrition analysis through the validated operation-specific
+            nutrition text adapter. Generic structured-output operations, metadata recovery, and
+            general web search are not enabled for this connection. ChatGPT must be selected as
+            Default Text AI to take effect; no other provider or API billing fallback is used.
           </p>
         </div>
 

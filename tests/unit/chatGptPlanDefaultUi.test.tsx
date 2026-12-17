@@ -165,6 +165,9 @@ describe('ChatGPT plan Default Text AI', () => {
     render(<ChatGptSubscriptionPanel settings={settings} network={network()} />);
 
     await screen.findByText('Default Text AI');
+    expect(screen.getByText(/supported nutrition analysis through the validated operation-specific/i)).toBeTruthy();
+    expect(screen.queryByText(/Structured nutrition, metadata recovery/i)).toBeNull();
+    expect(screen.getByText(/ChatGPT must be selected as Default Text AI/i)).toBeTruthy();
     await waitFor(() =>
       expect((screen.getByText('Use as Default Text AI') as HTMLButtonElement).disabled).toBe(false)
     );

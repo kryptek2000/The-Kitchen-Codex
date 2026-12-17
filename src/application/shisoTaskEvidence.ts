@@ -802,8 +802,9 @@ export function serializeShisoTaskEvidence(
 }
 
 /**
- * Renders the bounded evidence for deterministic fallbacks and tests. The
- * structured ledger is allocated as complete records; reductions are explicit.
+ * Renders bounded application evidence for model prompts AND tests. This is an
+ * INTERNAL serialization: its sentinel headings and provenance fields must
+ * never be shown to the user in normal conversation.
  */
 export function renderShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
@@ -815,4 +816,143 @@ export function renderShisoTaskEvidence(
     maxChars: options.maxChars ?? SHISO_LIMITS.maxTaskEvidenceChars,
     includeKitchen: options.includeKitchen !== false,
   });
+}
+
+const USER_NUTRIENT_LABELS: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  calories: ['calories', 'kcal'],
+  protein: ['protein', 'g'],
+  carbohydrates: ['carbohydrates', 'g'],
+  fat: ['fat', 'g'],
+  fiber: ['fiber', 'g'],
+  sodium: ['sodium', 'mg'],
+});
+
+function formatUserTotals(raw: string): string[] {
+  if (!raw || raw === '[totals detail omitted: exceeded evidence bound]') return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return [];
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const root = parsed as Record<string, unknown>;
+  const lines: string[] = [];
+  const formatBucket = (label: string, bucket: unknown): void => {
+    if (bucket === null || typeof bucket !== 'object' || Array.isArray(bucket)) return;
+    const row = bucket as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const [key, [name, unit]] of Object.entries(USER_NUTRIENT_LABELS)) {
+      const value = row[key];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        const rounded = Math.round(value * 10) / 10;
+        parts.push(`${name}: ${rounded.toLocaleString('en-US')} ${unit}`);
+      }
+    }
+    if (parts.length > 0) lines.push(`${label}: ${parts.join(', ')}.`);
+  };
+  formatBucket('Known entire-recipe totals', root['entire_recipe']);
+  formatBucket('Known per-serving totals', root['per_serving']);
+  return lines;
+}
+
+function formatUserCoverage(label: string, coverage: readonly [number | null, number | null, number | null, number | null, number | null] | null): string | null {
+  if (coverage === null) return null;
+  const [resolved, sourceBacked, aiEstimated, unresolved, partialKnown] = coverage;
+  const parts: string[] = [];
+  if (resolved !== null) parts.push(`${resolved} resolved`);
+  if (sourceBacked !== null) parts.push(`${sourceBacked} source-backed`);
+  if (aiEstimated !== null) parts.push(`${aiEstimated} AI-estimated`);
+  if (unresolved !== null) parts.push(`${unresolved} unresolved`);
+  if (partialKnown !== null) parts.push(`${partialKnown} with partial known nutrients`);
+  return parts.length > 0 ? `${label}: ${parts.join(', ')}.` : null;
+}
+
+/**
+ * ASA-06-L2: user-facing projection of verified task facts. It uses only
+ * human-readable coverage/counts/totals and authored labels; it never emits
+ * model-only evidence headings, provenance keys, line refs or orchestration
+ * instructions.
+ */
+export function renderShisoUserTaskEvidence(store: ShisoTaskEvidenceStore): string {
+  const lines: string[] = [];
+  if (store.nutrition !== null) {
+    const nutrition = store.nutrition;
+    const saved = formatUserCoverage('Saved nutrition review', nutrition.savedCoverage);
+    const working = formatUserCoverage('Working nutrition review', nutrition.workingCoverage);
+    if (saved !== null) lines.push(saved);
+    if (working !== null) lines.push(working);
+    if (saved === null && working === null) {
+      const parts: string[] = [];
+      if (nutrition.resolved !== null) parts.push(`${nutrition.resolved} resolved`);
+      if (nutrition.sourceBacked !== null) parts.push(`${nutrition.sourceBacked} source-backed`);
+      if (nutrition.aiEstimated !== null) parts.push(`${nutrition.aiEstimated} AI-estimated`);
+      if (nutrition.unresolved !== null) parts.push(`${nutrition.unresolved} unresolved`);
+      if (nutrition.partialKnown !== null) parts.push(`${nutrition.partialKnown} with partial known nutrients`);
+      if (parts.length > 0) {
+        const label = nutrition.provenanceSource === 'saved'
+          ? 'Saved nutrition review'
+          : nutrition.provenanceSource === 'working' || nutrition.provenanceSource === 'live_review'
+            ? 'Working nutrition review'
+            : 'Nutrition review';
+        lines.push(`${label}: ${parts.join(', ')}.`);
+      }
+    }
+    const unresolvedLabels = nutrition.unresolvedLines.slice(0, 6).map((line) => line.replace(/^-\s*/, '').trim()).filter(Boolean);
+    if (unresolvedLabels.length > 0) {
+      lines.push(`Still needs attention: ${unresolvedLabels.join('; ')}${nutrition.unresolvedLines.length > unresolvedLabels.length ? '; …' : ''}.`);
+    }
+    lines.push(...formatUserTotals(nutrition.totals));
+  }
+  const recipes = [...store.recipes.values()].slice(0, 4);
+  for (const recipe of recipes) {
+    const servings = recipe.servings && recipe.servings !== 'not provided' ? `${recipe.servings} servings` : '';
+    const ingredients = recipe.ingredientTotal > 0 ? `${recipe.ingredientTotal} ingredient${recipe.ingredientTotal === 1 ? '' : 's'}` : '';
+    const detail = [servings, ingredients].filter(Boolean).join(', ');
+    lines.push(`Recipe: ${recipe.title}${detail.length > 0 ? ` (${detail})` : ''}.`);
+    const allIngredients = recipe.ingredients.slice(0, 40);
+    const ingredientText = allIngredients.join('; ').slice(0, 1200);
+    if (ingredientText.length > 0) {
+      const omitted = recipe.ingredientTotal > allIngredients.length ? '; …' : '';
+      lines.push(`Ingredients: ${ingredientText}${omitted}.`);
+    }
+    const steps = [...recipe.instructions.entries()]
+      .sort(([a], [b]) => a - b)
+      .slice(0, 10)
+      .map(([index, step]) => `${index + 1}. ${step}`)
+      .join(' ')
+      .slice(0, 1400);
+    if (steps.length > 0) {
+      lines.push(`Method: ${steps}${recipe.instructionTotal > Math.min(recipe.instructions.size, 10) ? ' …' : ''}.`);
+    }
+  }
+  if (store.kitchen !== null) {
+    const kitchen = store.kitchen;
+    if (kitchen.slots.length > 0) {
+      lines.push('Meal plan:');
+      for (const slot of kitchen.slots.slice(0, 10)) {
+        lines.push(`- ${slot.day} ${slot.meal}: ${slot.title}${slot.servings !== undefined ? ` (${slot.servings} servings)` : ''}${slot.resolved ? '' : ' [unresolved recipe]'}`);
+      }
+    }
+    if (kitchen.shoppingEntries !== undefined && kitchen.shoppingEntries.length > 0) {
+      const total = kitchen.shoppingTotal ?? kitchen.shoppingEntries.length;
+      lines.push(`Shopping list (${total} item${total === 1 ? '' : 's'}):`);
+      for (const entry of kitchen.shoppingEntries.slice(0, 30)) {
+        lines.push(`- [${entry.checked ? 'x' : ' '}] ${entry.category}: ${entry.text}`);
+      }
+      if (kitchen.shoppingEntries.length < total) {
+        lines.push(`- … ${total - kitchen.shoppingEntries.length} more shopping item${total - kitchen.shoppingEntries.length === 1 ? '' : 's'} omitted.`);
+      }
+    } else if (kitchen.shopping !== undefined) {
+      const total = kitchen.shopping.added + kitchen.shopping.combined;
+      lines.push(`Shopping list: ${total} item${total === 1 ? '' : 's'} prepared (${kitchen.shopping.added} added, ${kitchen.shopping.combined} combined, ${kitchen.shopping.skipped} skipped, ${kitchen.shopping.ambiguous} ambiguous).`);
+    }
+    if (kitchen.cooking !== undefined) {
+      lines.push(`Cooking Mode: ${kitchen.cooking.title} (${kitchen.cooking.servings} servings).`);
+    }
+    if (kitchen.timers.length > 0) {
+      lines.push(`Timers: ${kitchen.timers.slice(0, 6).map((timer) => `${timer.label} (${timer.running ? 'running' : 'paused'}, ${timer.remainingSeconds}s remaining)`).join('; ')}.`);
+    }
+  }
+  return lines.join('\n');
 }

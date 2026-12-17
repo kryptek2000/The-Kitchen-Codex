@@ -372,7 +372,19 @@ export interface ShisoToolContext {
     | undefined;
   /** ASA-06-F1. Requests bounded model/fallback cooking proposals through the active owner. */
   readonly proposeNutritionCookingRetention?:
-    | ((input: { readonly signal?: AbortSignal }) => Promise<ShisoCookingRetentionProposalOutcome>)
+    | ((input: {
+        readonly signal?: AbortSignal;
+        /** Exact authorized target line refs for this culinary request. */
+        readonly targetLineRefs?: readonly string[];
+      }) => Promise<ShisoCookingRetentionProposalOutcome>)
+    | undefined;
+  /** ASA-06-L2. Applies one coherent, all-or-nothing cooking-adjustment batch. */
+  readonly applyNutritionCookingBatch?:
+    | ((input: {
+        readonly proposals: readonly import('../core/shiso/protocol').ShisoCookingBatchProposal[];
+        readonly expectedTargetRefs: readonly string[];
+        readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
+      }) => Promise<import('../core/shiso/protocol').ShisoCookingBatchOutcome>)
     | undefined;
   /** F3. Applies the application-owned SHISO nutrition review to the unsaved recipe. */
   readonly applyNutritionReview?: (() => Promise<{

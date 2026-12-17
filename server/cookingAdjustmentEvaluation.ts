@@ -432,7 +432,11 @@ export async function evaluateCookingAdjustments(
   } catch (error) {
     const normalized = normalizeProviderError(error);
     logModelAttempt('cookingAdjustmentEvaluation', normalized.model ?? '', normalized);
-    return { ok: false, code: 'provider_error', aiAttempted: true };
+    return {
+      ok: false,
+      code: normalized.code === 'INVALID_RESPONSE' ? 'invalid_response' : 'provider_error',
+      aiAttempted: true,
+    };
   }
 
   const sanitized = sanitizeAiCookingAdjustmentResponse(raw, allowedRefs);

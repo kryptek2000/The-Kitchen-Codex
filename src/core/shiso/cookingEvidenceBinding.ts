@@ -335,6 +335,39 @@ export function cookingEvidenceBindingMatchesForTarget(
   return sameCookingTargetEvidence(expectedTarget, currentTarget);
 }
 
+export function cookingEvidenceBindingMatchesForTargets(
+  expected: ShisoCookingEvidenceBinding | null | undefined,
+  current: ShisoCookingEvidenceBinding | null | undefined,
+  targetRefs: ReadonlyArray<string>,
+  options: { readonly includeVault?: boolean; readonly requireOwnerRevision?: boolean } = {},
+): boolean {
+  if (expected === null || expected === undefined || current === null || current === undefined) return false;
+  if (targetRefs.length === 0) return false;
+  if (expected.targets.length !== targetRefs.length || current.targets.length !== targetRefs.length) return false;
+  if (expected.previewIngredientDigest !== current.previewIngredientDigest) return false;
+  if (expected.previewStatus !== current.previewStatus) return false;
+  if (expected.rowsDigest.length > 0 && current.rowsDigest.length > 0 && expected.rowsDigest !== current.rowsDigest) return false;
+  if (
+    options.includeVault === true &&
+    expected.vaultScope.length > 0 &&
+    current.vaultScope.length > 0 &&
+    expected.vaultScope !== current.vaultScope
+  ) return false;
+  if (
+    options.includeVault === true &&
+    expected.vaultLifecycle.length > 0 &&
+    current.vaultLifecycle.length > 0 &&
+    expected.vaultLifecycle !== current.vaultLifecycle
+  ) return false;
+  const seen = new Set<string>();
+  for (const lineRef of targetRefs) {
+    if (typeof lineRef !== 'string' || lineRef.length === 0 || seen.has(lineRef)) return false;
+    seen.add(lineRef);
+    if (!cookingEvidenceBindingMatchesForTarget(expected, current, lineRef, options)) return false;
+  }
+  return true;
+}
+
 /**
  * Captures a binding from the immutable Phase 4 review state. Used by the
  * Advanced Nutrition card owner, the SHISO review controller, and the

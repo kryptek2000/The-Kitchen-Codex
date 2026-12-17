@@ -39,6 +39,7 @@ import { providerFailureFromError, type ProviderFailure } from "../ai/providerFa
 import { startExecutionTrace } from "../ai/executionDiagnostics.js";
 import { extractProviderError, logModelAttempt } from "../providerDiagnostics.js";
 import { CULINARY_EXPERTISE_INSTRUCTIONS } from "../ai/culinaryExpertise.js";
+import { extractPlainTextJsonObject, MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS } from "../../src/core/ai/plainTextJson.js";
 import type { AiConversationMessage } from "../../src/core/ai/types.js";
 
 import {
@@ -3742,19 +3743,35 @@ export async function runShisoTurn(
             instructions: `${promptParts.instructions}\n\n${SHISO_TEXT_DECISION_CONTRACT}`,
             messages: [...promptParts.messages],
           }, options);
-          try {
-            return JSON.parse(text) as unknown;
-          } catch {
-            throw Object.assign(new Error('Shiso received invalid JSON from the selected model.'), { code: 'INVALID_RESPONSE' });
+          const extracted = extractPlainTextJsonObject(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
+          if (!extracted.ok) {
+            throw new ProviderOperationError('INVALID_RESPONSE', 'Shiso received invalid JSON from the selected model.', {
+              providerId: selected.provider.id,
+              model: selected.model,
+              stage: 'response',
+              domainCode: 'INVALID_RESPONSE',
+              retryable: false,
+              submitted: true,
+              completion: 'failed',
+            });
           }
+          return extracted.value;
         }
         const adapterPrompt = `${prompt}\n\n${SHISO_TEXT_DECISION_CONTRACT}\n\nIt must match this schema; the application will reject anything else:\n${JSON.stringify(SHISO_DECISION_SCHEMA)}`;
         const text = await selected.provider.generate(adapterPrompt, options);
-        try {
-          return JSON.parse(text) as unknown;
-        } catch {
-          throw Object.assign(new Error('Shiso received invalid JSON from the selected model.'), { code: 'INVALID_RESPONSE' });
+        const extracted = extractPlainTextJsonObject(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
+        if (!extracted.ok) {
+          throw new ProviderOperationError('INVALID_RESPONSE', 'Shiso received invalid JSON from the selected model.', {
+            providerId: selected.provider.id,
+            model: selected.model,
+            stage: 'response',
+            domainCode: 'INVALID_RESPONSE',
+            retryable: false,
+            submitted: true,
+            completion: 'failed',
+          });
         }
+        return extracted.value;
       },
     });
     physicalAttempts = outcome.physicalAttempts ?? Math.max(1, consumedThisRun);

@@ -33,7 +33,14 @@ import { hydrateWorkingReview } from '../core/nutritionV2/phase4/hydrate';
 import type { AdvancedNutritionBlock } from '../core/nutritionV2/schema';
 import { buildShisoNutrientCoverage, deriveNutritionCoverage, nutritionCoverageSummary } from '../core/shiso/nutritionCoverage';
 import type { ShisoNutritionSnapshot } from '../application-ui/shisoEntryPoints';
-import type { ShisoAnalysisOutcome, ShisoNutritionSourceSelectionOutcome, ShisoCookingAdjustmentOutcome } from '../core/shiso/protocol';
+import type {
+  ShisoAnalysisOutcome,
+  ShisoNutritionSourceSelectionOutcome,
+  ShisoCookingAdjustmentOutcome,
+  ShisoCookingBatchOutcome,
+  ShisoCookingBatchProposal,
+} from '../core/shiso/protocol';
+import { applyAuthorizedCookingBatch } from '../core/shiso/cookingBatch';
 import { buildPortionChoice } from '../core/nutritionV2/phase4/portion';
 import { buildCountPortionChoice } from '../core/nutritionV2/phase4/countPortion';
 import { selectionFromMatchChoice } from '../core/nutritionV2/phase4/rows';
@@ -85,6 +92,12 @@ export interface ShisoNutritionReviewController {
     readonly limitations?: string;
     readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
   }) => ShisoCookingAdjustmentOutcome;
+  /** ASA-06-L2: one coherent all-or-nothing cooking-adjustment batch. */
+  readonly applyCookingAdjustmentBatch: (input: {
+    readonly proposals: readonly ShisoCookingBatchProposal[];
+    readonly expectedTargetRefs: readonly string[];
+    readonly expectedEvidenceBinding?: ShisoCookingEvidenceBinding;
+  }) => ShisoCookingBatchOutcome;
   readonly getState: () => Phase4State;
   readonly getSnapshot: () => ShisoNutritionSnapshot | null;
   /** Application-controlled evidence binding for pending culinary judgments. */
@@ -696,11 +709,12 @@ export function createShisoNutritionReviewController(
       }
       state = result.state;
       const applied = result.applied[0];
+      const ingredientLabel = state.rows.find((row) => row.line_ref === lineRef)?.original_text ?? 'ingredient line';
       const summary = decision === 'unresolved'
-        ? `Recorded cooking retention as unresolved for ${lineRef}: ${applied.rationale}. The line is withheld from definitive totals and reported as partial coverage. The working review was recalculated; nothing was applied or saved.`
+        ? `Recorded cooking retention as unresolved for ${ingredientLabel}: ${applied.rationale}. The line is withheld from definitive totals and reported as partial coverage. The working review was recalculated; nothing was applied or saved.`
         : decision === 'discarded'
-          ? `Recorded ${lineRef} as discarded/not consumed (0 g of ${Math.round(applied.source_grams * 10) / 10} g contributes). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`
-          : `Recorded cooking retention for ${lineRef}: ${Math.round((applied.consumed_grams ?? 0) * 10) / 10} g of ${Math.round(applied.source_grams * 10) / 10} g retained (${applied.retention_percent}%). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`;
+          ? `Recorded ${ingredientLabel} as discarded/not consumed (0 g of ${Math.round(applied.source_grams * 10) / 10} g contributes). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`
+          : `Recorded cooking retention for ${ingredientLabel}: ${Math.round((applied.consumed_grams ?? 0) * 10) / 10} g of ${Math.round(applied.source_grams * 10) / 10} g retained (${applied.retention_percent}%). Rationale: ${applied.rationale} This is a disclosed culinary estimate, not USDA evidence. The working review was recalculated; nothing was applied or saved.`;
       return {
         ok: true,
         line_ref: lineRef,
@@ -715,6 +729,25 @@ export function createShisoNutritionReviewController(
         recalculation: state.preview?.status === 'complete' ? 'complete' : 'partial',
         working_unsaved: true,
       };
+    },
+    applyCookingAdjustmentBatch: ({
+      proposals,
+      expectedTargetRefs,
+      expectedEvidenceBinding,
+    }) => {
+      const batch = applyAuthorizedCookingBatch({
+        session,
+        adapted,
+        recipe,
+        state,
+        proposals,
+        expectedTargetRefs,
+        ...(expectedEvidenceBinding !== undefined ? { expectedEvidenceBinding } : {}),
+      });
+      if (batch.outcome.ok && batch.nextState !== undefined && batch.nextState !== state) {
+        state = batch.nextState;
+      }
+      return batch.outcome;
     },
     getState: () => state,
     getSnapshot,

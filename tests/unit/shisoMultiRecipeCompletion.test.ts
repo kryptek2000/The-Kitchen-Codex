@@ -228,12 +228,16 @@ describe('SHISO culinary task completion', () => {
     expect(calls).toHaveLength(9);
     expect(calls[8]!['finalize']).toBe(true);
     expect(outcome.message).toContain('reasoning budget');
-    expect(outcome.message).toContain('Verified application facts already retrieved');
+    expect(outcome.message).toContain('What SHISO already verified');
     expect(outcome.message).toContain('Honey Glazed Salmon');
     expect(outcome.message).toContain('Cucumber Salad with Sesame and Rice Vinegar');
     expect(outcome.message).toContain('2 salmon fillets');
     expect(outcome.message).toContain('1 tbsp rice vinegar');
-    expect(outcome.message).toContain('These verified application facts remain available');
+    expect(outcome.message).toContain('Heat the oven to 400°F.');
+    expect(outcome.message).not.toContain('Verified application facts already retrieved');
+    expect(outcome.message).not.toContain('untrusted source data');
+    expect(outcome.message).not.toContain('NUTRITION READ EVIDENCE');
+    expect(outcome.message).not.toContain('These verified application facts remain available');
     expect(outcome.message).not.toBe('This conversation turn reached its reasoning budget. Please rephrase or start a new message.');
   });
 });

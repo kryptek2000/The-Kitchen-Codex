@@ -31,6 +31,7 @@ const SHISO_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
   correct_nutrition_ingredient: 'Ingredient correction',
   apply_nutrition_corrections: 'Nutrition correction',
   select_usda_nutrition_source: 'Nutrition source',
+  set_cooking_adjustment: 'Cooking adjustment',
   apply_nutrition_review: 'Nutrition apply',
   save_working_recipe: 'Recipe save',
 });
@@ -67,6 +68,7 @@ const SHISO_PROGRESS_LABELS: Readonly<Record<string, string>> = Object.freeze({
   correct_nutrition_ingredient: 'Correcting the ingredient',
   apply_nutrition_corrections: 'Correcting the nutrition',
   select_usda_nutrition_source: 'Selecting a nutrition source',
+  set_cooking_adjustment: 'Updating cooking retention',
   apply_nutrition_review: 'Applying the nutrition review',
   save_working_recipe: 'Saving the recipe',
 });
@@ -81,6 +83,13 @@ function shisoToolLabel(name: string): string {
 
 function shisoProgressLabel(name: string): string {
   return SHISO_PROGRESS_LABELS[name] ?? `Working with ${shisoToolLabel(name).toLowerCase()}`;
+}
+
+/** Collapse repeated tool activity into one understandable chip per tool. */
+function groupedToolUsage(tools: readonly string[]): ReadonlyArray<{ readonly tool: string; readonly count: number }> {
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  return [...counts.entries()].map(([tool, count]) => ({ tool, count }));
 }
 
 const KITCHEN_OPERATION_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -382,7 +391,13 @@ export interface ShisoModalProps {
   }) => import('../core/shiso/protocol').ShisoCookingAdjustmentOutcome;
   readonly requestIndependentNutritionCookingProposals?: (input: {
     readonly signal?: AbortSignal;
+    readonly targetLineRefs?: readonly string[];
   }) => Promise<import('../core/shiso/protocol').ShisoCookingRetentionProposalOutcome>;
+  readonly applyIndependentNutritionCookingBatch?: (input: {
+    readonly proposals: readonly import('../core/shiso/protocol').ShisoCookingBatchProposal[];
+    readonly expectedTargetRefs: readonly string[];
+    readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+  }) => Promise<import('../core/shiso/protocol').ShisoCookingBatchOutcome>;
   readonly nutritionRows: readonly LiveRowState[];
   readonly nutritionAiContributions?: readonly AiNutrientContribution[];
   /** The AUTHORITATIVE review rows. Proposals are disclosed from these, never from prose. */
@@ -1163,6 +1178,7 @@ export function ShisoModal({
   applyIndependentNutritionReview,
   applyIndependentNutritionSourceSelection,
   applyIndependentNutritionCookingAdjustment,
+  applyIndependentNutritionCookingBatch,
   requestIndependentNutritionCookingProposals,
   correctIndependentNutritionIngredient,
   issueCorrectionAuthorization,
@@ -2787,6 +2803,57 @@ export function ShisoModal({
           };
         };
       },
+      get applyNutritionCookingBatch() {
+        const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingBatch;
+        const independent = getIndependentNutritionSnapshot?.() ?? null;
+        const preferIndependent = !workingCopyUnsaved
+          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
+          && independent !== null;
+        if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingBatch === undefined) {
+          return undefined;
+        }
+        return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingBatch']>>[0]) => {
+          const restrictions = nutritionSavePolicyRef.current.restrictions;
+          if (
+            restrictions !== null &&
+            (restrictions.readOnly || restrictions.prohibitWorkingReviewMutation)
+          ) {
+            return {
+              ok: false,
+              applied: [] as const,
+              summary: 'The current instruction is read-only or prohibits changing the nutrition review; nothing was changed, applied, or saved.',
+              recalculation: 'absent' as const,
+              working_unsaved: false,
+              code: 'operation_prohibited',
+            };
+          }
+          if (preferIndependent && applyIndependentNutritionCookingBatch !== undefined) {
+            const result = await applyIndependentNutritionCookingBatch(input);
+            if (
+              !result.ok &&
+              cardOwnerAvailable &&
+              (result.code === 'no_active_review' || result.code === 'no_nutrition_review' || result.code === 'stale_recipe')
+            ) {
+              return shisoRef.current.applyNutritionCookingBatch(input);
+            }
+            return result;
+          }
+          if (cardOwnerAvailable && hasPendingNutritionCorrection?.() !== true) {
+            return shisoRef.current.applyNutritionCookingBatch(input);
+          }
+          if (applyIndependentNutritionCookingBatch !== undefined) {
+            return applyIndependentNutritionCookingBatch(input);
+          }
+          return {
+            ok: false,
+            applied: [] as const,
+            summary: 'The nutrition review is not open for this recipe.',
+            recalculation: 'absent' as const,
+            working_unsaved: false,
+            code: 'no_active_review',
+          };
+        };
+      },
       get proposeNutritionCookingRetention() {
         const cardOwnerAvailable = shisoRef.current.canRequestNutritionCookingProposals;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
@@ -2797,26 +2864,26 @@ export function ShisoModal({
           return undefined;
         }
         return async (input: Parameters<NonNullable<ShisoToolContext['proposeNutritionCookingRetention']>>[0]) => {
+          const requestInput = {
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+            ...(input.targetLineRefs !== undefined ? { targetLineRefs: input.targetLineRefs } : {}),
+          };
           if (preferIndependent && requestIndependentNutritionCookingProposals !== undefined) {
-            const result = await requestIndependentNutritionCookingProposals({
-              ...(input.signal !== undefined ? { signal: input.signal } : {}),
-            });
+            const result = await requestIndependentNutritionCookingProposals(requestInput);
             if (
               !result.ok &&
               cardOwnerAvailable &&
               (result.code === 'no_active_review' || result.code === 'no_nutrition_review' || result.code === 'stale_recipe')
             ) {
-              return shisoRef.current.requestNutritionCookingProposals(input.signal);
+              return shisoRef.current.requestNutritionCookingProposals(requestInput);
             }
             return result;
           }
           if (cardOwnerAvailable && hasPendingNutritionCorrection?.() !== true) {
-            return shisoRef.current.requestNutritionCookingProposals(input.signal);
+            return shisoRef.current.requestNutritionCookingProposals(requestInput);
           }
           if (requestIndependentNutritionCookingProposals !== undefined) {
-            return requestIndependentNutritionCookingProposals({
-              ...(input.signal !== undefined ? { signal: input.signal } : {}),
-            });
+            return requestIndependentNutritionCookingProposals(requestInput);
           }
           return {
             ok: false,
@@ -3421,7 +3488,7 @@ export function ShisoModal({
           : undefined;
       },
     }),
-    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, applyIndependentNutritionCookingAdjustment, requestIndependentNutritionCookingProposals, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, readCurrentImageRevision, requestImageLocalizationApproval, runIndependentNutritionAnalysis, vaultCapabilities, workingCopyUnsaved],
+    [acceptIndependentNutrition, applyIndependentNutritionReview, applyIndependentNutritionSourceSelection, applyIndependentNutritionCookingAdjustment, applyIndependentNutritionCookingBatch, requestIndependentNutritionCookingProposals, correctIndependentNutritionIngredient, issueCorrectionAuthorization, hasPendingNutritionCorrection, conversationKey, currentImageRefFor, draftForTools, getIndependentNutritionSnapshot, getSavedNutritionRecipe, getSavedNutritionRecipeIdentity, isNutritionWorkingCopyApplied, imageRecoveryUnavailableReason, kitchen, network, onVaultRecipeSelected, readCurrentImageRevision, requestImageLocalizationApproval, runIndependentNutritionAnalysis, vaultCapabilities, workingCopyUnsaved],
   );
 
   // Advanced Nutrition can invoke the very same recipe-bound, validated AI
@@ -4902,13 +4969,13 @@ export function ShisoModal({
                 {entry.role === 'assistant' ? <ShisoMarkdown text={entry.text} /> : entry.text}
                 {entry.tools.length > 0 && (
                   <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
-                    {entry.tools.map((tool, toolIndex) => (
+                    {groupedToolUsage(entry.tools).map(({ tool, count }) => (
                       <span
-                        key={`${tool}:${toolIndex}`}
+                        key={tool}
                         className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md bg-white/5 text-gray-400"
                       >
                         <Wrench className="w-2.5 h-2.5" />
-                        {shisoToolLabel(tool)}
+                        {shisoToolLabel(tool)}{count > 1 ? ` ×${count}` : ''}
                       </span>
                     ))}
                   </div>

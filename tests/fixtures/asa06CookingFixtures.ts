@@ -122,6 +122,55 @@ export const ASA06_FOODS: ReadonlyArray<CalcRecordSpec> = [
     description: 'Chicken, fried, cooked',
     nutrients: { calories: 250, protein: 18, carbohydrates: 9, fat: 15 },
   },
+  {
+    fdcId: 7016,
+    dataType: 'sr_legacy',
+    description: 'Hot sauce, Louisiana-style',
+    nutrients: { calories: 12, sodium: 2600 },
+    portions: [{ usda_portion_id: 20, amount: 1, measure: 'teaspoon', gram_weight: 5, sequence: 1 }],
+  },
+  {
+    fdcId: 7017,
+    dataType: 'sr_legacy',
+    description: 'Cornmeal, fine yellow',
+    nutrients: { calories: 370, protein: 8, carbohydrates: 79, fat: 4, fiber: 4 },
+    portions: [{ usda_portion_id: 21, amount: 1, measure: 'cup', gram_weight: 138, sequence: 1 }],
+  },
+  {
+    fdcId: 7018,
+    dataType: 'sr_legacy',
+    description: 'Paprika, sweet',
+    nutrients: { calories: 282, protein: 14, carbohydrates: 54, fat: 13, fiber: 35 },
+    portions: [{ usda_portion_id: 22, amount: 1, measure: 'teaspoon', gram_weight: 2.3, sequence: 1 }],
+  },
+  {
+    fdcId: 7019,
+    dataType: 'sr_legacy',
+    description: 'Garlic powder',
+    nutrients: { calories: 331, protein: 17, carbohydrates: 73, fat: 0.7 },
+    portions: [{ usda_portion_id: 23, amount: 1, measure: 'teaspoon', gram_weight: 3.1, sequence: 1 }],
+  },
+  {
+    fdcId: 7020,
+    dataType: 'sr_legacy',
+    description: 'Pepper, black, ground',
+    nutrients: { calories: 251, protein: 10, carbohydrates: 64, fat: 3.3, fiber: 25 },
+    portions: [{ usda_portion_id: 24, amount: 1, measure: 'teaspoon', gram_weight: 2.3, sequence: 1 }],
+  },
+  {
+    fdcId: 7021,
+    dataType: 'sr_legacy',
+    description: 'Pepper, cayenne, ground',
+    nutrients: { calories: 318, protein: 12, carbohydrates: 57, fat: 17, fiber: 27 },
+    portions: [{ usda_portion_id: 25, amount: 1, measure: 'teaspoon', gram_weight: 1.8, sequence: 1 }],
+  },
+  {
+    fdcId: 7022,
+    dataType: 'sr_legacy',
+    description: 'Lemon, raw, without peel',
+    nutrients: { calories: 29, protein: 1.1, carbohydrates: 9.3, fat: 0.3, fiber: 2.8 },
+    portions: [{ usda_portion_id: 26, amount: 1, measure: 'item', gram_weight: 58, sequence: 1 }],
+  },
 ];
 
 export const ASA06_BUNDLE = buildCalculationBundle(ASA06_FOODS);
@@ -176,6 +225,13 @@ const FDC_BY_LINE: ReadonlyArray<[RegExp, {
   [/olive oil/i, { fdcId: 7004, portionIndex: 0 }],
   [/buttermilk/i, { fdcId: 7005, portionIndex: 0 }],
   [/flour/i, { fdcId: 7006, portionIndex: 0 }],
+  [/hot sauce/i, { fdcId: 7016, portionIndex: 0 }],
+  [/cornmeal/i, { fdcId: 7017, portionIndex: 0 }],
+  [/paprika/i, { fdcId: 7018, portionIndex: 0 }],
+  [/garlic powder/i, { fdcId: 7019, portionIndex: 0 }],
+  [/black pepper/i, { fdcId: 7020, portionIndex: 0 }],
+  [/cayenne/i, { fdcId: 7021, portionIndex: 0 }],
+  [/lemon/i, { fdcId: 7022, portionIndex: 0 }],
   [/chicken thighs/i, {
     fdcId: 7007,
     edibleYieldPercent: 70,
@@ -328,5 +384,35 @@ export function dredgedFriedCatfishRecipe(): ObsidianRecipe {
       'Dredge the catfish fillets in the flour, shaking off the excess.',
       'Heat the oil 1/2-inch deep in a skillet and shallow-fry the catfish until crisp and golden.',
     ],
+  );
+}
+
+
+/** Actual owner-provided ASA-06-L2 fixture, resolved through synthetic food records only. */
+export function southernCornmealFriedCatfishRecipe(): ObsidianRecipe {
+  return makeRecipe(
+    'Southern Cornmeal-Fried Catfish',
+    [
+      '1.5 lb skinless catfish fillets',
+      '0.5 cup buttermilk',
+      '1 tsp Louisiana-style hot sauce',
+      '0.75 cup fine yellow cornmeal',
+      '0.25 cup all-purpose flour',
+      '1 tsp fine sea salt',
+      '1 tsp sweet paprika',
+      '0.5 tsp garlic powder',
+      '0.5 tsp ground black pepper',
+      '0.25 tsp ground cayenne',
+      '2 cups canola oil',
+      '1 lemon',
+    ],
+    [
+      'Soak the catfish fillets in the buttermilk and hot sauce; drain excess liquid.',
+      'Combine the cornmeal, flour, salt, paprika, garlic powder, black pepper, and cayenne.',
+      'Press the seasoned cornmeal and flour dredge onto the fish, then shake off loose coating.',
+      'Heat the canola oil 1/2 inch deep in a skillet to 350°F and pan-fry the fish until golden and crisp.',
+      'Drain the finished fish on a wire rack, then serve with lemon.',
+    ],
+    4,
   );
 }
