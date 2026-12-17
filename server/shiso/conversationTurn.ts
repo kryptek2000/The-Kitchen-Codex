@@ -2158,89 +2158,19 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
  * Normalizes a plain-text SHISO response with an explicit separation between
  * ordinary conversation and executable authority.
  *
- * - Executable `tool_request` decisions are accepted ONLY from a standalone bare
- *   JSON object, one standalone Markdown-fenced JSON object, or a strict
- *   structured action suffix immediately following a completed sentence or on
- *   its own line. Inline prose examples, quotations, demonstrations and
- *   ambiguous surrounding prose remain rejected for executable decisions.
+ * - Executable `tool_request` decisions are accepted ONLY from one standalone
+ *   bare JSON object or one standalone Markdown-fenced JSON object. No
+ *   surrounding prose, suffix, lead-in, punctuation or newline can widen that
+ *   boundary: prose-embedded tool JSON remains non-executable and fails closed.
  * - Structured `reply` envelopes (bare, fenced, or benignly surrounded) remain
- *   supported, including structured proposals.
- * - Natural conversational prose with no decision-envelope attempt is accepted
+ *   supported, including structured proposals. A `tool_request` surrounded by
+ *   prose is never returned as a decision.
+ * - Natural conversational prose with no executable decision object is accepted
  *   as a bounded non-executable reply. It can never dispatch a tool or mutate
  *   application state; strict schema/tool authority still applies to JSON.
  * - Malformed, truncated or ambiguous decision-envelope-shaped output remains a
  *   bounded invalid response rather than being reinterpreted as prose.
  */
-const SHISO_DECISION_ENVELOPE_PATTERN = /"(?:kind|tool|args)"\s*:|"tool_request"/;
-
-function looksLikeShisoDecisionEnvelopeAttempt(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
-  if (SHISO_DECISION_ENVELOPE_PATTERN.test(trimmed)) return true;
-  if (trimmed.startsWith('"')) {
-    try {
-      const decoded = JSON.parse(trimmed) as unknown;
-      if (typeof decoded === 'string' && looksLikeShisoDecisionEnvelopeAttempt(decoded)) return true;
-    } catch {
-      // An ordinary quoted prose fragment is not an envelope attempt.
-    }
-  }
-  return false;
-}
-
-function trailingJsonObjectStart(text: string): number | null {
-  if (!text.endsWith('}')) return null;
-  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let end = -1;
-    for (let index = start; index < text.length; index += 1) {
-      const char = text[index]!;
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (char === '\\') escaped = true;
-        else if (char === '"') inString = false;
-        continue;
-      }
-      if (char === '"') { inString = true; continue; }
-      if (char === '{') { depth += 1; continue; }
-      if (char === '}') {
-        depth -= 1;
-        if (depth === 0) { end = index; break; }
-        if (depth < 0) break;
-      }
-    }
-    if (end === text.length - 1) {
-      try {
-        const parsed = JSON.parse(text.slice(start)) as unknown;
-        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return start;
-      } catch {
-        // Keep scanning for an earlier complete suffix object.
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * A real native-plan continuation sometimes appends its strict tool object
- * immediately after a completed progress sentence (for example, "I found two
- * recipes and am checking the third.{...}"). That suffix is a structured action
- * envelope, not prose-as-command; it is accepted only at the end of a completed
- * sentence or on its own line, never inline inside quoted/illustrative or
- * Markdown-fenced prose. The executable object still passes closed schema and
- * browser authorization. Prose by itself can never reach this path.
- */
-function hasStructuredActionSuffix(trimmed: string, start: number): boolean {
-  if (start <= 0) return false;
-  const prefix = trimmed.slice(0, start);
-  if (prefix.includes('{') || prefix.includes('}') || prefix.includes('`')) return false;
-  if (/\n[ \t]*$/.test(prefix)) return true;
-  const last = prefix[prefix.length - 1];
-  return last === '.' || last === '!' || last === '?';
-}
-
 export function normalizeShisoPlainTextDecisionResponse(
   raw: unknown,
   options: { readonly maxChars?: number } = {},
@@ -2255,30 +2185,28 @@ export function normalizeShisoPlainTextDecisionResponse(
     const surrounded = extractPlainTextJsonObject(raw, { maxChars, allowSurroundingText: true });
     if (surrounded.ok) {
       const decision = parseShisoDecision(surrounded.value);
-      if (decision !== null && decision.kind === 'reply') {
-        return { ok: true, value: surrounded.value };
+      if (decision !== null) {
+        // Non-executable reply envelopes keep bounded surrounding-text
+        // compatibility. Embedded tool requests are never executable.
+        if (decision.kind === 'reply') return { ok: true, value: surrounded.value };
+        return { ok: false };
       }
-      if (decision !== null && decision.kind === 'tool_request') {
-        const suffixStart = trailingJsonObjectStart(trimmed);
-        if (suffixStart !== null && hasStructuredActionSuffix(trimmed, suffixStart)) {
-          return { ok: true, value: surrounded.value };
-        }
-      }
-      const decisionShaped = 'kind' in surrounded.value
+      const envelopeShaped = 'kind' in surrounded.value
         || 'tool' in surrounded.value
-        || 'args' in surrounded.value
-        || looksLikeShisoDecisionEnvelopeAttempt(trimmed);
-      if (decisionShaped) return { ok: false };
+        || 'args' in surrounded.value;
+      if (envelopeShaped) return { ok: false };
       // One complete non-decision JSON object is simply part of the prose.
       return { ok: true, value: { kind: 'reply', text: trimmed } };
     }
   }
-  const recoverableProseFailure = standalone.reason === 'malformed_json'
-    || standalone.reason === 'truncated'
-    || standalone.reason === 'ambiguous'
-    || standalone.reason === 'surrounding_text';
-  if (recoverableProseFailure && !looksLikeShisoDecisionEnvelopeAttempt(trimmed)) {
-    // Ordinary conversational answer with no executable decision envelope.
+  if (
+    standalone.reason === 'malformed_json'
+    && !trimmed.startsWith('{')
+    && !trimmed.startsWith('[')
+    && !trimmed.startsWith('```')
+  ) {
+    // Ordinary prose may contain non-JSON braces (for example "{optional}").
+    // Output beginning as structured JSON or a Markdown fence fails closed.
     return { ok: true, value: { kind: 'reply', text: trimmed } };
   }
   return { ok: false };

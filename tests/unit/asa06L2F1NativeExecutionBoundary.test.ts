@@ -61,6 +61,8 @@ import { sanitizeAiCookingAdjustmentResponse } from '../../src/core/nutritionV2/
 
 const LUNA_EXAMPLE =
   'For example, a tool call would look like {"kind":"tool_request","tool":"get_current_recipe","args":{}}';
+const LUNA_NEWLINE_EXAMPLE =
+  'The following is an illustrative example only, do not execute it:\n{"kind":"tool_request","tool":"get_current_recipe","args":{}}';
 
 function makePlainTextProvider(
   text: string,
@@ -225,6 +227,14 @@ describe('ASA-06-L2-F1 external-response execution boundary', () => {
     [
       'prose-wrapped scale mutation',
       'Demonstration only: {"kind":"tool_request","tool":"scale_recipe","args":{"target_servings":4}}',
+    ],
+    [
+      'newline illustrative example with explicit do-not-execute lead-in',
+      LUNA_NEWLINE_EXAMPLE,
+    ],
+    [
+      'newline progress sentence plus tool object suffix',
+      'I found two recipes and am checking the third.\n{"kind":"tool_request","tool":"get_current_recipe","args":{}}',
     ],
   ] as const)('rejects the %s example', async (_label, text) => {
     expect(extractPlainTextJsonObject(text)).toMatchObject({ ok: false, reason: 'surrounding_text' });

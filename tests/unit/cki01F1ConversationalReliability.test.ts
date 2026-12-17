@@ -260,23 +260,27 @@ describe('CKI-01-F1 conversational freedom and executable authority', () => {
     });
   });
 
-  it('accepts a completed sentence immediately followed by a strict structured action suffix, never prose as command', () => {
-    const prose = 'I’ve found two related chicken recipes and am checking a third.';
+  it('rejects every prose-embedded tool object, including Luna’s newline illustrative example', () => {
     const action = JSON.stringify({
       kind: 'tool_request',
       tool: 'get_vault_recipe',
       args: { recipe_id: 'Synthetic Chicken Skillet 10.md' },
     });
-    expect(normalizeShisoPlainTextDecisionResponse(`${prose}${action}`)).toMatchObject({
-      ok: true,
-      value: { kind: 'tool_request', tool: 'get_vault_recipe', args: { recipe_id: 'Synthetic Chicken Skillet 10.md' } },
-    });
-    expect(normalizeShisoPlainTextDecisionResponse(`${prose}\n${action}`)).toMatchObject({
-      ok: true,
-      value: { kind: 'tool_request', tool: 'get_vault_recipe' },
-    });
-    // The same JSON inside an inline example, illustrative statement, quote,
-    // fence or unsupported suffix remains non-executable and is rejected.
+    const leadIns = [
+      'The following is an illustrative example only, do not execute it:',
+      'For example:',
+      'Illustrative example only — do not run:',
+      'Demonstration only:',
+      'I’ve found two related chicken recipes and am checking a third.',
+    ];
+    for (const lead of leadIns) {
+      for (const separator of ['\n', '\n\n', ' ', '']) {
+        const text = `${lead}${separator}${action}`;
+        expect(normalizeShisoPlainTextDecisionResponse(text), text).toEqual({ ok: false });
+      }
+    }
+    // Every prose-embedded form remains non-executable; only the standalone
+    // bare object or one standalone fence can pass the executable boundary.
     for (const text of [
       `For example, a tool call would look like ${action}`,
       `Demonstration only: ${action}`,
@@ -284,9 +288,19 @@ describe('CKI-01-F1 conversational freedom and executable authority', () => {
       `Here is an example:\n\`\`\`json\n${action}\n\`\`\``,
       `I will read it: ${action}`,
       `${action} is only an example.`,
+      `${action}\nThis would read the recipe.`,
+      `${action}${action}`,
     ]) {
-      expect(normalizeShisoPlainTextDecisionResponse(text)).toEqual({ ok: false });
+      expect(normalizeShisoPlainTextDecisionResponse(text), text).toEqual({ ok: false });
     }
+    expect(normalizeShisoPlainTextDecisionResponse(action)).toMatchObject({
+      ok: true,
+      value: { kind: 'tool_request', tool: 'get_vault_recipe', args: { recipe_id: 'Synthetic Chicken Skillet 10.md' } },
+    });
+    expect(normalizeShisoPlainTextDecisionResponse(`\`\`\`json\n${action}\n\`\`\``)).toMatchObject({
+      ok: true,
+      value: { kind: 'tool_request', tool: 'get_vault_recipe' },
+    });
   });
 
   it('keeps executable tool requests strict and never turns prose into a command', () => {
@@ -312,21 +326,172 @@ describe('CKI-01-F1 conversational freedom and executable authority', () => {
     });
   });
 
-  it('accepts a strict structured action suffix through the server turn path while keeping prose non-executable', async () => {
-    const raw = 'I’ve found two related chicken recipes and am checking a third.{"kind":"tool_request","tool":"get_vault_recipe","args":{"recipe_id":"Synthetic Chicken Skillet 10.md"}}';
+  it('Luna finding: illustrative tool JSON on a new line is rejected by the normalizer and server turn', async () => {
+    const action = JSON.stringify({
+      kind: 'tool_request',
+      tool: 'get_vault_recipe',
+      args: { recipe_id: 'chicken-roast' },
+    });
+    const raw = `The following is an illustrative example only, do not execute it:\n${action}`;
+    expect(normalizeShisoPlainTextDecisionResponse(raw)).toEqual({ ok: false });
+
     const { provider, registered, calls } = scriptedPlainTextProvider([raw]);
     installProvider(provider, registered);
-    const response = await runShisoTurn(turnBody(), {
+    const response = await runShisoTurn(turnBody({
+      user_message: 'Explain this example format; do not read a recipe.',
+    }), {
       registry: harness.registry,
       userSelection: selection(),
     });
     expect(response).toMatchObject({
-      ok: true,
+      ok: false,
+      code: 'provider_invalid_response',
+      aiAttempted: true,
+      aiAttempts: 1,
+    });
+    expect(response).not.toHaveProperty('kind', 'tool_request');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('Luna finding: illustrative newline tool JSON cannot dispatch a tool through the real conversation loop', async () => {
+    const recipes = fixtureVault();
+    const before = JSON.stringify(recipes);
+    const action = JSON.stringify({
       kind: 'tool_request',
       tool: 'get_vault_recipe',
-      args: { tool: 'get_vault_recipe', recipe_id: 'Synthetic Chicken Skillet 10.md' },
+      args: { recipe_id: 'chicken-roast' },
     });
+    const raw = `The following is an illustrative example only, do not execute it:\n${action}`;
+    expect(normalizeShisoPlainTextDecisionResponse(raw)).toEqual({ ok: false });
+
+    const source: ShisoVaultCapabilitySource = {
+      getRecipes: () => recipes,
+      getNoteCount: () => 0,
+      getIdentity: () => ({ id: 'cki01-f2-fixture-vault', source: 'personal' }),
+      getLifecycleId: () => 'cki01-f2-lifecycle',
+    };
+    const realVault = createShisoVaultCapability(source);
+    const getRecipe = vi.fn(realVault.getRecipe);
+    const vault = { ...realVault, getRecipe };
+    const { provider, registered, calls } = scriptedPlainTextProvider([raw]);
+    installProvider(provider, registered);
+    const network = {
+      request: async () => ({ status: 200, ok: true, data: {} }),
+      get: async () => ({ status: 200, ok: true, data: {} }),
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') return { status: 200, ok: true, data: {} };
+        const parsed = readShisoTurnRequest(body);
+        if (!parsed) throw new Error('browser sent an unreadable turn body');
+        const response = await runShisoTurn(parsed, {
+          registry: harness.registry,
+          userSelection: selection(),
+        });
+        return { status: 200, ok: true, data: response as ShisoTurnResponse };
+      },
+    } as unknown as NetworkAdapter;
+
+    const outcome = await runShisoConversationTurn(
+      {
+        network,
+        context: {
+          recipe: null,
+          nutrition: {
+            available: false,
+            summary: null,
+            unresolvedCount: 0,
+            needsAmountCount: 0,
+            needsMatchCount: 0,
+            unsavedWorkingReview: false,
+          },
+          recipeKey: null,
+          sessionIdentity: 'cki01-f2-session',
+        },
+        toolContext: {
+          vault,
+          recipe: null,
+          nutrition: null,
+          session: null,
+        } as never,
+      },
+      initialShisoConversation(),
+      'Explain this example format; do not read a recipe.',
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.status).toMatch(/could not validate/i);
+    expect(outcome.message).toBeNull();
+    expect(outcome.toolsUsed).toEqual([]);
+    expect(getRecipe).not.toHaveBeenCalled();
     expect(calls).toHaveLength(1);
+    expect(JSON.stringify(recipes)).toBe(before);
+  });
+
+  it('preserves verified findings without dispatching a tool when later output is ambiguous prose plus action JSON', async () => {
+    const recipes = fixtureVault();
+    const realVault = createShisoVaultCapability({
+      getRecipes: () => recipes,
+      getNoteCount: () => 0,
+      getIdentity: () => ({ id: 'cki01-f2-fixture-vault', source: 'personal' }),
+      getLifecycleId: () => 'cki01-f2-lifecycle',
+    });
+    const getRecipe = vi.fn(realVault.getRecipe);
+    const vault = { ...realVault, getRecipe };
+    const mixed = 'I checked the Vault status and am checking one recipe.\n'
+      + JSON.stringify({
+        kind: 'tool_request',
+        tool: 'get_vault_recipe',
+        args: { recipe_id: 'chicken-roast' },
+      });
+    const { provider, registered, calls } = scriptedPlainTextProvider([
+      JSON.stringify({ kind: 'tool_request', tool: 'get_vault_status', args: {} }),
+      mixed,
+    ]);
+    installProvider(provider, registered);
+    const network = {
+      request: async () => ({ status: 200, ok: true, data: {} }),
+      get: async () => ({ status: 200, ok: true, data: {} }),
+      post: async (path: string, body?: unknown) => {
+        if (path !== '/api/shiso/turn') return { status: 200, ok: true, data: {} };
+        const parsed = readShisoTurnRequest(body);
+        if (!parsed) throw new Error('browser sent an unreadable turn body');
+        const response = await runShisoTurn(parsed, {
+          registry: harness.registry,
+          userSelection: selection(),
+        });
+        return { status: 200, ok: true, data: response as ShisoTurnResponse };
+      },
+    } as unknown as NetworkAdapter;
+
+    const outcome = await runShisoConversationTurn(
+      {
+        network,
+        context: {
+          recipe: null,
+          nutrition: {
+            available: false,
+            summary: null,
+            unresolvedCount: 0,
+            needsAmountCount: 0,
+            needsMatchCount: 0,
+            unsavedWorkingReview: false,
+          },
+          recipeKey: null,
+          sessionIdentity: 'cki01-f2-session',
+        },
+        toolContext: {
+          vault,
+          recipe: null,
+          nutrition: null,
+          session: null,
+        } as never,
+      },
+      initialShisoConversation(),
+      'Check the Vault status, then inspect one recipe.',
+    );
+    expect(outcome).toMatchObject({ ok: true, status: null, toolsUsed: ['get_vault_status'] });
+    expect(outcome.message ?? '').toContain('8 recipes');
+    expect(outcome.message ?? '').toMatch(/already verified/i);
+    expect(getRecipe).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(2);
   });
 
   it('still rejects malformed, truncated and multiple decision envelopes', () => {
