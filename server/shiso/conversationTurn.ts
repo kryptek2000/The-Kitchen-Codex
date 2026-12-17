@@ -2079,6 +2079,33 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
   }
 }
 
+/**
+ * Normalizes a plain-text SHISO response with an explicit execution boundary.
+ *
+ * Executable `tool_request` decisions are accepted ONLY from a standalone bare
+ * JSON object or one standalone Markdown-fenced JSON object. Surrounding
+ * explanatory prose, quotations, examples and demonstrations are rejected for
+ * executable decisions. Benign `reply` objects keep bounded surrounding-text
+ * tolerance because they cannot dispatch a tool and the existing parser still
+ * validates their schema.
+ */
+export function normalizeShisoPlainTextDecisionResponse(
+  raw: unknown,
+  options: { readonly maxChars?: number } = {},
+): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false } {
+  const maxChars = options.maxChars ?? MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS;
+  const standalone = extractPlainTextJsonObject(raw, { maxChars });
+  if (!('reason' in standalone)) return { ok: true, value: standalone.value };
+  if (standalone.reason !== 'surrounding_text') return { ok: false };
+  const surrounded = extractPlainTextJsonObject(raw, { maxChars, allowSurroundingText: true });
+  if (!surrounded.ok) return { ok: false };
+  const decision = parseShisoDecision(surrounded.value);
+  if (decision !== null && decision.kind === 'reply') {
+    return { ok: true, value: surrounded.value };
+  }
+  return { ok: false };
+}
+
 /** Structurally validates the provider's structured output into a decision. */
 export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -3743,7 +3770,7 @@ export async function runShisoTurn(
             instructions: `${promptParts.instructions}\n\n${SHISO_TEXT_DECISION_CONTRACT}`,
             messages: [...promptParts.messages],
           }, options);
-          const extracted = extractPlainTextJsonObject(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
+          const extracted = normalizeShisoPlainTextDecisionResponse(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
           if (!extracted.ok) {
             throw new ProviderOperationError('INVALID_RESPONSE', 'Shiso received invalid JSON from the selected model.', {
               providerId: selected.provider.id,
@@ -3759,7 +3786,7 @@ export async function runShisoTurn(
         }
         const adapterPrompt = `${prompt}\n\n${SHISO_TEXT_DECISION_CONTRACT}\n\nIt must match this schema; the application will reject anything else:\n${JSON.stringify(SHISO_DECISION_SCHEMA)}`;
         const text = await selected.provider.generate(adapterPrompt, options);
-        const extracted = extractPlainTextJsonObject(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
+        const extracted = normalizeShisoPlainTextDecisionResponse(text, { maxChars: MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS });
         if (!extracted.ok) {
           throw new ProviderOperationError('INVALID_RESPONSE', 'Shiso received invalid JSON from the selected model.', {
             providerId: selected.provider.id,

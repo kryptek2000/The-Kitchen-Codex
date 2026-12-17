@@ -201,17 +201,22 @@ beforeEach(async () => {
 });
 
 describe('ASA-06-L2 bounded plain-text JSON extraction', () => {
-  it('accepts one valid object bare, fenced or with harmless surrounding text and rejects ambiguous/malformed/truncated content', () => {
+  it('accepts one valid object standalone bare or fenced, allows explicit benign surrounding text, and rejects ambiguous/malformed/truncated/prose-wrapped content', () => {
     const object = { kind: 'reply', text: 'Grounded reply' };
     for (const text of [
       JSON.stringify(object),
       wrapJson(JSON.stringify(object), 'fenced'),
+    ]) {
+      const extracted = extractPlainTextJsonObject(text);
+      expect(extracted).toEqual({ ok: true, value: object });
+    }
+    for (const text of [
       wrapJson(JSON.stringify(object), 'prose'),
       wrapJson(JSON.stringify(object), 'analysis'),
       wrapJson(JSON.stringify(object), 'trailing'),
     ]) {
-      const extracted = extractPlainTextJsonObject(text);
-      expect(extracted).toEqual({ ok: true, value: object });
+      expect(extractPlainTextJsonObject(text)).toMatchObject({ ok: false, reason: 'surrounding_text' });
+      expect(extractPlainTextJsonObject(text, { allowSurroundingText: true })).toEqual({ ok: true, value: object });
     }
     expect(extractPlainTextJsonObject('{"kind":"reply","text":"one"}\n{"kind":"reply","text":"two"}')).toMatchObject({ ok: false, reason: 'ambiguous' });
     expect(extractPlainTextJsonObject('```json\n{"kind":"reply"}\n```\n```json\n{"kind":"reply","text":"two"}\n```')).toMatchObject({ ok: false, reason: 'ambiguous' });
@@ -276,7 +281,7 @@ describe('ASA-06-L2 native ChatGPT Shiso conversation compatibility', () => {
 });
 
 describe('ASA-06-L2 native cooking endpoint and integrated SHISO application path', () => {
-  it.each(['fenced', 'prose', 'analysis', 'trailing'] as const)('evaluates native %s cooking JSON through the operation-specific adapter and strict sanitizer', async (style) => {
+  it.each(['bare', 'fenced'] as const)('evaluates native %s cooking JSON through the operation-specific adapter and strict sanitizer', async (style) => {
     const prepared = prepareReview(southernCornmealFriedCatfishRecipe());
     const built = buildCookingAdjustmentRequest({
       recipe: prepared.recipe,
@@ -308,6 +313,64 @@ describe('ASA-06-L2 native cooking endpoint and integrated SHISO application pat
     expect(result.adjustments.filter((entry) => entry.decision !== 'no_adjustment')).toHaveLength(8);
     const oil = result.adjustments.find((entry) => /canola oil/i.test(sourceByRef.get(entry.line_ref) ?? ''));
     expect(oil).toMatchObject({ decision: 'retained_percent', retention_percent: 12 });
+  });
+
+  it.each(['prose', 'analysis', 'trailing'] as const)('rejects native %s cooking JSON outside the standalone envelope with one provider call', async (style) => {
+    const prepared = prepareReview(southernCornmealFriedCatfishRecipe());
+    const built = buildCookingAdjustmentRequest({
+      recipe: prepared.recipe,
+      session: prepared.session,
+      adapted: prepared.adapted,
+      state: prepared.state,
+    });
+    if (!built.ok) throw new Error('request fixture failed');
+    const sourceByRef = new Map(
+      prepared.state.preview!.ingredients.map((entry) => [entry.line_ref, entry.original_text] as const),
+    );
+    const payload = {
+      contract_version: AI_COOKING_ADJUSTMENT_CONTRACT_VERSION,
+      adjustments: built.allowedLineRefs.map((lineRef) =>
+        ownerDecisionForSourceText(sourceByRef.get(lineRef) ?? '', lineRef)),
+    };
+    inferCalls = 0;
+    inferText = wrapJson(JSON.stringify(payload), style);
+    const result = await evaluateCookingAdjustments(built.body, {
+      userSelection: nativeSelection(),
+      registry: getRegisteredProviders(),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect((result as { readonly code?: string }).code).toBe('invalid_response');
+    expect(inferCalls).toBe(1);
+  });
+
+  it('rejects an explanatory cooking example outside the standalone envelope with one provider call', async () => {
+    const prepared = prepareReview(southernCornmealFriedCatfishRecipe());
+    const built = buildCookingAdjustmentRequest({
+      recipe: prepared.recipe,
+      session: prepared.session,
+      adapted: prepared.adapted,
+      state: prepared.state,
+    });
+    if (!built.ok) throw new Error('request fixture failed');
+    const payload = JSON.stringify({
+      contract_version: AI_COOKING_ADJUSTMENT_CONTRACT_VERSION,
+      adjustments: built.allowedLineRefs.map((lineRef) => ({
+        line_ref: lineRef,
+        decision: 'discarded',
+        retention_percent: 0,
+        rationale: 'Example only.',
+        limitations: 'Example only.',
+      })),
+    });
+    inferCalls = 0;
+    inferText = `For example, a cooking response would look like ${payload}`;
+    const result = await evaluateCookingAdjustments(built.body, {
+      userSelection: nativeSelection(),
+      registry: getRegisteredProviders(),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect((result as { readonly code?: string }).code).toBe('invalid_response');
+    expect(inferCalls).toBe(1);
   });
 
   it('rejects ambiguous/malformed native cooking JSON fail-closed with one provider call', async () => {

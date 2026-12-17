@@ -168,7 +168,9 @@ export async function generateNativePlanNutritionJson(args: {
             ? "The selected model returned multiple ambiguous nutrition payloads."
             : reason === "truncated"
               ? "The selected model returned truncated nutrition JSON."
-              : "The selected model returned unreadable nutrition JSON.";
+              : reason === "surrounding_text"
+                ? "The selected model returned nutrition data outside the required standalone JSON object contract."
+                : "The selected model returned unreadable nutrition JSON.";
     throw invalidResponse(args.candidate, message);
   }
   const value = extracted.value;
