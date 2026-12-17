@@ -28,7 +28,7 @@ import { hasUsableAiNutrientValue } from '../core/nutritionV2/aiContribution';
 import type { NutritionCoverage } from '../core/shiso/nutritionCoverage';
 import { adaptRecipe } from '../core/nutritionV2/phase4/adapt';
 import type { RecipeNutrition } from '../types';
-import { nutritionForRequestedServings, resolveNutritionBase } from '../utils/nutrition';
+import { nutritionForRequestedServings, resolveNutritionBase, resolveRecipeBaseServings } from '../utils/nutrition';
 
 export const SHISO_NUTRITION_OBSERVATION_VERSION = 'shiso_nutrition_observation_v1';
 
@@ -387,7 +387,21 @@ export function buildSavedNutritionObservation(
     const legacy = presentation.legacy_nutrition as RecipeNutrition | undefined;
     if (legacy === undefined && presentation.legacy_calories === undefined) return null;
     const source = legacy ?? { calories: presentation.legacy_calories as number | string | undefined };
-    const base = resolveNutritionBase(source as RecipeNutrition);
+    // Legacy/simple blocks without a serving denominator are PER-SERVING
+    // values under the existing nutrition contract (`resolveNutritionBase`
+    // returns 1). The recipe UI displays them scaled to the recipe's current
+    // serving count. Match that authoritative projection: entire-recipe
+    // totals cover the recipe's current yield (defaulting to 4 when yield is
+    // unknown), while per-serving values stay at the stored one-serving basis.
+    // Blocks that carry an explicit denominator already store entire-recipe
+    // totals and continue to use that stored base unchanged.
+    const storedHasDenominator =
+      typeof (source as RecipeNutrition).servings === 'number' &&
+      Number.isFinite((source as RecipeNutrition).servings) &&
+      (source as RecipeNutrition).servings! > 0;
+    const storedBase = resolveNutritionBase(source as RecipeNutrition);
+    const displayServings = resolveRecipeBaseServings(currentServings);
+    const base = storedHasDenominator ? storedBase : displayServings;
     const entire = nutritionForRequestedServings(source as RecipeNutrition, base);
     const perServing = nutritionForRequestedServings(source as RecipeNutrition, 1);
     const legacyEntry = (id: NutrientId, amount: unknown): ShisoNutritionObservationNutrient => {
@@ -444,6 +458,9 @@ export function buildSavedNutritionObservation(
       line_refs: Object.freeze(lineRefsFromRecipe(recipe)),
       notes: Object.freeze([
         'This is legacy/simple nutrition, not a reviewed Advanced Nutrition result.',
+        storedHasDenominator
+          ? `Entire-recipe legacy totals use the stored ${base}-serving denominator.`
+          : `Legacy values were recorded per serving without a denominator; entire-recipe totals are scaled to the current recipe yield of ${base} serving${base === 1 ? '' : 's'}.`,
         'Only the six compact nutrients may be present; detailed nutrient coverage is unavailable.',
         'Missing values are unknown, not zero.',
       ]),

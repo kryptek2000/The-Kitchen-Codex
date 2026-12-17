@@ -1734,6 +1734,9 @@ function continuationSection(
   if (continuation.working_state !== undefined) {
     lines.push(`Application working state: ${bound(continuation.working_state, 800)}`);
   }
+  if (continuation.evidence_gap !== undefined) {
+    lines.push(`Application evidence requirement while continuing: ${bound(continuation.evidence_gap, 400)}`);
+  }
   lines.push("=== END CONTINUATION MEMORY ===");
   return lines.join("\n");
 }

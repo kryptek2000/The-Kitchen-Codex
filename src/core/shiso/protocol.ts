@@ -292,6 +292,12 @@ export interface ShisoConversationContinuation {
   readonly verified_findings: readonly ShisoCollectedFinding[];
   /** Application-produced description of the current unsaved working state. */
   readonly working_state?: string;
+  /**
+   * Internal application-produced evidence requirement while a turn is being
+   * continued. Model-facing only; never returned as a user-facing failure or
+   * assistant message.
+   */
+  readonly evidence_gap?: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -562,10 +562,13 @@ describe('CKI-01-F1 conversational freedom and executable authority', () => {
         activeRecipeId: 'chicken-roast',
         script: [
           JSON.stringify({ kind: 'tool_request', tool: 'investigate_vault_recipes', args: { mode: 'similar', limit: 3 } }),
-          'For **Saffron Lemon Roast Chicken**, the closest matches are **Golden Coconut Chicken Curry**, **Crisp Parmesan Chicken Cutlets** and **Chicken Marsala**. They share the chicken-centered main-course structure while offering different sauces and techniques.',
+          JSON.stringify({ kind: 'tool_request', tool: 'get_vault_recipe', args: { recipe_id: 'chicken-piccata' } }),
+          JSON.stringify({ kind: 'tool_request', tool: 'get_vault_recipe', args: { recipe_id: 'chicken-curry' } }),
+          JSON.stringify({ kind: 'tool_request', tool: 'get_vault_recipe', args: { recipe_id: 'chicken-marsala' } }),
+          'For **Saffron Lemon Roast Chicken**, the closest matches are **Golden Coconut Chicken Curry**, **Chicken Marsala** and **Chicken Piccata**. They share the chicken-centered main-course structure while offering different sauces and techniques.',
         ],
-        expectedTools: ['investigate_vault_recipes'],
-        expectedText: ['Golden Coconut Chicken Curry', 'Crisp Parmesan Chicken Cutlets', 'Chicken Marsala'],
+        expectedTools: ['investigate_vault_recipes', 'get_vault_recipe'],
+        expectedText: ['Golden Coconut Chicken Curry', 'Chicken Marsala', 'Chicken Piccata'],
       },
       {
         name: 'find three dinners sharing several main ingredients',
@@ -656,12 +659,12 @@ describe('CKI-01-F1 conversational freedom and executable authority', () => {
       for (const tool of scenario.expectedTools) {
         expect(outcome.toolsUsed, scenario.name).toContain(tool);
       }
-      expect(calls, scenario.name).toHaveLength(2);
+      expect(calls, scenario.name).toHaveLength(scenario.script.length);
       expect(JSON.stringify(recipes), scenario.name).toBe(before);
       const lastMessage = outcome.state.messages.at(-1);
       expect(lastMessage, scenario.name).toMatchObject({
         role: 'assistant',
-        text: scenario.script[1],
+        text: scenario.script.at(-1),
       });
     }
   });

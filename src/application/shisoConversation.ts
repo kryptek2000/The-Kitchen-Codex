@@ -52,6 +52,8 @@ import { tryCulinaryChoiceContinuation } from './shisoChoiceContinuation';
 import {
   captureShisoTaskEvidence,
   createShisoTaskEvidenceStore,
+  formatShisoTaskEvidenceGap,
+  pendingShisoTaskEvidenceGap,
   renderShisoTaskEvidence,
   renderShisoUserTaskEvidence,
   serializeShisoTaskEvidence,
@@ -1200,6 +1202,7 @@ export interface ShisoTurnProgress {
 export function buildShisoContinuation(
   state: ShisoConversationState,
   workingStateNote?: string,
+  evidenceGap?: string,
 ): ShisoConversationContinuation | undefined {
   const recentStart = Math.max(0, state.messages.length - SHISO_LIMITS.maxHistoryMessages);
   const older = state.messages.slice(0, recentStart);
@@ -1213,6 +1216,7 @@ export function buildShisoContinuation(
     .map((message) => message.text.slice(0, SHISO_LIMITS.maxContinuationMessageChars));
   const verifiedFindings = state.findings.slice(-SHISO_LIMITS.maxContinuationFindings);
   const workingState = workingStateNote?.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars);
+  const boundedGap = evidenceGap?.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars);
   const firstUserIndex = state.messages.findIndex((message) => message.role === 'user' && message.text.trim().length > 0);
   // The opening objective is useful only when it is genuinely older than the
   // current turn. On the first turn the current user message is already sent
@@ -1225,6 +1229,7 @@ export function buildShisoContinuation(
     earlierAssistantMessages.length === 0 &&
     verifiedFindings.length === 0 &&
     !workingState &&
+    !boundedGap &&
     !openingObjective
   ) {
     return undefined;
@@ -1238,6 +1243,7 @@ export function buildShisoContinuation(
       summary: finding.summary.slice(0, SHISO_LIMITS.maxContinuationFindingChars),
     }))),
     ...(workingState ? { working_state: workingState } : {}),
+    ...(boundedGap ? { evidence_gap: boundedGap } : {}),
   });
 }
 
@@ -1927,6 +1933,34 @@ export async function runShisoConversationTurn(
   let block: ShisoBlock | null = null;
   /** Informational capability availability for the model; the browser still enforces. */
   const availableTools = availableShisoTools(deps.toolContext);
+  /**
+   * CKI-01-F3: internal evidence-gap continuation state. A reply that only
+   * announces future work while verified evidence is structurally incomplete is
+   * treated as progress, not as the final answer. The requirement is sent only
+   * as bounded model-facing continuation metadata and is never included in a
+   * user-facing failure report.
+   */
+  let evidenceRecoveryActive = false;
+  let relationshipInvestigationFailed = false;
+  const attemptedRecipeReadIds = new Set<string>();
+  // Read only the turn-start context snapshot here. Calling the live Vault
+  // capability at turn start would mark a pure-chat turn as Vault-dependent and
+  // let an unrelated lifecycle transition cancel it. A successful in-turn
+  // selection updates this flag below.
+  let activeRecipeAvailable = deps.context.recipe !== null
+    || (typeof deps.context.recipeKey === 'string' && deps.context.recipeKey.length > 0);
+  const currentEvidenceGap = () => pendingShisoTaskEvidenceGap(trimmed, taskEvidence, {
+    vaultInvestigationAvailable: availableTools.includes('investigate_vault_recipes'),
+    recipeReadAvailable: availableTools.includes('get_vault_recipe'),
+    activeRecipeAvailable,
+    investigationFailed: relationshipInvestigationFailed,
+    attemptedRecipeReadIds,
+  });
+  const noteEvidenceToolOutcome = (args: ShisoToolArgs, outcome: ShisoObservation): void => {
+    if (args.tool === 'get_vault_recipe') attemptedRecipeReadIds.add(args.recipe_id);
+    if (outcome.ok) return;
+    if (args.tool === 'investigate_vault_recipes') relationshipInvestigationFailed = true;
+  };
 
   // ASA-06: natural cooking-retention clarification continuation. A quantity
   // restatement ('2 cups', '2 cups of canola oil') confirms the authored
@@ -2891,7 +2925,13 @@ export async function runShisoConversationTurn(
     }
     if (sendFinalize) finalizeSent = true;
 
-    const continuation = buildShisoContinuation(working, deps.workingStateNote);
+    const activeEvidenceGap = evidenceRecoveryActive ? currentEvidenceGap() : null;
+    if (evidenceRecoveryActive && activeEvidenceGap === null) evidenceRecoveryActive = false;
+    const continuation = buildShisoContinuation(
+      working,
+      deps.workingStateNote,
+      activeEvidenceGap !== null ? formatShisoTaskEvidenceGap(activeEvidenceGap) : undefined,
+    );
     const taskFacts = serializeShisoTaskEvidence(taskEvidence);
     const body: ShisoTurnRequestBody = {
       turn_version: SHISO_TURN_CONTRACT_VERSION,
@@ -3086,6 +3126,7 @@ export async function runShisoConversationTurn(
         }
         const terminal = noteFailure(turn.tool, signature, cached);
         if (terminal !== null) return terminal;
+        noteEvidenceToolOutcome(turn.args, cached);
         retain(cached);
         observation = cached;
         continue;
@@ -3247,6 +3288,7 @@ export async function runShisoConversationTurn(
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);
       cache.set(cacheKey, executed);
       recordAttempt(turn.args, executed);
+      noteEvidenceToolOutcome(turn.args, executed);
       if (turn.tool === 'save_working_recipe' && !executed.ok) {
         // A failed Save persisted nothing. Keep it retryable so a genuinely
         // renewed attempt can be observed; `noteFailure` still terminates two
@@ -3308,6 +3350,9 @@ export async function runShisoConversationTurn(
       // run_nutrition_analysis) asks for its live ports. This is scheduling
       // only: no timer drives capability work and no second nutrition engine is
       // introduced.
+      if (executed.ok && turn.tool === 'select_vault_recipe') {
+        activeRecipeAvailable = true;
+      }
       if (executed.ok && (turn.tool === 'select_vault_recipe' || turn.tool === 'load_usda_catalog')) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
@@ -3372,6 +3417,26 @@ export async function runShisoConversationTurn(
       }
       continue;
     }
+
+    // CKI-01-F3: a model reply is final only when the verified evidence needed
+    // for the current objective is complete. If the ledger still lacks a
+    // relationship investigation or the full candidate recipes, keep the reply
+    // internal as progress and continue the SAME bounded turn with a concise
+    // application evidence requirement. The user never sees the premature
+    // promise, and no extra invocation budget is added (the ordinary nine-call
+    // ceiling and tool-call ceiling remain authoritative).
+    const replyEvidenceGap = currentEvidenceGap();
+    if (
+      replyEvidenceGap !== null
+      && !sendFinalize
+      && modelInvocations < SHISO_LIMITS.maxModelInvocationsPerTurn
+      && toolCalls < SHISO_LIMITS.maxToolCallsPerTurn
+      && executionAttemptsRemaining !== 0
+    ) {
+      evidenceRecoveryActive = true;
+      continue;
+    }
+    evidenceRecoveryActive = false;
 
     // A model cannot override the observed correction outcome with a success claim.
     // If the CURRENT user message explicitly authorizes saving but the model

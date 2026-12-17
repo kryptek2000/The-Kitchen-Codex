@@ -154,6 +154,7 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
   const assistant = raw["earlier_assistant_messages"];
   const findings = raw["verified_findings"];
   const workingState = raw["working_state"];
+  const evidenceGapRaw = raw["evidence_gap"];
   const readTexts = (value: unknown, max: number): string[] => {
     if (!Array.isArray(value)) return [];
     return value
@@ -180,11 +181,16 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
     typeof workingState === "string"
       ? workingState.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars)
       : undefined;
+  const boundedEvidenceGap =
+    typeof evidenceGapRaw === "string"
+      ? evidenceGapRaw.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars)
+      : undefined;
   if (
     earlierUserMessages.length === 0 &&
     earlierAssistantMessages.length === 0 &&
     verifiedFindings.length === 0 &&
     (boundedWorkingState === undefined || boundedWorkingState.length === 0) &&
+    (boundedEvidenceGap === undefined || boundedEvidenceGap.length === 0) &&
     openingObjective.length === 0
   ) {
     return undefined;
@@ -195,6 +201,7 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
     earlier_assistant_messages: earlierAssistantMessages,
     verified_findings: verifiedFindings,
     ...(boundedWorkingState ? { working_state: boundedWorkingState } : {}),
+    ...(boundedEvidenceGap ? { evidence_gap: boundedEvidenceGap } : {}),
   };
 }
 

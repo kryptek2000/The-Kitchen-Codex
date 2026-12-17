@@ -1,6 +1,6 @@
 import { resolveShisoBoundRecipe, shisoAllowsAmbientRecipe } from '../../src/core/shiso/recipeBinding';
 import { describe, expect, it } from 'vitest';
-import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage } from '../../src/core/shiso/creationIntent';
+import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage, isNutritionOperationRequest } from '../../src/core/shiso/creationIntent';
 import { classifyImageFollowUpRequest, referencesImageFollowUpTarget } from '../../src/core/shiso/imageGenerationAuthorization';
 
 describe('Create with SHISO intent classification', () => {
@@ -61,7 +61,7 @@ describe('Create with SHISO intent classification', () => {
     expect(classifyCreationMessage('sounds good', true)).toEqual({ kind: 'conversation', imageRequested: false });
   });
 
-  it('keeps explicit new recipe requests distinct from refinement', () => {
+  it('keeps explicit recipe creation and image requests out of the nutrition boundary', () => {
     expect(classifyCreationMessage('Create a recipe for Lemon-Garlic Chickpeas.', true)).toEqual({
       kind: 'create',
       imageRequested: false,
@@ -72,6 +72,61 @@ describe('Create with SHISO intent classification', () => {
     });
     expect(classifyCreationMessage('Add mushrooms to this recipe.', true)).toEqual({
       kind: 'refine',
+      imageRequested: false,
+    });
+  });
+
+  it('routes nutrition operations to the existing nutrition capabilities, never recipe generation', () => {
+    for (const message of [
+      'generate nutrition, apply, and save',
+      'Generate nutrition for the active recipe.',
+      'Generate the nutrition for this recipe and apply it.',
+      'Analyze the nutrition and save the changes.',
+      'Complete the nutrition and apply the review.',
+      'Fix the nutrition for this recipe.',
+      'Apply the nutrition review and save it.',
+      'Update the calories and protein for this recipe.',
+    ]) {
+      expect(isNutritionOperationRequest(message), message).toBe(true);
+      expect(classifyCreationMessage(message, false), message).toEqual({
+        kind: 'conversation',
+        imageRequested: false,
+      });
+      expect(classifyCreationMessage(message, true), message).toEqual({
+        kind: 'conversation',
+        imageRequested: false,
+      });
+    }
+    for (const message of [
+      'Generate a recipe for Mango Habanero Wings, with recipe image.',
+      'Create a high-protein chicken recipe.',
+      'Create a high-protein chicken dish.',
+      'Make a smoothie high in protein.',
+      'Generate a recipe with nutrition facts.',
+      'Make another recipe for tomato soup.',
+      'Generate an image for this recipe.',
+      'Make it spicier and add an image.',
+      'Can you make it spicier?',
+    ]) {
+      expect(isNutritionOperationRequest(message), message).toBe(false);
+    }
+  });
+
+  it('keeps nutrient-described food creation as creation when no nutrition object is requested', () => {
+    for (const message of [
+      'Create a high-protein chicken dish.',
+      'Make a smoothie high in protein.',
+      'Generate a recipe with nutrition facts.',
+    ]) {
+      expect(isNutritionOperationRequest(message), message).toBe(false);
+      expect(classifyCreationMessage(message, false), message).toEqual({
+        kind: 'create',
+        imageRequested: false,
+      });
+    }
+    expect(isNutritionOperationRequest('Generate a breakdown of the nutrition for this recipe.')).toBe(true);
+    expect(classifyCreationMessage('Generate a breakdown of the nutrition for this recipe.', false)).toEqual({
+      kind: 'conversation',
       imageRequested: false,
     });
   });

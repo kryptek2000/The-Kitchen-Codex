@@ -1057,6 +1057,178 @@ export function buildShisoEvidenceLedger(store: ShisoTaskEvidenceStore): ShisoEv
   };
 }
 
+export type ShisoVaultRelationshipMode = 'compare' | 'similar' | 'shared';
+
+/**
+ * A bounded, application-derived evidence gap for the current user objective.
+ * This is internal orchestration metadata used to decide whether a model reply
+ * may end the turn; it is never presented as the user's answer.
+ */
+export interface ShisoTaskEvidenceGap {
+  readonly kind: 'vault_investigation' | 'recipe_details';
+  readonly mode: ShisoVaultRelationshipMode;
+  readonly missing: readonly { readonly id: string; readonly title: string }[];
+}
+
+export interface ShisoTaskEvidenceGapOptions {
+  readonly vaultInvestigationAvailable?: boolean;
+  readonly recipeReadAvailable?: boolean;
+  readonly activeRecipeAvailable?: boolean;
+  readonly investigationFailed?: boolean;
+  readonly attemptedRecipeReadIds?: ReadonlySet<string>;
+}
+
+const NUMBER_WORD_VALUES: Readonly<Record<string, number>> = Object.freeze({
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+});
+
+function normalizedObjective(message: string): string {
+  return String(message ?? '')
+    .normalize('NFKC')
+    .replace(/[’‘]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function requestedVaultRelationshipMode(message: string): ShisoVaultRelationshipMode | null {
+  const text = normalizedObjective(message);
+  if (text.length === 0) return null;
+  const similarPattern =
+    /\b(?:similar|comparable)\b[^.!?]{0,100}\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?|active\s+recipe|current\s+recipe|vault)\b/i;
+  const similarAfterNoun =
+    /\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?)\b[^.!?]{0,100}\b(?:similar|comparable)\b/i;
+  if (similarPattern.test(text) || similarAfterNoun.test(text)) return 'similar';
+  const sharedPattern =
+    /\b(?:share|shares|sharing|shared|common|overlap|overlapping|same)\b[^.!?]{0,100}\b(?:ingredients?|components?|foods?)\b/i;
+  const sharedAfterNoun =
+    /\b(?:ingredients?|components?|foods?)\b[^.!?]{0,80}\b(?:in\s+common|shared|overlap|overlapping)\b/i;
+  if (sharedPattern.test(text) || sharedAfterNoun.test(text)) return 'shared';
+  const comparePattern =
+    /\b(?:compare|comparison|contrast|versus|vs\.?|rank)\b[^.!?]{0,100}\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?|options?|candidates?)\b/i;
+  const compareAfterNoun =
+    /\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?)\b[^.!?]{0,80}\b(?:compare|comparison|contrast|versus|vs\.?|rank)\b/i;
+  if (comparePattern.test(text) || compareAfterNoun.test(text)) return 'compare';
+  return null;
+}
+
+function requestedVaultItemCount(message: string): number | null {
+  const text = normalizedObjective(message);
+  const match = /\b(one|two|three|four|five|six|seven|eight|[1-8])\b\s+(?:(?:[a-z][a-z-]*)\s+){0,4}(?:recipes?|dishes?|dinners?|meals?|salads?|soups?|options?|candidates?)\b/i.exec(text);
+  if (!match?.[1]) return null;
+  const raw = match[1].toLowerCase();
+  return NUMBER_WORD_VALUES[raw] ?? Number(raw);
+}
+
+function completeRecipeCount(store: ShisoTaskEvidenceStore): number {
+  let count = 0;
+  for (const recipe of store.recipes.values()) {
+    if (recipe.ingredients.length > 0 || recipe.instructions.size > 0) count += 1;
+  }
+  return count;
+}
+
+function hasFullRecipeEvidence(store: ShisoTaskEvidenceStore, id: string): boolean {
+  if (!id) return false;
+  for (const recipe of store.recipes.values()) {
+    if (recipe.canonicalId !== id) continue;
+    if (recipe.ingredients.length > 0 || recipe.instructions.size > 0) return true;
+  }
+  return false;
+}
+
+function missingRecipeEvidence(
+  store: ShisoTaskEvidenceStore,
+  entries: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  attemptedRecipeReadIds?: ReadonlySet<string>,
+): readonly { readonly id: string; readonly title: string }[] {
+  const missing: Array<{ readonly id: string; readonly title: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.id || seen.has(entry.id)) continue;
+    // A recipe read that was already attempted (success with empty content or
+    // a failed read) must not trap the bounded loop asking for it repeatedly.
+    if (attemptedRecipeReadIds?.has(entry.id) === true) continue;
+    if (hasFullRecipeEvidence(store, entry.id)) continue;
+    seen.add(entry.id);
+    missing.push(Object.freeze({
+      id: entry.id,
+      title: entry.title || 'Untitled recipe',
+    }));
+  }
+  return Object.freeze(missing);
+}
+
+/**
+ * CKI-01-F3 — detects when a Vault relationship/research reply is premature
+ * because the existing evidence ledger still lacks the investigation result or
+ * the full candidate recipes needed for synthesis. This is purely structural
+ * over verified application evidence and the user's requested outcome; it never
+ * executes anything and never produces user-facing answer text.
+ */
+export function pendingShisoTaskEvidenceGap(
+  userMessage: string,
+  store: ShisoTaskEvidenceStore,
+  options: ShisoTaskEvidenceGapOptions = {},
+): ShisoTaskEvidenceGap | null {
+  const requestedMode = requestedVaultRelationshipMode(userMessage);
+  const investigation = store.investigation;
+
+  // Once an authoritative similarity result exists, the concrete candidates
+  // must have full recipe records before a final recommendation/comparison.
+  if (investigation?.mode === 'similar') {
+    if (options.recipeReadAvailable === false) return null;
+    const missing = missingRecipeEvidence(store, investigation.similar, options.attemptedRecipeReadIds);
+    return missing.length > 0
+      ? Object.freeze({ kind: 'recipe_details', mode: 'similar', missing })
+      : null;
+  }
+
+  if (requestedMode === 'similar') {
+    if (options.vaultInvestigationAvailable === false || options.investigationFailed === true) return null;
+    if (options.activeRecipeAvailable === false) return null;
+    return Object.freeze({ kind: 'vault_investigation', mode: 'similar', missing: Object.freeze([]) });
+  }
+
+  if (requestedMode === 'shared' || requestedMode === 'compare') {
+    if (investigation?.mode === requestedMode) {
+      if (requestedMode === 'compare' && options.recipeReadAvailable !== false) {
+        const missing = missingRecipeEvidence(store, investigation.recipeRefs, options.attemptedRecipeReadIds);
+        if (missing.length > 0) return Object.freeze({ kind: 'recipe_details', mode: 'compare', missing });
+      }
+      return null;
+    }
+    const requestedCount = requestedVaultItemCount(userMessage);
+    if (requestedCount !== null && requestedCount >= 2 && completeRecipeCount(store) >= requestedCount) {
+      return null;
+    }
+    if (options.vaultInvestigationAvailable === false || options.investigationFailed === true) return null;
+    if (
+      store.vaultIndex !== null &&
+      store.vaultIndex.totalRecipes > 0 &&
+      store.vaultIndex.totalRecipes < 2
+    ) {
+      return null;
+    }
+    return Object.freeze({ kind: 'vault_investigation', mode: requestedMode, missing: Object.freeze([]) });
+  }
+
+  return null;
+}
+
+/** Formats a bounded internal continuation requirement for the model prompt. */
+export function formatShisoTaskEvidenceGap(gap: ShisoTaskEvidenceGap): string {
+  if (gap.kind === 'vault_investigation') {
+    return `Verified Vault evidence is incomplete: no completed ${gap.mode} relationship investigation is in the ledger. Use the existing investigate_vault_recipes capability before producing a final answer; do not stop with a plan or promise.`;
+  }
+  const shown = gap.missing.slice(0, 3).map((entry) => {
+    const title = entry.title.slice(0, 40);
+    const id = entry.id.slice(0, 40);
+    return `${title} [${id}]`;
+  }).join('; ');
+  const extra = gap.missing.length > 3 ? `; plus ${gap.missing.length - 3} more` : '';
+  return `Verified Vault evidence is incomplete: full recipe details are missing for ${gap.missing.length} candidate recipe${gap.missing.length === 1 ? '' : 's'}: ${shown}${extra}. Read the missing full recipes with get_vault_recipe before synthesizing the final answer.`;
+}
+
 /** Bounded structured evidence sent over the turn wire (<= 10,000 chars). */
 export function serializeShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,

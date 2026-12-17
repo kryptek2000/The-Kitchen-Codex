@@ -25,6 +25,7 @@ import { isPartialMachineNutrition } from '../../../utils/nutrition';
 
 import {
   CODEX_NUTRITION_FRONTMATTER_KEY,
+  DANGEROUS_KEYS,
   isPlainObject,
   toInertValue,
   type CodexNutritionV1,
@@ -112,9 +113,39 @@ function readField(object: object, key: string): { ok: true; present: boolean; v
 function readLegacyNutrition(recipe: object): Readonly<Record<string, unknown>> | undefined {
   const field = readField(recipe, 'nutrition');
   if (!field.ok || !field.present || field.value === null || field.value === undefined) return undefined;
-  const materialized = toInertValue(field.value);
+  if (typeof field.value !== 'object' || Array.isArray(field.value) || !isPlainObject(field.value)) return undefined;
+  // Canonical parsed recipes keep the simple nutrition shape with optional
+  // fields present as own `undefined` values (for example `servings` or
+  // `source`). Those keys mean "absent", not malformed data. Copy only own
+  // enumerable DATA fields, omit explicit undefined slots, then use the same
+  // bounded inert materializer for everything else. Accessors, symbols,
+  // hidden properties, non-plain prototypes and dangerous keys still fail
+  // closed exactly as before.
+  const raw = field.value;
+  let names: string[];
+  try {
+    if (Object.getOwnPropertySymbols(raw).length > 0) return undefined;
+    names = Object.getOwnPropertyNames(raw);
+  } catch {
+    return undefined;
+  }
+  const cleaned: Record<string, unknown> = {};
+  for (const name of names) {
+    if (DANGEROUS_KEYS.has(name)) return undefined;
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(raw, name);
+    } catch {
+      return undefined;
+    }
+    if (!descriptor || !('value' in descriptor) || descriptor.enumerable !== true) return undefined;
+    if (descriptor.value === undefined) continue;
+    cleaned[name] = descriptor.value;
+  }
+  if (Object.keys(cleaned).length === 0) return undefined;
+  const materialized = toInertValue(cleaned);
   if (!materialized.ok || !isPlainObject(materialized.value)) return undefined;
-  return materialized.value;
+  return Object.freeze(materialized.value);
 }
 
 function readLegacyCalories(recipe: object): unknown {

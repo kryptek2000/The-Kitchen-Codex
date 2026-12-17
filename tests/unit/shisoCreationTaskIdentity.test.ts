@@ -44,6 +44,21 @@ describe('SHISO creation task identity', () => {
     expect(extractReplacementDish('Change it to eight servings.')).toBe('');
   });
 
+  it('never treats a nutrition operation or its control verbs as the requested dish', () => {
+    for (const message of [
+      'generate nutrition, apply, and save',
+      'Generate nutrition for the active recipe.',
+      'Apply the nutrition review and save it.',
+      'Complete the nutrition.',
+      'Fix the nutrition for this recipe.',
+    ]) {
+      expect(extractRequestedDish(message), message).toBe('');
+      expect(createTaskIdentity(message), message).toBeNull();
+    }
+    expect(extractRequestedDish('Make another recipe for tomato soup.')).toBe('tomato soup');
+    expect(extractRequestedDish('Create a high-protein chicken recipe.')).toBe('high-protein chicken');
+  });
+
   it('accepts modifier-rich catfish variations while rejecting the unrelated chickpea dish', () => {
     const task = createTaskIdentity('Create a recipe for Fried Catfish, with image.');
     const catfish = draft('Southern Cornmeal-Fried Catfish', ['catfish fillets', 'cornmeal'], ['Fry the catfish until crisp.']);

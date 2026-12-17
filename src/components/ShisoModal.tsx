@@ -208,7 +208,7 @@ import { resolveShisoImageTask } from '../application/shisoImageTaskResolution';
 import { RecipeImageBatchController } from '../application/recipeImageBatch';
 import { RecipeImageSaveConflictError } from '../application/recipeImageSave';
 import { RecipeImageLocalizationConflictError } from '../application/recipeImageLocalization';
-import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage } from '../core/shiso/creationIntent';
+import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage, isNutritionOperationRequest } from '../core/shiso/creationIntent';
 import {
   CreationTaskMismatchError,
   CreationTaskRequirementError,
@@ -3765,7 +3765,8 @@ export function ShisoModal({
     // extractor; it is not a new keyword gate.
     const clearNewCreation =
       creationClassification.kind === 'create' && createTaskIdentity(message) !== null;
-    const runCreationFlow = !imageFollowUpReference && !imageOperationOnly && (
+    const nutritionOperation = isNutritionOperationRequest(message);
+    const runCreationFlow = !nutritionOperation && !imageFollowUpReference && !imageOperationOnly && (
       creationMode
       || (!hasCreationContext && clearNewCreation)
       || (hasCreationContext && (creationAction || classifySaveIntent(message).authorized))
