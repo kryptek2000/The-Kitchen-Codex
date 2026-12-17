@@ -194,7 +194,7 @@ describe('SHISO universal provider dispatch', () => {
   });
 
   it('rejects malformed JSON before it can become a tool request', async () => {
-    const { provider, calls } = makeProvider('openrouter', false, 'not json');
+    const { provider, calls } = makeProvider('openrouter', false, '{"kind":"tool_request","tool":"get_current_recipe",');
     harness.registry = [{ provider, defaultCapabilities: { ...provider.capabilities }, enabled: false }];
     harness.candidates = [{ provider, model: 'LiquidAI/LFM2.5-2.6B:free', credentialSource: 'session_only' }];
     const response = await runShisoTurn(turn(), { registry: harness.registry, userSelection: { credentialSource: 'session_only' } });
