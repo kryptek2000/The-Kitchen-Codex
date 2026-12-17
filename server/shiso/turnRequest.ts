@@ -25,7 +25,8 @@ import {
 
 const KNOWN_CODES: ReadonlySet<string> = new Set([
   'invalid_request','invalid_arguments','vault_unavailable','vault_recipe_not_found',
-  'vault_selection_rejected','no_active_recipe','no_nutrition_review','unknown_line_ref',
+  'vault_selection_rejected','investigation_cancelled','vault_changed','vault_read_failed',
+  'no_active_recipe','no_nutrition_review','unknown_line_ref',
   'catalog_search_empty','record_not_found','no_usable_portion','budget_exhausted',
   'no_analysis_owner','analysis_unavailable','review_not_initialized','stale_recipe',
   'invalid_selection','explicit_choice_required','selection_rejected','no_edit_owner',

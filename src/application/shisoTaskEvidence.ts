@@ -24,10 +24,11 @@ import {
   type ShisoLedgerVaultRow,
 } from '../core/shiso/evidenceLedger';
 
-const MAX_RECIPES = 4;
+const MAX_RECIPES = 6;
 const MAX_INGREDIENTS = 40;
 const MAX_INSTRUCTIONS = 24;
 const MAX_STEP_CHARS = 360;
+const MAX_INVESTIGATION_EVIDENCE_CHARS = 4000;
 
 interface RecipeEvidence {
   readonly title: string;
@@ -109,6 +110,46 @@ interface VaultSearchEvidence {
   readonly results: readonly VaultIndexEntryEvidence[];
 }
 
+interface InvestigationEvidence {
+  readonly mode: string;
+  readonly termination: string;
+  readonly coverageLine: string;
+  readonly sharedGroups: ReadonlyArray<{
+    readonly ingredient: string;
+    readonly recipeCount: number;
+    readonly recipeIds: readonly string[];
+    readonly omittedRecipeCount: number;
+  }>;
+  readonly pairs: ReadonlyArray<{
+    readonly recipeIds: readonly [string, string];
+    readonly sharedIngredients: readonly string[];
+    readonly sharedCount: number;
+    readonly jaccard: number;
+  }>;
+  readonly similar: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly reason: string;
+    readonly sharedIngredients: readonly string[];
+    readonly dishFamily: string | null;
+    readonly score: number;
+  }>;
+  readonly source: { readonly id: string; readonly title: string; readonly dishFamily: string | null } | null;
+  readonly recipeRefs: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly recipeSummaries: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly cuisine: string;
+    readonly category: string;
+    readonly tags: readonly string[];
+    readonly ingredientPreview: readonly string[];
+  }>;
+  readonly missingRecipeIds: readonly string[];
+  readonly query: string | null;
+  readonly field: string;
+  readonly truncated: boolean;
+}
+
 interface NutritionEvidence {
   state: string;
   summary: string;
@@ -136,10 +177,11 @@ export interface ShisoTaskEvidenceStore {
   vaultIndex: VaultIndexEvidence | null;
   searches: VaultSearchEvidence[];
   nutrition: NutritionEvidence | null;
+  investigation: InvestigationEvidence | null;
 }
 
 export function createShisoTaskEvidenceStore(): ShisoTaskEvidenceStore {
-  return { recipes: new Map(), kitchen: null, vaultIndex: null, searches: [], nutrition: null };
+  return { recipes: new Map(), kitchen: null, vaultIndex: null, searches: [], nutrition: null, investigation: null };
 }
 
 function kitchenSlots(data: Record<string, unknown>): KitchenSlotEvidence[] {
@@ -447,9 +489,186 @@ function kitchenShoppingEntries(data: Record<string, unknown>): KitchenShoppingE
   });
 }
 
+function stringList(value: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, maxItems).flatMap((entry) => {
+    const item = text(entry, maxChars);
+    return item ? [item] : [];
+  });
+}
+
+function captureVaultInvestigation(store: ShisoTaskEvidenceStore, data: Record<string, unknown>): void {
+  const mode = text(data['mode'], 40);
+  if (mode !== 'compare' && mode !== 'similar' && mode !== 'shared') return;
+  const termination = text(data['termination'], 40) || 'unknown';
+  const totalRecipes = numberValue(data['total_recipes']) ?? 0;
+  const scannedRecipes = numberValue(data['scanned_recipes']) ?? 0;
+  const scanComplete = data['scan_complete'] === true;
+  const totalMatches = numberValue(data['total_matches']) ?? 0;
+  const includedRecipes = numberValue(data['included_recipes']) ?? 0;
+  const omittedMatches = numberValue(data['omitted_matches']) ?? 0;
+  const coverageComplete = data['coverage_complete'] === true;
+  const truncated = data['truncated'] === true;
+  const coverageLine = [
+    `mode: ${mode}`,
+    `termination: ${termination}`,
+    `total_recipes: ${totalRecipes}`,
+    `scanned_recipes: ${scannedRecipes}`,
+    `scan_complete: ${scanComplete ? 'yes' : 'no'}`,
+    `total_matches: ${totalMatches}`,
+    `included_recipes: ${includedRecipes}`,
+    `omitted_matches: ${omittedMatches}`,
+    `coverage_complete: ${coverageComplete ? 'yes' : 'no'}`,
+    `truncated: ${truncated ? 'yes' : 'no'}`,
+  ].join('; ');
+  const query = text(data['query'], 160) || null;
+  const field = text(data['field'], 40) || 'all';
+  const sourceRaw = asRecord(data['source_recipe']);
+  const source = sourceRaw && text(sourceRaw['id'], 240)
+    ? {
+        id: text(sourceRaw['id'], 240),
+        title: text(sourceRaw['title'], 200) || 'Untitled recipe',
+        dishFamily: text(sourceRaw['dish_family'], 40) || null,
+      }
+    : null;
+  const similar = (Array.isArray(data['similar']) ? data['similar'] : []).slice(0, 8).flatMap((entry) => {
+    const row = asRecord(entry);
+    if (!row) return [];
+    const id = text(row['id'], 240);
+    const title = text(row['title'], 200) || 'Untitled recipe';
+    if (!id) return [];
+    return [{
+      id,
+      title,
+      reason: text(row['reason'], 360),
+      sharedIngredients: stringList(row['shared_ingredients'], 16, 120),
+      dishFamily: text(row['dish_family'], 40) || null,
+      score: numberValue(row['score']) ?? 0,
+    }];
+  });
+  const recipeRefs = (Array.isArray(data['recipes']) ? data['recipes'] : [])
+    .slice(0, MAX_RECIPES)
+    .flatMap((entry) => {
+      const row = asRecord(entry);
+      if (!row) return [];
+      const id = text(row['id'], 240);
+      if (!id) return [];
+      return [{ id, title: text(row['title'], 200) || 'Untitled recipe' }];
+    });
+  const recipeSummaries = (Array.isArray(data['recipe_summaries']) ? data['recipe_summaries'] : [])
+    .slice(0, SHISO_LIMITS.maxVaultInvestigationRecipeSummaries)
+    .flatMap((entry) => {
+      const row = asRecord(entry);
+      if (!row) return [];
+      const id = text(row['id'], 240);
+      if (!id) return [];
+      return [{
+        id,
+        title: text(row['title'], 200) || 'Untitled recipe',
+        cuisine: text(row['cuisine'], 80),
+        category: text(row['category'], 80),
+        tags: stringList(row['tags'], 12, 60),
+        ingredientPreview: stringList(row['ingredient_preview'], 6, 120),
+      }];
+    });
+  const sharedGroups = (Array.isArray(data['shared_ingredients']) ? data['shared_ingredients'] : [])
+    .slice(0, SHISO_LIMITS.maxVaultInvestigationSharedGroups)
+    .flatMap((entry) => {
+      const row = asRecord(entry);
+      if (!row) return [];
+      const ingredient = text(row['ingredient'], 120);
+      if (!ingredient) return [];
+      const recipeIds = stringList(row['recipe_ids'], SHISO_LIMITS.maxVaultInvestigationSharedRecipesPerGroup, 240);
+      return [{
+        ingredient,
+        recipeCount: numberValue(row['recipe_count']) ?? recipeIds.length,
+        recipeIds,
+        omittedRecipeCount: numberValue(row['omitted_recipe_count']) ?? 0,
+      }];
+    });
+  const pairs = (Array.isArray(data['pairs']) ? data['pairs'] : [])
+    .slice(0, SHISO_LIMITS.maxVaultInvestigationPairs)
+    .flatMap((entry) => {
+      const row = asRecord(entry);
+      if (!row) return [];
+      const ids = stringList(row['recipe_ids'], 2, 240);
+      if (ids.length !== 2) return [];
+      return [{
+        recipeIds: [ids[0]!, ids[1]!] as const,
+        sharedIngredients: stringList(row['shared_ingredients'], 16, 120),
+        sharedCount: numberValue(row['shared_count']) ?? 0,
+        jaccard: numberValue(row['jaccard']) ?? 0,
+      }];
+    });
+  const missingRecipeIds = stringList(data['missing_recipe_ids'], SHISO_LIMITS.maxVaultInvestigationRecipes, 240);
+  store.investigation = {
+    mode,
+    termination,
+    coverageLine,
+    sharedGroups,
+    pairs,
+    similar,
+    source,
+    recipeRefs,
+    recipeSummaries,
+    missingRecipeIds,
+    query,
+    field,
+    truncated,
+  };
+}
+
+function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string, unknown>): void {
+  const {
+    title,
+    provenance,
+    canonicalId,
+    vaultScope,
+    revision,
+    key,
+  } = identityFor(data);
+  const existing = store.recipes.get(key);
+  const sameRevision = existing !== undefined
+    && (revision.length === 0 || existing.revision.length === 0 || existing.revision === revision);
+  const ingredientEntries = Array.isArray(data['ingredients']) ? data['ingredients'] : [];
+  const ingredients = ingredientEntries
+    .slice(0, MAX_INGREDIENTS)
+    .map(ingredientText)
+    .filter((entry) => entry.length > 0);
+  // Paged instruction reads of the same canonical revision merge; a changed
+  // revision starts a fresh detail set so stale steps cannot survive.
+  const instructions = sameRevision ? existing.instructions : new Map<number, string>();
+  const instructionEntries = Array.isArray(data['instructions']) ? data['instructions'] : [];
+  instructionEntries.slice(0, MAX_INSTRUCTIONS).forEach((entry, index) => {
+    const step = instructionText(entry);
+    if (step.length > 0) instructions.set(instructionIndex(entry, index), step);
+  });
+  const instructionTotal = numberValue(data['instructions_total']) ?? instructions.size;
+  const ingredientsTruncated = data['ingredients_truncated'] === true || ingredientEntries.length > MAX_INGREDIENTS;
+  const instructionsTruncated = data['instructions_truncated'] === true || data['instructions_complete'] === false;
+  if (ingredients.length === 0 && instructions.size === 0) return;
+  store.recipes.delete(key);
+  store.recipes.set(key, {
+    title,
+    provenance,
+    canonicalId,
+    vaultScope,
+    revision,
+    servings: data['servings'] === undefined || data['servings'] === null ? 'not provided' : text(String(data['servings']), 40),
+    timing: timingText(data),
+    ingredients,
+    ingredientTotal: Math.max(numberValue(data['ingredients_total']) ?? ingredients.length, ingredients.length),
+    ingredientsTruncated,
+    instructions,
+    instructionTotal: Math.max(instructionTotal, instructions.size),
+    instructionsTruncated,
+  });
+}
+
 /**
- * Captures only a successful Vault recipe read. Other observations are ignored,
- * so the evidence store cannot become an arbitrary tool-output sink.
+ * Captures only a successful Vault recipe read or composite investigation.
+ * Other observations are ignored, so the evidence store cannot become an
+ * arbitrary tool-output sink.
  */
 export function captureShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
@@ -584,51 +803,30 @@ export function captureShisoTaskEvidence(
     captureNutritionEvidence(store, observation.data);
     return;
   }
+  if (observation.tool === 'investigate_vault_recipes') {
+    const data = observation.data;
+    captureVaultInvestigation(store, data);
+    const vaultScope = text(data['vault_scope'], 80);
+    const recipes = Array.isArray(data['recipes']) ? data['recipes'] : [];
+    for (const entry of recipes.slice(0, MAX_RECIPES)) {
+      const row = asRecord(entry);
+      if (!row) continue;
+      captureRecipeDetails(store, {
+        ...row,
+        ...(vaultScope ? { vault_scope: vaultScope } : {}),
+      });
+    }
+    const source = asRecord(data['source_recipe']);
+    if (source) {
+      captureRecipeDetails(store, {
+        ...source,
+        ...(vaultScope ? { vault_scope: vaultScope } : {}),
+      });
+    }
+    return;
+  }
   if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
-  const data = observation.data;
-  const {
-    title,
-    provenance,
-    canonicalId,
-    vaultScope,
-    revision,
-    key,
-  } = identityFor(data);
-  const existing = store.recipes.get(key);
-  const sameRevision = existing !== undefined
-    && (revision.length === 0 || existing.revision.length === 0 || existing.revision === revision);
-  const ingredientEntries = Array.isArray(data['ingredients']) ? data['ingredients'] : [];
-  const ingredients = ingredientEntries
-    .slice(0, MAX_INGREDIENTS)
-    .map(ingredientText)
-    .filter((entry) => entry.length > 0);
-  // Paged instruction reads of the same canonical revision merge; a changed
-  // revision starts a fresh detail set so stale steps cannot survive.
-  const instructions = sameRevision ? existing.instructions : new Map<number, string>();
-  const instructionEntries = Array.isArray(data['instructions']) ? data['instructions'] : [];
-  instructionEntries.slice(0, MAX_INSTRUCTIONS).forEach((entry, index) => {
-    const step = instructionText(entry);
-    if (step.length > 0) instructions.set(instructionIndex(entry, index), step);
-  });
-  const instructionTotal = numberValue(data['instructions_total']) ?? instructions.size;
-  const ingredientsTruncated = data['ingredients_truncated'] === true || ingredientEntries.length > MAX_INGREDIENTS;
-  const instructionsTruncated = data['instructions_truncated'] === true || data['instructions_complete'] === false;
-  if (ingredients.length === 0 && instructions.size === 0) return;
-  store.recipes.set(key, {
-    title,
-    provenance,
-    canonicalId,
-    vaultScope,
-    revision,
-    servings: data['servings'] === undefined || data['servings'] === null ? 'not provided' : text(String(data['servings']), 40),
-    timing: timingText(data),
-    ingredients,
-    ingredientTotal: Math.max(numberValue(data['ingredients_total']) ?? ingredients.length, ingredients.length),
-    ingredientsTruncated,
-    instructions,
-    instructionTotal: Math.max(instructionTotal, instructions.size),
-    instructionsTruncated,
-  });
+  captureRecipeDetails(store, observation.data);
 }
 
 function buildLedgerKitchen(kitchen: KitchenEvidence): ShisoLedgerKitchen {
@@ -770,9 +968,82 @@ function buildLedgerRecipe(recipe: RecipeEvidence): ShisoLedgerRecipe {
   };
 }
 
+function buildInvestigationLedgerText(investigation: InvestigationEvidence): string {
+  const lines: string[] = [
+    'VAULT INVESTIGATION EVIDENCE (application-derived; read-only)',
+    investigation.coverageLine,
+  ];
+  if (investigation.query !== null) {
+    lines.push(`query: "${investigation.query}" (${investigation.field})`);
+  }
+  if (investigation.missingRecipeIds.length > 0) {
+    lines.push(`missing_recipe_ids: ${investigation.missingRecipeIds.join(', ')}`);
+  }
+  if (investigation.source !== null) {
+    lines.push(`source recipe: ${investigation.source.id} | ${investigation.source.title}${investigation.source.dishFamily ? ` | family: ${investigation.source.dishFamily}` : ''}`);
+  }
+  if (investigation.similar.length > 0) {
+    lines.push('similar recipes (application relationship authority):');
+    for (const entry of investigation.similar) {
+      lines.push(
+        `- ${entry.id} | ${entry.title}` +
+        `${entry.dishFamily ? ` | family: ${entry.dishFamily}` : ''}` +
+        ` | ${entry.reason}` +
+        `${entry.sharedIngredients.length > 0 ? ` | shared ingredients: ${entry.sharedIngredients.join(', ')}` : ''}` +
+        ` | score: ${entry.score}`,
+      );
+    }
+  }
+  if (investigation.recipeRefs.length > 0) {
+    lines.push('recipe identities:');
+    for (const recipe of investigation.recipeRefs) {
+      lines.push(`- ${recipe.id} | ${recipe.title}`);
+    }
+  }
+  if (investigation.recipeSummaries.length > 0) {
+    lines.push('referenced recipes:');
+    for (const recipe of investigation.recipeSummaries) {
+      lines.push(
+        `- ${recipe.id} | ${recipe.title} | ${recipe.cuisine || 'unknown cuisine'} | ${recipe.category || 'uncategorized'}` +
+        `${recipe.tags.length > 0 ? ` | tags: ${recipe.tags.join(', ')}` : ''}` +
+        `${recipe.ingredientPreview.length > 0 ? ` | ingredient preview: ${recipe.ingredientPreview.join('; ')}` : ''}`,
+      );
+    }
+  }
+  if (investigation.sharedGroups.length > 0) {
+    lines.push('shared meaningful ingredients:');
+    for (const group of investigation.sharedGroups) {
+      lines.push(
+        `- ${group.ingredient} (${group.recipeCount} recipe(s)` +
+        `${group.omittedRecipeCount > 0 ? `, ${group.omittedRecipeCount} omitted` : ''}): ${group.recipeIds.join(', ')}`,
+      );
+    }
+  }
+  if (investigation.pairs.length > 0) {
+    lines.push('recipe pairs (shared meaningful ingredients):');
+    for (const pair of investigation.pairs) {
+      lines.push(
+        `- ${pair.recipeIds[0]} + ${pair.recipeIds[1]} | shared: ${pair.sharedIngredients.join(', ')} | shared_count: ${pair.sharedCount} | jaccard: ${pair.jaccard}`,
+      );
+    }
+  }
+  let output = '';
+  for (const line of lines) {
+    const next = output.length > 0 ? `${output}\n${line}` : line;
+    if (next.length > MAX_INVESTIGATION_EVIDENCE_CHARS) {
+      return `${output}\n... additional relationship evidence omitted from the bounded ledger.`;
+    }
+    output = next;
+  }
+  return output;
+}
+
 export function buildShisoEvidenceLedger(store: ShisoTaskEvidenceStore): ShisoEvidenceLedger {
   const hasIndex = store.vaultIndex !== null;
-  const recipes = [...store.recipes.values()].slice(0, MAX_RECIPES).map(buildLedgerRecipe);
+  const recipes = [...store.recipes.values()].slice(-MAX_RECIPES).map(buildLedgerRecipe);
+  const investigationText = store.investigation !== null
+    ? buildInvestigationLedgerText(store.investigation)
+    : '';
   return {
     v: 2,
     ...(store.kitchen !== null ? { k: buildLedgerKitchen(store.kitchen) } : {}),
@@ -782,6 +1053,7 @@ export function buildShisoEvidenceLedger(store: ShisoTaskEvidenceStore): ShisoEv
       : {}),
     ...(store.nutrition !== null ? { n: buildLedgerNutrition(store.nutrition) } : {}),
     ...(recipes.length > 0 ? { r: recipes } : {}),
+    ...(investigationText.length > 0 ? { x: investigationText } : {}),
   };
 }
 
@@ -904,7 +1176,7 @@ export function renderShisoUserTaskEvidence(store: ShisoTaskEvidenceStore): stri
     }
     lines.push(...formatUserTotals(nutrition.totals));
   }
-  const recipes = [...store.recipes.values()].slice(0, 4);
+  const recipes = [...store.recipes.values()].slice(-6);
   for (const recipe of recipes) {
     const servings = recipe.servings && recipe.servings !== 'not provided' ? `${recipe.servings} servings` : '';
     const ingredients = recipe.ingredientTotal > 0 ? `${recipe.ingredientTotal} ingredient${recipe.ingredientTotal === 1 ? '' : 's'}` : '';
@@ -924,6 +1196,42 @@ export function renderShisoUserTaskEvidence(store: ShisoTaskEvidenceStore): stri
       .slice(0, 1400);
     if (steps.length > 0) {
       lines.push(`Method: ${steps}${recipe.instructionTotal > Math.min(recipe.instructions.size, 10) ? ' …' : ''}.`);
+    }
+  }
+  if (store.investigation !== null) {
+    const investigation = store.investigation;
+    const titleById = new Map([
+      ...investigation.recipeSummaries.map((recipe) => [recipe.id, recipe.title] as const),
+      ...investigation.recipeRefs.map((recipe) => [recipe.id, recipe.title] as const),
+    ]);
+    lines.push(
+      `Vault investigation (${investigation.mode}): ${investigation.termination}; ` +
+      `${investigation.coverageLine.replace(/^mode: [^;]+; termination: [^;]+; /, '')}.`,
+    );
+    if (investigation.source !== null) {
+      lines.push(`Source recipe: ${investigation.source.title}.`);
+    }
+    if (investigation.similar.length > 0) {
+      lines.push(`Similar recipes: ${investigation.similar.slice(0, 4).map((entry) =>
+        `${entry.title}${entry.reason ? ` — ${entry.reason}` : ''}${entry.sharedIngredients.length > 0 ? ` (shared: ${entry.sharedIngredients.slice(0, 6).join(', ')})` : ''}`
+      ).join('; ')}.`);
+    }
+    if (investigation.sharedGroups.length > 0) {
+      lines.push(`Shared ingredients: ${investigation.sharedGroups.slice(0, 5).map((group) => {
+        const titles = group.recipeIds.map((id) => titleById.get(id) ?? id).slice(0, 4);
+        const omitted = Math.max(0, group.recipeCount - titles.length);
+        return `${group.ingredient} — ${titles.join('; ')}${omitted > 0 ? `; ${omitted} more` : ''}`;
+      }).join(' | ')}.`);
+    }
+    if (investigation.pairs.length > 0) {
+      lines.push(`Recipe pairs: ${investigation.pairs.slice(0, 3).map((pair) => {
+        const left = titleById.get(pair.recipeIds[0]) ?? pair.recipeIds[0];
+        const right = titleById.get(pair.recipeIds[1]) ?? pair.recipeIds[1];
+        return `${left} + ${right} (${pair.sharedIngredients.slice(0, 5).join(', ')})`;
+      }).join('; ')}.`);
+    }
+    if (investigation.missingRecipeIds.length > 0) {
+      lines.push(`${investigation.missingRecipeIds.length} requested recipe(s) were not found in the active Vault.`);
     }
   }
   if (store.kitchen !== null) {

@@ -130,6 +130,8 @@ export interface ShisoEvidenceLedger {
   readonly s?: readonly ShisoLedgerSearch[];
   readonly n?: ShisoLedgerNutrition;
   readonly r?: readonly ShisoLedgerRecipe[];
+  /** Bounded readable relation evidence from composite Vault investigation. */
+  readonly x?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -356,7 +358,10 @@ export function parseShisoEvidenceLedger(raw: string | undefined): ShisoEvidence
     const n = parseNutrition(parsed['n']);
     const r = parseRecipes(parsed['r']);
     const s = parseSearches(parsed['s']);
-    if (k === undefined && i === undefined && n === undefined && r === undefined && s === undefined) {
+    const x = typeof parsed['x'] === 'string' && parsed['x'].trim().length > 0
+      ? parsed['x'].slice(0, 6000)
+      : undefined;
+    if (k === undefined && i === undefined && n === undefined && r === undefined && s === undefined && x === undefined) {
       return null;
     }
     return {
@@ -366,6 +371,7 @@ export function parseShisoEvidenceLedger(raw: string | undefined): ShisoEvidence
       ...(s ? { s } : {}),
       ...(n ? { n } : {}),
       ...(r ? { r } : {}),
+      ...(x ? { x } : {}),
     };
   } catch {
     return null;
@@ -645,7 +651,7 @@ function renderState(ledger: ShisoEvidenceLedger, state: RenderState, includeKit
   }
   if (ledger.n) blocks.push(renderNutrition(ledger.n, state));
   if (ledger.r) {
-    ledger.r.slice(0, 4).forEach((recipe, index) => {
+    ledger.r.slice(0, 6).forEach((recipe, index) => {
       blocks.push(renderRecipe(
         recipe,
         state.recipeIngredients[index] ?? recipe.gi.length,
@@ -654,6 +660,7 @@ function renderState(ledger: ShisoEvidenceLedger, state: RenderState, includeKit
       ));
     });
   }
+  if (ledger.x) blocks.push(ledger.x);
   return blocks.join('\n\n');
 }
 
@@ -896,6 +903,7 @@ function cloneLedger(ledger: ShisoEvidenceLedger): {
     gi: string[]; it: Array<[number, string]>;
     gt: number; nt: number; gtr?: 0 | 1; itr?: 0 | 1; note?: string;
   }>;
+  x?: string;
 } {
   return JSON.parse(JSON.stringify(ledger)) as ReturnType<typeof cloneLedger>;
 }
@@ -1051,5 +1059,6 @@ export function fitShisoEvidenceLedgerForWire(
   if (out.k?.st) out.k.st.entries = [];
   if (out.i) out.i.r = [];
   if (out.s) out.s = [];
+  if (out.x && size() > maxChars) out.x = out.x.slice(0, Math.min(out.x.length, 2000));
   return out as ShisoEvidenceLedger;
 }

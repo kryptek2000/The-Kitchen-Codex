@@ -466,10 +466,12 @@ describe('ASA-03-R1-F2 Repair B — canonical evidence identity', () => {
     expect(block).toContain('2 lb chicken with sage');
     expect(block).toContain('METHOD0');
     expect(block).toContain('METHOD3');
-    // The fifth recipe's observation must not be replaced by a false duplicate
-    // reference to the first recipe.
+    // The fifth recipe's observation is now covered by the expanded 6-recipe
+    // ledger, so its reference is truthful and remains bound to dish-004 (not
+    // the duplicate-titled first recipe).
     expect(block).toContain('Sear chicken METHOD4');
-    expect(block).not.toContain('Full verified recipe details are in VERIFIED APPLICATION EVIDENCE below.');
+    expect(block).toContain('Recipes/Curry 004.md');
+    expect(block).toContain('"recipe_id":"dish-004"');
   });
 
   it('still compacts a redundant observation when the same canonical recipe and revision are fully delivered', async () => {

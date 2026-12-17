@@ -13,6 +13,7 @@ const SHISO_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
   search_vault_recipes: 'Vault search',
   get_vault_recipe: 'Recipe',
   select_vault_recipe: 'Recipe selection',
+  investigate_vault_recipes: 'Vault investigation',
   inventory_vault_images: 'Image inventory',
   generate_recipe_image: 'Recipe image',
   localize_recipe_images: 'Image localization',
@@ -50,6 +51,7 @@ const SHISO_PROGRESS_LABELS: Readonly<Record<string, string>> = Object.freeze({
   search_vault_recipes: 'Searching your recipe Vault',
   get_vault_recipe: 'Reading a saved recipe',
   select_vault_recipe: 'Selecting the recipe',
+  investigate_vault_recipes: 'Investigating Vault recipes',
   inventory_vault_images: 'Checking recipe images',
   generate_recipe_image: 'Preparing a recipe image',
   localize_recipe_images: 'Preparing image localization',
@@ -441,6 +443,7 @@ function selectedVaultRecipeContext(capability: ShisoVaultCapability | undefined
   const recipe: ShisoVaultRecipeDetail | null = capability?.getSelectedRecipe() ?? null;
   if (recipe === null) return null;
   return {
+    identity: recipe.id,
     title: recipe.title,
     servings: recipe.servings,
     ingredients: recipe.ingredients.map((ingredient) => ({
@@ -4392,6 +4395,32 @@ export function ShisoModal({
             if (!noteTurnVaultUse()) return null;
             return vaultCapabilities.getSelectedRecipe();
           },
+          ...(vaultCapabilities.investigateRecipes !== undefined
+            ? {
+                investigateRecipes: (
+                  request: Parameters<NonNullable<ShisoVaultCapability['investigateRecipes']>>[0],
+                  signal?: AbortSignal,
+                ) => {
+                  if (!noteTurnVaultUse()) {
+                    return {
+                      mode: request.mode,
+                      vault_scope: '',
+                      total_recipes: 0,
+                      scanned_recipes: 0,
+                      scan_complete: false,
+                      total_matches: 0,
+                      included_recipes: 0,
+                      omitted_matches: 0,
+                      coverage_complete: false,
+                      truncated: false,
+                      termination: 'changed_source' as const,
+                      changed_source: true as const,
+                    };
+                  }
+                  return vaultCapabilities.investigateRecipes!(request, signal);
+                },
+              }
+            : {}),
           ...(vaultCapabilities.inventoryImages !== undefined
             ? {
                 inventoryImages: (
