@@ -54,6 +54,12 @@ export interface CookingAdjustmentRequestArgs {
   readonly state: Phase4State;
   readonly capabilities?: NutritionCapabilities;
   readonly signal?: AbortSignal;
+  /**
+   * Optional exact authorized target set. When supplied, the request carries
+   * exactly these eligible resolved lines (no priority-based substitution), so
+   * request, evidence binding, response validation and execution agree.
+   */
+  readonly targetLineRefs?: ReadonlyArray<string>;
   /** Internal test seam; production callers never set it. */
   readonly endpoints?: { readonly evaluate?: string };
 }
@@ -82,59 +88,132 @@ function cookingLinePriority(text: string, description: string): number {
   return score;
 }
 
-export function buildCookingAdjustmentRequest(args: {
-  readonly recipe: ObsidianRecipe;
-  readonly session: AdvancedNutritionSession;
-  readonly adapted: ReadonlyArray<AdaptedIngredient>;
-  readonly state: Phase4State;
-}): { readonly ok: true; readonly body: Record<string, unknown>; readonly allowedLineRefs: ReadonlyArray<string> }
-  | { readonly ok: false; readonly message: string } {
-  const calculated = args.session.calculate(buildCalculationRequest(args.adapted, args.state));
-  if (!calculated.ok) {
-    return { ok: false, message: 'The current review could not be calculated before cooking analysis.' };
-  }
-  const candidates: Array<{
-    readonly line_ref: string;
-    readonly text: string;
-    readonly description: string;
-    readonly resolved_grams: number;
-    readonly priority: number;
-    readonly order: number;
-  }> = [];
-  calculated.preview.ingredients.forEach((entry, index) => {
+export interface LocalCookingProposalTarget {
+  readonly line_ref: string;
+  readonly original_text: string;
+  readonly source_description?: string;
+  readonly resolved_grams: number;
+  /** True when this line already carries an authoritative cooking decision. */
+  readonly has_cooking_decision?: boolean;
+}
+
+/**
+ * Shared exact eligible-target selector. Both the cooking request builder and
+ * SHISO's evidence binding use this ONE ordering/budget rule. Lines that
+ * already carry a cooking adjustment or unresolved-retention issue are not
+ * re-submitted, which prevents repeated analysis from compounding decisions.
+ */
+export function selectEligibleCookingDecisionTargets(args: {
+  readonly recipe: { readonly instructions: ReadonlyArray<{ readonly text: string }> };
+  readonly targets: ReadonlyArray<LocalCookingProposalTarget>;
+}): ReadonlyArray<LocalCookingProposalTarget> {
+  const eligible = args.targets
+    .map((target, order) => ({ target, order }))
+    .filter((entry) => entry.target.has_cooking_decision !== true);
+  if (eligible.length === 0) return Object.freeze([]);
+  const prioritized = eligible
+    .map((entry) => ({
+      ...entry,
+      priority: cookingLinePriority(entry.target.original_text, entry.target.source_description ?? ''),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.order - b.order)
+    .slice(0, 25)
+    .sort((a, b) => a.order - b.order);
+  return Object.freeze(prioritized.map((entry) => entry.target));
+}
+
+function resolvedCookingTargetsFromPreview(
+  session: AdvancedNutritionSession,
+  state: Phase4State,
+  preview: { readonly ingredients: ReadonlyArray<unknown> },
+): ReadonlyArray<LocalCookingProposalTarget> {
+  const targets: LocalCookingProposalTarget[] = [];
+  const decisions = state.cookingAdjustments ?? {};
+  const issues = state.cookingAdjustmentIssues ?? {};
+  preview.ingredients.forEach((rawEntry) => {
+    const entry = rawEntry as {
+      readonly line_ref?: unknown;
+      readonly original_text?: unknown;
+      readonly outcome?: unknown;
+      readonly fdc_id?: unknown;
+      readonly resolved_grams?: unknown;
+      readonly cooking_adjustment?: unknown;
+      readonly cooking_adjustment_issue?: unknown;
+    };
     if (
+      typeof entry.line_ref !== 'string' ||
+      typeof entry.original_text !== 'string' ||
       entry.outcome !== 'calculated' ||
-      entry.fdc_id === undefined ||
+      typeof entry.fdc_id !== 'number' ||
       typeof entry.resolved_grams !== 'number' ||
       !Number.isFinite(entry.resolved_grams) ||
       entry.resolved_grams <= 0
     ) {
       return;
     }
-    const search = args.session.searchFoods(String(entry.fdc_id), 1);
+    const search = session.searchFoods(String(entry.fdc_id), 1);
     const hit = search.ok
       ? search.results.find((result) => result.fdc_id === entry.fdc_id)
       : undefined;
     const description = (hit?.description ?? `USDA food ${entry.fdc_id}`).slice(0, 240);
-    candidates.push({
+    const hasDecision =
+      decisions[entry.line_ref] !== undefined ||
+      issues[entry.line_ref] !== undefined ||
+      entry.cooking_adjustment !== undefined ||
+      entry.cooking_adjustment_issue !== undefined;
+    targets.push(Object.freeze({
       line_ref: entry.line_ref,
-      text: entry.original_text,
-      description,
+      original_text: entry.original_text,
+      source_description: description,
       resolved_grams: entry.resolved_grams,
-      priority: cookingLinePriority(entry.original_text, description),
-      order: index,
-    });
+      ...(hasDecision ? { has_cooking_decision: true } : {}),
+    }));
   });
-  if (candidates.length === 0) {
+  return Object.freeze(targets);
+}
+
+export function buildCookingAdjustmentRequest(args: {
+  readonly recipe: ObsidianRecipe;
+  readonly session: AdvancedNutritionSession;
+  readonly adapted: ReadonlyArray<AdaptedIngredient>;
+  readonly state: Phase4State;
+  readonly targetLineRefs?: ReadonlyArray<string>;
+}): { readonly ok: true; readonly body: Record<string, unknown>; readonly allowedLineRefs: ReadonlyArray<string> }
+  | { readonly ok: false; readonly code?: 'invalid_request' | 'invalid_target'; readonly message: string } {
+  const calculated = args.session.calculate(buildCalculationRequest(args.adapted, args.state));
+  if (!calculated.ok) {
+    return { ok: false, code: 'invalid_request', message: 'The current review could not be calculated before cooking analysis.' };
+  }
+  const allTargets = resolvedCookingTargetsFromPreview(args.session, args.state, calculated.preview);
+  const eligibleByRef = new Map(
+    allTargets
+      .filter((target) => target.has_cooking_decision !== true)
+      .map((target) => [target.line_ref, target] as const),
+  );
+  let selected: ReadonlyArray<LocalCookingProposalTarget>;
+  if (args.targetLineRefs !== undefined) {
+    const refs = args.targetLineRefs;
+    if (
+      !Array.isArray(refs) ||
+      refs.length === 0 ||
+      refs.length > 25 ||
+      refs.some((ref) => typeof ref !== 'string' || ref.length === 0) ||
+      new Set(refs).size !== refs.length ||
+      refs.some((ref) => !eligibleByRef.has(ref))
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_target',
+        message: 'One or more requested cooking-retention targets are not eligible in the current review.',
+      };
+    }
+    selected = refs.map((ref) => eligibleByRef.get(ref)!);
+  } else {
+    selected = selectEligibleCookingDecisionTargets({ recipe: args.recipe, targets: allTargets });
+  }
+  if (selected.length === 0) {
     return { ok: true, body: { request_version: AI_COOKING_ADJUSTMENT_REQUEST_VERSION, recipe: { ingredients: [] }, instructions: [], targets: [] }, allowedLineRefs: [] };
   }
-  // Whole-recipe context target budget is 25. Keep authored order among the
-  // highest-priority cooking-relevant lines so an oil/marinade/coating line is
-  // never dropped from a large recipe, while ordinary lines remain eligible.
-  const selected = [...candidates]
-    .sort((a, b) => b.priority - a.priority || a.order - b.order)
-    .slice(0, 25)
-    .sort((a, b) => a.order - b.order);
   const ingredients = args.recipe.ingredients
     .map((ingredient) => (ingredient as { original?: string; name?: string }).original ?? ingredient.name ?? '')
     .map((original) => original.trim())
@@ -145,7 +224,7 @@ export function buildCookingAdjustmentRequest(args: {
     instructions: args.recipe.instructions.map((step) => ({ text: step.text })),
     targets: selected.map((entry) => ({
       line_ref: entry.line_ref,
-      source_description: entry.description,
+      source_description: entry.source_description ?? 'USDA food',
       resolved_grams: entry.resolved_grams,
     })),
   };
@@ -169,7 +248,12 @@ export async function requestCookingAdjustmentProposals(
   }
   const built = buildCookingAdjustmentRequest(args);
   if (built.ok === false) {
-    return { ok: false, message: built.message, aiAttempted: false, code: 'invalid_request' };
+    return {
+      ok: false,
+      message: built.message,
+      aiAttempted: false,
+      code: built.code ?? 'invalid_request',
+    };
   }
   if (built.allowedLineRefs.length === 0) {
     return {
@@ -195,6 +279,17 @@ export async function requestCookingAdjustmentProposals(
     };
   }
   if (!response || response.ok !== true) {
+    const failureCode = response?.data !== null && typeof response?.data === 'object' && !Array.isArray(response.data)
+      ? (response.data as Record<string, unknown>)['code']
+      : undefined;
+    if (failureCode === 'INVALID_COOKING_ADJUSTMENT_RESPONSE' || failureCode === 'invalid_response') {
+      return {
+        ok: false,
+        message: 'SHISO returned an unusable cooking analysis. No cooking adjustment was applied; the working review is unchanged.',
+        aiAttempted: true,
+        code: 'invalid_response',
+      };
+    }
     return {
       ok: false,
       message: COOKING_ADJUSTMENT_UNAVAILABLE_MESSAGE,
@@ -219,9 +314,17 @@ export async function requestCookingAdjustmentProposals(
     built.allowedLineRefs,
   );
   if (sanitized.ok !== true) {
+    if (sanitized.code === 'invalid_target') {
+      return {
+        ok: false,
+        message: 'SHISO returned a cooking decision for an ingredient that was not authorized for this analysis. No cooking adjustment was applied; the working review is unchanged.',
+        aiAttempted: true,
+        code: 'invalid_target',
+      };
+    }
     return {
       ok: false,
-      message: 'SHISO returned an unusable cooking analysis. The deterministic review is unchanged.',
+      message: 'SHISO returned an unusable cooking analysis. No cooking adjustment was applied; the working review is unchanged.',
       aiAttempted: true,
       code: 'invalid_response',
     };
@@ -234,13 +337,6 @@ export async function requestCookingAdjustmentProposals(
   };
 }
 
-export interface LocalCookingProposalTarget {
-  readonly line_ref: string;
-  readonly original_text: string;
-  readonly source_description?: string;
-  readonly resolved_grams: number;
-}
-
 /** Resolved review lines with their authenticated source descriptions. */
 export function buildResolvedCookingLineTargets(args: {
   readonly session: AdvancedNutritionSession;
@@ -249,29 +345,7 @@ export function buildResolvedCookingLineTargets(args: {
 }): ReadonlyArray<LocalCookingProposalTarget> {
   const calculated = args.session.calculate(buildCalculationRequest(args.adapted, args.state));
   if (!calculated.ok) return Object.freeze([]);
-  const targets: LocalCookingProposalTarget[] = [];
-  for (const entry of calculated.preview.ingredients) {
-    if (
-      entry.outcome !== 'calculated' ||
-      entry.fdc_id === undefined ||
-      typeof entry.resolved_grams !== 'number' ||
-      !Number.isFinite(entry.resolved_grams) ||
-      entry.resolved_grams <= 0
-    ) {
-      continue;
-    }
-    const search = args.session.searchFoods(String(entry.fdc_id), 1);
-    const hit = search.ok
-      ? search.results.find((result) => result.fdc_id === entry.fdc_id)
-      : undefined;
-    targets.push({
-      line_ref: entry.line_ref,
-      original_text: entry.original_text,
-      ...(hit?.description !== undefined ? { source_description: hit.description } : {}),
-      resolved_grams: entry.resolved_grams,
-    });
-  }
-  return Object.freeze(targets);
+  return resolvedCookingTargetsFromPreview(args.session, args.state, calculated.preview);
 }
 
 /**

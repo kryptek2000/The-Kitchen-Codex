@@ -35,6 +35,8 @@ import type {
   ShisoNutritionIngredientCorrectionOutcome,
   ShisoNutritionSourceSelectionOutcome,
   ShisoCookingAdjustmentOutcome,
+  ShisoCookingBatchOutcome,
+  ShisoCookingBatchProposal,
   ShisoCookingRetentionProposalOutcome,
   ShisoRecipeEditOutcome,
   ShisoRecipeInstructionEditArgs,
@@ -328,12 +330,32 @@ export interface ShisoEntryPoints {
       readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
     }) => Promise<ShisoCookingAdjustmentOutcome>,
   ) => () => void;
+  /** ASA-06-L2: one coherent all-or-nothing cooking-adjustment batch. */
+  readonly applyNutritionCookingBatch: (input: {
+    readonly proposals: readonly ShisoCookingBatchProposal[];
+    readonly expectedTargetRefs: readonly string[];
+    readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+  }) => Promise<ShisoCookingBatchOutcome>;
+  readonly canApplyNutritionCookingBatch: boolean;
+  readonly registerNutritionCookingBatchApplier: (
+    applier: (input: {
+      readonly proposals: readonly ShisoCookingBatchProposal[];
+      readonly expectedTargetRefs: readonly string[];
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+    }) => Promise<ShisoCookingBatchOutcome>,
+  ) => () => void;
   readonly requestNutritionCookingProposals: (
-    signal?: AbortSignal,
+    input?: {
+      readonly signal?: AbortSignal;
+      readonly targetLineRefs?: readonly string[];
+    },
   ) => Promise<ShisoCookingRetentionProposalOutcome>;
   readonly canRequestNutritionCookingProposals: boolean;
   readonly registerNutritionCookingProposalRequester: (
-    requester: (signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>,
+    requester: (input: {
+      readonly signal?: AbortSignal;
+      readonly targetLineRefs?: readonly string[];
+    }) => Promise<ShisoCookingRetentionProposalOutcome>,
   ) => () => void;
   readonly acceptAiNutrition: (contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean;
   readonly canAcceptAiNutrition: boolean;
@@ -437,6 +459,16 @@ const INERT: ShisoEntryPoints = {
   }),
   canApplyNutritionCookingAdjustment: false,
   registerNutritionCookingAdjustmentApplier: () => () => {},
+  applyNutritionCookingBatch: async () => ({
+    ok: false,
+    applied: [],
+    summary: 'The nutrition review owner is not available.',
+    recalculation: 'absent',
+    working_unsaved: false,
+    code: 'no_active_review',
+  }),
+  canApplyNutritionCookingBatch: false,
+  registerNutritionCookingBatchApplier: () => () => {},
   requestNutritionCookingProposals: async () => ({
     ok: false,
     message: 'The nutrition review owner is not available.',
@@ -485,8 +517,18 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       readonly limitations?: string;
     }) => Promise<ShisoCookingAdjustmentOutcome>) | null
   >(null);
+  const [nutritionCookingBatchApplier, setNutritionCookingBatchApplier] = useState<
+    ((input: {
+      readonly proposals: readonly ShisoCookingBatchProposal[];
+      readonly expectedTargetRefs: readonly string[];
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+    }) => Promise<ShisoCookingBatchOutcome>) | null
+  >(null);
   const [nutritionCookingProposalRequester, setNutritionCookingProposalRequester] = useState<
-    ((signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>) | null
+    ((input: {
+      readonly signal?: AbortSignal;
+      readonly targetLineRefs?: readonly string[];
+    }) => Promise<ShisoCookingRetentionProposalOutcome>) | null
   >(null);
   const [aiNutritionApplier, setAiNutritionApplier] = useState<((contributions: readonly AiNutrientContribution[], supplements?: readonly AiNutrientSupplement[]) => boolean) | null>(null);
   const [workingRecipe, setWorkingRecipe] = useState<ShisoWorkingRecipeSummary | null>(null);
@@ -620,15 +662,52 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
     },
     [nutritionCookingAdjustmentApplier],
   );
+  const registerNutritionCookingBatchApplier = useCallback(
+    (next: (input: {
+      readonly proposals: readonly ShisoCookingBatchProposal[];
+      readonly expectedTargetRefs: readonly string[];
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+    }) => Promise<ShisoCookingBatchOutcome>) => {
+      setNutritionCookingBatchApplier(() => next);
+      return () => setNutritionCookingBatchApplier((current) => current === next ? null : current);
+    },
+    [],
+  );
+  const applyNutritionCookingBatch = useCallback(
+    async (input: {
+      readonly proposals: readonly ShisoCookingBatchProposal[];
+      readonly expectedTargetRefs: readonly string[];
+      readonly expectedEvidenceBinding?: import('../core/shiso/cookingEvidenceBinding').ShisoCookingEvidenceBinding;
+    }): Promise<ShisoCookingBatchOutcome> => {
+      if (nutritionCookingBatchApplier === null) {
+        return {
+          ok: false,
+          applied: [],
+          summary: 'The nutrition review is not open for this recipe.',
+          recalculation: 'absent',
+          working_unsaved: false,
+          code: 'no_active_review',
+        };
+      }
+      return nutritionCookingBatchApplier(input);
+    },
+    [nutritionCookingBatchApplier],
+  );
   const registerNutritionCookingProposalRequester = useCallback(
-    (next: (signal?: AbortSignal) => Promise<ShisoCookingRetentionProposalOutcome>) => {
+    (next: (input: {
+      readonly signal?: AbortSignal;
+      readonly targetLineRefs?: readonly string[];
+    }) => Promise<ShisoCookingRetentionProposalOutcome>) => {
       setNutritionCookingProposalRequester(() => next);
       return () => setNutritionCookingProposalRequester((current) => current === next ? null : current);
     },
     [],
   );
   const requestNutritionCookingProposals = useCallback(
-    async (signal?: AbortSignal): Promise<ShisoCookingRetentionProposalOutcome> => {
+    async (input?: {
+      readonly signal?: AbortSignal;
+      readonly targetLineRefs?: readonly string[];
+    }): Promise<ShisoCookingRetentionProposalOutcome> => {
       if (nutritionCookingProposalRequester === null) {
         return {
           ok: false,
@@ -637,7 +716,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
           code: 'no_active_review',
         };
       }
-      return nutritionCookingProposalRequester(signal);
+      return nutritionCookingProposalRequester(input ?? {});
     },
     [nutritionCookingProposalRequester],
   );
@@ -919,6 +998,9 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       applyNutritionCookingAdjustment,
       canApplyNutritionCookingAdjustment: nutritionCookingAdjustmentApplier !== null,
       registerNutritionCookingAdjustmentApplier,
+      applyNutritionCookingBatch,
+      canApplyNutritionCookingBatch: nutritionCookingBatchApplier !== null,
+      registerNutritionCookingBatchApplier,
       requestNutritionCookingProposals,
       canRequestNutritionCookingProposals: nutritionCookingProposalRequester !== null,
       registerNutritionCookingProposalRequester,
@@ -940,6 +1022,7 @@ export function ShisoEntryProvider({ children }: { readonly children: ReactNode 
       correctionsApplier, registerCorrectionsApplier,
       applyNutritionSourceSelection, nutritionSourceSelectionApplier, registerNutritionSourceSelectionApplier,
       applyNutritionCookingAdjustment, nutritionCookingAdjustmentApplier, registerNutritionCookingAdjustmentApplier,
+      applyNutritionCookingBatch, nutritionCookingBatchApplier, registerNutritionCookingBatchApplier,
       requestNutritionCookingProposals, nutritionCookingProposalRequester, registerNutritionCookingProposalRequester,
       acceptAiNutrition, aiNutritionApplier, registerAiNutritionApplier,
     ],

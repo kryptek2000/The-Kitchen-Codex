@@ -36,6 +36,7 @@ import { getTextSelection } from "./providerSelection.js";
 import { refreshChatGptPlanCatalog } from "./chatGptPlanBridge.js";
 import { createChatGptPlanProvider } from "./chatGptPlanProvider.js";
 import { ProviderOperationError, throwIfCallerCancelled } from "./providerErrors.js";
+import { extractPlainTextJsonObject } from "../../src/core/ai/plainTextJson.js";
 import type { AiJsonSchema } from "./types.js";
 
 /** Bounds the adapter response independently of the 512 KiB bridge ceiling. */
@@ -152,27 +153,27 @@ export async function generateNativePlanNutritionJson(args: {
   if (typeof text !== "string") {
     throw invalidResponse(args.candidate, "The selected model returned no nutrition data.");
   }
-  const trimmed = text.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_NATIVE_PLAN_NUTRITION_RESPONSE_CHARS ||
-    !trimmed.startsWith("{") ||
-    !trimmed.endsWith("}")
-  ) {
-    throw invalidResponse(
-      args.candidate,
-      "The selected model returned nutrition data outside the required JSON object contract.",
-    );
+  const extracted = extractPlainTextJsonObject(text, {
+    maxChars: MAX_NATIVE_PLAN_NUTRITION_RESPONSE_CHARS,
+  });
+  if ('reason' in extracted) {
+    const reason = extracted.reason;
+    const message = reason === "too_large"
+      ? "The selected model returned oversized nutrition data."
+      : reason === "empty"
+        ? "The selected model returned no nutrition data."
+        : reason === "not_object"
+          ? "The selected model returned a non-object nutrition response."
+          : reason === "ambiguous"
+            ? "The selected model returned multiple ambiguous nutrition payloads."
+            : reason === "truncated"
+              ? "The selected model returned truncated nutrition JSON."
+              : reason === "surrounding_text"
+                ? "The selected model returned nutrition data outside the required standalone JSON object contract."
+                : "The selected model returned unreadable nutrition JSON.";
+    throw invalidResponse(args.candidate, message);
   }
-  let value: unknown;
-  try {
-    value = JSON.parse(trimmed);
-  } catch {
-    throw invalidResponse(args.candidate, "The selected model returned unreadable nutrition JSON.");
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw invalidResponse(args.candidate, "The selected model returned a non-object nutrition response.");
-  }
+  const value = extracted.value;
   return {
     value,
     providerId: args.candidate.provider.id,

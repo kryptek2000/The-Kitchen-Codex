@@ -1488,6 +1488,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
             aiAttempted: false,
           });
         }
+        if (result.code === "invalid_response") {
+          return res.status(422).json({
+            ok: false,
+            code: "INVALID_COOKING_ADJUSTMENT_RESPONSE",
+            error: "SHISO returned an unusable cooking analysis. No cooking adjustment was applied; the working review is unchanged.",
+            aiAttempted: result.aiAttempted === true,
+          });
+        }
         return res.status(503).json({
           ok: false,
           code: "COOKING_ADJUSTMENT_EVALUATION_UNAVAILABLE",

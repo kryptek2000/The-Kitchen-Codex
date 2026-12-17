@@ -193,6 +193,17 @@ export function resolveTextAssignmentPresentation(input: {
   ) {
     state = 'unavailable';
     detail = "This assignment can't be used right now. Nothing else will be used in its place.";
+  } else if (
+    savedSelection.mode === 'server_default' &&
+    !readiness.effective &&
+    catalog.textProviders.some((row) =>
+      row.providerId === 'chatgpt-plan' &&
+      row.configured === true &&
+      row.available === true
+    )
+  ) {
+    state = 'not_configured';
+    detail = 'No server default provider is configured. ChatGPT plan is connected but not selected; choose it as Default Text AI to use it for supported SHISO and nutrition requests.';
   } else if (readiness.credential.authorization === 'missing') {
     state = credentialSource === 'native_plan' ? 'disconnected' : 'not_configured';
     detail = credentialSource === 'native_plan'
@@ -220,7 +231,7 @@ export function resolveTextAssignmentPresentation(input: {
       readiness.catalog.modelAvailable === true
     ) {
       state = 'ready';
-      detail = 'Connected and authorized for SHISO conversation.';
+      detail = 'Connected and authorized for SHISO conversation. Selected as Default Text AI; supported nutrition analysis uses the validated native nutrition adapter.';
     } else if (readiness.credential.configured) {
       state = 'available';
       detail = 'Configured here. The remote connection has not been tested yet.';

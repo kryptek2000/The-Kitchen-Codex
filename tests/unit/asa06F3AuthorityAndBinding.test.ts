@@ -244,6 +244,11 @@ function buildHarness(options: HarnessOptions = {}) {
       counts.adjustments += 1;
       return controller.applyCookingAdjustment(input);
     },
+    applyNutritionCookingBatch: async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingBatch']>>[0]) => {
+      const outcome = controller.applyCookingAdjustmentBatch(input);
+      counts.adjustments += outcome.applied.length;
+      return outcome;
+    },
     applyNutritionReview: async () => {
       counts.applies += 1;
       return { ok: true, applied: true, message: 'Applied to the unsaved working recipe.' };

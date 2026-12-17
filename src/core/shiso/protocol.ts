@@ -932,6 +932,38 @@ export interface ShisoCookingAdjustmentOutcome {
   readonly code?: string;
 }
 
+export interface ShisoCookingBatchProposal {
+  readonly line_ref: string;
+  readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+  readonly retention_percent?: number | null;
+  readonly rationale: string;
+  readonly limitations?: string;
+}
+
+export interface ShisoCookingBatchApplied {
+  readonly line_ref: string;
+  /** Authored ingredient text for user-facing summaries; never an internal id. */
+  readonly label?: string;
+  readonly decision: 'retained_percent' | 'discarded' | 'unresolved';
+  readonly source_grams: number;
+  readonly retention_percent: number | null;
+  readonly consumed_grams: number | null;
+  readonly basis?: 'owner_measurement' | 'authenticated_reference' | 'sourced_reference' | 'shiso_estimate';
+  readonly rationale: string;
+  readonly limitations?: string;
+}
+
+/** ASA-06-L2 atomic cooking-adjustment batch result from the live owner. */
+export interface ShisoCookingBatchOutcome {
+  readonly ok: boolean;
+  readonly applied: readonly ShisoCookingBatchApplied[];
+  readonly rejected?: readonly { readonly line_ref: string; readonly reason: string }[];
+  readonly summary: string;
+  readonly recalculation: 'complete' | 'partial' | 'absent';
+  readonly working_unsaved: boolean;
+  readonly code?: string;
+}
+
 /** ASA-06-F1. Bounded cooking-retention proposal returned to SHISO continuation. */
 export interface ShisoCookingRetentionProposal {
   readonly line_ref: string;

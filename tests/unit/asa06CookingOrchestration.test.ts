@@ -884,6 +884,10 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
         adjustmentCalls.calls += 1;
         return controller.applyCookingAdjustment(input);
       },
+      applyNutritionCookingBatch: async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionCookingBatch']>>[0]) => {
+        adjustmentCalls.calls += 1;
+        return controller.applyCookingAdjustmentBatch(input);
+      },
       applyNutritionReview: async () => {
         applyReview.calls += 1;
         return { ok: true, applied: true, message: 'Applied to the unsaved working recipe.' };

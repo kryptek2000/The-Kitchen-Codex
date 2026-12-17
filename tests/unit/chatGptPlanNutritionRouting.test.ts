@@ -542,7 +542,7 @@ describe('NUT-INTEL-01-LA1 — native plan nutrition reachability', () => {
       { userSelection: nativeSelection() },
     );
     expect(result.ok).toBe(false);
-    if (result.ok === false) expect(result.code).toBe('provider_error');
+    if (result.ok === false) expect(result.code).toBe('invalid_response');
     expect(inferCount).toBe(1);
   });
 
