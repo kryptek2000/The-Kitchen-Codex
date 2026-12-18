@@ -506,6 +506,29 @@ interface ImageInventoryState {
   readonly total: number;
 }
 
+interface RecoveredMetadataEvidence {
+  readonly recipeId: string;
+  readonly vaultSession: string;
+  readonly requestId: number;
+  readonly data: RecoveredRecipeMetadata;
+}
+
+/** Stable identity of the live Vault session that owns a recovery response. */
+function vaultSessionBindingOf(capability: ShisoVaultCapability): string {
+  if (typeof capability?.getStatus !== 'function') return 'vault-session-unavailable';
+  try {
+    const status = capability.getStatus();
+    return JSON.stringify([
+      status.vault_id,
+      status.source,
+      status.lifecycle_id ?? '',
+      status.connected ? 'connected' : 'disconnected',
+    ]);
+  } catch {
+    return 'vault-session-unavailable';
+  }
+}
+
 function describeInvestigationCoverage(
   result: ShisoVaultInvestigationResult | null,
 ): { readonly label: string; readonly detail: string; readonly complete: boolean } {
@@ -605,7 +628,10 @@ export function VaultIntelligenceWorkspace({
   // Recovery state for currently selected recipe
   const [isRecovering, setIsRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
-  const [recoveredData, setRecoveredData] = useState<RecoveredRecipeMetadata | null>(null);
+  const [recoveredEvidence, setRecoveredEvidence] = useState<RecoveredMetadataEvidence | null>(null);
+  const recoveryRequestIdRef = useRef(0);
+  const selectedRecipeIdRef = useRef<string | null>(selectedRecipeId);
+  const activeVaultCapabilityRef = useRef<ShisoVaultCapability | null>(null);
   const [acceptedFields, setAcceptedFields] = useState<Record<string, boolean>>({
     prepTime: true,
     cookTime: true,
@@ -733,6 +759,22 @@ export function VaultIntelligenceWorkspace({
     );
   }, [initialSelectedRecipeId, recipes, relationshipSourceId]);
 
+  // ---- Read-only CKI-01 investigation capability (no conversational turn) ----
+  const fallbackVaultCapability = useMemo(
+    () =>
+      createShisoVaultCapability({
+        getRecipes: () => recipes,
+        getNoteCount: () => 0,
+        getIdentity: () => ({ id: 'vault-intelligence-workspace-local', source: 'personal' }),
+        getLifecycleId: () => 'vault-intelligence-workspace-local',
+      }),
+    [recipes],
+  );
+  const activeVaultCapability = vaultCapabilities ?? fallbackVaultCapability;
+  activeVaultCapabilityRef.current = activeVaultCapability;
+  const recoveryVaultSession = vaultSessionBindingOf(activeVaultCapability);
+  selectedRecipeIdRef.current = selectedRecipeId;
+
   const selectedRecipe = useMemo(
     () => recipes.find((recipe) => recipe.id === selectedRecipeId) ?? null,
     [recipes, selectedRecipeId],
@@ -741,13 +783,25 @@ export function VaultIntelligenceWorkspace({
     () => (selectedRecipe ? assessRecipeHealth(selectedRecipe) : null),
     [selectedRecipe],
   );
+  // Recovered metadata is only valid for the recipe + Vault session that
+  // produced it, and only while that request is still the current one.
+  const recoveredData =
+    recoveredEvidence
+    && recoveredEvidence.recipeId === selectedRecipeId
+    && recoveredEvidence.vaultSession === recoveryVaultSession
+    && recoveredEvidence.requestId === recoveryRequestIdRef.current
+      ? recoveredEvidence.data
+      : null;
 
-  // Reset recovered data when selected recipe changes.
+  // Invalidate in-flight recovery and clear evidence when the selected recipe
+  // or live Vault session changes.
   useEffect(() => {
-    setRecoveredData(null);
+    recoveryRequestIdRef.current += 1;
+    setRecoveredEvidence(null);
     setRecoveryError(null);
     setSaveSuccessNotice(null);
-  }, [selectedRecipeId]);
+    setIsRecovering(false);
+  }, [selectedRecipeId, recoveryVaultSession]);
 
   // Filtered reports for the recovery queue.
   const filteredReports = useMemo(() => {
@@ -975,19 +1029,6 @@ export function VaultIntelligenceWorkspace({
   }, [network, previewToken]);
   // -------------------------------------------------------------------------
 
-  // ---- Read-only CKI-01 investigation capability (no conversational turn) ----
-  const fallbackVaultCapability = useMemo(
-    () =>
-      createShisoVaultCapability({
-        getRecipes: () => recipes,
-        getNoteCount: () => 0,
-        getIdentity: () => ({ id: 'vault-intelligence-workspace-local', source: 'personal' }),
-        getLifecycleId: () => 'vault-intelligence-workspace-local',
-      }),
-    [recipes],
-  );
-  const activeVaultCapability = vaultCapabilities ?? fallbackVaultCapability;
-
   // Derive the active source recipe and run both CKI-01 investigation modes
   // directly. These calls are synchronous, deterministic and strictly read-only.
   const similarInvestigation = useMemo<ShisoVaultInvestigationResult | null>(() => {
@@ -1030,10 +1071,29 @@ export function VaultIntelligenceWorkspace({
   const sharedCoverage = describeInvestigationCoverage(sharedInvestigation);
 
   // ---- Recovery handlers (preserved canonical save behavior) ----------------
+  const currentRecoveryVaultSession = (): string => {
+    const capability = activeVaultCapabilityRef.current;
+    return capability ? vaultSessionBindingOf(capability) : recoveryVaultSession;
+  };
+
+  const isCurrentRecoveryRequest = (
+    requestId: number,
+    recipeId: string,
+    vaultSession: string,
+  ): boolean =>
+    recoveryRequestIdRef.current === requestId
+    && selectedRecipeIdRef.current === recipeId
+    && currentRecoveryVaultSession() === vaultSession;
+
   const handleTriggerRecovery = async (recipe: ObsidianRecipe) => {
+    const requestId = recoveryRequestIdRef.current + 1;
+    recoveryRequestIdRef.current = requestId;
+    const originRecipeId = recipe.id;
+    const originVaultSession = currentRecoveryVaultSession();
     setIsRecovering(true);
     setRecoveryError(null);
     setSaveSuccessNotice(null);
+    setRecoveredEvidence(null);
 
     try {
       const payload = {
@@ -1060,6 +1120,8 @@ export function VaultIntelligenceWorkspace({
         await buildAiSelectionRequestOptions(),
       );
 
+      if (!isCurrentRecoveryRequest(requestId, originRecipeId, originVaultSession)) return;
+
       if (!res.ok) {
         throw new Error(
           (res.data as { error?: string } | undefined)?.error || `Server returned error (${res.status})`,
@@ -1068,7 +1130,12 @@ export function VaultIntelligenceWorkspace({
 
       const data = res.data;
       if (data?.recovered) {
-        setRecoveredData(data.recovered);
+        setRecoveredEvidence({
+          recipeId: originRecipeId,
+          vaultSession: originVaultSession,
+          requestId,
+          data: data.recovered,
+        });
         // Default only independently supported missing fields. Category,
         // cuisine, tags, calories, and nutrition remain explicit opt-ins.
         const missing = assessRecipeHealth(recipe).missingFields;
@@ -1077,18 +1144,30 @@ export function VaultIntelligenceWorkspace({
         throw new Error('No metadata recovery payload returned from server.');
       }
     } catch (err: any) {
+      if (!isCurrentRecoveryRequest(requestId, originRecipeId, originVaultSession)) return;
       console.error('Metadata recovery failed:', err);
       setRecoveryError(err?.message || 'Failed to recover recipe metadata.');
     } finally {
-      setIsRecovering(false);
+      if (recoveryRequestIdRef.current === requestId) setIsRecovering(false);
     }
   };
 
   const handleSaveRecoveredFields = async () => {
-    if (!selectedRecipe || !recoveredData) return;
+    if (!selectedRecipe || !recoveredEvidence) return;
 
+    const evidenceRequestId = recoveredEvidence.requestId;
+    const evidenceVaultSession = recoveredEvidence.vaultSession;
+    if (
+      recoveredEvidence.recipeId !== selectedRecipe.id
+      || !isCurrentRecoveryRequest(evidenceRequestId, selectedRecipe.id, evidenceVaultSession)
+    ) {
+      setRecoveredEvidence(null);
+      return;
+    }
+
+    const evidenceData = recoveredEvidence.data;
     const acceptedKeys = (Object.keys(acceptedFields) as (keyof RecoveredRecipeMetadata)[]).filter(
-      (key) => acceptedFields[key] && recoveredData[key],
+      (key) => acceptedFields[key] && evidenceData[key],
     );
 
     if (acceptedKeys.length === 0) {
@@ -1097,13 +1176,15 @@ export function VaultIntelligenceWorkspace({
     }
 
     try {
-      const merged = mergeRecoveredMetadata(selectedRecipe, recoveredData, acceptedKeys);
+      const merged = mergeRecoveredMetadata(selectedRecipe, evidenceData, acceptedKeys);
       await onSaveRecipe(merged);
+      if (!isCurrentRecoveryRequest(evidenceRequestId, selectedRecipe.id, evidenceVaultSession)) return;
       setSaveSuccessNotice(
         `Successfully saved ${acceptedKeys.length} recovered metadata fields to "${selectedRecipe.title}".`,
       );
-      setRecoveredData(null);
+      setRecoveredEvidence(null);
     } catch (err: any) {
+      if (!isCurrentRecoveryRequest(evidenceRequestId, selectedRecipe.id, evidenceVaultSession)) return;
       setRecoveryError(`Failed to save to vault: ${err?.message ?? err}`);
     }
   };
@@ -2565,7 +2646,7 @@ export function VaultIntelligenceWorkspace({
                           <button
                             type="button"
                             className="kc-vi-quiet-btn"
-                            onClick={() => setRecoveredData(null)}
+                            onClick={() => setRecoveredEvidence(null)}
                           >
                             Discard
                           </button>

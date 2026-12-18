@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { VaultIntelligenceWorkspace } from '../../src/components/VaultIntelligenceModal';
 import { createShisoVaultCapability, type ShisoVaultCapability } from '../../src/application/shisoVaultCapabilities';
@@ -209,6 +209,33 @@ function fixtureRecipes(): ObsidianRecipe[] {
       ],
     }),
   ];
+}
+
+function delayedRecoveryNetwork(): {
+  network: NetworkAdapter;
+  post: ReturnType<typeof vi.fn>;
+  resolvers: Array<(recovered: RecoveredRecipeMetadata) => void>;
+} {
+  const resolvers: Array<(recovered: RecoveredRecipeMetadata) => void> = [];
+  const post = vi.fn((path: string) => {
+    if (path === '/api/recover-metadata') {
+      return new Promise((resolve) => {
+        resolvers.push((recovered) => {
+          resolve({ status: 200, ok: true, data: { recovered } });
+        });
+      });
+    }
+    return Promise.resolve({ status: 200, ok: true, data: { ok: true } });
+  });
+  return {
+    network: {
+      post,
+      get: vi.fn(async () => ({ status: 200, ok: true, data: { ok: true } })),
+      request: vi.fn(async () => ({ status: 200, ok: true, data: { ok: true } })),
+    } as unknown as NetworkAdapter,
+    post,
+    resolvers,
+  };
 }
 
 function makeNetwork(recovered?: RecoveredRecipeMetadata): NetworkAdapter & {
@@ -453,6 +480,135 @@ describe('CKI-02 — Recovery preserves analysis, field review and canonical sav
     expect(saved.cuisine).toBe('Italian');
     expect(saved.rawMarkdown).not.toContain('French');
     expect(document.getElementById('vi-panel-recovery')).toBeTruthy();
+  });
+});
+
+describe('CKI-02 — Recovery evidence binds to its originating recipe and Vault session', () => {
+  it('discards a delayed Recipe A response after selecting Recipe B and never saves it against Recipe B', async () => {
+    const recipes = fixtureRecipes();
+    const { network, resolvers } = delayedRecoveryNetwork();
+    const onSaveRecipe = vi.fn(async (_recipe: ObsidianRecipe) => {});
+
+    render(
+      <VaultIntelligenceWorkspace
+        onClose={() => {}}
+        recipes={recipes}
+        initialSection="recovery"
+        initialSelectedRecipeId="tomato-pasta"
+        onSaveRecipe={onSaveRecipe}
+        network={network}
+      />,
+    );
+
+    fireEvent.click(document.getElementById('vi-analyze-recipe')!);
+    await waitFor(() => expect(resolvers.length).toBe(1));
+
+    // Select Recipe B while Recipe A's analysis is still pending.
+    fireEvent.click(document.getElementById('vi-recovery-recipe-beef-stew')!);
+    await waitFor(() =>
+      expect(document.getElementById('vi-recovery-recipe-beef-stew')?.getAttribute('aria-pressed')).toBe('true'),
+    );
+    expect(document.getElementById('vi-recovery-missing-fields')?.textContent).toContain('Prep time');
+    expect((document.getElementById('vi-analyze-recipe') as HTMLButtonElement).disabled).toBe(false);
+
+    // Resolve Recipe A's response: it must not populate Recipe B's review/save UI.
+    await act(async () => {
+      resolvers[0]!({
+        cookTime: { value: '25 mins', confidence: 'high', source: 'instructions_explicit', explanation: 'Recipe A cook time.' },
+        servings: { value: 4, confidence: 'high', source: 'body_parsed', explanation: 'Recipe A servings.' },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('vi-accept-cookTime')).toBeNull();
+    expect(screen.queryByTestId('vi-save-recovered-fields')).toBeNull();
+    expect(screen.queryByText('Recovered metadata fields')).toBeNull();
+    expect(onSaveRecipe).not.toHaveBeenCalled();
+
+    // Returning to Recipe A must not resurrect the stale response either.
+    fireEvent.click(document.getElementById('vi-recovery-recipe-tomato-pasta')!);
+    await waitFor(() =>
+      expect(document.getElementById('vi-recovery-recipe-tomato-pasta')?.getAttribute('aria-pressed')).toBe('true'),
+    );
+    expect(screen.queryByTestId('vi-accept-cookTime')).toBeNull();
+    expect(screen.queryByTestId('vi-save-recovered-fields')).toBeNull();
+
+    // A fresh analysis for Recipe B binds its own evidence and can be saved.
+    fireEvent.click(document.getElementById('vi-recovery-recipe-beef-stew')!);
+    fireEvent.click(document.getElementById('vi-analyze-recipe')!);
+    await waitFor(() => expect(resolvers.length).toBe(2));
+    await act(async () => {
+      resolvers[1]!({
+        servings: { value: 8, confidence: 'high', source: 'body_parsed', explanation: 'Recipe B servings.' },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('vi-accept-servings')).toBeTruthy());
+    expect(screen.getByText('Recipe B servings.')).toBeTruthy();
+    fireEvent.click(document.getElementById('vi-save-recovered-fields')!);
+    await waitFor(() => expect(onSaveRecipe).toHaveBeenCalledTimes(1));
+
+    const saved = onSaveRecipe.mock.calls[0]![0] as ObsidianRecipe;
+    expect(saved.id).toBe('beef-stew');
+    expect(saved.servings).toBe(8);
+    expect(saved.cookTime).toBeUndefined();
+    expect(saved.rawMarkdown).not.toContain('Recipe A');
+  });
+
+  it('binds recovery evidence to the live Vault session and discards it when the session changes', async () => {
+    const recipes = fixtureRecipes();
+    const { network, resolvers } = delayedRecoveryNetwork();
+    const onSaveRecipe = vi.fn();
+    const capabilityForSession = (vaultId: string, lifecycleId: string): ShisoVaultCapability =>
+      createShisoVaultCapability({
+        getRecipes: () => recipes,
+        getNoteCount: () => 0,
+        getIdentity: () => ({ id: vaultId, source: 'personal' }),
+        getLifecycleId: () => lifecycleId,
+      });
+    const viewFor = (capability: ShisoVaultCapability) => (
+      <VaultIntelligenceWorkspace
+        onClose={() => {}}
+        recipes={recipes}
+        initialSection="recovery"
+        initialSelectedRecipeId="tomato-pasta"
+        onSaveRecipe={onSaveRecipe}
+        network={network}
+        vaultCapabilities={capability}
+      />
+    );
+
+    const { rerender } = render(viewFor(capabilityForSession('vault-session-a', 'vault-session-a:transition:0')));
+    fireEvent.click(document.getElementById('vi-analyze-recipe')!);
+    await waitFor(() => expect(resolvers.length).toBe(1));
+
+    // Swap the live Vault session while the same recipe id remains selected.
+    rerender(viewFor(capabilityForSession('vault-session-b', 'vault-session-b:transition:0')));
+    expect((document.getElementById('vi-analyze-recipe') as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      resolvers[0]!({
+        cookTime: { value: '25 mins', confidence: 'high', source: 'instructions_explicit', explanation: 'Old Vault evidence.' },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('vi-accept-cookTime')).toBeNull();
+    expect(screen.queryByTestId('vi-save-recovered-fields')).toBeNull();
+    expect(onSaveRecipe).not.toHaveBeenCalled();
+
+    // Evidence accepted in the new session is cleared if the session changes again.
+    fireEvent.click(document.getElementById('vi-analyze-recipe')!);
+    await waitFor(() => expect(resolvers.length).toBe(2));
+    await act(async () => {
+      resolvers[1]!({
+        servings: { value: 4, confidence: 'high', source: 'body_parsed', explanation: 'New Vault evidence.' },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('vi-accept-servings')).toBeTruthy());
+    rerender(viewFor(capabilityForSession('vault-session-c', 'vault-session-c:transition:0')));
+    await waitFor(() => expect(screen.queryByTestId('vi-accept-servings')).toBeNull());
+    expect(screen.queryByTestId('vi-save-recovered-fields')).toBeNull();
+    expect(onSaveRecipe).not.toHaveBeenCalled();
   });
 });
 
