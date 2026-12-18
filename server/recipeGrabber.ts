@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { dump as yamlDump } from "js-yaml";
 import { safeFetchHtml } from "./ssrfGuard.js";
 import { renderIngredientLine, parseIngredientLine } from "../src/utils/markdownParser.js";
 import { runWithAiFallback, resolveRoleCandidates } from "./ai/provider.js";
@@ -132,13 +133,16 @@ export function extractJsonLd(html: string): any[] {
 
   while ((match = scriptRegex.exec(html)) !== null) {
     try {
-      const raw = match[1]
-        .trim()
-        .replace(/^<!--/, "")
-        .replace(/-->$/, "")
-        .replace(/^<!\[CDATA\[/, "")
-        .replace(/\]\]>$/, "")
-        .trim();
+      let raw = match[1].trim();
+      if (raw.startsWith("<!--")) {
+        raw = raw.slice(4);
+        // HTML comments may end with the standard `-->` delimiter or the
+        // alternate `--!>` HTML-spec closing delimiter.
+        raw = raw.replace(/(?:-->|--!>)$/, "");
+      } else if (raw.startsWith("<![CDATA[")) {
+        raw = raw.slice(9).replace(/\]\]>$/, "");
+      }
+      raw = raw.trim();
       if (raw) {
         const parsed = JSON.parse(raw);
         collect(parsed);
@@ -864,49 +868,108 @@ function mergeCardIntoResult(
   return merged;
 }
 
+function yamlScalarString(value: unknown, fallback: string, forceQuotes = true): string {
+  const text =
+    value === undefined || value === null || value === "" ? fallback : String(value);
+  return yamlDump(text, {
+    forceQuotes,
+    quoteStyle: "double",
+    lineWidth: -1,
+  }).trim();
+}
+
+function yamlInlineScalarString(value: unknown, fallback: string): string {
+  const text =
+    value === undefined || value === null || value === "" ? fallback : String(value);
+  const plain = yamlDump(text, {
+    quoteStyle: "double",
+    lineWidth: -1,
+  }).trim();
+  // js-yaml may emit a block scalar for multiline text. Embedded in a manually
+  // assembled key/list line, force an escaped single-line double-quoted scalar
+  // so continuation lines can never break YAML indentation.
+  return plain.includes("\n")
+    ? yamlScalarString(text, fallback, true)
+    : plain;
+}
+
+function safeMarkdownHeading(value: unknown, fallback: string): string {
+  const text =
+    value === undefined || value === null || value === ""
+      ? fallback
+      : String(value);
+  return (
+    text
+      .replace(/[\r\n]+/g, " ")
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .trim() || fallback
+  );
+}
+
 /**
- * Generate Obsidian Markdown with YAML frontmatter
+ * Generate Obsidian Markdown with YAML frontmatter.
+ * Frontmatter string scalars are serialized with js-yaml (the same YAML
+ * serializer used by the canonical Markdown path), so quotes, backslashes,
+ * control characters and multiline input round-trip safely.
  * ZERO-FABRICATION: Only outputs optional timing fields if they exist and are non-empty.
  */
 export function generateMarkdown(recipe: Partial<GrabbedRecipeResult>): string {
-  const tagsStr = (recipe.tags || ["food/recipes"]).map((t) => `\n  - ${t}`).join("");
+  const rawTitle =
+    recipe.title !== undefined && recipe.title !== null && recipe.title !== ""
+      ? String(recipe.title)
+      : "Untitled Recipe";
+  const tags =
+    Array.isArray(recipe.tags) && recipe.tags.length > 0
+      ? recipe.tags
+      : ["food/recipes"];
+  const tagsStr = tags
+    .map((tag) => `\n  - ${yamlInlineScalarString(tag, "food/recipes")}`)
+    .join("");
+  const rating =
+    typeof recipe.rating === "number" && Number.isFinite(recipe.rating)
+      ? recipe.rating
+      : 0;
   let md = `---
-title: "${recipe.title || "Untitled Recipe"}"
+title: ${yamlScalarString(rawTitle, "Untitled Recipe")}
 tags:${tagsStr}
-cuisine: "${recipe.cuisine || "General"}"
-category: "${recipe.category || "Main Course"}"
-difficulty: "${recipe.difficulty || "Medium"}"
-rating: ${recipe.rating !== undefined ? recipe.rating : 0}
-${recipe.ratingSource ? `rating_source: ${recipe.ratingSource}` : ''}
+cuisine: ${yamlScalarString(recipe.cuisine, "General")}
+category: ${yamlScalarString(recipe.category, "Main Course")}
+difficulty: ${yamlScalarString(recipe.difficulty, "Medium")}
+rating: ${rating}
+${recipe.ratingSource ? `rating_source: ${yamlInlineScalarString(recipe.ratingSource, "")}` : ""}
 `;
 
   if (recipe.prepTime) {
-    md += `prep_time: "${recipe.prepTime}"\n`;
+    md += `prep_time: ${yamlScalarString(recipe.prepTime, "")}\n`;
   }
   if (recipe.cookTime) {
-    md += `cook_time: "${recipe.cookTime}"\n`;
+    md += `cook_time: ${yamlScalarString(recipe.cookTime, "")}\n`;
   }
   if (recipe.totalTime) {
-    md += `total_time: "${recipe.totalTime}"\n`;
+    md += `total_time: ${yamlScalarString(recipe.totalTime, "")}\n`;
   }
-  if (recipe.servings !== undefined && !recipe.yieldLabel) {
+  if (
+    typeof recipe.servings === "number" &&
+    Number.isFinite(recipe.servings) &&
+    !recipe.yieldLabel
+  ) {
     md += `servings: ${recipe.servings}\n`;
   }
   if (recipe.yieldLabel) {
-    md += `yield: "${recipe.yieldLabel.replace(/"/g, '\\"')}"\n`;
+    md += `yield: ${yamlScalarString(recipe.yieldLabel, "")}\n`;
   }
   if (recipe.calories) {
-    md += `calories: "${recipe.calories}"\n`;
+    md += `calories: ${yamlScalarString(recipe.calories, "")}\n`;
   }
 
-  md += `source: "${recipe.source || "Web Recipe Grabber"}"\n`;
+  md += `source: ${yamlScalarString(recipe.source, "Web Recipe Grabber")}\n`;
   if (recipe.image && recipe.image.trim()) {
-    md += `image: "${recipe.image.trim()}"\n`;
+    md += `image: ${yamlScalarString(recipe.image.trim(), "")}\n`;
   }
-  md += `created: "${new Date().toISOString().split("T")[0]}"
+  md += `created: ${yamlScalarString(new Date().toISOString().split("T")[0], "")}
 ---
 
-# ${recipe.title || "Untitled Recipe"}
+# ${safeMarkdownHeading(rawTitle, "Untitled Recipe")}
 
 `;
 
