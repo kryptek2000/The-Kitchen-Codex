@@ -9,6 +9,8 @@ interface BottomNavProps {
   shisoActive?: boolean;
   /** True while the full-page Vault Intelligence workspace owns the main view. */
   vaultIntelligenceActive?: boolean;
+  /** True while the full-page Recipe Grabber workspace owns the main view. */
+  recipeGrabberActive?: boolean;
   onMore: () => void;
 }
 
@@ -19,8 +21,9 @@ const item = (active: boolean) =>
       : 'text-[var(--text-secondary,#9CA3AF)] hover:text-[var(--text-primary,#F3F4F6)]'
   }`;
 
-export function BottomNav({ activeTab, onVault, onStudio, onShiso, shisoActive = false, vaultIntelligenceActive = false, onMore }: BottomNavProps) {
-  const pageActive = (condition: boolean) => !vaultIntelligenceActive && condition;
+export function BottomNav({ activeTab, onVault, onStudio, onShiso, shisoActive = false, vaultIntelligenceActive = false, recipeGrabberActive = false, onMore }: BottomNavProps) {
+  const workspaceActive = vaultIntelligenceActive || recipeGrabberActive;
+  const pageActive = (condition: boolean) => !workspaceActive && condition;
   return (
     <nav
       aria-label="Mobile primary"
@@ -35,7 +38,7 @@ export function BottomNav({ activeTab, onVault, onStudio, onShiso, shisoActive =
       <button type="button" aria-current={pageActive(shisoActive) ? 'page' : undefined} className={item(pageActive(shisoActive))} onClick={onShiso}>
         <MessageCircle className="w-5 h-5" /> SHISO
       </button>
-      <button type="button" aria-haspopup="dialog" aria-current={vaultIntelligenceActive ? 'page' : undefined} className={item(vaultIntelligenceActive)} onClick={onMore}>
+      <button type="button" aria-haspopup="dialog" aria-current={workspaceActive ? 'page' : undefined} className={item(workspaceActive)} onClick={onMore}>
         <MoreHorizontal className="w-5 h-5" /> More
       </button>
     </nav>

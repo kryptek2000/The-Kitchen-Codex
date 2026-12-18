@@ -311,7 +311,7 @@ import { ShoppingListView } from './components/ShoppingListView';
 import { ThemesView, themeBackgroundColor } from './components/ThemesView';
 import { ActiveTimersBar } from './components/ActiveTimersBar';
 import { ConnectVaultModal } from './components/ConnectVaultModal';
-import { RecipeGrabberModal } from './components/RecipeGrabberModal';
+import { RecipeGrabberWorkspace } from './components/RecipeGrabberModal';
 import { VaultIntelligenceWorkspace } from './components/VaultIntelligenceModal';
 import { AboutUpdatesModal } from './components/AboutUpdatesModal';
 import { summarizeVaultHealth } from './utils/vaultIntelligence';
@@ -2015,6 +2015,7 @@ export default function App({
     cookingRecipeRef.current = null;
     setCookingRecipe(null);
     setIsGrabberOpen(false);
+    setGrabberInitialUrl('');
     setIsVaultIntelligenceOpen(false);
     setVaultIntelligenceRecipeId(null);
     activeRefs.current = {
@@ -5895,11 +5896,29 @@ export default function App({
       setVaultView('all');
     }
   }, [shisoVaultCapabilityOverride, shisoVaultCapabilities]);
+  // UI-01: the full-page Recipe Grabber workspace owns the main view while
+  // the shell (desktop rail / mobile navigation / header) remains mounted.
+  // Opening it cleanly closes other full-page routes, filters and menus.
+  const openRecipeGrabber = useCallback((initialUrl?: string) => {
+    setGrabberInitialUrl(initialUrl ?? '');
+    setIsGrabberOpen(true);
+    setIsVaultIntelligenceOpen(false);
+    setVaultIntelligenceRecipeId(null);
+    setIsMoreOpen(false);
+    setIsFilterOpen(false);
+  }, []);
+  const closeRecipeGrabber = useCallback(() => {
+    setIsGrabberOpen(false);
+    setGrabberInitialUrl('');
+  }, []);
+
   // CKI-02: the full-page Vault Intelligence workspace owns the main view. The
   // shell (desktop rail / mobile navigation / header) stays mounted around it.
   // Opening from a recipe selects that recipe in Recovery; opening from global
   // navigation starts at Overview. Nothing here mutates a recipe or selection.
   const openVaultIntelligence = useCallback((recipeId: string | null = null) => {
+    setIsGrabberOpen(false);
+    setGrabberInitialUrl('');
     setVaultIntelligenceRecipeId(recipeId);
     setIsVaultIntelligenceOpen(true);
     setIsMoreOpen(false);
@@ -6700,9 +6719,11 @@ export default function App({
       <SideNav
         activeTab={activeTab}
         vaultIntelligenceActive={isVaultIntelligenceOpen}
+        recipeGrabberActive={isGrabberOpen}
         setActiveTab={(tab) => {
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
+          closeRecipeGrabber();
           setActiveTab(tab);
           setSelectedRecipe(null);
           setIsMoreOpen(false);
@@ -6713,14 +6734,19 @@ export default function App({
         onReconnectVault={handleReconnectVault}
         onOpenConnectVaultModal={() => setIsConnectVaultOpen(true)}
         onOpenNewRecipeModal={() => {
+          closeRecipeGrabber();
           setEditingRecipe(null);
           setIsEditorOpen(true);
         }}
-        onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
+        onOpenRecipeGrabber={() => openRecipeGrabber()}
         onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
-        onShisoOpen={() => shiso.open('global')}
+        onShisoOpen={() => {
+          closeRecipeGrabber();
+          shiso.open('global');
+        }}
         onOpenShisoWorkspace={() => {
+          closeRecipeGrabber();
           shiso.open('global');
           setIsShisoWorkspaceOpen(true);
         }}
@@ -6728,6 +6754,7 @@ export default function App({
         vaultView={vaultView}
         setVaultView={setVaultView}
         onFavorites={() => {
+          closeRecipeGrabber();
           setVaultView('favorites');
           setActiveTab('grid');
           setSelectedRecipe(null);
@@ -6744,6 +6771,7 @@ export default function App({
         setActiveTab={(tab) => {
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
+          closeRecipeGrabber();
           setActiveTab(tab);
           setSelectedRecipe(null);
         }}
@@ -6757,10 +6785,11 @@ export default function App({
         noteCount={notes.length}
         onReconnectVault={handleReconnectVault}
         onOpenNewRecipeModal={() => {
+          closeRecipeGrabber();
           setEditingRecipe(null);
           setIsEditorOpen(true);
         }}
-        onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
+        onOpenRecipeGrabber={() => openRecipeGrabber()}
         onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onRefreshVault={async () => {
@@ -6852,7 +6881,24 @@ export default function App({
             </div>
           </div>
         )}
-        {isVaultIntelligenceOpen ? (
+        {isGrabberOpen ? (
+          <RecipeGrabberWorkspace
+            folderHandle={vaultStatus.folderHandle}
+            imageService={imageService}
+            runSessionAsset={runSessionAssetOperation}
+            initialUrl={grabberInitialUrl}
+            onClose={closeRecipeGrabber}
+            onSaveRecipe={async (savedRecipe) => {
+              await handleSaveRecipe(savedRecipe);
+              setSelectedRecipe(savedRecipe);
+            }}
+            onOpenInEditor={(recipe) => {
+              setEditingRecipe(recipe);
+              setIsEditorOpen(true);
+            }}
+            network={networkAdapter}
+          />
+        ) : isVaultIntelligenceOpen ? (
           <VaultIntelligenceWorkspace
             onClose={closeVaultIntelligence}
             recipes={recipes}
@@ -7246,7 +7292,7 @@ export default function App({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsGrabberOpen(true)}
+                      onClick={() => openRecipeGrabber()}
                       className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-4 text-sm font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors hover:border-[var(--accent-text,#F59E0B)] hover:text-[var(--accent-text,#F59E0B)]"
                     >
                       <Globe2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
@@ -7404,6 +7450,7 @@ export default function App({
         onVault={() => {
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
+          closeRecipeGrabber();
           setVaultView('all');
           setActiveTab('grid');
           setSelectedRecipe(null);
@@ -7415,16 +7462,19 @@ export default function App({
         onStudio={() => {
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
+          closeRecipeGrabber();
           setActiveTab('providers');
           setSelectedRecipe(null);
         }}
         onShiso={() => {
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
+          closeRecipeGrabber();
           shiso.open('global');
         }}
         shisoActive={isShisoWorkspaceOpen}
         vaultIntelligenceActive={isVaultIntelligenceOpen}
+        recipeGrabberActive={isGrabberOpen}
         onMore={() => setIsMoreOpen(true)}
       />
 
@@ -7454,7 +7504,7 @@ export default function App({
             {[
               { label: 'New Recipe Note', action: () => { setEditingRecipe(null); setIsEditorOpen(true); } },
               { label: 'Favorites', action: () => { setVaultView('favorites'); setActiveTab('grid'); } },
-              { label: 'Grab from Web', action: () => setIsGrabberOpen(true) },
+              { label: 'Grab from Web', action: () => openRecipeGrabber() },
               { label: 'Vault Intelligence', action: () => openVaultIntelligence(null) },
               { label: 'Meal Planner', action: () => setActiveTab('mealplan') },
               { label: 'Shopping List', action: () => setActiveTab('shopping') },
@@ -7468,6 +7518,8 @@ export default function App({
                 onClick={() => {
                   setIsVaultIntelligenceOpen(false);
                   setVaultIntelligenceRecipeId(null);
+                  setIsGrabberOpen(false);
+                  setGrabberInitialUrl('');
                   item.action();
                   setSelectedRecipe(null);
                   setIsMoreOpen(false);
@@ -7572,7 +7624,7 @@ export default function App({
         isCollectionOperationCurrent={(token) =>
           vaultAuthority.isCurrent(token as VaultSession | null | undefined)
         }
-        onOpenWebGrabber={() => setIsGrabberOpen(true)}
+        onOpenWebGrabber={() => openRecipeGrabber()}
         onDirectVaultConnected={handleDirectVaultConnected}
       />
 
@@ -7580,25 +7632,6 @@ export default function App({
       <AboutUpdatesModal
         isOpen={isAboutUpdatesOpen}
         onClose={() => setIsAboutUpdatesOpen(false)}
-        network={networkAdapter}
-      />
-
-      {/* Web Recipe Grabber Modal */}
-      <RecipeGrabberModal
-        isOpen={isGrabberOpen}
-        folderHandle={vaultStatus.folderHandle}
-        imageService={imageService}
-        runSessionAsset={runSessionAssetOperation}
-        initialUrl={grabberInitialUrl}
-        onClose={() => setIsGrabberOpen(false)}
-        onSaveRecipe={async (savedRecipe) => {
-          await handleSaveRecipe(savedRecipe);
-          setSelectedRecipe(savedRecipe);
-        }}
-        onOpenInEditor={(recipe) => {
-          setEditingRecipe(recipe);
-          setIsEditorOpen(true);
-        }}
         network={networkAdapter}
       />
 
