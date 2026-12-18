@@ -52,6 +52,7 @@ export function RecipeCard({
     /!\[\[?[^\]]*\.(?:jpg|jpeg|png|webp|avif|gif|svg)\]\]?/i.test(recipe.rawMarkdown || '') ||
     /!\[[^\]]*\]\([^\)]*\.(?:jpg|jpeg|png|webp|avif|gif|svg)\)/i.test(recipe.rawMarkdown || '');
 
+  const cardYieldLabel = recipe.yieldLabel?.trim();
   const showPhoto =
     hasExplicitImage &&
     !!imageUrl &&
@@ -164,10 +165,10 @@ export function RecipeCard({
             </div>
             <div>
               <dt className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary,#9CA3AF)]">
-                <Users className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Serves
+                <Users className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> {cardYieldLabel ? 'Yield' : 'Serves'}
               </dt>
               <dd className="mt-1 text-[13px] font-medium text-[var(--text-primary,#F3F4F6)]">
-                {recipe.servings ? recipe.servings : '—'}
+                {cardYieldLabel || (recipe.servings ? recipe.servings : '—')}
               </dd>
             </div>
           </dl>

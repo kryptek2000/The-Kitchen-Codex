@@ -610,9 +610,9 @@ function extractTimeFromNode(node: HtmlNode): { key?: "prepTime" | "cookTime" | 
   const attrValue = getAttr(node, "datetime") || getAttr(node, "content") || "";
   const text = cleanLine(textOf(node));
   if (!key && text) {
-    if (/prep(?:aration)?\s*time/i.test(text)) key = "prepTime";
-    else if (/cook(?:ing)?\s*time/i.test(text)) key = "cookTime";
-    else if (/total\s*time|^\s*time\s*[:\-]/i.test(text)) key = "totalTime";
+    if (/(?:^|\b)prep(?:aration)?(?:\s*time)?\s*[:\-]/i.test(text)) key = "prepTime";
+    else if (/(?:^|\b)cook(?:ing)?(?:\s*time)?\s*[:\-]/i.test(text)) key = "cookTime";
+    else if (/\btotal\s*time\b|^\s*time\s*[:\-]/i.test(text)) key = "totalTime";
   }
   const value = cleanLine(attrValue || text.replace(/^[^:]+:\s*/, ""));
   return { key, value };
@@ -662,13 +662,15 @@ function extractJetpack(root: HtmlNode): RecipeCardData | null {
     else if (key === "cookTime" && !cookTime) cookTime = value;
     else if (key === "totalTime" && !totalTime) totalTime = value;
   }
-  if (!totalTime) {
+  if (!totalTime && !prepTime && !cookTime) {
+    // A generic time container is only a total when no separately labelled
+    // prep/cook time was found anywhere in the card.
     const genericTime = firstNodeWithClass(container, "jetpack-recipe-time");
     if (genericTime) {
       const { key, value } = extractTimeFromNode(genericTime);
-      if (key === "prepTime" && !prepTime) prepTime = value;
-      else if (key === "cookTime" && !cookTime) cookTime = value;
-      else if (value) totalTime = value;
+      if (key === "prepTime") prepTime = value;
+      else if (key === "cookTime") cookTime = value;
+      else if (!key && value) totalTime = value;
     }
   }
 
@@ -711,9 +713,9 @@ function extractJetpack(root: HtmlNode): RecipeCardData | null {
     title,
     description,
     attribution,
-    totalTime: totalTime || prepTime || cookTime,
-    prepTime: prepTime && totalTime ? prepTime : undefined,
-    cookTime: cookTime && totalTime ? cookTime : undefined,
+    prepTime,
+    cookTime,
+    totalTime,
     yieldRaw,
     ingredients,
     ingredientGroups: ingredients.length > 0 ? [{ name: "", ingredients }] : [],

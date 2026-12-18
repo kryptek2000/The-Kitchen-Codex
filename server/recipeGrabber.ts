@@ -17,6 +17,7 @@ import {
   type RecipeCardData,
 } from "./recipeHtml.js";
 
+
 dotenv.config();
 
 export type ExtractionStatus = "complete" | "incomplete";
@@ -236,14 +237,42 @@ export function formatDuration(d?: string | number): string {
 }
 
 /**
- * Preserves authored yield metadata. Ranges ("3 to 6 servings") and descriptive
- * yields ("about 30 cookies") stay as a label without inventing an exact count.
+ * Preserves authored yield metadata. Ranges ("3 to 6 servings") and item/
+ * descriptive yields ("12 cheese balls", "about 30 cookies") stay as a label
+ * without inventing a person-serving count. Only explicit person-serving
+ * yields ("4 servings", "Serves 4", "6 people") become numeric `servings`.
  * Existing parseRecipeYield remains available for callers that need a numeric
  * minimum; extraction uses this richer result.
  */
 export interface ParsedRecipeYield {
   servings?: number;
   yieldLabel?: string;
+}
+
+function parsePersonServingCount(value: string): number | undefined {
+  const cleaned = normalizeWhitespace(value);
+  if (!cleaned) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
+    const numeric = Number(cleaned);
+    return Number.isFinite(numeric) && numeric > 0 ? Math.round(numeric) : undefined;
+  }
+  // Ranges never collapse to an exact serving count.
+  if (/(?:^|\D)\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?(?=\s|$|[^\d])/i.test(cleaned)) {
+    return undefined;
+  }
+  const personPatterns = [
+    /^\s*serves\s+(\d+(?:\.\d+)?)\b/i,
+    /\b(\d+(?:\.\d+)?)\s*(?:servings?|portions?|people|persons?)\b/i,
+    /\b(?:servings?|portions?)\s*[:\-]?\s*(\d+(?:\.\d+)?)\b/i,
+  ];
+  for (const pattern of personPatterns) {
+    const match = cleaned.match(pattern);
+    if (match?.[1]) {
+      const numeric = Number(match[1]);
+      if (Number.isFinite(numeric) && numeric > 0) return Math.round(numeric);
+    }
+  }
+  return undefined;
 }
 
 export function parseRecipeYieldInfo(recipeYield: any): ParsedRecipeYield {
@@ -265,41 +294,28 @@ export function parseRecipeYieldInfo(recipeYield: any): ParsedRecipeYield {
   }
   if (labels.length === 0) return {};
 
-  // A range is meaningful source metadata; never collapse it to one exact count.
+  // An authored range is meaningful source metadata; never collapse it to one
+  // exact count, even when the range is measured in servings.
   const rangeLabel = labels.find((label) =>
     /(?:^|\D)\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?(?=\s|$|[^\d])/i.test(label)
   );
-  const descriptiveLabel = labels.find((label) => !/^\d+(?:\.\d+)?$/.test(label));
-  const yieldLabel = rangeLabel ?? descriptiveLabel;
   if (rangeLabel) return { yieldLabel: rangeLabel };
 
-  let servings: number | undefined;
-  for (const label of labels) {
-    if (servings !== undefined) break;
-    const specificUnitMatch = label.match(
-      /(\d+)\s*(?:servings?|portions?|people|slices?|pieces?|cookies?|muffins?|biscuits?|bars?|loaves?|items?)\b/i
-    );
-    if (specificUnitMatch) {
-      const num = parseInt(specificUnitMatch[1], 10);
-      if (!isNaN(num) && num > 0) {
-        servings = num;
-        break;
-      }
+  const descriptiveLabels = labels.filter((label) => !/^\d+(?:\.\d+)?$/.test(label));
+  if (descriptiveLabels.length > 0) {
+    // Explicit person-serving counts may be represented numerically. Item
+    // yields such as cheese balls, cookies, loaves or pancakes are descriptive
+    // labels, never a fabricated count of people/servings.
+    for (const label of descriptiveLabels) {
+      const personCount = parsePersonServingCount(label);
+      if (personCount !== undefined) return { servings: personCount };
     }
-    const anyIntMatch = label.match(/\b(\d+)\b/);
-    if (anyIntMatch) {
-      const num = parseInt(anyIntMatch[1], 10);
-      if (!isNaN(num) && num > 0) {
-        servings = num;
-        break;
-      }
-    }
+    return { yieldLabel: descriptiveLabels[0] };
   }
 
-  return {
-    ...(servings !== undefined ? { servings } : {}),
-    ...(yieldLabel ? { yieldLabel } : {}),
-  };
+  const numeric = Number(labels[0]);
+  if (Number.isFinite(numeric) && numeric > 0) return { servings: Math.round(numeric) };
+  return {};
 }
 
 /**
@@ -767,7 +783,7 @@ function buildResultFromCard(
     difficulty: "Medium",
     prepTime: formatDuration(card.prepTime),
     cookTime: formatDuration(card.cookTime),
-    totalTime: formatDuration(card.totalTime ?? card.prepTime ?? card.cookTime),
+    totalTime: formatDuration(card.totalTime),
     servings: yieldInfo.servings,
     yieldLabel: yieldInfo.yieldLabel,
     calories: undefined,
@@ -822,7 +838,7 @@ function mergeCardIntoResult(
   }
   if (!merged.prepTime) merged.prepTime = formatDuration(card.prepTime);
   if (!merged.cookTime) merged.cookTime = formatDuration(card.cookTime);
-  if (!merged.totalTime) merged.totalTime = formatDuration(card.totalTime ?? card.prepTime ?? card.cookTime);
+  if (!merged.totalTime) merged.totalTime = formatDuration(card.totalTime);
   if (merged.servings === undefined && !merged.yieldLabel && card.yieldRaw) {
     let yieldRaw = cleanPlainText(card.yieldRaw);
     if (/^\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?$/i.test(yieldRaw)) yieldRaw = `${yieldRaw} servings`;
@@ -873,7 +889,7 @@ ${recipe.ratingSource ? `rating_source: ${recipe.ratingSource}` : ''}
   if (recipe.totalTime) {
     md += `total_time: "${recipe.totalTime}"\n`;
   }
-  if (recipe.servings !== undefined) {
+  if (recipe.servings !== undefined && !recipe.yieldLabel) {
     md += `servings: ${recipe.servings}\n`;
   }
   if (recipe.yieldLabel) {

@@ -447,6 +447,12 @@ export function normalizeCanonicalRecipe(
     totalTimeDisplay: input.timings?.totalTimeDisplay || formatMinutesToDisplay(totalMinutes),
   };
 
+  const rawYieldLabel = input.metadata?.yieldLabel;
+  const yieldLabel =
+    typeof rawYieldLabel === 'string' && rawYieldLabel.trim()
+      ? rawYieldLabel.trim()
+      : undefined;
+
   // Metadata normalization
   const metadata: RecipeMetadata = {
     tags: normalizeTags(input.metadata?.tags ?? (input as any).tags),
@@ -456,8 +462,16 @@ export function normalizeCanonicalRecipe(
     difficulty: normalizeDifficulty(input.metadata?.difficulty || input.difficulty),
     rating: normalizeRating(input.metadata?.rating ?? input.rating),
     isFavorite: Boolean(input.metadata?.isFavorite ?? (input as any).isFavorite),
-    servings: typeof input.metadata?.servings === 'number' ? input.metadata.servings : typeof input.servings === 'number' ? input.servings : null,
+    servings:
+      yieldLabel
+        ? null
+        : typeof input.metadata?.servings === 'number'
+          ? input.metadata.servings
+          : typeof input.servings === 'number'
+            ? input.servings
+            : null,
     yieldUnit: input.metadata?.yieldUnit || 'servings',
+    ...(yieldLabel ? { yieldLabel } : {}),
     image: input.metadata?.image || (input as any).image,
   };
 

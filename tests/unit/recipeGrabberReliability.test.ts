@@ -4,9 +4,15 @@ import {
   extractJsonLd,
   grabRecipeFromWeb,
   parseRecipeFromJsonLd,
+  parseRecipeYieldInfo,
 } from "../../server/recipeGrabber";
 import { decodeHtmlEntities, extractRecipeCard } from "../../server/recipeHtml";
 import { getGemini } from "../../server/geminiClient.js";
+import {
+  parseObsidianRecipeMarkdown,
+  serializeRecipeToObsidianMarkdown,
+} from "../../src/utils/markdownParser";
+import type { ObsidianRecipe } from "../../src/types";
 
 vi.mock("../../server/geminiClient.js", () => ({ getGemini: vi.fn(() => null) }));
 
@@ -286,7 +292,7 @@ describe("RGI-01 — mandatory owner regression: RecipeTin Eats cheese balls", (
     expect(result.instructions.map((step) => step.text).join(" ")).not.toMatch(/refrigerate 30 min\. Roll/);
     expect(result.instructions[0].text).toContain("Option 1 or 2");
     expect(result.totalTime).toBe("44 mins");
-    expect(result.servings).toBe(12);
+    expect(result.servings).toBeUndefined();
     expect(result.yieldLabel).toBe("12 cheese balls");
     expect(result.extractionStatus).toBe("complete");
     expect(result.extractionMethod).toBe("json-ld+recipe-card:wprm");
@@ -394,6 +400,24 @@ Serve immediately with toast.`;
     expect(result.servings).toBeUndefined();
   });
 
+  it("preserves person-serving counts but never converts item or range yields into a count", () => {
+    expect(parseRecipeYieldInfo("4 servings")).toEqual({ servings: 4 });
+    expect(parseRecipeYieldInfo("Serves 4")).toEqual({ servings: 4 });
+    expect(parseRecipeYieldInfo("6 people")).toEqual({ servings: 6 });
+    expect(parseRecipeYieldInfo(["12", "12 cheese balls"])).toEqual({
+      yieldLabel: "12 cheese balls",
+    });
+    expect(parseRecipeYieldInfo("about 30 cookies")).toEqual({
+      yieldLabel: "about 30 cookies",
+    });
+    expect(parseRecipeYieldInfo("1 loaf (16 pieces)")).toEqual({
+      yieldLabel: "1 loaf (16 pieces)",
+    });
+    expect(parseRecipeYieldInfo("3 to 6 servings")).toEqual({
+      yieldLabel: "3 to 6 servings",
+    });
+  });
+
   it("does not invoke the AI provider for complete pasted text with explicit sections", async () => {
     const generateContent = vi.fn();
     vi.mocked(getGemini).mockClear();
@@ -458,5 +482,276 @@ Instructions
     expect(micro.ingredients).toHaveLength(2);
     expect(micro.instructions).toHaveLength(2);
     expect(micro.notes).toBe("Season at the end.");
+  });
+});
+
+function recipeForCanonicalSave(
+  grabbed: Awaited<ReturnType<typeof grabRecipeFromWeb>>,
+  extra: Partial<ObsidianRecipe> = {}
+): Partial<ObsidianRecipe> {
+  return {
+    id: "rgi01-roundtrip",
+    title: grabbed.title,
+    fileName: `${grabbed.title}.md`,
+    filePath: `${grabbed.title}.md`,
+    rawMarkdown: "",
+    tags: grabbed.tags,
+    category: grabbed.category,
+    cuisine: grabbed.cuisine,
+    difficulty: grabbed.difficulty,
+    prepTime: grabbed.prepTime,
+    cookTime: grabbed.cookTime,
+    totalTime: grabbed.totalTime,
+    servings: grabbed.servings,
+    yieldLabel: grabbed.yieldLabel,
+    rating: grabbed.rating,
+    ratingSource: grabbed.ratingSource,
+    source: grabbed.source,
+    image: grabbed.image,
+    ingredients: grabbed.ingredients,
+    instructions: grabbed.instructions.map((step) => ({
+      stepNumber: step.stepNumber,
+      text: step.text,
+      isCompleted: false,
+    })),
+    description: grabbed.description,
+    notes: grabbed.notes,
+    callouts: grabbed.callouts,
+    dataviewFields: {},
+    wikilinks: [],
+    ...extra,
+  };
+}
+
+describe("RGI-01-F1 A1 — canonical yield label save and reopen", () => {
+  it("keeps Crispy Cheese Balls as 12 cheese balls after canonical save and reopen", async () => {
+    const grabbed = await grabRecipeFromWeb({
+      html: RECIPETIN_HTML,
+      url: "https://www.recipetineats.com/crispy-cheese-balls/",
+    });
+    expect(grabbed.servings).toBeUndefined();
+    expect(grabbed.yieldLabel).toBe("12 cheese balls");
+
+    const selectedOption = grabbed.ingredientChoices![0].options[0];
+    const saved = serializeRecipeToObsidianMarkdown(
+      recipeForCanonicalSave(grabbed, {
+        ingredients: [...grabbed.ingredients, ...selectedOption.ingredients],
+      })
+    );
+
+    expect(saved).toMatch(/^yield:\s*["']?12 cheese balls["']?\s*$/m);
+    expect(saved).not.toMatch(/^servings:\s*\d/m);
+    expect(saved).not.toMatch(/^serving:\s*\d/m);
+
+    const reopened = parseObsidianRecipeMarkdown(
+      saved,
+      "Crispy Cheese Balls.md",
+      "Crispy Cheese Balls.md"
+    );
+    expect(reopened).not.toBeNull();
+    expect(reopened!.title).toBe("JB's Crispy Cheese Balls");
+    expect(reopened!.servings).toBeUndefined();
+    expect(reopened!.yieldLabel).toBe("12 cheese balls");
+    expect(reopened!.nutrition?.servings).toBeUndefined();
+    const reopenedOriginals = reopened!.ingredients.map((ingredient) => ingredient.original);
+    expect(reopenedOriginals).toContain("125g mozzarella cheese, shredded");
+    expect(reopenedOriginals).toContain("50g aged cheddar cheese, shredded");
+    expect(reopenedOriginals).not.toContain("175g shredded cheese blend");
+    expect(reopened!.instructions).toHaveLength(2);
+
+    const savedAgain = serializeRecipeToObsidianMarkdown(reopened!);
+    expect(savedAgain).toMatch(/^yield:\s*["']?12 cheese balls["']?\s*$/m);
+    expect(savedAgain).not.toMatch(/^servings:\s*\d/m);
+  });
+
+  it("preserves a yield range through canonical save/reopen and ignores stale numeric servings", () => {
+    const rangeMarkdown = serializeRecipeToObsidianMarkdown({
+      id: "shakshuka-range",
+      title: "Shakshuka",
+      fileName: "Shakshuka.md",
+      filePath: "Shakshuka.md",
+      rawMarkdown: "",
+      tags: ["food/recipes"],
+      category: "Main Course",
+      cuisine: "Middle Eastern",
+      difficulty: "Medium",
+      prepTime: "",
+      cookTime: "",
+      totalTime: "45 minutes",
+      servings: undefined,
+      yieldLabel: "3 to 6 servings",
+      rating: 0,
+      ingredients: [
+        { original: "1/4 cup olive oil", name: "olive oil" },
+        { original: "6 eggs", name: "eggs" },
+      ],
+      instructions: [{ stepNumber: 1, text: "Cook the sauce.", isCompleted: false }],
+      callouts: [],
+      dataviewFields: {},
+      wikilinks: [],
+    });
+    expect(rangeMarkdown).toMatch(/^yield:\s*["']?3 to 6 servings["']?\s*$/m);
+    expect(rangeMarkdown).not.toMatch(/^servings:/m);
+
+    const reopened = parseObsidianRecipeMarkdown(rangeMarkdown, "Shakshuka.md", "Shakshuka.md");
+    expect(reopened).not.toBeNull();
+    expect(reopened!.servings).toBeUndefined();
+    expect(reopened!.yieldLabel).toBe("3 to 6 servings");
+    expect(reopened!.instructions).toHaveLength(1);
+
+    // Existing notes from the first RGI candidate may contain both keys. The
+    // authored descriptive yield remains authoritative on reopen.
+    const legacyDualYieldNote = `---
+title: Crispy Cheese Balls
+servings: 12
+yield: "12 cheese balls"
+---
+
+# Crispy Cheese Balls
+
+## Ingredients
+- 125g mozzarella cheese
+- 1 large egg
+
+## Instructions
+1. Mix and fry until golden.
+`;
+    const legacyReopened = parseObsidianRecipeMarkdown(
+      legacyDualYieldNote,
+      "Crispy Cheese Balls.md",
+      "Crispy Cheese Balls.md"
+    );
+    expect(legacyReopened?.servings).toBeUndefined();
+    expect(legacyReopened?.yieldLabel).toBe("12 cheese balls");
+    const cleanedLegacy = serializeRecipeToObsidianMarkdown(legacyReopened!);
+    expect(cleanedLegacy).toMatch(/^yield:\s*["']?12 cheese balls["']?\s*$/m);
+    expect(cleanedLegacy).not.toMatch(/^servings:\s*\d/m);
+  });
+});
+
+function jetpackTimeOnlyCard(timeMarkup: string, title: string): string {
+  return `<html><body>
+    <div class="hrecipe h-recipe jetpack-recipe" itemscope itemtype="https://schema.org/Recipe">
+      <h3 class="jetpack-recipe-title">${title}</h3>
+      <ul class="jetpack-recipe-meta">
+        <li class="jetpack-recipe-time">${timeMarkup}</li>
+        <li class="jetpack-recipe-servings"><strong>Servings: </strong>4</li>
+      </ul>
+      <div class="jetpack-recipe-content">
+        <div class="jetpack-recipe-ingredients"><ul>
+          <li class="jetpack-recipe-ingredient" itemprop="recipeIngredient">1 cup broth</li>
+        </ul></div>
+        <div class="jetpack-recipe-directions e-instructions"><p>Simmer the broth until warm.</p></div>
+      </div>
+    </div>
+  </body></html>`;
+}
+
+function wprmTimeOnlyCard(timeMarkup: string, title: string): string {
+  return `<html><body>
+    <div class="wprm-recipe-container"><div class="wprm-recipe">
+      <h2 class="wprm-recipe-name">${title}</h2>
+      <div class="wprm-recipe-ingredients-container">
+        <ul><li class="wprm-recipe-ingredient"><input class="wprm-checkbox" aria-label="1 cup broth" /></li></ul>
+      </div>
+      <div class="wprm-recipe-instructions-container">
+        <div class="wprm-recipe-instruction-text">Simmer the broth until warm.</div>
+      </div>
+      ${timeMarkup}
+    </div></div>
+  </body></html>`;
+}
+
+function mergedJsonLdTimingHtml(
+  jsonLdTiming: Record<string, string>,
+  cardHtml: string
+): string {
+  return `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "Recipe",
+    name: "Merged Timing Recipe",
+    recipeIngredient: ["1 cup broth"],
+    recipeInstructions: ["Simmer the broth until warm."],
+    ...jsonLdTiming,
+  })}</script></head><body>${cardHtml.replace(/^<html>[\s\S]*?<body>|<\/body>[\s\S]*$/gi, "")}</body></html>`;
+}
+
+describe("RGI-01-F1 A2 — authored timing fidelity without total-time inference", () => {
+  it("keeps Jetpack prep-only and cook-only times and leaves unauthorized total time absent", async () => {
+    const prepHtml = jetpackTimeOnlyCard("<strong>Prep:</strong> 10 mins", "Prep Only Jetpack");
+    const prepCard = extractRecipeCard(prepHtml);
+    expect(prepCard?.prepTime).toBe("10 mins");
+    expect(prepCard?.cookTime).toBeUndefined();
+    expect(prepCard?.totalTime).toBeUndefined();
+    const prepResult = await grabRecipeFromWeb({ html: prepHtml });
+    expect(prepResult.prepTime).toBe("10 mins");
+    expect(prepResult.cookTime).toBe("");
+    expect(prepResult.totalTime).toBe("");
+    expect(prepResult.extractionStatus).toBe("complete");
+
+    const cookHtml = jetpackTimeOnlyCard("<strong>Cook:</strong> 25 mins", "Cook Only Jetpack");
+    const cookCard = extractRecipeCard(cookHtml);
+    expect(cookCard?.prepTime).toBeUndefined();
+    expect(cookCard?.cookTime).toBe("25 mins");
+    expect(cookCard?.totalTime).toBeUndefined();
+    const cookResult = await grabRecipeFromWeb({ html: cookHtml });
+    expect(cookResult.prepTime).toBe("");
+    expect(cookResult.cookTime).toBe("25 mins");
+    expect(cookResult.totalTime).toBe("");
+    expect(cookResult.extractionStatus).toBe("complete");
+  });
+
+  it("keeps WPRM prep-only and cook-only times without fabricating total time", async () => {
+    const prepHtml = wprmTimeOnlyCard(
+      '<div class="wprm-recipe-prep-time-container">Prep Time: 12 mins</div>',
+      "Prep Only WPRM"
+    );
+    const prepCard = extractRecipeCard(prepHtml);
+    expect(prepCard?.prepTime).toBe("12 mins");
+    expect(prepCard?.cookTime).toBeUndefined();
+    expect(prepCard?.totalTime).toBeUndefined();
+    const prepResult = await grabRecipeFromWeb({ html: prepHtml });
+    expect(prepResult.prepTime).toBe("12 mins");
+    expect(prepResult.cookTime).toBe("");
+    expect(prepResult.totalTime).toBe("");
+
+    const cookHtml = wprmTimeOnlyCard(
+      '<div class="wprm-recipe-cook-time-container">Cook Time: 18 mins</div>',
+      "Cook Only WPRM"
+    );
+    const cookCard = extractRecipeCard(cookHtml);
+    expect(cookCard?.prepTime).toBeUndefined();
+    expect(cookCard?.cookTime).toBe("18 mins");
+    expect(cookCard?.totalTime).toBeUndefined();
+    const cookResult = await grabRecipeFromWeb({ html: cookHtml });
+    expect(cookResult.prepTime).toBe("");
+    expect(cookResult.cookTime).toBe("18 mins");
+    expect(cookResult.totalTime).toBe("");
+  });
+
+  it("does not infer total time when merging JSON-LD with a prep-only or cook-only card", async () => {
+    const prepMergedHtml = mergedJsonLdTimingHtml(
+      { prepTime: "PT10M" },
+      wprmTimeOnlyCard(
+        '<div class="wprm-recipe-prep-time-container">Prep Time: 10 mins</div>',
+        "Merged Prep"
+      )
+    );
+    const prepMerged = await grabRecipeFromWeb({ html: prepMergedHtml });
+    expect(prepMerged.prepTime).toBe("10 mins");
+    expect(prepMerged.cookTime).toBe("");
+    expect(prepMerged.totalTime).toBe("");
+
+    const cookMergedHtml = mergedJsonLdTimingHtml(
+      { cookTime: "PT20M" },
+      wprmTimeOnlyCard(
+        '<div class="wprm-recipe-cook-time-container">Cook Time: 20 mins</div>',
+        "Merged Cook"
+      )
+    );
+    const cookMerged = await grabRecipeFromWeb({ html: cookMergedHtml });
+    expect(cookMerged.prepTime).toBe("");
+    expect(cookMerged.cookTime).toBe("20 mins");
+    expect(cookMerged.totalTime).toBe("");
   });
 });

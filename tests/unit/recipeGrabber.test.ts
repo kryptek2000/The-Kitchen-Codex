@@ -246,7 +246,8 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
       expect(result.prepTime).toBe("45 mins");
       expect(result.cookTime).toBe("20 mins");
       expect(result.totalTime).toBe("1 hr 5 mins");
-      expect(result.servings).toBe(12);
+      expect(result.servings).toBeUndefined();
+      expect(result.yieldLabel).toBe("12 croissants");
       expect(result.calories).toBe("320 kcal");
       expect(result.instructions).toHaveLength(4);
       expect(result.instructions[0].text).toContain("Mix flour");
@@ -373,11 +374,10 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
       expect(result!.rawMarkdown).not.toMatch(/servings:\s*\d/);
     });
 
-    it("Test B: exact yields resolve numerically and ranges stay ranges without fabrication", () => {
+    it("Test B: exact person yields resolve numerically while ranges/item yields stay labels", () => {
       const exactCases: Array<[string, number]> = [
         ["4 servings", 4],
         ["Serves 4", 4],
-        ["Makes 24 cookies", 24],
       ];
       for (const [yieldStr, expected] of exactCases) {
         const r = parseRecipeFromJsonLd([{
@@ -389,10 +389,17 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
         }]);
         expect(r?.servings).toBe(expected);
       }
-      for (const yieldStr of ["4 to 6 servings", "4-6 servings"]) {
+      const descriptiveYields = [
+        "Makes 24 cookies",
+        "4 to 6 servings",
+        "4-6 servings",
+        "12 cheese balls",
+        "1 loaf (16 pieces)",
+      ];
+      for (const yieldStr of descriptiveYields) {
         const r = parseRecipeFromJsonLd([{
           "@type": "Recipe",
-          name: "Yield Range Recipe",
+          name: "Yield Label Recipe",
           recipeYield: yieldStr,
           recipeIngredient: ["1 cup flour"],
           recipeInstructions: ["Mix."],

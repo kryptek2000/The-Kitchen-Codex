@@ -191,7 +191,10 @@ describe('RGI-01 — Recipe Grabber wording and honest review states', () => {
     expect(saved.ingredients.map((ingredient) => ingredient.original)).not.toContain(
       '175g shredded cheese blend',
     );
+    expect(saved.yieldLabel).toBe('3 to 6 servings');
+    expect(saved.servings).toBeUndefined();
     expect(saved.rawMarkdown).toContain('3 to 6 servings');
+    expect(saved.rawMarkdown).not.toMatch(/^servings:\s*\d/m);
     expect(saved.rawMarkdown).not.toContain('175g shredded cheese blend');
   });
 

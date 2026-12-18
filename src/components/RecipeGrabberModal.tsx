@@ -526,6 +526,12 @@ export function RecipeGrabberWorkspace({
     const fallbackSource = inputMode === 'url' ? urlInput.trim() : '';
     const sourceAttribution =
       (grabbedData.source || fallbackSource || 'Web Grabber').trim() || 'Web Grabber';
+    const yieldLabelPreserved =
+      grabbedData.yieldLabel &&
+      (editServings === undefined || editServings === grabbedData.servings)
+        ? grabbedData.yieldLabel.trim()
+        : undefined;
+    const persistedServings = yieldLabelPreserved ? undefined : editServings;
 
     return {
       title: cleanTitle,
@@ -535,7 +541,8 @@ export function RecipeGrabberWorkspace({
       cuisine: editCuisine.trim() || 'General',
       category: editCategory.trim() || 'Main Course',
       difficulty: editDifficulty,
-      servings: editServings,
+      servings: persistedServings,
+      ...(yieldLabelPreserved ? { yieldLabel: yieldLabelPreserved } : {}),
       prepTime: editPrepTime.trim() || undefined,
       cookTime: editCookTime.trim() || undefined,
       totalTime: grabbedData.totalTime.trim() || undefined,
@@ -555,10 +562,6 @@ export function RecipeGrabberWorkspace({
       callouts: grabbedData.callouts,
       description: grabbedData.description.trim() || undefined,
       notes: (grabbedData.notes || '').trim() || undefined,
-      ...(grabbedData.yieldLabel &&
-      (editServings === undefined || editServings === grabbedData.servings)
-        ? { frontmatter: { yield: grabbedData.yieldLabel } }
-        : {}),
       lastModified: new Date().toISOString().split('T')[0],
     };
   };
