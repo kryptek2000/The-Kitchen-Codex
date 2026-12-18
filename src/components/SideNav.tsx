@@ -32,6 +32,8 @@ interface SideNavProps {
   onOpenNewRecipeModal: () => void;
   onOpenRecipeGrabber: () => void;
   onOpenVaultIntelligence: () => void;
+  /** Keeps Vault Intelligence visibly active while the full-page workspace is open. */
+  vaultIntelligenceActive?: boolean;
   legacyRecipeCount?: number;
   onShisoOpen: () => void;
   /** C1.7: opens the full-page SHISO workspace. Falls back to compact chat. */
@@ -61,6 +63,7 @@ export function SideNav({
   onOpenNewRecipeModal,
   onOpenRecipeGrabber,
   onOpenVaultIntelligence,
+  vaultIntelligenceActive = false,
   legacyRecipeCount = 0,
   onShisoOpen,
   onOpenShisoWorkspace,
@@ -86,6 +89,7 @@ export function SideNav({
           noteCount > 0 ? ` · ${noteCount} ${noteCount === 1 ? 'note' : 'notes'}` : ''
         }`
       : `Starter cookbook · ${recipeCount} ${recipeCount === 1 ? 'recipe' : 'recipes'}`;
+  const navActive = (condition: boolean) => !vaultIntelligenceActive && condition;
   const statusTone = needsReconnect
     ? 'text-[var(--text-primary,#F3F4F6)]'
     : vaultStatus.isConnected
@@ -106,8 +110,8 @@ export function SideNav({
         <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">Library</div>
         <button
           id="nav-recipe-vault"
-          aria-current={activeTab === 'grid' && vaultView === 'all' ? 'page' : undefined}
-          className={navItem(activeTab === 'grid' && vaultView === 'all')}
+          aria-current={navActive(activeTab === 'grid' && vaultView === 'all') ? 'page' : undefined}
+          className={navItem(navActive(activeTab === 'grid' && vaultView === 'all'))}
           onClick={() => {
             setVaultView?.('all');
             setActiveTab('grid');
@@ -117,8 +121,8 @@ export function SideNav({
         </button>
         <button
           id="nav-favorites"
-          aria-current={vaultView === 'favorites' && activeTab === 'grid' ? 'page' : undefined}
-          className={navItem(vaultView === 'favorites' && activeTab === 'grid')}
+          aria-current={navActive(vaultView === 'favorites' && activeTab === 'grid') ? 'page' : undefined}
+          className={navItem(navActive(vaultView === 'favorites' && activeTab === 'grid'))}
           onClick={() => {
             setVaultView?.('favorites');
             setActiveTab('grid');
@@ -126,31 +130,36 @@ export function SideNav({
         >
           <Star className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Favorites
         </button>
-        <button id="nav-dataview-table" aria-current={activeTab === 'dataview' ? 'page' : undefined} className={navItem(activeTab === 'dataview')} onClick={() => setActiveTab('dataview')}>
+        <button id="nav-dataview-table" aria-current={navActive(activeTab === 'dataview') ? 'page' : undefined} className={navItem(navActive(activeTab === 'dataview'))} onClick={() => setActiveTab('dataview')}>
           <Table2 className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Dataview Table
         </button>
         <div className="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">Kitchen</div>
-        <button id="nav-meal-planner" aria-current={activeTab === 'mealplan' ? 'page' : undefined} className={navItem(activeTab === 'mealplan')} onClick={() => setActiveTab('mealplan')}>
+        <button id="nav-meal-planner" aria-current={navActive(activeTab === 'mealplan') ? 'page' : undefined} className={navItem(navActive(activeTab === 'mealplan'))} onClick={() => setActiveTab('mealplan')}>
           <CalendarDays className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Meal Planner
         </button>
-        <button id="nav-shopping-list" aria-current={activeTab === 'shopping' ? 'page' : undefined} className={navItem(activeTab === 'shopping')} onClick={() => setActiveTab('shopping')}>
+        <button id="nav-shopping-list" aria-current={navActive(activeTab === 'shopping') ? 'page' : undefined} className={navItem(navActive(activeTab === 'shopping'))} onClick={() => setActiveTab('shopping')}>
           <ShoppingCart className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Shopping List
         </button>
 
         <div className="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">AI &amp; Companion</div>
-        <button id="nav-ai-studio" aria-current={activeTab === 'providers' ? 'page' : undefined} className={navItem(activeTab === 'providers')} onClick={() => setActiveTab('providers')}>
+        <button id="nav-ai-studio" aria-current={navActive(activeTab === 'providers') ? 'page' : undefined} className={navItem(navActive(activeTab === 'providers'))} onClick={() => setActiveTab('providers')}>
           <BrainCircuit className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> AI Studio
         </button>
         <button
           id="nav-chat-with-shiso"
           onClick={onOpenShisoWorkspace ?? onShisoOpen}
           aria-label="Chat with SHISO"
-          aria-current={shisoActive ? 'page' : undefined}
-          className={navItem(shisoActive)}
+          aria-current={navActive(shisoActive) ? 'page' : undefined}
+          className={navItem(navActive(shisoActive))}
         >
           <ShisoAvatar form="compact" state="idle" className="kc-shiso-nav-avatar" /> Chat with SHISO
         </button>
-        <button className={navItem(false)} onClick={onOpenVaultIntelligence}>
+        <button
+          id="nav-vault-intelligence"
+          aria-current={vaultIntelligenceActive ? 'page' : undefined}
+          className={navItem(vaultIntelligenceActive)}
+          onClick={onOpenVaultIntelligence}
+        >
           <BrainCircuit className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Vault Intelligence
           {legacyRecipeCount > 0 && (
             <span className="ml-auto text-[10px] px-1.5 py-0.2 rounded-full bg-purple-500 text-black font-bold">
@@ -160,7 +169,7 @@ export function SideNav({
         </button>
 
         <div className="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">Tools</div>
-        <button id="nav-themes" aria-current={activeTab === 'themes' ? 'page' : undefined} className={navItem(activeTab === 'themes')} onClick={() => setActiveTab('themes')}>
+        <button id="nav-themes" aria-current={navActive(activeTab === 'themes') ? 'page' : undefined} className={navItem(navActive(activeTab === 'themes'))} onClick={() => setActiveTab('themes')}>
           <Palette className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Themes
         </button>
         <button className={navItem(false)} onClick={onOpenConnectVaultModal}>
