@@ -53,6 +53,7 @@ import {
   captureShisoTaskEvidence,
   createShisoTaskEvidenceStore,
   formatShisoTaskEvidenceGap,
+  formatShisoTaskEvidenceLimitation,
   pendingShisoTaskEvidenceGap,
   renderShisoTaskEvidence,
   renderShisoUserTaskEvidence,
@@ -87,15 +88,22 @@ function contextualToolContext(
   overrides: {
     readonly turnRestrictions?: ShisoTurnRestrictions;
     readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding;
+    readonly suppressVaultBackedRecipe?: boolean;
   },
 ): ShisoToolContext {
   const hasRestrictions = overrides.turnRestrictions !== undefined;
   const hasBinding = overrides.trustedCookingEvidenceBinding !== undefined;
-  if (!hasRestrictions && !hasBinding) return ctx;
+  const prohibitVaultAccess = overrides.turnRestrictions?.prohibitVaultAccess === true;
+  const suppressRecipe = overrides.suppressVaultBackedRecipe === true;
+  if (!hasRestrictions && !hasBinding && !prohibitVaultAccess && !suppressRecipe) return ctx;
   return new Proxy(ctx, {
     get(target, property, receiver) {
       if (property === 'turnRestrictions' && hasRestrictions) return overrides.turnRestrictions;
       if (property === 'trustedCookingEvidenceBinding' && hasBinding) return overrides.trustedCookingEvidenceBinding;
+      // Explicit no-Vault authority: hide the Vault capability and any
+      // Vault-backed recipe fallback from every capability in this turn.
+      if (property === 'vault' && prohibitVaultAccess) return undefined;
+      if (property === 'recipe' && suppressRecipe) return null;
       return Reflect.get(target, property, receiver);
     },
     getOwnPropertyDescriptor(target, property) {
@@ -105,12 +113,20 @@ function contextualToolContext(
       if (property === 'trustedCookingEvidenceBinding' && hasBinding) {
         return { value: overrides.trustedCookingEvidenceBinding, enumerable: true, configurable: true, writable: false };
       }
+      if (property === 'vault' && prohibitVaultAccess) {
+        return { value: undefined, enumerable: true, configurable: true, writable: false };
+      }
+      if (property === 'recipe' && suppressRecipe) {
+        return { value: null, enumerable: true, configurable: true, writable: false };
+      }
       return Reflect.getOwnPropertyDescriptor(target, property);
     },
     ownKeys(target) {
       const keys = Reflect.ownKeys(target);
       if (hasRestrictions && !keys.includes('turnRestrictions')) keys.push('turnRestrictions');
       if (hasBinding && !keys.includes('trustedCookingEvidenceBinding')) keys.push('trustedCookingEvidenceBinding');
+      if (prohibitVaultAccess && !keys.includes('vault')) keys.push('vault');
+      if (suppressRecipe && !keys.includes('recipe')) keys.push('recipe');
       return keys;
     },
   }) as ShisoToolContext;
@@ -1717,7 +1733,7 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
   // Do not call a Vault capability here: availability inspection must not bind
   // or consume the turn's live Vault authority. The recipe context is enough.
   if (ctx.recipe !== null) tools.add('get_current_recipe');
-  if (ctx.vault !== undefined) {
+  if (ctx.vault !== undefined && ctx.turnRestrictions?.prohibitVaultAccess !== true) {
     tools.add('get_vault_status');
     if (ctx.vault.indexRecipes !== undefined) tools.add('get_vault_index');
     tools.add('search_vault_recipes');
@@ -1806,7 +1822,12 @@ export async function runShisoConversationTurn(
    */
   const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
   const turnRestrictions = classifyTurnRestrictions(trimmed);
-  const restrictedToolContext = contextualToolContext(deps.toolContext, { turnRestrictions });
+  const restrictedToolContext = contextualToolContext(deps.toolContext, {
+    turnRestrictions,
+    suppressVaultBackedRecipe: turnRestrictions.prohibitVaultAccess
+      && deps.context.recipe === null
+      && (deps.context.draft === undefined || deps.context.draft === null),
+  });
   if (restrictedToolContext !== deps.toolContext) {
     deps = { ...deps, toolContext: restrictedToolContext };
   }
@@ -1932,7 +1953,7 @@ export async function runShisoConversationTurn(
   /** Set the moment a capability reports a missing prerequisite. */
   let block: ShisoBlock | null = null;
   /** Informational capability availability for the model; the browser still enforces. */
-  const availableTools = availableShisoTools(deps.toolContext);
+  const baseAvailableTools = availableShisoTools(deps.toolContext);
   /**
    * CKI-01-F3: internal evidence-gap continuation state. A reply that only
    * announces future work while verified evidence is structurally incomplete is
@@ -1949,13 +1970,22 @@ export async function runShisoConversationTurn(
   // selection updates this flag below.
   let activeRecipeAvailable = deps.context.recipe !== null
     || (typeof deps.context.recipeKey === 'string' && deps.context.recipeKey.length > 0);
-  const currentEvidenceGap = () => pendingShisoTaskEvidenceGap(trimmed, taskEvidence, {
-    vaultInvestigationAvailable: availableTools.includes('investigate_vault_recipes'),
-    recipeReadAvailable: availableTools.includes('get_vault_recipe'),
-    activeRecipeAvailable,
-    investigationFailed: relationshipInvestigationFailed,
-    attemptedRecipeReadIds,
-  });
+  const currentAvailableTools = (): readonly ShisoToolName[] => {
+    if (!activeRecipeAvailable || baseAvailableTools.includes('get_current_recipe')) return baseAvailableTools;
+    return Object.freeze([...baseAvailableTools, 'get_current_recipe']);
+  };
+  const currentEvidenceGap = () => {
+    const tools = currentAvailableTools();
+    return pendingShisoTaskEvidenceGap(trimmed, taskEvidence, {
+      turnRestrictions,
+      vaultInvestigationAvailable: tools.includes('investigate_vault_recipes'),
+      recipeReadAvailable: tools.includes('get_vault_recipe'),
+      recipePaginationAvailable: tools.includes('get_current_recipe') || tools.includes('select_vault_recipe'),
+      activeRecipeAvailable,
+      investigationFailed: relationshipInvestigationFailed,
+      attemptedRecipeReadIds,
+    });
+  };
   const noteEvidenceToolOutcome = (args: ShisoToolArgs, outcome: ShisoObservation): void => {
     if (args.tool === 'get_vault_recipe') attemptedRecipeReadIds.add(args.recipe_id);
     if (outcome.ok) return;
@@ -2940,7 +2970,7 @@ export async function runShisoConversationTurn(
       // here avoids duplicating the same instruction in the model context.
       history: working.messages.slice(0, -1).slice(-SHISO_LIMITS.maxHistoryMessages),
       ...(continuation !== undefined ? { continuation } : {}),
-      available_tools: availableTools,
+      available_tools: currentAvailableTools(),
       context: boundContext(deps.context),
       ...(observation !== undefined ? { observation } : {}),
       ...(collected.length > 0 ? { collected: Object.freeze([...collected]) } : {}),
@@ -3426,8 +3456,22 @@ export async function runShisoConversationTurn(
     // promise, and no extra invocation budget is added (the ordinary nine-call
     // ceiling and tool-call ceiling remain authoritative).
     const replyEvidenceGap = currentEvidenceGap();
+    const replyDetailIssues = replyEvidenceGap?.detailIssues ?? [];
+    const hasUnreadRecipe = replyDetailIssues.some((issue) => !issue.recorded);
+    const hasUnresolvedLimitation = replyDetailIssues.some((issue) =>
+      issue.recorded && (
+        (issue.ingredientsIncomplete && !issue.ingredientsRetrievable)
+        || (issue.instructionsIncomplete && !issue.instructionsRetrievable)
+      ));
+    // If the only remaining issue is an already-notified, unexpandable partial
+    // recipe record, allow the final reply and attach the factual limitation
+    // below instead of spending the remaining budget re-asking for data the
+    // existing tools cannot retrieve. Unread candidates and paginated
+    // instructions continue through the bounded recovery loop.
+    const acceptNotedLimitation = evidenceRecoveryActive && hasUnresolvedLimitation && !hasUnreadRecipe;
     if (
       replyEvidenceGap !== null
+      && !acceptNotedLimitation
       && !sendFinalize
       && modelInvocations < SHISO_LIMITS.maxModelInvocationsPerTurn
       && toolCalls < SHISO_LIMITS.maxToolCallsPerTurn
@@ -3436,6 +3480,10 @@ export async function runShisoConversationTurn(
       evidenceRecoveryActive = true;
       continue;
     }
+    const replyEvidenceLimitation = replyEvidenceGap !== null
+      && replyDetailIssues.some((issue) => issue.recorded && (issue.ingredientsIncomplete || issue.instructionsIncomplete))
+      ? formatShisoTaskEvidenceLimitation(replyEvidenceGap)
+      : '';
     evidenceRecoveryActive = false;
 
     // A model cannot override the observed correction outcome with a success claim.
@@ -3538,7 +3586,7 @@ export async function runShisoConversationTurn(
     const objectiveGapText = objectiveGapReport();
     const observedTexts = [observedFailureText, applyWithoutSaveText, objectiveGapText]
       .filter((part): part is string => part !== null);
-    const text = saveFallbackText !== null
+    let text = saveFallbackText !== null
       ? [saveFallbackText, ...observedTexts].join('\n\n')
       : observedTexts.length > 0
         ? observedTexts.join('\n\n')
@@ -3549,6 +3597,9 @@ export async function runShisoConversationTurn(
           ? `${correction.summary} ${correction.data['applied_count'] === 0 ? 'No additional source corrections were applied. Suggestions are not validated changes; accepted AI estimates already in the review remain available.' : 'These corrections are in the unsaved review. Use Apply to update the working recipe.'} Nothing was saved to Vault.`
           : `${(correction as { message: string }).message} No nutrition correction was confirmed and nothing was saved.`
         : typeof turn.text === 'string' ? turn.text : '');
+    if (replyEvidenceLimitation.length > 0 && !text.includes(replyEvidenceLimitation)) {
+      text = text.length > 0 ? `${text}\n\n${replyEvidenceLimitation}` : replyEvidenceLimitation;
+    }
     if (text.length === 0) {
       return exhaustedReport('Shiso returned an empty reply.');
     }

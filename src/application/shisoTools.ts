@@ -490,7 +490,8 @@ function getCurrentRecipe(
   instructionOffset = 0,
   instructionLimit = 12,
 ): ShisoObservation {
-  const recipe = ctx.recipe ?? ctx.vault?.getSelectedRecipe();
+  const vaultAccessAllowed = ctx.turnRestrictions?.prohibitVaultAccess !== true;
+  const recipe = ctx.recipe ?? (vaultAccessAllowed ? ctx.vault?.getSelectedRecipe() : null);
   if (recipe === null || recipe === undefined) {
     return fail('get_current_recipe', 'no_active_recipe', 'No recipe is currently open.');
   }
@@ -507,7 +508,7 @@ function getCurrentRecipe(
   const nextOffset = offset + returned;
   const instructionsComplete = nextOffset >= totalSteps;
   const nutrition = activeNutritionForContext(ctx);
-  const selectedVaultRecipe = ctx.vault?.getSelectedRecipe() ?? null;
+  const selectedVaultRecipe = vaultAccessAllowed ? ctx.vault?.getSelectedRecipe() ?? null : null;
   const canonicalRecipeId = selectedVaultRecipe?.id
     ?? (typeof ctx.recipe.identity === 'string' && ctx.recipe.identity.length > 0 ? ctx.recipe.identity : '');
   const canonicalFilePath = selectedVaultRecipe?.file_path ?? '';
@@ -524,7 +525,7 @@ function getCurrentRecipe(
     })),
     instructions: recipe.instructions.map((entry) => ({ text: entry.text })),
   });
-  const canonicalVaultScope = vaultScopeForTool(ctx);
+  const canonicalVaultScope = vaultAccessAllowed ? vaultScopeForTool(ctx) : '';
   return ok('get_current_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients, ${totalSteps} step(s)`, {
     ...(canonicalRecipeId ? { recipe_id: canonicalRecipeId } : {}),
     ...(canonicalFilePath ? { file_path: canonicalFilePath } : {}),
@@ -4411,11 +4412,12 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
  * and the user was left with no idea what to do.
  */
 function getCapabilityStatus(ctx: ShisoToolContext): ShisoObservation {
-  const recipeOpen = ctx.recipe !== null || ctx.vault?.getSelectedRecipe() !== null;
+  const vaultAccessAllowed = ctx.turnRestrictions?.prohibitVaultAccess !== true;
+  const recipeOpen = ctx.recipe !== null || (vaultAccessAllowed && ctx.vault?.getSelectedRecipe() !== null);
   const bundleLoaded = ctx.session !== null;
   const reviewOpen = ctx.nutrition !== null;
   const analysisAvailable = ctx.runAnalysis !== undefined;
-  const vaultStatus = ctx.vault?.getStatus() ?? null;
+  const vaultStatus = vaultAccessAllowed ? ctx.vault?.getStatus() ?? null : null;
 
   const blocked: string[] = [];
   if (!recipeOpen) blocked.push('no_recipe_open');
@@ -4445,7 +4447,7 @@ function getCapabilityStatus(ctx: ShisoToolContext): ShisoObservation {
   // Exactly ONE recovery step, ordered by dependency, so the user is never told
   // to do three things when one unlocks the rest.
   const canLoadItself = !bundleLoaded && ctx.loadBundle !== undefined;
-  const recipeRecovery = ctx.vault !== undefined
+  const recipeRecovery = vaultAccessAllowed && ctx.vault !== undefined
     ? 'search the active Vault and select the intended recipe with me; I do not need you to navigate to its recipe screen.'
     : 'open a recipe first, then ask me again.';
   const recovery =
@@ -4657,7 +4659,9 @@ export function executeShisoTool(
           ? 'The current instruction prohibits applying changes in this turn; nothing was applied or saved.'
           : prohibited === 'recipe'
             ? 'The current instruction prohibits changing the recipe in this turn; nothing was changed.'
-            : 'The current instruction prohibits changing the nutrition review in this turn; nothing was changed.';
+            : prohibited === 'vault'
+              ? 'The current instruction prohibits accessing the Vault in this turn. Nothing was read or changed.'
+              : 'The current instruction prohibits changing the nutrition review in this turn; nothing was changed.';
       return fail(args.tool, 'operation_prohibited', message);
     }
     switch (args.tool) {

@@ -6,12 +6,13 @@
  * model never sees or supplies this verdict. Standing grants remain intact for
  * subsequent turns; this only restricts what the CURRENT turn may do.
  *
- * The four distinct operations are:
+ * The distinct operations are:
  *   - read-only analysis / culinary reasoning (no review/recipe/persistence change)
  *   - working-review modification (`set_cooking_adjustment`, source selection,
  *     review analysis/completion)
  *   - recipe mutation / Apply (`apply_nutrition_review`, recipe edits)
  *   - Save (persistence through the existing Save authority)
+ *   - Vault reads (explicit user prohibition on accessing/searching the Vault)
  */
 
 import { classifySaveIntent } from './saveAuthorization';
@@ -28,6 +29,8 @@ export interface ShisoTurnRestrictions {
   readonly prohibitApply: boolean;
   /** Explicitly prohibits Save/persistence. */
   readonly prohibitSave: boolean;
+  /** Explicitly prohibits reading/searching/inspecting the active Vault. */
+  readonly prohibitVaultAccess: boolean;
   /** True only if at least one restriction is active. */
   readonly restricted: boolean;
 }
@@ -67,6 +70,22 @@ const SAVE_PROHIBITION_PATTERNS: ReadonlyArray<RegExp> = [
   /\b(?:do not|don't|dont|never)\s+(?:apply\s+or\s+)?save\b/i,
 ];
 
+/**
+ * Explicit current-turn prohibitions on touching the recipe Vault. These are
+ * intentionally tied to an access verb + Vault object so ordinary culinary
+ * conversation (including "without sugar" or general comparison) is never
+ * misclassified as a Vault restriction.
+ */
+const VAULT_PROHIBITION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:do not|don't|dont|never|without|no|avoid)\b[^.!?;]{0,60}\b(?:access|accessing|read|reading|use|using|open|opening|search|searching|look(?:ing)?\s+(?:at|in|into|through)|look(?:ing)?|inspect|inspecting|query|querying|browse|browsing|touch|touching|check|checking|consult|consulting|reference|referencing|retrieve|retrieving|scan|scanning|pull|pulling|load|loading|go(?:ing)?\s+into|dig(?:ging)?\s+(?:into|through))\b[^.!?;]{0,40}\b(?:my|the|your|our|any|saved)?\s*(?:vault|recipe\s+vault|vault\s+recipes?|vault\s+data|vault\s+contents?|saved\s+recipes?)\b/i,
+  /\b(?:no|zero|without)\s+(?:any\s+)?(?:vault|recipe\s+vault)\s+(?:access|reads?|reading|lookups?|searches?|searching|queries?|querying|use)\b/i,
+  /\b(?:no|zero)\s+(?:access|reads?|reading|lookups?|searches?|searching|queries?|querying)\s+(?:to|of|into)\s+(?:my|the|any)?\s*(?:vault|recipe\s+vault)\b/i,
+  /\b(?:not|rather than|instead of)\s+(?:my|the)\s+(?:vault|recipe\s+vault)\b/i,
+  /\b(?:leave|keep)\s+(?:my|the)\s+(?:vault|recipe\s+vault)\s+(?:alone|out of this|closed|untouched)\b/i,
+  /\b(?:do not|don't|dont|never|without|no|avoid)\b[^.!?;]{0,60}\b(?:my|the|any)?\s*(?:vault|recipe\s+vault)\b[^.!?;]{0,30}\b(?:access|accessed|read|use|used|open|opened|search|searched|look|looked|inspect|inspected|query|queried|touch|touched|check|checked)\b/i,
+  /\b(?:my|the|any)\s+(?:vault|recipe\s+vault)\b[^.!?;]{0,40}\b(?:should|must|may|can|will)?\s*(?:not|never)\s+(?:be\s+)?(?:accessed|read|used|opened|searched|inspected|queried|touched|checked)\b/i,
+];
+
 export function classifyTurnRestrictions(message: string): ShisoTurnRestrictions {
   const text = typeof message === 'string'
     ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
@@ -86,6 +105,7 @@ export function classifyTurnRestrictions(message: string): ShisoTurnRestrictions
   const prohibitRecipeMutation = readOnly || recipeMutationProhibited;
   const prohibitApply = readOnly || recipeMutationProhibited || applyProhibited;
   const prohibitSave = readOnly || recipeMutationProhibited || applyProhibited || saveProhibited;
+  const prohibitVaultAccess = text.length > 0 && VAULT_PROHIBITION_PATTERNS.some((pattern) => pattern.test(text));
   return Object.freeze({
     version: 'shiso_turn_restrictions_v1',
     readOnly,
@@ -93,12 +113,14 @@ export function classifyTurnRestrictions(message: string): ShisoTurnRestrictions
     prohibitRecipeMutation,
     prohibitApply,
     prohibitSave,
+    prohibitVaultAccess,
     restricted:
       readOnly ||
       prohibitWorkingReviewMutation ||
       prohibitRecipeMutation ||
       prohibitApply ||
-      prohibitSave,
+      prohibitSave ||
+      prohibitVaultAccess,
   });
 }
 
@@ -106,7 +128,8 @@ export type ShisoTurnRestrictionOperation =
   | 'working_review'
   | 'recipe'
   | 'apply'
-  | 'save';
+  | 'save'
+  | 'vault';
 
 const REVIEW_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'select_usda_nutrition_source',
@@ -125,12 +148,24 @@ const RECIPE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'apply_nutrition_review',
 ]);
 
+const VAULT_READ_TOOLS: ReadonlySet<string> = new Set([
+  'get_vault_status',
+  'get_vault_index',
+  'search_vault_recipes',
+  'get_vault_recipe',
+  'select_vault_recipe',
+  'investigate_vault_recipes',
+  'inventory_vault_images',
+]);
+
 /** Returns the prohibited operation class for one tool, or null when allowed. */
 export function prohibitedTurnOperation(
   tool: string,
   restrictions: ShisoTurnRestrictions | undefined,
 ): ShisoTurnRestrictionOperation | null {
-  if (restrictions === undefined || !restrictions.restricted) return null;
+  if (restrictions === undefined) return null;
+  if (restrictions.prohibitVaultAccess && VAULT_READ_TOOLS.has(tool)) return 'vault';
+  if (!restrictions.restricted) return null;
   if (tool === 'save_working_recipe' && restrictions.prohibitSave) return 'save';
   if (tool === 'apply_nutrition_review' && restrictions.prohibitApply) return 'apply';
   if (RECIPE_MUTATION_TOOLS.has(tool) && restrictions.prohibitRecipeMutation) return 'recipe';
