@@ -445,14 +445,16 @@ describe('CKI-01-F4 — partial recipe evidence is never classified as complete'
       instructionsTotal: 4,
       instructionsIncomplete: true,
       instructionsTruncated: true,
-      instructionsRetrievable: true,
+      instructionsRetrievable: false,
+      instructionsPaginationAvailable: false,
     });
     const instruction = formatShisoTaskEvidenceGap(gap!);
     expect(instruction).toContain('incomplete');
     expect(instruction).toContain('1/8 truncated');
     expect(instruction).toContain('0/4 truncated');
     expect(instruction).toMatch(/limitation/i);
-    expect(instruction).toContain('get_current_recipe');
+    expect(instruction).toContain('without changing the active recipe');
+    expect(instruction).not.toContain('select_vault_recipe');
   });
 
   it('detects incomplete counts even without a source truncation flag and accepts complete totals', () => {
@@ -556,9 +558,8 @@ describe('CKI-01-F4 — partial recipe evidence is never classified as complete'
     const { network, calls } = scriptedNetwork([
       toolRequest('investigate_vault_recipes', { mode: 'compare', query: 'salad', limit: 1 }),
       reply('I found the salad recipe and will read the rest of its method next.'),
-      toolRequest('select_vault_recipe', { recipe_id: 'long-salad' }),
-      toolRequest('get_current_recipe', { instruction_offset: 0, instruction_limit: 20 }),
-      toolRequest('get_current_recipe', { instruction_offset: 20, instruction_limit: 20 }),
+      toolRequest('get_vault_recipe', { recipe_id: 'long-salad', instruction_offset: 0, instruction_limit: 20 }),
+      toolRequest('get_vault_recipe', { recipe_id: 'long-salad', instruction_offset: 20, instruction_limit: 20 }),
       reply(finalText),
     ]);
     const outcome = await runShisoConversationTurn(
@@ -571,15 +572,15 @@ describe('CKI-01-F4 — partial recipe evidence is never classified as complete'
     expect(outcome.message).toBe(finalText);
     expect(outcome.toolsUsed).toEqual([
       'investigate_vault_recipes',
-      'select_vault_recipe',
-      'get_current_recipe',
-      'get_current_recipe',
+      'get_vault_recipe',
+      'get_vault_recipe',
     ]);
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(5);
     const firstRecovery = (calls[2]!['continuation'] as Record<string, unknown> | undefined)?.['evidence_gap'];
     expect(String(firstRecovery ?? '')).toContain('instructions 12/30 truncated');
-    expect(String(firstRecovery ?? '')).toContain('get_current_recipe');
-    expect((calls[5]!['continuation'] as Record<string, unknown> | undefined)?.['evidence_gap']).toBeUndefined();
+    expect(String(firstRecovery ?? '')).toContain('read-only paged get_vault_recipe');
+    expect(String(firstRecovery ?? '')).not.toContain('select_vault_recipe');
+    expect((calls[4]!['continuation'] as Record<string, unknown> | undefined)?.['evidence_gap']).toBeUndefined();
     expect(outcome.state.messages).toEqual([
       { role: 'user', text: 'Compare one salad recipe and recommend it.' },
       { role: 'assistant', text: finalText, proposalCount: 0 },

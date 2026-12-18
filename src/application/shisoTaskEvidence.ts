@@ -45,6 +45,8 @@ interface RecipeEvidence {
   instructions: Map<number, string>;
   instructionTotal: number;
   instructionsTruncated: boolean;
+  /** Detail source itself reported truncated instructions (not merely local capture/page coverage). */
+  instructionsSourceTruncated: boolean;
 }
 
 interface KitchenSlotEvidence {
@@ -631,7 +633,11 @@ function instructionCoverageComplete(
   return true;
 }
 
-function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string, unknown>): void {
+function captureRecipeDetails(
+  store: ShisoTaskEvidenceStore,
+  data: Record<string, unknown>,
+  sourceTool: ShisoObservation['tool'],
+): void {
   const {
     title,
     provenance,
@@ -669,7 +675,10 @@ function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string
   const ingredientsTruncated = data['ingredients_truncated'] === true
     || ingredientEntries.length > MAX_INGREDIENTS
     || ingredients.length < ingredientTotal;
-  const instructionsTruncated = data['instructions_truncated'] === true
+  const rawInstructionsTruncated = data['instructions_truncated'] === true;
+  const instructionsSourceTruncated = (sourceTool === 'get_vault_recipe' || sourceTool === 'get_current_recipe')
+    && rawInstructionsTruncated;
+  const instructionsTruncated = rawInstructionsTruncated
     || instructionEntries.length > MAX_INSTRUCTIONS
     || !instructionCoverageComplete(instructions, instructionTotal);
   const declaredEvidence =
@@ -694,6 +703,7 @@ function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string
     instructions,
     instructionTotal,
     instructionsTruncated,
+    instructionsSourceTruncated,
   });
 }
 
@@ -846,19 +856,19 @@ export function captureShisoTaskEvidence(
       captureRecipeDetails(store, {
         ...row,
         ...(vaultScope ? { vault_scope: vaultScope } : {}),
-      });
+      }, 'investigate_vault_recipes');
     }
     const source = asRecord(data['source_recipe']);
     if (source) {
       captureRecipeDetails(store, {
         ...source,
         ...(vaultScope ? { vault_scope: vaultScope } : {}),
-      });
+      }, 'investigate_vault_recipes');
     }
     return;
   }
   if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
-  captureRecipeDetails(store, observation.data);
+  captureRecipeDetails(store, observation.data, observation.tool);
 }
 
 function buildLedgerKitchen(kitchen: KitchenEvidence): ShisoLedgerKitchen {
@@ -1110,6 +1120,7 @@ export interface ShisoTaskEvidenceDetailIssue {
   readonly instructionsIncomplete: boolean;
   readonly instructionsTruncated: boolean;
   readonly instructionsRetrievable: boolean;
+  readonly instructionsPaginationAvailable: boolean;
 }
 
 export interface ShisoTaskEvidenceGap {
@@ -1125,8 +1136,11 @@ export interface ShisoTaskEvidenceGapOptions {
   readonly turnRestrictions?: ShisoTurnRestrictions;
   readonly vaultInvestigationAvailable?: boolean;
   readonly recipeReadAvailable?: boolean;
+  /** Read-only pagination for the CURRENT active recipe (never a candidate switch). */
   readonly recipePaginationAvailable?: boolean;
   readonly activeRecipeAvailable?: boolean;
+  /** Canonical id of the owner's active recipe; only it may use active pagination. */
+  readonly activeRecipeId?: string | null;
   readonly investigationFailed?: boolean;
   readonly attemptedRecipeReadIds?: ReadonlySet<string>;
 }
@@ -1143,7 +1157,7 @@ function normalizedObjective(message: string): string {
     .trim();
 }
 
-function requestedVaultRelationshipMode(message: string): ShisoVaultRelationshipMode | null {
+export function requestedVaultRelationshipMode(message: string): ShisoVaultRelationshipMode | null {
   const text = normalizedObjective(message);
   if (text.length === 0) return null;
   const similarPattern =
@@ -1241,10 +1255,19 @@ function detailIssueFor(
       instructionsIncomplete: false,
       instructionsTruncated: false,
       instructionsRetrievable: false,
+      instructionsPaginationAvailable: false,
     });
   }
   const ingredientsIncomplete = !recipeIngredientsComplete(recipe);
   const instructionsIncomplete = !recipeInstructionsComplete(recipe);
+  const activePaginationAvailable = instructionsIncomplete
+    && options.recipePaginationAvailable === true
+    && typeof options.activeRecipeId === 'string'
+    && options.activeRecipeId.length > 0
+    && options.activeRecipeId === entry.id;
+  const vaultReadPaginationAvailable = instructionsIncomplete
+    && options.recipeReadAvailable !== false
+    && !recipe.instructionsSourceTruncated;
   return Object.freeze({
     id: entry.id,
     title: entry.title || recipe.title || 'Untitled recipe',
@@ -1260,9 +1283,11 @@ function detailIssueFor(
     instructionsTotal: recipe.instructionTotal,
     instructionsIncomplete,
     instructionsTruncated: recipe.instructionsTruncated,
-    // Instructions can be expanded only through the existing selected-recipe
-    // get_current_recipe pagination path.
-    instructionsRetrievable: instructionsIncomplete && options.recipePaginationAvailable === true,
+    // Read-only retrieval only: paged get_vault_recipe by canonical id, or
+    // get_current_recipe pagination when the candidate IS the active recipe.
+    // No automatic candidate selection is ever part of evidence recovery.
+    instructionsRetrievable: activePaginationAvailable || vaultReadPaginationAvailable,
+    instructionsPaginationAvailable: activePaginationAvailable,
   });
 }
 
@@ -1414,10 +1439,14 @@ export function formatShisoTaskEvidenceGap(gap: ShisoTaskEvidenceGap): string {
     actions.push(`read ${unrecorded.length} unread recipe(s) with get_vault_recipe`);
   }
   if (recordedIssues.some((issue) => issue.instructionsIncomplete && issue.instructionsRetrievable)) {
-    actions.push('use select_vault_recipe then paged get_current_recipe for incomplete instructions, or state the remaining limitation');
+    if (recordedIssues.some((issue) => issue.instructionsIncomplete && issue.instructionsPaginationAvailable)) {
+      actions.push('use paged get_current_recipe for the active recipe, or state the remaining limitation');
+    } else {
+      actions.push('use read-only paged get_vault_recipe for incomplete instructions, or state the remaining limitation');
+    }
   }
   if (recordedIssues.some((issue) => issue.ingredientsIncomplete || (issue.instructionsIncomplete && !issue.instructionsRetrievable))) {
-    actions.push('if details remain incomplete, state the limitation in the final answer');
+    actions.push('if details cannot be retrieved without changing the active recipe, state the limitation in the final answer');
   }
   return `Verified Vault evidence is incomplete for ${gap.missing.length} candidate recipe${gap.missing.length === 1 ? '' : 's'}: ${shown}${extra}. ${actions.join('; ')}.`;
 }

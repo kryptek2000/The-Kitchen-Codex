@@ -618,7 +618,12 @@ function searchVaultRecipes(
   );
 }
 
-function getVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservation {
+function getVaultRecipe(
+  ctx: ShisoToolContext,
+  recipeId: string,
+  instructionOffset?: number,
+  instructionLimit?: number,
+): ShisoObservation {
   if (ctx.vault === undefined) return fail('get_vault_recipe', 'vault_unavailable', 'The active Vault capability is not available.');
   const recipe = ctx.vault.getRecipe(recipeId);
   if (recipe === null) return fail('get_vault_recipe', 'vault_recipe_not_found', 'That recipe is not present in the active Vault.');
@@ -634,10 +639,43 @@ function getVaultRecipe(ctx: ShisoToolContext, recipeId: string): ShisoObservati
         ingredients: recipe.ingredients,
         instructions: recipe.instructions,
       });
-  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, {
+  const paged = instructionOffset !== undefined || instructionLimit !== undefined;
+  if (!paged) {
+    return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients`, {
+      ...recipe,
+      recipe_revision: revision,
+      ...(vaultScope ? { vault_scope: vaultScope } : {}),
+    });
+  }
+  const totalSteps = typeof recipe.instructions_total === 'number' && Number.isFinite(recipe.instructions_total)
+    ? Math.max(0, Math.floor(recipe.instructions_total))
+    : recipe.instructions.length;
+  const offset = Math.max(0, Math.min(totalSteps, Math.floor(instructionOffset ?? 0)));
+  const limit = Math.max(1, Math.min(SHISO_LIMITS.maxInstructionPage, Math.floor(instructionLimit ?? 12)));
+  const page = recipe.instructions.slice(offset, offset + limit).map((step, index) => ({
+    index: offset + index,
+    text: step.text.slice(0, SHISO_LIMITS.maxInstructionTextChars),
+    step_ref: step.step_ref,
+    text_truncated: step.text.length > SHISO_LIMITS.maxInstructionTextChars,
+  }));
+  const pageEnd = offset + page.length;
+  const sourceTruncated = recipe.instructions_truncated === true || recipe.instructions.length < totalSteps;
+  const instructionsComplete = !sourceTruncated && pageEnd >= totalSteps;
+  const nextOffset = !instructionsComplete && page.length > 0 && pageEnd < totalSteps && pageEnd < recipe.instructions.length
+    ? pageEnd
+    : null;
+  return ok('get_vault_recipe', `${recipe.title} — ${recipe.ingredients.length} ingredients, instructions ${offset + 1}-${pageEnd} of ${totalSteps}`, {
     ...recipe,
     recipe_revision: revision,
     ...(vaultScope ? { vault_scope: vaultScope } : {}),
+    instructions: page,
+    instructions_total: totalSteps,
+    instructions_offset: offset,
+    instructions_returned: page.length,
+    instructions_complete: instructionsComplete,
+    next_instruction_offset: nextOffset,
+    instructions_page_truncated: !instructionsComplete,
+    instructions_truncated: sourceTruncated,
   });
 }
 
@@ -4674,7 +4712,7 @@ export function executeShisoTool(
       case 'search_vault_recipes':
         return searchVaultRecipes(ctx, args.query, args.field ?? 'all', args.limit ?? SHISO_LIMITS.maxVaultSearchResults, signal);
       case 'get_vault_recipe':
-        return getVaultRecipe(ctx, args.recipe_id);
+        return getVaultRecipe(ctx, args.recipe_id, args.instruction_offset, args.instruction_limit);
       case 'select_vault_recipe':
         return selectVaultRecipe(ctx, args.recipe_id);
       case 'investigate_vault_recipes':

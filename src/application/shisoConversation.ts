@@ -56,6 +56,7 @@ import {
   formatShisoTaskEvidenceLimitation,
   pendingShisoTaskEvidenceGap,
   renderShisoTaskEvidence,
+  requestedVaultRelationshipMode,
   renderShisoUserTaskEvidence,
   serializeShisoTaskEvidence,
 } from './shisoTaskEvidence';
@@ -1723,6 +1724,20 @@ function humanShisoToolLabel(tool: string): string {
 }
 
 /**
+ * True only when the current user message explicitly asks to select/open or
+ * otherwise activate a recipe (including a concrete recipe task). Relationship
+ * comparison/research prompts without such a request are read-only and must
+ * not change the owner's active recipe.
+ */
+function explicitlyRequestsRecipeSelection(message: string): boolean {
+  const text = message.normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (/\b(?:do not|don't|dont|never|without|no|avoid)\b[^.!?;]{0,50}\b(?:select|choose|pick|open|switch|bind|activate|change)\b/i.test(text)) {
+    return false;
+  }
+  return /\b(?:select|choose|pick|open|switch(?:\s+to)?|bind|focus|bring\s+up|make\b[^.!?]{0,30}\b(?:active|current)|set\b[^.!?]{0,30}\b(?:active|current|selected)|use\s+(?:this|that|it|the\s+(?:best|first|selected|active|current|recipe|dish|one))|show(?:\s+me)?\s+(?:the\s+|this\s+|that\s+)?(?:recipe|dish|one)|display\s+(?:the\s+|this\s+|that\s+)?(?:recipe|dish|one)|cook|apply|save|edit|change|modify|scale|correct|generate\s+(?:an?\s+)?image|localize|replace)\b/i.test(text);
+}
+
+/**
  * Read-only availability information for the model. The browser remains the
  * authority: a tool listed here is still validated and may fail closed. The
  * point is to stop the model from guessing about ports that are not mounted on
@@ -1822,6 +1837,8 @@ export async function runShisoConversationTurn(
    */
   const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
   const turnRestrictions = classifyTurnRestrictions(trimmed);
+  const readOnlyRelationshipSelectionBlocked = requestedVaultRelationshipMode(trimmed) !== null
+    && !explicitlyRequestsRecipeSelection(trimmed);
   const restrictedToolContext = contextualToolContext(deps.toolContext, {
     turnRestrictions,
     suppressVaultBackedRecipe: turnRestrictions.prohibitVaultAccess
@@ -1953,7 +1970,10 @@ export async function runShisoConversationTurn(
   /** Set the moment a capability reports a missing prerequisite. */
   let block: ShisoBlock | null = null;
   /** Informational capability availability for the model; the browser still enforces. */
-  const baseAvailableTools = availableShisoTools(deps.toolContext);
+  const rawAvailableTools = availableShisoTools(deps.toolContext);
+  const baseAvailableTools = readOnlyRelationshipSelectionBlocked
+    ? Object.freeze(rawAvailableTools.filter((tool) => tool !== 'select_vault_recipe'))
+    : rawAvailableTools;
   /**
    * CKI-01-F3: internal evidence-gap continuation state. A reply that only
    * announces future work while verified evidence is structurally incomplete is
@@ -1968,8 +1988,10 @@ export async function runShisoConversationTurn(
   // capability at turn start would mark a pure-chat turn as Vault-dependent and
   // let an unrelated lifecycle transition cancel it. A successful in-turn
   // selection updates this flag below.
-  let activeRecipeAvailable = deps.context.recipe !== null
-    || (typeof deps.context.recipeKey === 'string' && deps.context.recipeKey.length > 0);
+  let activeRecipeId = typeof deps.context.recipeKey === 'string' && deps.context.recipeKey.length > 0
+    ? deps.context.recipeKey
+    : null;
+  let activeRecipeAvailable = deps.context.recipe !== null || activeRecipeId !== null;
   const currentAvailableTools = (): readonly ShisoToolName[] => {
     if (!activeRecipeAvailable || baseAvailableTools.includes('get_current_recipe')) return baseAvailableTools;
     return Object.freeze([...baseAvailableTools, 'get_current_recipe']);
@@ -1980,8 +2002,9 @@ export async function runShisoConversationTurn(
       turnRestrictions,
       vaultInvestigationAvailable: tools.includes('investigate_vault_recipes'),
       recipeReadAvailable: tools.includes('get_vault_recipe'),
-      recipePaginationAvailable: tools.includes('get_current_recipe') || tools.includes('select_vault_recipe'),
+      recipePaginationAvailable: tools.includes('get_current_recipe'),
       activeRecipeAvailable,
+      activeRecipeId,
       investigationFailed: relationshipInvestigationFailed,
       attemptedRecipeReadIds,
     });
@@ -3166,7 +3189,14 @@ export async function runShisoConversationTurn(
       if (turn.tool !== 'research_culinary') toolCalls += 1;
       let executed: ShisoObservation;
       let correctionGrantId: string | undefined;
-      if (turn.tool === 'correct_nutrition_ingredient') {
+      if (turn.tool === 'select_vault_recipe' && readOnlyRelationshipSelectionBlocked) {
+        executed = {
+          ok: false,
+          tool: 'select_vault_recipe',
+          code: 'operation_prohibited',
+          message: 'This is a read-only recipe investigation; changing the active recipe requires an explicit user request to select or open a recipe. The active recipe was not changed. Use get_vault_recipe for candidate details.',
+        };
+      } else if (turn.tool === 'correct_nutrition_ingredient') {
         const args = turn.args as { readonly line_ref: string; readonly corrected_text: string };
         const normalize = (value: string): string => value
           .toLowerCase().replace(/[\u2019']/g, '').replace(/[^a-z0-9\s]/g, ' ')
@@ -3382,6 +3412,10 @@ export async function runShisoConversationTurn(
       // introduced.
       if (executed.ok && turn.tool === 'select_vault_recipe') {
         activeRecipeAvailable = true;
+        const selectedId = typeof executed.data['recipe_id'] === 'string'
+          ? executed.data['recipe_id']
+          : turn.args.tool === 'select_vault_recipe' ? turn.args.recipe_id : null;
+        if (selectedId !== null && selectedId.length > 0) activeRecipeId = selectedId;
       }
       if (executed.ok && (turn.tool === 'select_vault_recipe' || turn.tool === 'load_usda_catalog')) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));

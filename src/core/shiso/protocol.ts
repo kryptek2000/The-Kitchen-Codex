@@ -413,7 +413,13 @@ export type ShisoToolArgs =
       readonly field?: 'all' | 'title' | 'ingredient' | 'category' | 'metadata';
       readonly limit?: number;
     }
-  | { readonly tool: 'get_vault_recipe'; readonly recipe_id: string }
+  | {
+      /** Read-only recipe detail by canonical id; optional instruction pagination. */
+      readonly tool: 'get_vault_recipe';
+      readonly recipe_id: string;
+      readonly instruction_offset?: number;
+      readonly instruction_limit?: number;
+    }
   | { readonly tool: 'select_vault_recipe'; readonly recipe_id: string }
   | {
       /**
