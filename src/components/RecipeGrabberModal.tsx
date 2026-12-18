@@ -1,38 +1,57 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Globe,
-  Download,
-  Sparkles,
-  Link as LinkIcon,
-  FileText,
+  AlertCircle,
+  ArrowLeft,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronRight,
   Clock,
+  Download,
+  Edit3,
+  ExternalLink,
+  FileCode,
+  FileText,
+  Flame,
+  FolderDown,
+  Hourglass,
+  Image as ImageIcon,
+  Link as LinkIcon,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
   Users,
   Utensils,
-  ChefHat,
-  CheckCircle2,
-  AlertCircle,
-  X,
-  FileCode,
-  ArrowRight,
-  ExternalLink,
-  Edit3,
-  Flame,
-  BookOpen,
-  Image as ImageIcon,
-  FolderDown,
 } from 'lucide-react';
-import { ObsidianRecipe, ParsedIngredient, RecipeStep, ObsidianCallout } from '../types';
-import { serializeRecipeToObsidianMarkdown, parseObsidianRecipeMarkdown } from '../utils/markdownParser';
-import { saveImageToVaultAssetsCollisionSafe, type SaveImageDeps, type SessionAssetRunner } from '../utils/vaultAssets';
-import { validateRecipeAssetReferences } from '../utils/assetReferences';
+import {
+  ObsidianRecipe,
+  ParsedIngredient,
+  RecipeStep,
+  ObsidianCallout,
+} from '../types';
+import {
+  serializeRecipeToObsidianMarkdown,
+  parseObsidianRecipeMarkdown,
+} from '../utils/markdownParser';
+import {
+  saveImageToVaultAssetsCollisionSafe,
+  cleanImageReference,
+  type SaveImageDeps,
+  type SessionAssetRunner,
+} from '../utils/vaultAssets';
+import {
+  extractImageReferences,
+  validateRecipeAssetReferences,
+} from '../utils/assetReferences';
+import { classifyAssetReference } from '../utils/assetProvenance';
 import { resolveNewRecipeVaultPath } from '../core/vaultPath';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from '../application/aiSelection';
-import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
-import { getRecipeImage } from '../utils/imageHelper';
+import { useVaultImage } from '../hooks/useVaultImage';
+import { LOCAL_RECIPE_IMAGE_PLACEHOLDER } from '../utils/imageHelper';
 
-interface RecipeGrabberModalProps {
-  isOpen: boolean;
+export interface RecipeGrabberWorkspaceProps {
   onClose: () => void;
   onSaveRecipe: (recipe: ObsidianRecipe) => Promise<void> | void;
   onOpenInEditor?: (recipe: ObsidianRecipe) => void;
@@ -44,6 +63,10 @@ interface RecipeGrabberModalProps {
   /** Optional pre-filled URL (e.g. a handoff from Ask My Kitchen web discovery). */
   initialUrl?: string;
   network: NetworkAdapter;
+}
+
+export interface RecipeGrabberModalProps extends RecipeGrabberWorkspaceProps {
+  isOpen: boolean;
 }
 
 interface GrabbedRecipeData {
@@ -58,6 +81,8 @@ interface GrabbedRecipeData {
   servings?: number;
   calories?: string | number;
   rating: number;
+  ratingSource?: 'imported' | 'personal';
+  ratingExplicit?: boolean;
   source: string;
   sourceUrl?: string;
   image?: string;
@@ -92,8 +117,82 @@ const SAMPLE_RECIPES = [
   },
 ];
 
-export function RecipeGrabberModal({
-  isOpen,
+function isSafeHttpUrl(value: string | undefined): value is string {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function hostnameOf(value: string | null): string {
+  if (!value) return '';
+  try {
+    return new URL(value).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+function stripWikilinkMarkup(value: string | undefined): string {
+  return (value || '').replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1');
+}
+
+function normalizeDifficulty(value: unknown): 'Easy' | 'Medium' | 'Hard' {
+  return value === 'Easy' || value === 'Medium' || value === 'Hard' ? value : 'Medium';
+}
+
+function normalizeGrabbedRecipe(raw: GrabbedRecipeData): GrabbedRecipeData {
+  return {
+    ...raw,
+    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title : 'Untitled Recipe',
+    description: typeof raw.description === 'string' ? raw.description : '',
+    cuisine: typeof raw.cuisine === 'string' ? raw.cuisine : 'General',
+    category: typeof raw.category === 'string' ? raw.category : 'Main Course',
+    difficulty: normalizeDifficulty(raw.difficulty),
+    prepTime: typeof raw.prepTime === 'string' ? raw.prepTime : '',
+    cookTime: typeof raw.cookTime === 'string' ? raw.cookTime : '',
+    totalTime: typeof raw.totalTime === 'string' ? raw.totalTime : '',
+    servings:
+      typeof raw.servings === 'number' && Number.isFinite(raw.servings) && raw.servings > 0
+        ? raw.servings
+        : undefined,
+    rating: typeof raw.rating === 'number' && Number.isFinite(raw.rating) ? raw.rating : 0,
+    source: typeof raw.source === 'string' ? raw.source : '',
+    image: typeof raw.image === 'string' ? raw.image : '',
+    tags: Array.isArray(raw.tags) ? raw.tags : ['food/recipes'],
+    ingredients: Array.isArray(raw.ingredients) ? raw.ingredients : [],
+    instructions: Array.isArray(raw.instructions) ? raw.instructions : [],
+    callouts: Array.isArray(raw.callouts) ? raw.callouts : [],
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    rawMarkdown: typeof raw.rawMarkdown === 'string' ? raw.rawMarkdown : '',
+  };
+}
+
+/** True when the canonical Markdown contains a Vault-local image reference. */
+function markdownHasVaultLocalReference(markdown: string): boolean {
+  if (!markdown) return false;
+  try {
+    return extractImageReferences(markdown).some(
+      (entry) =>
+        classifyAssetReference(cleanImageReference(entry.reference, { decode: false })).kind ===
+        'vault-local',
+    );
+  } catch {
+    return true;
+  }
+}
+
+/** True when an image reference needs the Vault asset downloader/writer. */
+function imageRequiresAssetWrite(imageRef: string, saveToAssets: boolean): boolean {
+  const clean = imageRef.trim();
+  if (!saveToAssets || !clean) return false;
+  return !/^assets\//i.test(clean);
+}
+
+export function RecipeGrabberWorkspace({
   onClose,
   onSaveRecipe,
   onOpenInEditor,
@@ -102,16 +201,23 @@ export function RecipeGrabberModal({
   runSessionAsset,
   initialUrl,
   network,
-}: RecipeGrabberModalProps) {
-  const assetScope = useVaultAssetScope();
+}: RecipeGrabberWorkspaceProps) {
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const importRequestRef = useRef(0);
+  const importInFlightRef = useRef(false);
+  const operationLockRef = useRef<'save' | 'editor' | null>(null);
+
   const [inputMode, setInputMode] = useState<'url' | 'text'>('url');
-  const [urlInput, setUrlInput] = useState('');
+  const [urlInput, setUrlInput] = useState(initialUrl || '');
   const [textInput, setTextInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isOpeningEditor, setIsOpeningEditor] = useState(false);
   const [loadingStep, setLoadingStep] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [wafBlockedUrl, setWafBlockedUrl] = useState<string | null>(null);
-  
+
   // Extracted Result State
   const [grabbedData, setGrabbedData] = useState<GrabbedRecipeData | null>(null);
   const [previewTab, setPreviewTab] = useState<'visual' | 'markdown'>('visual');
@@ -126,25 +232,150 @@ export function RecipeGrabberModal({
   const [editDifficulty, setEditDifficulty] = useState<'Easy' | 'Medium' | 'Hard'>('Medium');
   const [editImage, setEditImage] = useState('');
   const [saveImageToAssets, setSaveImageToAssets] = useState(true);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+
+  const busy = isExtracting || isSaving || isOpeningEditor;
+  const stage: 'import' | 'review' = grabbedData ? 'review' : 'import';
+  const previewImageRef = editImage.trim();
+  const previewImageUrl = useVaultImage(
+    previewImageRef || undefined,
+    LOCAL_RECIPE_IMAGE_PLACEHOLDER,
+    folderHandle,
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      importRequestRef.current += 1;
+    };
+  }, []);
 
   // Pre-fill a discovered URL (handoff from Ask My Kitchen) when provided; this
   // reuses the existing Grab Recipe entry point and its full security/pipeline.
   // Standalone usage (no initialUrl) is unchanged.
   useEffect(() => {
-    if (isOpen && initialUrl) {
-      setInputMode('url');
-      setUrlInput(initialUrl);
-      setGrabbedData(null);
-      setTextInput('');
-      setErrorMsg(null);
-      setWafBlockedUrl(null);
-    }
-  }, [isOpen, initialUrl]);
+    if (!initialUrl) return;
+    importRequestRef.current += 1;
+    importInFlightRef.current = false;
+    setInputMode('url');
+    setUrlInput(initialUrl);
+    setGrabbedData(null);
+    setTextInput('');
+    setErrorMsg(null);
+    setWafBlockedUrl(null);
+    setIsExtracting(false);
+    setLoadingStep('');
+    setPreviewTab('visual');
+  }, [initialUrl]);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    setImageLoadFailed(false);
+  }, [previewImageRef]);
+
+  // Entering the workspace or moving between import and review should present
+  // the new stage at the top of the main scroll region.
+  useEffect(() => {
+    const root = workspaceRef.current;
+    if (root && typeof root.scrollIntoView === 'function') {
+      root.scrollIntoView({ block: 'start' });
+    }
+  }, [stage]);
+
+  const displayTitle = editTitle.trim() || 'Untitled Recipe';
+  const displayCuisine = editCuisine.trim() || 'General';
+  const displayCategory = editCategory.trim() || 'Main Course';
+  const displayServings =
+    editServings !== undefined && Number.isFinite(editServings) && editServings > 0
+      ? `${editServings} ${editServings === 1 ? 'serving' : 'servings'}`
+      : '—';
+  const sourceHref = grabbedData
+    ? isSafeHttpUrl(grabbedData.sourceUrl)
+      ? grabbedData.sourceUrl
+      : isSafeHttpUrl(grabbedData.source)
+        ? grabbedData.source
+        : null
+    : null;
+  const sourceLabel =
+    (grabbedData?.source || '').trim() || hostnameOf(sourceHref) || 'Imported source';
+  const safeWafUrl = isSafeHttpUrl(wafBlockedUrl || undefined) ? wafBlockedUrl : null;
+
+  const buildUpdatedRecipeData = (finalImagePath?: string): Partial<ObsidianRecipe> => {
+    if (!grabbedData) throw new Error('No grabbed recipe available');
+    const cleanTitle = editTitle.trim() || 'Untitled Recipe';
+    const fileName = `${cleanTitle.replace(/[/\\?%*:|"<>]/g, '').trim() || 'Untitled Recipe'}.md`;
+    const resolvedImage =
+      finalImagePath !== undefined ? finalImagePath.trim() : editImage.trim();
+    const hasImportedRating =
+      (typeof grabbedData.rating === 'number' && grabbedData.rating > 0) ||
+      Boolean(grabbedData.ratingSource);
+    const fallbackSource = inputMode === 'url' ? urlInput.trim() : '';
+    const sourceAttribution =
+      (grabbedData.source || fallbackSource || 'Web Grabber').trim() || 'Web Grabber';
+
+    return {
+      title: cleanTitle,
+      fileName,
+      // NEW recipe: default to the connected vault root (no nested Food/Recipes/).
+      filePath: resolveNewRecipeVaultPath(fileName),
+      cuisine: editCuisine.trim() || 'General',
+      category: editCategory.trim() || 'Main Course',
+      difficulty: editDifficulty,
+      servings: editServings,
+      prepTime: editPrepTime.trim() || undefined,
+      cookTime: editCookTime.trim() || undefined,
+      totalTime: grabbedData.totalTime.trim() || undefined,
+      ...(hasImportedRating
+        ? {
+            rating: grabbedData.rating,
+            ratingExplicit: true,
+            ratingSource: grabbedData.ratingSource ?? 'imported',
+          }
+        : { rating: 0 }),
+      calories: grabbedData.calories,
+      source: sourceAttribution,
+      image: resolvedImage || undefined,
+      tags: grabbedData.tags.length > 0 ? grabbedData.tags : ['food/recipes'],
+      ingredients: grabbedData.ingredients,
+      instructions: grabbedData.instructions,
+      callouts: grabbedData.callouts,
+      description: grabbedData.description.trim() || undefined,
+      notes: (grabbedData.notes || '').trim() || undefined,
+      lastModified: new Date().toISOString().split('T')[0],
+    };
+  };
+
+  const markdownPreview = useMemo(() => {
+    if (!grabbedData) return '';
+    const recipeData = buildUpdatedRecipeData();
+    return serializeRecipeToObsidianMarkdown(recipeData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    grabbedData,
+    editTitle,
+    editCuisine,
+    editCategory,
+    editDifficulty,
+    editServings,
+    editPrepTime,
+    editCookTime,
+    editImage,
+    urlInput,
+  ]);
+
+  const constructFinalRecipe = (finalImagePath?: string): ObsidianRecipe => {
+    const updatedRecipeData = buildUpdatedRecipeData(finalImagePath);
+    const finalMarkdown = serializeRecipeToObsidianMarkdown(updatedRecipeData);
+    return parseObsidianRecipeMarkdown(
+      finalMarkdown,
+      updatedRecipeData.fileName!,
+      updatedRecipeData.filePath!,
+    );
+  };
 
   const handleGrabRecipe = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (importInFlightRef.current) return;
     setErrorMsg(null);
     setWafBlockedUrl(null);
 
@@ -161,33 +392,69 @@ export function RecipeGrabberModal({
       return;
     }
 
-    setIsLoading(true);
+    const requestId = ++importRequestRef.current;
+    importInFlightRef.current = true;
+    setIsExtracting(true);
     setLoadingStep('Connecting to website source & extracting recipe data...');
 
     try {
-      const isHtmlText = trimmedText.includes('<') && (trimmedText.includes('</') || trimmedText.includes('/>') || trimmedText.includes('<html') || trimmedText.includes('<body') || trimmedText.includes('<div') || trimmedText.includes('<script'));
-      const response = await network.post<{ success: boolean; code?: string; error?: string; message?: string; recipe: GrabbedRecipeData }>(
+      const isHtmlText =
+        trimmedText.includes('<') &&
+        (trimmedText.includes('</') ||
+          trimmedText.includes('/>') ||
+          trimmedText.includes('<html') ||
+          trimmedText.includes('<body') ||
+          trimmedText.includes('<div') ||
+          trimmedText.includes('<script'));
+      const response = await network.post<{
+        success: boolean;
+        code?: string;
+        error?: string;
+        message?: string;
+        recipe: GrabbedRecipeData;
+      }>(
         '/api/grab-recipe',
         {
           url: inputMode === 'url' ? trimmedUrl : undefined,
           rawText: inputMode === 'text' && !isHtmlText ? trimmedText : undefined,
           html: inputMode === 'text' && isHtmlText ? trimmedText : undefined,
         },
-        await buildAiSelectionRequestOptions()
+        await buildAiSelectionRequestOptions(),
       );
+
+      if (!mountedRef.current || requestId !== importRequestRef.current) return;
 
       const data = response.data;
 
       if (!response.ok || !data?.success) {
-        if (data?.code === 'WAF_PROTECTION_BLOCKED' || data?.error === 'WAF_PROTECTION_BLOCKED' || response.status === 403) {
+        if (
+          data?.code === 'WAF_PROTECTION_BLOCKED' ||
+          data?.error === 'WAF_PROTECTION_BLOCKED' ||
+          response.status === 403
+        ) {
           setWafBlockedUrl(trimmedUrl);
-          throw new Error(data?.message || 'This recipe website is protected by automated bot protection (Cloudflare / Akamai).');
+          throw new Error(
+            data?.message ||
+              'This recipe website is protected by automated bot protection (Cloudflare / Akamai).',
+          );
         }
         throw new Error(data?.error || 'Failed to extract recipe from website.');
       }
 
-      const recipe: GrabbedRecipeData = data.recipe;
-      setGrabbedData(recipe);
+      if (!data.recipe || typeof data.recipe !== 'object') {
+        throw new Error('The source did not return a recipe. Check the link or paste the recipe directly.');
+      }
+
+      const recipe = normalizeGrabbedRecipe(data.recipe);
+      if (!mountedRef.current || requestId !== importRequestRef.current) return;
+      const resolvedSourceUrl = isSafeHttpUrl(recipe.sourceUrl)
+        ? recipe.sourceUrl
+        : isSafeHttpUrl(recipe.source)
+          ? recipe.source
+          : inputMode === 'url' && isSafeHttpUrl(trimmedUrl)
+            ? trimmedUrl
+            : undefined;
+      setGrabbedData({ ...recipe, sourceUrl: resolvedSourceUrl });
       setEditTitle(recipe.title || 'Untitled Recipe');
       setEditCuisine(recipe.cuisine || 'General');
       setEditCategory(recipe.category || 'Main Course');
@@ -197,79 +464,56 @@ export function RecipeGrabberModal({
       setEditDifficulty(recipe.difficulty || 'Medium');
       setEditImage(recipe.image || '');
       setSaveImageToAssets(true);
+      setPreviewTab('visual');
     } catch (err: any) {
-      console.error('Recipe grab error:', err);
-      setErrorMsg(err.message || 'An error occurred while grabbing the recipe. Check the URL and try again.');
+      if (!mountedRef.current || requestId !== importRequestRef.current) return;
+      setErrorMsg(
+        err.message ||
+          'An error occurred while grabbing the recipe. Check the URL and try again.',
+      );
     } finally {
-      setIsLoading(false);
+      if (requestId === importRequestRef.current) {
+        importInFlightRef.current = false;
+        if (mountedRef.current) {
+          setIsExtracting(false);
+          setLoadingStep('');
+        }
+      }
     }
   };
 
   const handleApplySample = (sampleUrl: string) => {
+    if (busy) return;
     setInputMode('url');
     setUrlInput(sampleUrl);
     setErrorMsg(null);
+    setWafBlockedUrl(null);
   };
 
   const processImageSave = async (
     titleToUse: string,
     imageSrc: string,
-    deps: SaveImageDeps
+    deps: SaveImageDeps,
   ): Promise<string> => {
-    if (!saveImageToAssets || !imageSrc || !imageSrc.trim()) {
-      return imageSrc;
+    const cleanSrc = imageSrc.trim();
+    if (!saveImageToAssets || !cleanSrc) {
+      return cleanSrc;
     }
     // If it's already an Assets/ path, keep it
-    if (imageSrc.startsWith('Assets/') || imageSrc.startsWith('assets/')) {
-      return imageSrc;
+    if (/^assets\//i.test(cleanSrc)) {
+      return cleanSrc;
     }
     try {
       setLoadingStep('Saving food image to Assets/ folder in Obsidian vault...');
-      const saved = await saveImageToVaultAssetsCollisionSafe(deps, titleToUse, imageSrc);
+      const saved = await saveImageToVaultAssetsCollisionSafe(deps, titleToUse, cleanSrc);
       if (!saved.success || !saved.createdNew) {
         throw new Error(saved.error || 'Could not save the image to the active Vault.');
       }
       return saved.relativePath;
     } catch (err) {
       console.warn('Failed to save image to Assets/ folder, falling back to original URL:', err);
-      return imageSrc;
+      return cleanSrc;
     }
-  };
-
-  const constructFinalRecipe = (finalImagePath?: string): ObsidianRecipe => {
-    if (!grabbedData) throw new Error('No grabbed recipe available');
-
-    const cleanTitle = editTitle.trim() || 'Untitled Recipe';
-    const fileName = `${cleanTitle.replace(/[/\\?%*:|"<>]/g, '').trim()}.md`;
-    const resolvedImage = finalImagePath !== undefined ? finalImagePath : editImage;
-
-    const updatedRecipeData: Partial<ObsidianRecipe> = {
-      title: cleanTitle,
-      fileName,
-      // NEW recipe: default to the connected vault root (no nested Food/Recipes/).
-      filePath: resolveNewRecipeVaultPath(fileName),
-      cuisine: editCuisine.trim() || 'General',
-      category: editCategory.trim() || 'Main Course',
-      difficulty: editDifficulty,
-      servings: editServings,
-      prepTime: editPrepTime.trim() || undefined,
-      cookTime: editCookTime.trim() || undefined,
-      totalTime: grabbedData.totalTime,
-      rating: grabbedData.rating || 5,
-      calories: grabbedData.calories,
-      source: grabbedData.source || urlInput || 'Web Grabber',
-      image: resolvedImage,
-      tags: grabbedData.tags.length > 0 ? grabbedData.tags : ['food/recipes'],
-      ingredients: grabbedData.ingredients,
-      instructions: grabbedData.instructions,
-      callouts: grabbedData.callouts,
-      notes: grabbedData.notes,
-      lastModified: new Date().toISOString().split('T')[0],
-    };
-
-    const finalMarkdown = serializeRecipeToObsidianMarkdown(updatedRecipeData);
-    const parsed = parseObsidianRecipeMarkdown(finalMarkdown, fileName, updatedRecipeData.filePath);
-    return parsed;
   };
 
   const sessionErrorMessage = (err: any, fallback: string): string =>
@@ -277,596 +521,994 @@ export function RecipeGrabberModal({
       ? 'The Vault changed before this operation completed. The recipe was not added to the new Vault. Any image already written remains in the original Vault.'
       : err?.message || fallback;
 
+  const handleReset = () => {
+    importRequestRef.current += 1;
+    importInFlightRef.current = false;
+    setGrabbedData(null);
+    setPreviewTab('visual');
+    setUrlInput('');
+    setTextInput('');
+    setEditTitle('');
+    setEditCuisine('');
+    setEditCategory('');
+    setEditServings(undefined);
+    setEditPrepTime('');
+    setEditCookTime('');
+    setEditDifficulty('Medium');
+    setEditImage('');
+    setSaveImageToAssets(true);
+    setLoadingStep('');
+    setErrorMsg(null);
+    setWafBlockedUrl(null);
+    setIsExtracting(false);
+  };
+
   const handleSaveToVault = async () => {
+    if (operationLockRef.current || importInFlightRef.current || !grabbedData) return;
+    operationLockRef.current = 'save';
+    setIsSaving(true);
+    setErrorMsg(null);
     try {
-      setIsLoading(true);
       const cleanTitle = editTitle.trim() || 'Untitled Recipe';
       const execute = async (deps: SaveImageDeps) => {
         const finalImage = await processImageSave(cleanTitle, editImage, deps);
         const finalRecipe = constructFinalRecipe(finalImage);
         const validation = await validateRecipeAssetReferences(deps, finalRecipe);
-        if (!validation.ok) throw new Error(validation.reason || 'The active Vault could not verify this recipe image reference.');
+        if (!validation.ok) {
+          throw new Error(
+            validation.reason || 'The active Vault could not verify this recipe image reference.',
+          );
+        }
         await onSaveRecipe(finalRecipe);
       };
-      if (runSessionAsset) {
+      const needsVaultAssetDeps =
+        imageRequiresAssetWrite(editImage, saveImageToAssets) ||
+        markdownHasVaultLocalReference(markdownPreview);
+      if (needsVaultAssetDeps && runSessionAsset) {
         await runSessionAsset(execute);
       } else {
         await execute(imageService ?? { folderHandle });
       }
+      if (!mountedRef.current) return;
       handleReset();
       onClose();
     } catch (err: any) {
-      setErrorMsg(sessionErrorMessage(err, 'Failed to save recipe to vault.'));
+      if (mountedRef.current) {
+        setErrorMsg(sessionErrorMessage(err, 'Failed to save recipe to vault.'));
+      }
     } finally {
-      setIsLoading(false);
+      operationLockRef.current = null;
+      if (mountedRef.current) {
+        setLoadingStep('');
+        setIsSaving(false);
+      }
     }
   };
 
   const handleOpenEditor = async () => {
+    if (operationLockRef.current || importInFlightRef.current || !grabbedData) return;
+    operationLockRef.current = 'editor';
+    setIsOpeningEditor(true);
+    setErrorMsg(null);
     try {
-      setIsLoading(true);
       const cleanTitle = editTitle.trim() || 'Untitled Recipe';
-      const execute = async (deps: SaveImageDeps) => {
-        const finalImage = await processImageSave(cleanTitle, editImage, deps);
-        const finalRecipe = constructFinalRecipe(finalImage);
-        onOpenInEditor?.(finalRecipe);
-      };
-      if (runSessionAsset) {
-        await runSessionAsset(execute);
+      const needsAssetWrite = imageRequiresAssetWrite(editImage, saveImageToAssets);
+      let finalRecipe: ObsidianRecipe;
+      if (needsAssetWrite) {
+        const execute = async (deps: SaveImageDeps) => {
+          const finalImage = await processImageSave(cleanTitle, editImage, deps);
+          return constructFinalRecipe(finalImage);
+        };
+        finalRecipe = runSessionAsset
+          ? await runSessionAsset(execute)
+          : await execute(imageService ?? { folderHandle });
       } else {
-        await execute(imageService ?? { folderHandle });
+        finalRecipe = constructFinalRecipe(editImage);
       }
+      if (!mountedRef.current) return;
+      onOpenInEditor?.(finalRecipe);
       handleReset();
       onClose();
     } catch (err: any) {
-      setErrorMsg(sessionErrorMessage(err, 'Failed to open recipe in editor.'));
+      if (mountedRef.current) {
+        setErrorMsg(sessionErrorMessage(err, 'Failed to open recipe in editor.'));
+      }
     } finally {
-      setIsLoading(false);
+      operationLockRef.current = null;
+      if (mountedRef.current) {
+        setLoadingStep('');
+        setIsOpeningEditor(false);
+      }
     }
   };
 
-  const handleReset = () => {
-    setGrabbedData(null);
-    setUrlInput('');
-    setTextInput('');
-    setEditImage('');
-    setSaveImageToAssets(true);
-    setErrorMsg(null);
-    setIsLoading(false);
+  const handlePreviewTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    current: 'visual' | 'markdown',
+  ) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const next = current === 'visual' ? 'markdown' : 'visual';
+    setPreviewTab(next);
+    const nextButton = document.getElementById(`rg-preview-${next}-tab`);
+    nextButton?.focus();
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div
-        id="recipe-grabber-modal"
-        className="bg-[#141414] border border-white/10 rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-gray-200"
-      >
-        {/* Modal Header */}
-        <div className="p-5 border-b border-white/5 flex items-center justify-between bg-[#191919]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30">
-              <Globe className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-serif font-bold text-base text-white">
-                  Web Recipe Grabber
-                </h2>
-                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 font-semibold border border-amber-500/20">
-                  <Sparkles className="w-3 h-3 text-amber-400" />
-                  AI &amp; Schema.org
-                </span>
-              </div>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Import and convert recipe websites directly into Obsidian Markdown notes
-              </p>
-            </div>
-          </div>
+  const handleModeTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    current: 'url' | 'text',
+  ) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const next = current === 'url' ? 'text' : 'url';
+    setInputMode(next);
+    const nextButton = document.getElementById(`rg-source-${next}-tab`);
+    nextButton?.focus();
+  };
 
+  const showPhoto =
+    Boolean(previewImageRef) &&
+    !imageLoadFailed &&
+    Boolean(previewImageUrl) &&
+    previewImageUrl !== LOCAL_RECIPE_IMAGE_PLACEHOLDER;
+
+  return (
+    <div
+      ref={workspaceRef}
+      id="recipe-grabber-workspace"
+      data-testid="recipe-grabber-workspace"
+      data-stage={stage}
+      className="kc-rg-workspace mx-auto w-full max-w-7xl"
+    >
+      {/* Editorial workspace introduction */}
+      <header className="kc-rg-hero">
+        <div className="kc-rg-hero-copy">
+          <p className="kc-rg-eyebrow">The Kitchen Codex · Signature Edition</p>
+          <h1 className="kc-rg-title font-serif">Recipe Grabber</h1>
+          <p className="kc-rg-deck">
+            {stage === 'import'
+              ? 'Bring a recipe from the web into your Vault. Paste a link or the recipe text, review what arrived, and save only when it looks right.'
+              : 'Your imported recipe is ready to inspect. Refine its note details, preview the finished page, then save it to your Vault when you choose.'}
+          </p>
+        </div>
+        <div className="kc-rg-hero-actions">
+          <div className="kc-rg-safety-note" role="note">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              <strong>Nothing is saved automatically.</strong> Other apps or sites can&apos;t write to
+              your Vault through this workspace until you review the recipe and choose Save.
+            </span>
+          </div>
           <button
+            id="rg-back-btn"
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-gray-400 hover:text-white hover:bg-white/5 rounded-lg transition-colors"
+            className="kc-rg-back-btn"
+            title="Leave the Recipe Grabber and return to the previous view"
           >
-            <X className="w-5 h-5" />
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Back to Vault</span>
           </button>
         </div>
+      </header>
 
-        {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
-          {!grabbedData ? (
-            /* Input View */
-            <div className="space-y-5">
-              {/* Input Mode Selector */}
-              <div className="flex items-center gap-2 border-b border-white/5 pb-3">
-                <button
-                  type="button"
-                  onClick={() => setInputMode('url')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    inputMode === 'url'
-                      ? 'bg-amber-500 text-black'
-                      : 'bg-white/5 text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <LinkIcon className="w-3.5 h-3.5" />
-                  <span>Website URL</span>
-                </button>
+      {/* Clear two-stage flow */}
+      <ol className="kc-rg-steps" aria-label="Recipe import stages">
+        <li
+          className="kc-rg-step"
+          data-state={stage === 'review' ? 'complete' : 'current'}
+          aria-current={stage === 'import' ? 'step' : undefined}
+        >
+          <span className="kc-rg-step-index" aria-hidden="true">
+            {stage === 'review' ? <Check className="h-4 w-4" /> : '01'}
+          </span>
+          <span className="kc-rg-step-copy">
+            <span className="kc-rg-step-label font-serif">Import source</span>
+            <span className="kc-rg-step-sub">Website URL, recipe text, or HTML</span>
+          </span>
+          {stage === 'review' && (
+            <span className="kc-rg-step-state">Imported</span>
+          )}
+        </li>
+        <li
+          className="kc-rg-step"
+          data-state={stage === 'review' ? 'current' : 'upcoming'}
+          aria-current={stage === 'review' ? 'step' : undefined}
+        >
+          <span className="kc-rg-step-index" aria-hidden="true">02</span>
+          <span className="kc-rg-step-copy">
+            <span className="kc-rg-step-label font-serif">Review &amp; save</span>
+            <span className="kc-rg-step-sub">Inspect the recipe, refine details, save to Vault</span>
+          </span>
+        </li>
+      </ol>
 
-                <button
-                  type="button"
-                  onClick={() => setInputMode('text')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    inputMode === 'text'
-                      ? 'bg-amber-500 text-black'
-                      : 'bg-white/5 text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Paste Recipe Text / HTML</span>
-                </button>
+      {stage === 'import' ? (
+        <div className="kc-rg-import-grid">
+          <section
+            className="kc-rg-panel kc-rg-source-panel"
+            aria-labelledby="rg-source-heading"
+          >
+            <div className="kc-rg-panel-head">
+              <div>
+                <p className="kc-rg-panel-eyebrow">Step 01 · Import source</p>
+                <h2 id="rg-source-heading" className="kc-rg-panel-title font-serif">
+                  Where is the recipe?
+                </h2>
+                <p className="kc-rg-panel-sub">
+                  Choose a website link or paste the recipe exactly as you have it. Importing extracts
+                  the recipe into a review draft first.
+                </p>
               </div>
+            </div>
 
-              {/* Form Input */}
-              {inputMode === 'url' ? (
-                <form onSubmit={handleGrabRecipe} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-gray-300">
-                      Recipe Webpage Link
-                    </label>
-                    <div className="relative">
-                      <LinkIcon className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500" />
-                      <input
-                        id="recipe-url-input"
-                        type="url"
-                        value={urlInput}
-                        onChange={(e) => setUrlInput(e.target.value)}
-                        placeholder="https://www.seriouseats.com/... or https://cooking.nytimes.com/..."
-                        disabled={isLoading}
-                        className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#0C0C0C] border border-white/10 rounded-xl text-gray-200 placeholder-gray-600 focus:outline-none focus:border-amber-500 transition-colors shadow-inner"
-                      />
-                    </div>
-                  </div>
+            <div
+              className="kc-rg-mode-tabs"
+              role="tablist"
+              aria-label="Import source type"
+            >
+              <button
+                id="rg-source-url-tab"
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'url'}
+                aria-controls="rg-import-url-panel"
+                tabIndex={inputMode === 'url' ? 0 : -1}
+                onClick={() => {
+                  setInputMode('url');
+                  setErrorMsg(null);
+                }}
+                onKeyDown={(event) => handleModeTabKeyDown(event, 'url')}
+                disabled={busy}
+                className="kc-rg-mode-tab"
+              >
+                <LinkIcon className="h-4 w-4" aria-hidden="true" />
+                <span>Website URL</span>
+              </button>
+              <button
+                id="rg-source-text-tab"
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'text'}
+                aria-controls="rg-import-text-panel"
+                tabIndex={inputMode === 'text' ? 0 : -1}
+                onClick={() => {
+                  setInputMode('text');
+                  setErrorMsg(null);
+                }}
+                onKeyDown={(event) => handleModeTabKeyDown(event, 'text')}
+                disabled={busy}
+                className="kc-rg-mode-tab"
+              >
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                <span>Paste Recipe Text / HTML</span>
+              </button>
+            </div>
 
-                  {/* Sample Test Links */}
-                  <div className="space-y-2">
-                    <span className="text-[11px] font-medium text-gray-500 block">
-                      Or try with a popular sample recipe:
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {SAMPLE_RECIPES.map((sample) => (
-                        <button
-                          key={sample.label}
-                          type="button"
-                          onClick={() => handleApplySample(sample.url)}
-                          disabled={isLoading}
-                          className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-amber-300 transition-colors"
-                        >
-                          <span>{sample.icon}</span>
-                          <span>{sample.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Submit Button */}
-                  <button
-                    id="grab-recipe-submit-btn"
-                    type="submit"
-                    disabled={isLoading || !urlInput.trim()}
-                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:hover:bg-amber-500 text-black font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all cursor-pointer"
-                  >
-                    {isLoading ? (
-                      <>
-                        <span className="w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
-                        <span>Extracting Recipe...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="w-4 h-4" />
-                        <span>Grab &amp; Import Recipe</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleGrabRecipe} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-gray-300">
-                      Paste Raw Recipe Text or HTML
-                    </label>
-                    <textarea
-                      id="recipe-text-input"
-                      rows={8}
-                      value={textInput}
-                      onChange={(e) => setTextInput(e.target.value)}
-                      placeholder="Paste recipe ingredients, cooking steps, and notes here..."
-                      disabled={isLoading}
-                      className="w-full p-3.5 text-xs bg-[#0C0C0C] border border-white/10 rounded-xl text-gray-200 placeholder-gray-600 focus:outline-none focus:border-amber-500 font-mono transition-colors shadow-inner"
+            {inputMode === 'url' ? (
+              <form
+                id="rg-import-url-panel"
+                role="tabpanel"
+                aria-labelledby="rg-source-url-tab"
+                onSubmit={handleGrabRecipe}
+                className="kc-rg-import-form"
+              >
+                <div className="kc-rg-field">
+                  <label htmlFor="recipe-url-input" className="kc-rg-label">
+                    Recipe Webpage Link
+                  </label>
+                  <div className="kc-rg-input-icon-wrap">
+                    <LinkIcon className="kc-rg-input-icon h-4 w-4" aria-hidden="true" />
+                    <input
+                      id="recipe-url-input"
+                      type="url"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="https://www.seriouseats.com/... or https://cooking.nytimes.com/..."
+                      disabled={busy}
+                      autoComplete="url"
+                      className="kc-rg-input kc-rg-input--with-icon"
                     />
                   </div>
+                  <p className="kc-rg-field-hint">
+                    Paste the full http(s) link to a recipe page. The server fetches it through the
+                    existing protected import route.
+                  </p>
+                </div>
 
-                  <button
-                    type="submit"
-                    disabled={isLoading || !textInput.trim()}
-                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:hover:bg-amber-500 text-black font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all cursor-pointer"
-                  >
-                    {isLoading ? (
-                      <>
-                        <span className="w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
-                        <span>Extracting Recipe...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="w-4 h-4" />
-                        <span>Parse &amp; Import Recipe</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-              )}
+                <button
+                  id="grab-recipe-submit-btn"
+                  type="submit"
+                  disabled={busy || !urlInput.trim()}
+                  className="kc-rg-primary-btn kc-rg-submit-btn"
+                >
+                  {isExtracting ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 kc-rg-spin" aria-hidden="true" />
+                      <span>Extracting recipe...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                      <span>Grab &amp; Import Recipe</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            ) : (
+              <form
+                id="rg-import-text-panel"
+                role="tabpanel"
+                aria-labelledby="rg-source-text-tab"
+                onSubmit={handleGrabRecipe}
+                className="kc-rg-import-form"
+              >
+                <div className="kc-rg-field">
+                  <label htmlFor="recipe-text-input" className="kc-rg-label">
+                    Paste Raw Recipe Text or HTML
+                  </label>
+                  <textarea
+                    id="recipe-text-input"
+                    rows={10}
+                    value={textInput}
+                    onChange={(e) => setTextInput(e.target.value)}
+                    placeholder="Paste recipe ingredients, cooking steps, and notes here..."
+                    disabled={busy}
+                    className="kc-rg-textarea"
+                  />
+                  <p className="kc-rg-field-hint">
+                    Plain text or copied page HTML is accepted. Nothing is saved until you review the
+                    extracted recipe and choose Save.
+                  </p>
+                </div>
 
-              {/* Loading State Animation */}
-              {isLoading && (
-                <div className="bg-[#191919] p-4 rounded-xl border border-amber-500/20 flex items-center gap-3">
-                  <div className="w-5 h-5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin shrink-0" />
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-semibold text-amber-300">
-                      {loadingStep || 'Processing recipe website...'}
+                <button
+                  id="rg-paste-submit-btn"
+                  type="submit"
+                  disabled={busy || !textInput.trim()}
+                  className="kc-rg-primary-btn kc-rg-submit-btn"
+                >
+                  {isExtracting ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 kc-rg-spin" aria-hidden="true" />
+                      <span>Extracting recipe...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                      <span>Parse &amp; Import Recipe</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {isExtracting && (
+              <div className="kc-rg-progress" role="status" aria-live="polite">
+                <span className="kc-rg-progress-spinner" aria-hidden="true" />
+                <div>
+                  <p className="kc-rg-progress-title">
+                    {loadingStep || 'Extracting recipe data...'}
+                  </p>
+                  <p className="kc-rg-progress-copy">
+                    Parsing structured recipe data, ingredient measurements, cooking steps, and
+                    Obsidian-ready Markdown. Keep this page open while it finishes.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="kc-rg-alert kc-rg-alert--danger" role="alert">
+                <div className="kc-rg-alert-main">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="kc-rg-alert-title">
+                      {wafBlockedUrl ? 'WAF / Bot Protection Blocked Fetch' : 'Extraction Error'}
                     </p>
-                    <p className="text-[11px] text-gray-400">
-                      Parsing JSON-LD schema, ingredient measurements, cooking timers, and Obsidian wikilinks...
-                    </p>
+                    <p className="kc-rg-alert-copy">{errorMsg}</p>
                   </div>
                 </div>
-              )}
-
-              {/* Error Message */}
-              {errorMsg && (
-                <div className="p-4 bg-rose-500/10 border border-rose-500/20 rounded-xl space-y-3 text-rose-300 text-xs">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="space-y-1">
-                      <p className="font-semibold">
-                        {wafBlockedUrl ? "WAF / Bot Protection Blocked Fetch" : "Extraction Error"}
-                      </p>
-                      <p className="text-rose-400/90">{errorMsg}</p>
-                    </div>
-                  </div>
-
-                  {wafBlockedUrl && (
-                    <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInputMode('text');
-                          setErrorMsg(null);
-                        }}
-                        className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-stone-950 font-medium rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Switch to Paste Recipe Text / HTML
-                      </button>
+                {wafBlockedUrl ? (
+                  <div className="kc-rg-alert-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputMode('text');
+                        setErrorMsg(null);
+                      }}
+                      className="kc-rg-primary-btn kc-rg-alert-btn"
+                    >
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Switch to Paste Recipe Text / HTML</span>
+                    </button>
+                    {safeWafUrl && (
                       <a
-                        href={wafBlockedUrl}
+                        href={safeWafUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-300 rounded-lg text-xs transition-colors inline-flex items-center gap-1"
+                        className="kc-rg-secondary-btn kc-rg-alert-btn"
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Site in New Tab
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Open Site in New Tab</span>
                       </a>
-                    </div>
-                  )}
+                    )}
+                  </div>
+                ) : (
+                  <p className="kc-rg-alert-tip">
+                    Tip: If the website is blocked or behind a paywall, switch to the{' '}
+                    <strong>Paste Recipe Text / HTML</strong> tab to import directly.
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
 
-                  {!wafBlockedUrl && (
-                    <p className="text-[11px] text-gray-400">
-                      Tip: If the website is blocked or behind a paywall, switch to the <strong>&quot;Paste Recipe Text&quot;</strong> tab to import directly.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            /* Extracted Preview & Adjust View */
-            <div className="space-y-6">
-              {/* Success Banner */}
-              <div className="bg-emerald-950/40 border border-emerald-800/40 rounded-xl p-3.5 flex items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <aside className="kc-rg-import-side" aria-label="Sample sources and import notes">
+            <section className="kc-rg-panel kc-rg-samples-panel" aria-labelledby="rg-samples-heading">
+              <p className="kc-rg-panel-eyebrow">Try the importer</p>
+              <h2 id="rg-samples-heading" className="kc-rg-panel-title font-serif">
+                Sample recipe links
+              </h2>
+              <p className="kc-rg-panel-sub">
+                Choose a popular recipe page to fill the URL field, then start the import when you
+                are ready.
+              </p>
+              <div className="kc-rg-sample-list">
+                {SAMPLE_RECIPES.map((sample) => (
+                  <button
+                    key={sample.label}
+                    type="button"
+                    onClick={() => handleApplySample(sample.url)}
+                    disabled={busy}
+                    className="kc-rg-sample-btn"
+                    title={sample.url}
+                    aria-label={`Use sample recipe: ${sample.label}`}
+                  >
+                    <span className="kc-rg-sample-icon" aria-hidden="true">{sample.icon}</span>
+                    <span className="kc-rg-sample-copy">
+                      <span className="kc-rg-sample-label">{sample.label}</span>
+                      <span className="kc-rg-sample-domain">
+                        {hostnameOf(sample.url) || sample.url}
+                      </span>
+                    </span>
+                    <ChevronRight className="kc-rg-sample-arrow h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="kc-rg-panel kc-rg-import-notes" aria-labelledby="rg-next-heading">
+              <p className="kc-rg-panel-eyebrow">How import works</p>
+              <h2 id="rg-next-heading" className="kc-rg-panel-title font-serif">
+                Extract first. Save later.
+              </h2>
+              <ol className="kc-rg-next-steps">
+                <li>
+                  <span className="kc-rg-next-index">1</span>
                   <span>
-                    Successfully grabbed recipe from <strong>{grabbedData.source || 'Web'}</strong>
+                    <strong>Extract</strong> the recipe using the existing website, text, and HTML
+                    import pipeline.
+                  </span>
+                </li>
+                <li>
+                  <span className="kc-rg-next-index">2</span>
+                  <span>
+                    <strong>Review</strong> every ingredient, step, image, and note detail in a
+                    full-page recipe preview.
+                  </span>
+                </li>
+                <li>
+                  <span className="kc-rg-next-index">3</span>
+                  <span>
+                    <strong>Save explicitly</strong> as canonical Obsidian Markdown, or open the
+                    draft in the Editor first.
+                  </span>
+                </li>
+              </ol>
+              <div className="kc-rg-inline-note">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Imported recipes keep their source attribution and are never written to your Vault
+                  without your Save action.
+                </span>
+              </div>
+            </section>
+          </aside>
+        </div>
+      ) : (
+        grabbedData && (
+          <>
+            {errorMsg && (
+              <div className="kc-rg-alert kc-rg-alert--danger kc-rg-review-alert" role="alert">
+                <div className="kc-rg-alert-main">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="kc-rg-alert-title">Recipe not saved</p>
+                    <p className="kc-rg-alert-copy">{errorMsg}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="kc-rg-review-layout">
+              <div className="kc-rg-preview-column">
+                <div className="kc-rg-preview-toolbar">
+                  <div
+                    className="kc-rg-preview-tabs"
+                    role="tablist"
+                    aria-label="Recipe preview mode"
+                  >
+                    <button
+                      id="rg-preview-visual-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected={previewTab === 'visual'}
+                      aria-controls="rg-preview-panel"
+                      tabIndex={previewTab === 'visual' ? 0 : -1}
+                      onClick={() => setPreviewTab('visual')}
+                      onKeyDown={(event) => handlePreviewTabKeyDown(event, 'visual')}
+                      className="kc-rg-preview-tab"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Visual Recipe Note</span>
+                    </button>
+                    <button
+                      id="rg-preview-markdown-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected={previewTab === 'markdown'}
+                      aria-controls="rg-preview-panel"
+                      tabIndex={previewTab === 'markdown' ? 0 : -1}
+                      onClick={() => setPreviewTab('markdown')}
+                      onKeyDown={(event) => handlePreviewTabKeyDown(event, 'markdown')}
+                      className="kc-rg-preview-tab"
+                    >
+                      <FileCode className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Obsidian Markdown (.md)</span>
+                    </button>
+                  </div>
+                  <span className="kc-rg-preview-meta">
+                    {grabbedData.ingredients.length} ingredients · {grabbedData.instructions.length}{' '}
+                    {grabbedData.instructions.length === 1 ? 'step' : 'steps'}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="text-gray-400 hover:text-white text-xs underline"
-                >
-                  Grab another
-                </button>
+
+                {previewTab === 'visual' ? (
+                  <article
+                    id="rg-preview-panel"
+                    role="tabpanel"
+                    aria-labelledby="rg-preview-visual-tab"
+                    className="kc-rg-recipe-paper"
+                  >
+                    <div className="kc-rg-recipe-photo">
+                      {showPhoto ? (
+                        <img
+                          src={previewImageUrl}
+                          alt={`${displayTitle} recipe photograph`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setImageLoadFailed(true)}
+                        />
+                      ) : (
+                        <div className="kc-rg-photo-empty">
+                          <ImageIcon className="h-6 w-6" aria-hidden="true" />
+                          <p className="font-serif">
+                            {previewImageRef ? 'Photograph unavailable' : 'No photograph was included'}
+                          </p>
+                          <span>
+                            {previewImageRef
+                              ? 'Check the image reference in Recipe details, or leave it blank to save without a photograph.'
+                              : 'Add an image URL or Vault Assets/ path in Recipe details if you have one.'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="kc-rg-recipe-content">
+                      <header className="kc-rg-recipe-head">
+                        <p className="kc-rg-recipe-kicker">
+                          <span>{displayCuisine}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{displayCategory}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{editDifficulty}</span>
+                        </p>
+                        <h2 className="kc-rg-recipe-title font-serif">{displayTitle}</h2>
+                        {grabbedData.description.trim() && (
+                          <p className="kc-rg-recipe-desc">{grabbedData.description.trim()}</p>
+                        )}
+                        <div className="kc-rg-source-row">
+                          <span>
+                            <span className="kc-rg-source-label">Source</span>{' '}
+                            <strong>{sourceLabel}</strong>
+                          </span>
+                          {sourceHref && (
+                            <a
+                              href={sourceHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="kc-rg-source-link"
+                            >
+                              <span>View original source</span>
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      </header>
+
+                      <dl className="kc-rg-facts">
+                        <div className="kc-rg-fact">
+                          <dt>
+                            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Prep time</span>
+                          </dt>
+                          <dd>{editPrepTime.trim() || '—'}</dd>
+                        </div>
+                        <div className="kc-rg-fact">
+                          <dt>
+                            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Cook time</span>
+                          </dt>
+                          <dd>{editCookTime.trim() || '—'}</dd>
+                        </div>
+                        <div className="kc-rg-fact">
+                          <dt>
+                            <Hourglass className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Total time</span>
+                          </dt>
+                          <dd>{grabbedData.totalTime.trim() || '—'}</dd>
+                        </div>
+                        <div className="kc-rg-fact">
+                          <dt>
+                            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Servings</span>
+                          </dt>
+                          <dd>{displayServings}</dd>
+                        </div>
+                      </dl>
+
+                      <div className="kc-rg-recipe-grid">
+                        <section className="kc-rg-recipe-section" aria-labelledby="rg-ingredients-heading">
+                          <h3 id="rg-ingredients-heading" className="kc-rg-recipe-section-title font-serif">
+                            Ingredients
+                          </h3>
+                          {grabbedData.ingredients.length > 0 ? (
+                            <ul className="kc-rg-ingredients">
+                              {grabbedData.ingredients.map((ing, index) => (
+                                <li key={index}>
+                                  <span className="kc-rg-ingredient-dot" aria-hidden="true" />
+                                  <span>{stripWikilinkMarkup(ing.original || ing.name)}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="kc-rg-empty-note">No ingredients were extracted.</p>
+                          )}
+                        </section>
+
+                        <section className="kc-rg-recipe-section" aria-labelledby="rg-method-heading">
+                          <h3 id="rg-method-heading" className="kc-rg-recipe-section-title font-serif">
+                            Method
+                          </h3>
+                          {grabbedData.instructions.length > 0 ? (
+                            <ol className="kc-rg-method">
+                              {grabbedData.instructions.map((instruction, index) => (
+                                <li key={index}>
+                                  <span className="kc-rg-step-number" aria-hidden="true">
+                                    {instruction.stepNumber || index + 1}
+                                  </span>
+                                  <p>{instruction.text}</p>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : (
+                            <p className="kc-rg-empty-note">No cooking steps were extracted.</p>
+                          )}
+                        </section>
+                      </div>
+
+                      {grabbedData.callouts.length > 0 && (
+                        <section className="kc-rg-callouts" aria-label="Recipe tips and callouts">
+                          {grabbedData.callouts.map((callout, index) => (
+                            <div
+                              key={index}
+                              className="kc-rg-callout"
+                              data-callout={callout.type}
+                            >
+                              <Utensils className="h-4 w-4 shrink-0" aria-hidden="true" />
+                              <div>
+                                <p className="kc-rg-callout-title">
+                                  {callout.title || callout.type || "Chef's note"}
+                                </p>
+                                <p className="kc-rg-callout-copy">{callout.content}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </section>
+                      )}
+
+                      {grabbedData.notes?.trim() && (
+                        <section className="kc-rg-recipe-notes" aria-labelledby="rg-notes-heading">
+                          <h3 id="rg-notes-heading" className="kc-rg-recipe-section-title font-serif">
+                            Cook&apos;s notes
+                          </h3>
+                          <p>{grabbedData.notes.trim()}</p>
+                        </section>
+                      )}
+                    </div>
+                  </article>
+                ) : (
+                  <section
+                    id="rg-preview-panel"
+                    role="tabpanel"
+                    aria-labelledby="rg-preview-markdown-tab"
+                    className="kc-rg-markdown-panel"
+                  >
+                    <div className="kc-rg-markdown-head">
+                      <div>
+                        <p className="kc-rg-panel-eyebrow">Canonical Obsidian Markdown</p>
+                        <h2 className="kc-rg-markdown-title font-serif">
+                          {displayTitle}.md
+                        </h2>
+                      </div>
+                      <span className="kc-rg-markdown-note">
+                        This exact note will be saved to your Vault.
+                      </span>
+                    </div>
+                    <pre className="kc-rg-markdown-code" data-testid="rg-markdown-preview">
+                      {markdownPreview}
+                    </pre>
+                  </section>
+                )}
               </div>
 
-              {errorMsg && (
-                <div role="alert" className="p-3.5 bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-300 text-xs leading-relaxed">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{errorMsg}</span>
+              <aside className="kc-rg-edit-column" aria-label="Recipe details and save actions">
+                <section
+                  className="kc-rg-panel kc-rg-action-panel"
+                  aria-labelledby="rg-actions-heading"
+                >
+                  <p className="kc-rg-panel-eyebrow">Step 02 · Review &amp; save</p>
+                  <h2 id="rg-actions-heading" className="kc-rg-panel-title font-serif">
+                    Ready when you are
+                  </h2>
+                  <p className="kc-rg-panel-sub">
+                    Nothing has been written to your Vault yet. Save a canonical note, or open this
+                    draft in the Editor to keep working on it.
+                  </p>
+                  <div className="kc-rg-action-stack">
+                    <button
+                      id="save-grabbed-recipe-btn"
+                      type="button"
+                      onClick={handleSaveToVault}
+                      disabled={busy}
+                      className="kc-rg-primary-btn kc-rg-action-primary"
+                    >
+                      {isSaving ? (
+                        <RefreshCw className="h-4 w-4 kc-rg-spin" aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      <span>{isSaving ? 'Saving note...' : 'Save Note to Vault'}</span>
+                    </button>
+                    {onOpenInEditor && (
+                      <button
+                        id="rg-open-editor-btn"
+                        type="button"
+                        onClick={handleOpenEditor}
+                        disabled={busy}
+                        className="kc-rg-secondary-btn kc-rg-action-secondary"
+                      >
+                        {isOpeningEditor ? (
+                          <RefreshCw className="h-4 w-4 kc-rg-spin" aria-hidden="true" />
+                        ) : (
+                          <Edit3 className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        <span>{isOpeningEditor ? 'Opening editor...' : 'Open in Editor'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      disabled={busy}
+                      className="kc-rg-quiet-btn kc-rg-action-quiet"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      <span>Grab another</span>
+                    </button>
                   </div>
-                </div>
-              )}
+                </section>
 
-              {/* Quick Editable Metadata Fields */}
-              <div className="bg-[#191919] p-4 rounded-xl border border-white/5 space-y-3">
-                <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Review &amp; Edit Note Metadata</span>
-                </h3>
+                <section
+                  className="kc-rg-panel kc-rg-details-panel"
+                  aria-labelledby="rg-details-heading"
+                >
+                  <p className="kc-rg-panel-eyebrow">Fine-tune the note</p>
+                  <h2 id="rg-details-heading" className="kc-rg-panel-title font-serif">
+                    Recipe details
+                  </h2>
+                  <p className="kc-rg-panel-sub">
+                    Changes update the recipe preview and the Obsidian Markdown that will be saved.
+                  </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="space-y-1">
-                    <label className="text-gray-400 font-medium">Recipe Title</label>
-                    <input
-                      type="text"
-                      value={editTitle}
-                      onChange={(e) => setEditTitle(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-white font-semibold focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-gray-400 font-medium">Cuisine</label>
-                    <input
-                      type="text"
-                      value={editCuisine}
-                      onChange={(e) => setEditCuisine(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-gray-200 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-gray-400 font-medium">Category</label>
-                    <input
-                      type="text"
-                      value={editCategory}
-                      onChange={(e) => setEditCategory(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-gray-200 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="space-y-1">
-                      <label className="text-gray-400 font-medium">Servings</label>
+                  <div className="kc-rg-field-grid">
+                    <div className="kc-rg-field kc-rg-field--full">
+                      <label htmlFor="rg-title-input" className="kc-rg-label">
+                        Recipe Title
+                      </label>
                       <input
+                        id="rg-title-input"
+                        type="text"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        disabled={busy}
+                        className="kc-rg-input"
+                      />
+                    </div>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-cuisine-input" className="kc-rg-label">
+                        Cuisine
+                      </label>
+                      <input
+                        id="rg-cuisine-input"
+                        type="text"
+                        value={editCuisine}
+                        onChange={(e) => setEditCuisine(e.target.value)}
+                        disabled={busy}
+                        className="kc-rg-input"
+                      />
+                    </div>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-category-input" className="kc-rg-label">
+                        Category
+                      </label>
+                      <input
+                        id="rg-category-input"
+                        type="text"
+                        value={editCategory}
+                        onChange={(e) => setEditCategory(e.target.value)}
+                        disabled={busy}
+                        className="kc-rg-input"
+                      />
+                    </div>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-servings-input" className="kc-rg-label">
+                        Servings
+                      </label>
+                      <input
+                        id="rg-servings-input"
                         type="number"
                         min={1}
                         value={editServings ?? ''}
                         onChange={(e) => {
                           const n = parseInt(e.target.value, 10);
-                          setEditServings(Number.isNaN(n) ? undefined : n);
+                          setEditServings(Number.isNaN(n) || n < 1 ? undefined : n);
                         }}
-                        className="w-full px-2.5 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-gray-200 focus:outline-none focus:border-amber-500"
+                        disabled={busy}
+                        className="kc-rg-input"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-gray-400 font-medium">Prep Time</label>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-difficulty-select" className="kc-rg-label">
+                        Difficulty
+                      </label>
+                      <select
+                        id="rg-difficulty-select"
+                        value={editDifficulty}
+                        onChange={(e) =>
+                          setEditDifficulty(normalizeDifficulty(e.target.value))
+                        }
+                        disabled={busy}
+                        className="kc-rg-select"
+                      >
+                        <option value="Easy">Easy</option>
+                        <option value="Medium">Medium</option>
+                        <option value="Hard">Hard</option>
+                      </select>
+                    </div>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-prep-time-input" className="kc-rg-label">
+                        Prep Time
+                      </label>
                       <input
+                        id="rg-prep-time-input"
                         type="text"
                         value={editPrepTime}
                         onChange={(e) => setEditPrepTime(e.target.value)}
                         placeholder="15 mins"
-                        className="w-full px-2.5 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-gray-200 focus:outline-none focus:border-amber-500"
+                        disabled={busy}
+                        className="kc-rg-input"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-gray-400 font-medium">Cook Time</label>
+
+                    <div className="kc-rg-field">
+                      <label htmlFor="rg-cook-time-input" className="kc-rg-label">
+                        Cook Time
+                      </label>
                       <input
+                        id="rg-cook-time-input"
                         type="text"
                         value={editCookTime}
                         onChange={(e) => setEditCookTime(e.target.value)}
                         placeholder="30 mins"
-                        className="w-full px-2.5 py-1.5 bg-[#0C0C0C] border border-white/10 rounded-lg text-gray-200 focus:outline-none focus:border-amber-500"
+                        disabled={busy}
+                        className="kc-rg-input"
                       />
                     </div>
                   </div>
-                </div>
+                </section>
 
-                {/* Food Photography & Vault Assets Folder Settings */}
-                {editImage && (
-                  <div className="p-3 bg-[#0C0C0C] border border-white/10 rounded-xl space-y-2 text-xs">
-                    <div className="flex items-start gap-3">
-                      <div className="w-16 h-16 rounded-lg overflow-hidden bg-black/50 border border-white/10 shrink-0 relative">
-                        <img
-                          src={getRecipeImage({ image: editImage }, assetScope)}
-                          alt={editTitle || 'Recipe preview'}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="flex-1 min-w-0 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-semibold text-white flex items-center gap-1.5">
-                            <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Recipe Photography</span>
-                          </label>
-                        </div>
-                        <input
-                          type="text"
-                          value={editImage}
-                          onChange={(e) => setEditImage(e.target.value)}
-                          placeholder="Image URL or Assets/filename.jpg"
-                          className="w-full px-2.5 py-1 bg-[#141414] border border-white/10 rounded-lg text-xs font-mono text-gray-300 focus:outline-none focus:border-amber-500"
-                        />
-                        <label className="flex items-center gap-2 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={saveImageToAssets}
-                            onChange={(e) => setSaveImageToAssets(e.target.checked)}
-                            className="rounded border-white/20 bg-[#141414] text-amber-500 w-3.5 h-3.5"
-                          />
-                          <span className="text-[11px] text-amber-300 font-medium flex items-center gap-1">
-                            <FolderDown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            Download &amp; store image in vault <code className="text-white font-mono bg-white/10 px-1 py-0.5 rounded text-[10px]">Assets/</code> folder
-                          </span>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* View Switcher: Visual Preview vs Markdown Source */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewTab('visual')}
-                      className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors ${
-                        previewTab === 'visual'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                          : 'text-gray-400 hover:text-white'
-                      }`}
-                    >
-                      Visual Recipe Note
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewTab('markdown')}
-                      className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors ${
-                        previewTab === 'markdown'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                          : 'text-gray-400 hover:text-white'
-                      }`}
-                    >
-                      Obsidian Markdown (.md)
-                    </button>
-                  </div>
-
-                  <span className="text-xs text-gray-500 font-mono">
-                    {grabbedData.ingredients.length} ingredients • {grabbedData.instructions.length} steps
-                  </span>
-                </div>
-
-                {previewTab === 'visual' ? (
-                  <div className="space-y-4 bg-[#0C0C0C] p-4 rounded-xl border border-white/5">
-                    {/* Ingredients */}
-                    <div>
-                      <h4 className="font-bold text-xs text-amber-400 uppercase tracking-wider mb-2">
-                        🥘 Ingredients ({grabbedData.ingredients.length})
-                      </h4>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {grabbedData.ingredients.map((ing, i) => (
-                          <div
-                            key={i}
-                            className="text-xs p-2 rounded-lg bg-white/5 border border-white/5 flex items-center justify-between gap-2"
-                          >
-                            <span className="text-gray-200">
-                              {(ing.original || '').replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Instructions */}
-                    <div>
-                      <h4 className="font-bold text-xs text-amber-400 uppercase tracking-wider mb-2">
-                        🍳 Instructions ({grabbedData.instructions.length} steps)
-                      </h4>
-                      <div className="space-y-2">
-                        {grabbedData.instructions.map((inst, i) => (
-                          <div
-                            key={i}
-                            className="text-xs p-2.5 rounded-lg bg-white/5 border border-white/5 flex items-start gap-2.5"
-                          >
-                            <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                              {i + 1}
-                            </span>
-                            <span className="text-gray-300 leading-relaxed">{inst.text}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Notes & Callouts */}
-                    {grabbedData.callouts && grabbedData.callouts.length > 0 && (
-                      <div>
-                        {grabbedData.callouts.map((c, i) => (
-                          <div
-                            key={i}
-                            className="text-xs p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-amber-200"
-                          >
-                            <strong className="block font-semibold mb-0.5">
-                              &gt; [!{c.type.toUpperCase()}] {c.title || "Chef's Tip"}
-                            </strong>
-                            <p className="text-gray-300">{c.content}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="bg-[#0A0A0A] p-4 rounded-xl border border-white/10 font-mono text-xs text-gray-300 whitespace-pre-wrap overflow-x-auto max-h-96">
-                    {serializeRecipeToObsidianMarkdown({
-                      title: editTitle,
-                      cuisine: editCuisine,
-                      category: editCategory,
-                      difficulty: editDifficulty,
-                      servings: editServings,
-                      prepTime: editPrepTime,
-                      cookTime: editCookTime,
-                      totalTime: grabbedData.totalTime,
-                      rating: grabbedData.rating,
-                      source: grabbedData.source || urlInput,
-                      image: grabbedData.image,
-                      tags: grabbedData.tags,
-                      ingredients: grabbedData.ingredients,
-                      instructions: grabbedData.instructions,
-                      callouts: grabbedData.callouts,
-                      notes: grabbedData.notes,
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Modal Footer */}
-        <div className="p-4 border-t border-white/5 bg-[#191919] flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors"
-          >
-            Cancel
-          </button>
-
-          {grabbedData && (
-            <div className="flex items-center gap-2">
-              {onOpenInEditor && (
-                <button
-                  type="button"
-                  onClick={handleOpenEditor}
-                  className="px-3.5 py-2 text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 rounded-xl transition-colors flex items-center gap-1.5"
+                <section
+                  className="kc-rg-panel kc-rg-image-panel"
+                  aria-labelledby="rg-image-heading"
                 >
-                  <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Open in Editor</span>
-                </button>
-              )}
+                  <p className="kc-rg-panel-eyebrow">Photography</p>
+                  <h2 id="rg-image-heading" className="kc-rg-panel-title font-serif">
+                    Recipe image
+                  </h2>
+                  <p className="kc-rg-panel-sub">
+                    Keep the imported image reference, replace it, or leave it blank. Remote images
+                    can be downloaded into the Vault&apos;s Assets/ folder when you save.
+                  </p>
 
-              <button
-                id="save-grabbed-recipe-btn"
-                type="button"
-                onClick={handleSaveToVault}
-                className="px-4 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-black rounded-xl shadow-md shadow-amber-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Save Note to Vault</span>
-              </button>
+                  <div className="kc-rg-field">
+                    <label htmlFor="rg-image-input" className="kc-rg-label">
+                      Image URL or Vault asset reference
+                    </label>
+                    <input
+                      id="rg-image-input"
+                      type="text"
+                      value={editImage}
+                      onChange={(e) => setEditImage(e.target.value)}
+                      placeholder="Image URL or Assets/filename.jpg"
+                      disabled={busy}
+                      className="kc-rg-input kc-rg-input--mono"
+                    />
+                  </div>
+
+                  {previewImageRef && (
+                    <label className="kc-rg-checkbox-row" htmlFor="rg-save-image-checkbox">
+                      <input
+                        id="rg-save-image-checkbox"
+                        type="checkbox"
+                        checked={saveImageToAssets}
+                        onChange={(e) => setSaveImageToAssets(e.target.checked)}
+                        disabled={busy}
+                        className="kc-rg-checkbox"
+                      />
+                      <span className="kc-rg-checkbox-text">
+                        <FolderDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Download &amp; store image in vault <code>Assets/</code> folder
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </section>
+              </aside>
             </div>
-          )}
-        </div>
-      </div>
+          </>
+        )
+      )}
+    </div>
+  );
+}
+
+/**
+ * Backwards-compatible modal entry point for legacy callers and direct tests.
+ * Inside the App shell the real route is `RecipeGrabberWorkspace` rendered
+ * directly inside <main>; this wrapper renders that same full workspace inline
+ * when `isOpen` is true rather than a fixed overlay.
+ */
+export function RecipeGrabberModal({ isOpen, ...workspaceProps }: RecipeGrabberModalProps) {
+  if (!isOpen) return null;
+  return (
+    <div id="recipe-grabber-modal" data-testid="recipe-grabber-modal">
+      <RecipeGrabberWorkspace {...workspaceProps} />
     </div>
   );
 }

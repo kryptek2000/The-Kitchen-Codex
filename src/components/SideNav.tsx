@@ -34,6 +34,8 @@ interface SideNavProps {
   onOpenVaultIntelligence: () => void;
   /** Keeps Vault Intelligence visibly active while the full-page workspace is open. */
   vaultIntelligenceActive?: boolean;
+  /** Keeps the Recipe Grabber visibly active while its full-page workspace is open. */
+  recipeGrabberActive?: boolean;
   legacyRecipeCount?: number;
   onShisoOpen: () => void;
   /** C1.7: opens the full-page SHISO workspace. Falls back to compact chat. */
@@ -64,6 +66,7 @@ export function SideNav({
   onOpenRecipeGrabber,
   onOpenVaultIntelligence,
   vaultIntelligenceActive = false,
+  recipeGrabberActive = false,
   legacyRecipeCount = 0,
   onShisoOpen,
   onOpenShisoWorkspace,
@@ -89,7 +92,7 @@ export function SideNav({
           noteCount > 0 ? ` · ${noteCount} ${noteCount === 1 ? 'note' : 'notes'}` : ''
         }`
       : `Starter cookbook · ${recipeCount} ${recipeCount === 1 ? 'recipe' : 'recipes'}`;
-  const navActive = (condition: boolean) => !vaultIntelligenceActive && condition;
+  const navActive = (condition: boolean) => !vaultIntelligenceActive && !recipeGrabberActive && condition;
   const statusTone = needsReconnect
     ? 'text-[var(--text-primary,#F3F4F6)]'
     : vaultStatus.isConnected
@@ -178,7 +181,12 @@ export function SideNav({
         <button className={navItem(false)} onClick={onOpenNewRecipeModal}>
           <Plus className="h-5 w-5 shrink-0 text-[var(--accent-text,#F59E0B)]" strokeWidth={1.75} aria-hidden="true" /> New Recipe
         </button>
-        <button className={navItem(false)} onClick={onOpenRecipeGrabber}>
+        <button
+          id="nav-recipe-grabber"
+          aria-current={recipeGrabberActive ? 'page' : undefined}
+          className={navItem(recipeGrabberActive)}
+          onClick={onOpenRecipeGrabber}
+        >
           <Globe2 className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Grab from Web
         </button>
       </nav>
