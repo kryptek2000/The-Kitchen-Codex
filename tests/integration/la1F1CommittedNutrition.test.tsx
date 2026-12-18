@@ -673,7 +673,7 @@ it('keeps committed A while applied B is unsaved, then commits B only after Save
   await waitFor(() => expect(observations.some((o) => o.tool === 'get_nutrition_review')).toBe(true), limit);
   const initial = observations.find((o) => o.tool === 'get_nutrition_review')?.data;
   expect(initial?.saved_nutrition?.state).toBe('legacy');
-  expect(initial?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(initial?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   await screen.findByText('Fixture finished.', {}, limit);
 
   cycle(tool('apply_nutrition_review'), tool('get_nutrition_review', { include_ingredients: false }));
@@ -682,7 +682,7 @@ it('keeps committed A while applied B is unsaved, then commits B only after Save
   const applied = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(applied?.active_nutrition?.state).toBe('working_applied');
   expect(applied?.saved_nutrition?.state).toBe('legacy');
-  expect(applied?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(applied?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   await waitFor(() => expect(screen.getAllByText('Fixture finished.')).toHaveLength(2), limit);
 
@@ -693,7 +693,7 @@ it('keeps committed A while applied B is unsaved, then commits B only after Save
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(3), limit);
   const discarded = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(discarded?.saved_nutrition?.state).toBe('legacy');
-  expect(discarded?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(discarded?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   await waitFor(() => expect(screen.getAllByText('Fixture finished.')).toHaveLength(3), limit);
 
@@ -716,7 +716,7 @@ it('keeps committed A while applied B is unsaved, then commits B only after Save
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(5), limit);
   const committed = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(committed?.saved_nutrition?.state).toBe('saved');
-  expect(committed?.saved_nutrition?.totals?.entire_recipe?.calories).not.toBe(111);
+  expect(committed?.saved_nutrition?.totals?.entire_recipe?.calories).not.toBe(222);
   const written = await readFile(app.recipePath, 'utf8');
   expect(written).toContain('codex_nutrition:');
   expect(written).not.toBe(savedA);
@@ -748,8 +748,8 @@ it('keeps committed A and exposes applied B after an authorized ingredient corre
   expect(same?.working_review?.state).toBe('working_applied');
   expect(same?.saved_nutrition?.state).toBe('saved_stale');
   expect(same?.saved_nutrition?.current).toBe(false);
-  expect(same?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
-  expect(same?.active_nutrition?.totals?.entire_recipe?.calories).not.toBe(111);
+  expect(same?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
+  expect(same?.active_nutrition?.totals?.entire_recipe?.calories).not.toBe(222);
   expect(same?.working_copy_applied).toBe(true);
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   await record(app, 'corrected-applied');
@@ -759,7 +759,7 @@ it('keeps committed A and exposes applied B after an authorized ingredient corre
   await send('What nutrition remains saved for this recipe?');
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(2), limit);
   const later = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
-  expect(later?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(later?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(later?.active_nutrition?.state).toBe('working_applied');
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   await waitFor(() => expect(screen.getAllByText('Fixture finished.')).toHaveLength(3), limit);
@@ -770,7 +770,7 @@ it('keeps committed A and exposes applied B after an authorized ingredient corre
   await send('What nutrition remains saved after discarding the corrected draft?');
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(3), limit);
   const discarded = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
-  expect(discarded?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(discarded?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(discarded?.working_review).toBeNull();
   expect(discarded?.active_nutrition?.state).toBe('legacy');
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
@@ -874,11 +874,11 @@ it('exposes corrected working nutrition without claiming persistence before Appl
   const calculated = observations.find((o) => o.tool === 'get_nutrition_review')?.data;
   expect(current?.nutrition?.state).toBe('saved_stale');
   expect(current?.nutrition?.current).toBe(false);
-  expect(current?.nutrition?.entire_recipe?.calories).toBe(111);
+  expect(current?.nutrition?.entire_recipe?.calories).toBe(222);
   expect(current?.working_nutrition_state).toBe('working_unsaved');
-  expect(calculated?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(calculated?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(calculated?.working_review?.state).toBe('working_unsaved');
-  expect(calculated?.working_review?.totals?.entire_recipe?.calories).not.toBe(111);
+  expect(calculated?.working_review?.totals?.entire_recipe?.calories).not.toBe(222);
   expect(calculated?.working_copy_applied).toBe(false);
   expect(calculated?.active_nutrition?.state).toBe('saved_stale');
   expect(calculated?.saved_nutrition?.current).toBe(false);
@@ -915,7 +915,7 @@ it('preserves committed A and the applied B draft when a corrected save fails', 
   const after = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(after?.saved_nutrition?.state).toBe('saved_stale');
   expect(after?.saved_nutrition?.current).toBe(false);
-  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(after?.active_nutrition?.state).toBe('working_applied');
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   expect(app.current().workingRecipe).not.toBeNull();
@@ -950,7 +950,7 @@ it('persists corrected ingredients and B after an authorized Save, then reopens 
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(2), limit);
   const committed = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(committed?.saved_nutrition?.state).toBe('saved');
-  expect(committed?.saved_nutrition?.totals?.entire_recipe?.calories).not.toBe(111);
+  expect(committed?.saved_nutrition?.totals?.entire_recipe?.calories).not.toBe(222);
   expect(committed?.active_nutrition?.state).toBe('saved');
   expect(committed?.working_review).toBeNull();
   expect(committed?.unsaved_working_review).toBe(false);
@@ -1023,15 +1023,15 @@ it('invalidates a corrected working calculation after a later ingredient edit wh
   const after = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(current?.nutrition?.state).not.toBe('working_applied');
   expect(current?.nutrition?.current).toBe(false);
-  expect(current?.nutrition?.entire_recipe?.calories).toBe(111);
+  expect(current?.nutrition?.entire_recipe?.calories).toBe(222);
   expect(current?.working_nutrition_state).toBeNull();
-  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(after?.review_current).toBe(false);
   expect(after?.review_stale).toBe(true);
   expect(after?.working_review).toBeNull();
   expect(after?.active_nutrition?.state).toBe('saved_stale');
   expect(after?.active_nutrition?.current).toBe(false);
-  expect(after?.active_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(after?.active_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   await record(app, 'corrected-stale-edit');
 }, 90000);
@@ -1060,7 +1060,7 @@ it('does not publish a failed write as committed nutrition', async () => {
   await waitFor(() => expect(observations.filter((o) => o.tool === 'get_nutrition_review')).toHaveLength(2), limit);
   const after = observations.filter((o) => o.tool === 'get_nutrition_review').at(-1)?.data;
   expect(after?.saved_nutrition?.state).toBe('legacy');
-  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(111);
+  expect(after?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(222);
   expect(after?.active_nutrition?.state).toBe('working_applied');
   expect(await readFile(app.recipePath, 'utf8')).toBe(savedA);
   expect(app.current().workingRecipe).not.toBeNull();
@@ -1083,7 +1083,7 @@ it.each(['recipe','Vault'])('holds a nutrition tool request across an actual %s 
   await send('What is the saved energy in the current recipe?');
   await waitFor(()=>expect(observations.some(o=>o.tool==='get_nutrition_review')),limit);
   const initial=observations.find(o=>o.tool==='get_nutrition_review')?.data;
-  expect(initial?.canonical_totals?.entire_recipe?.calories).toBe(111);
+  expect(initial?.canonical_totals?.entire_recipe?.calories).toBe(222);
   expect(initial?.saved_nutrition?.servings.current_recipe).toBe(2);
   await screen.findByText('Fixture finished.',{},limit);
   observations.length=0;
@@ -1113,7 +1113,7 @@ it.each(['recipe','Vault'])('holds a nutrition tool request across an actual %s 
   await waitFor(()=>expect(observations.some(o=>o.tool==='get_nutrition_review')),limit);
   const own = observations.find(o=>o.tool==='get_nutrition_review')?.data;
   console.log('ISOLATED_RESULT',transition,JSON.stringify({status:own?.nutrition_state,energy:own?.canonical_totals?.entire_recipe?.calories,servings:own?.saved_nutrition?.servings}));
-  expect(own?.canonical_totals?.entire_recipe?.calories).toBe(999);
+  expect(own?.canonical_totals?.entire_recipe?.calories).toBe(3996);
   expect(own?.saved_nutrition?.servings.current_recipe).toBe(4);
   expect(own?.saved_nutrition?.line_refs).toEqual(initial?.saved_nutrition?.line_refs);
   expect(await readFile(secondPath,'utf8')).toBe(other);

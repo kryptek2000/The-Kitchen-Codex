@@ -292,6 +292,12 @@ export interface ShisoConversationContinuation {
   readonly verified_findings: readonly ShisoCollectedFinding[];
   /** Application-produced description of the current unsaved working state. */
   readonly working_state?: string;
+  /**
+   * Internal application-produced evidence requirement while a turn is being
+   * continued. Model-facing only; never returned as a user-facing failure or
+   * assistant message.
+   */
+  readonly evidence_gap?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +413,13 @@ export type ShisoToolArgs =
       readonly field?: 'all' | 'title' | 'ingredient' | 'category' | 'metadata';
       readonly limit?: number;
     }
-  | { readonly tool: 'get_vault_recipe'; readonly recipe_id: string }
+  | {
+      /** Read-only recipe detail by canonical id; optional instruction pagination. */
+      readonly tool: 'get_vault_recipe';
+      readonly recipe_id: string;
+      readonly instruction_offset?: number;
+      readonly instruction_limit?: number;
+    }
   | { readonly tool: 'select_vault_recipe'; readonly recipe_id: string }
   | {
       /**

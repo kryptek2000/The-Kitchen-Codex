@@ -390,7 +390,7 @@ const SHISO_CAPABILITY_CONTRACTS = [
   '- get_current_recipe {instruction_offset?, instruction_limit?}: current recipe + bounded instructions.',
   '- get_vault_status {}; get_vault_index {offset?, limit?}: counts; full index for coverage, not a sample.',
   '- search_vault_recipes {query, field?, limit?}: bounded lookup (max 20, no pagination); not coverage.',
-  '- get_vault_recipe {recipe_id} / select_vault_recipe {recipe_id}: read one / bind current.',
+  '- get_vault_recipe {recipe_id, instruction_offset?, instruction_limit?}: read-only paged; select explicit only.',
   '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: read-only compare/similar/shared; honor coverage, termination, omissions, missing ids; partial≠complete.',
   '- inventory_vault_images: image status/counts/coverage.',
   '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
@@ -751,8 +751,7 @@ const SYSTEM_PROMPT = [
   "  instructions_offset, instructions_complete and next_instruction_offset. If it is not",
   "  complete, request the next page before judging the cooking method. Never say the",
   "  instructions were cut off without making that bounded pagination attempt.",
-  "- If get_vault_recipe reports instructions_truncated, select that recipe and use",
-  "  get_current_recipe pagination before making a method judgement.",
+  "- Incomplete recipe details: page read-only get_vault_recipe; never select to research; state any limitation.",
   "- Culinary investigation: for unresolved nutrition with several ingredients, call",
   "  investigate_unresolved_ingredients ONCE. It returns a culinary projection per line",
   "  (identity, quantity, preparation, alternatives, flexible mixture, measurement note),",
@@ -1392,6 +1391,10 @@ function renderObservationReference(observation: ShisoObservation): string {
         recipe_revision: data["recipe_revision"] ?? null,
         ingredients_total: Array.isArray(data["ingredients"]) ? data["ingredients"].length : null,
         instructions_total: data["instructions_total"] ?? (Array.isArray(data["instructions"]) ? data["instructions"].length : null),
+        ...(data["instructions_offset"] !== undefined ? { instructions_offset: data["instructions_offset"] } : {}),
+        ...(data["instructions_complete"] !== undefined ? { instructions_complete: data["instructions_complete"] } : {}),
+        ...(data["next_instruction_offset"] !== undefined ? { next_instruction_offset: data["next_instruction_offset"] } : {}),
+        ...(data["instructions_truncated"] === true ? { instructions_truncated: true } : {}),
         note: "Full verified recipe details are in VERIFIED APPLICATION EVIDENCE below.",
       };
     } else if (observation.tool === "get_kitchen_context") {
@@ -1733,6 +1736,9 @@ function continuationSection(
   }
   if (continuation.working_state !== undefined) {
     lines.push(`Application working state: ${bound(continuation.working_state, 800)}`);
+  }
+  if (continuation.evidence_gap !== undefined) {
+    lines.push(`Application evidence requirement while continuing: ${bound(continuation.evidence_gap, 400)}`);
   }
   lines.push("=== END CONTINUATION MEMORY ===");
   return lines.join("\n");
@@ -2408,7 +2414,26 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         : SHISO_LIMITS.maxVaultSearchResults;
       return { tool, query: trimmed, field: safeField, limit };
     }
-    case 'get_vault_recipe':
+    case 'get_vault_recipe': {
+      const recipeId = rec['recipe_id'];
+      if (typeof recipeId !== 'string') return null;
+      const trimmed = recipeId.trim().slice(0, SHISO_LIMITS.maxVaultRecipeIdChars);
+      if (trimmed.length === 0) return null;
+      const offsetRaw = rec['instruction_offset'];
+      const limitRaw = rec['instruction_limit'];
+      const instruction_offset = typeof offsetRaw === 'number' && Number.isFinite(offsetRaw) && offsetRaw >= 0
+        ? Math.min(1000, Math.floor(offsetRaw))
+        : undefined;
+      const instruction_limit = typeof limitRaw === 'number' && Number.isFinite(limitRaw) && limitRaw > 0
+        ? Math.max(1, Math.min(SHISO_LIMITS.maxInstructionPage, Math.floor(limitRaw)))
+        : undefined;
+      return {
+        tool,
+        recipe_id: trimmed,
+        ...(instruction_offset !== undefined ? { instruction_offset } : {}),
+        ...(instruction_limit !== undefined ? { instruction_limit } : {}),
+      };
+    }
     case 'select_vault_recipe': {
       const recipeId = rec['recipe_id'];
       if (typeof recipeId !== 'string') return null;

@@ -11,10 +11,12 @@
  * request and no provider-controlled authority.
  */
 
+import { isNutritionOperationRequest } from './creationIntent';
+
 const GENERIC_TOKENS = new Set([
   'a', 'an', 'the', 'and', 'or', 'with', 'without', 'image', 'images', 'photo', 'photos',
   'picture', 'pictures', 'photograph', 'illustration', 'recipe', 'recipes', 'dish', 'dishes', 'imag',
-  'meal', 'for', 'me', 'my', 'our', 'some', 'new', 'please', 'shiso', 'create', 'created',
+  'meal', 'for', 'me', 'my', 'our', 'some', 'new', 'another', 'please', 'shiso', 'create', 'created',
   'make', 'making', 'generate', 'generated', 'write', 'build', 'that', 'this', 'which',
   'using', 'style', 'version', 'want', 'need', 'would', 'like', 'serve', 'serves', 'people',
   'person', 'portions', 'servings', 'easy', 'simple', 'quick', 'classic', 'authentic',
@@ -26,6 +28,13 @@ const GENERIC_TOKENS = new Set([
   'them', 'these', 'those', 'all', 'it', 'one', 'ones', 'missing', 'broken',
   'external', 'unknown', 'unverified', 'valid', 'existing', 'localize', 'localise',
   'download', 'replace', 'save', 'remove',
+  // CKI-01-F3: nutrition operations/fields are application tasks, not dishes.
+  'nutrition', 'nutritional', 'nutrient', 'nutrients', 'macro', 'macros',
+  'calorie', 'calories', 'protein', 'proteins', 'carbohydrate', 'carbohydrates',
+  'carb', 'carbs', 'fat', 'fats', 'fiber', 'fibre', 'sodium', 'cholesterol',
+  'dietary', 'apply', 'saving', 'analyze', 'analyse', 'inspect', 'review',
+  'update', 'fix', 'complete', 'finish', 'resolve', 'estimate', 'produce',
+  'show', 'display',
 ]);
 
 /** Bounded principal-food groups. Words are ingredients/categories, not dishes. */
@@ -166,23 +175,36 @@ function trimDishClause(value: string): string {
 export function extractRequestedDish(message: string): string {
   const text = normalized(message);
   if (!text || /\?/.test(text)) return '';
+  // A nutrition/application operation is never a dish name, even if a verb
+  // such as "generate" appears at the start.
+  if (isNutritionOperationRequest(text)) return '';
+  const validDish = (candidate: string): string => {
+    const trimmed = trimDishClause(candidate);
+    return dishTokens(trimmed).length > 0 ? trimmed : '';
+  };
   // Natural form: "Create a pork and cabbage mandu recipe for four people."
   // The dish precedes the word "recipe"; the trailing clause is a serving
   // constraint, not the requested dish.
   const dishBeforeRecipe = /^(?:please\s+)?(?:create|make|generate|write|build)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?(?:new\s+)?(.+?)\s+recipe\s+(?:for|called|named)\s+[^.!?;]+/i.exec(text);
   if (dishBeforeRecipe?.[1]) {
-    const candidate = trimDishClause(dishBeforeRecipe[1]);
-    if (dishTokens(candidate).length > 0) return candidate;
+    const candidate = validDish(dishBeforeRecipe[1]);
+    if (candidate.length > 0) return candidate;
   }
   const afterRecipe = /\brecipe\s+(?:for|called|named)\s+([^.!?;]+)/i.exec(text);
-  if (afterRecipe?.[1]) return trimDishClause(afterRecipe[1]);
+  if (afterRecipe?.[1]) {
+    const candidate = validDish(afterRecipe[1]);
+    if (candidate.length > 0) return candidate;
+  }
   const afterRecipeImage = /\brecipe\s+with\s+(?:an?\s+)?(?:image|photo|picture|photograph|illustration)\s*(?:of\s+)?[:\-]\s*([^.!?;]+)/i.exec(text);
-  if (afterRecipeImage?.[1]) return trimDishClause(afterRecipeImage[1]);
+  if (afterRecipeImage?.[1]) {
+    const candidate = validDish(afterRecipeImage[1]);
+    if (candidate.length > 0) return candidate;
+  }
   const leading = text.replace(/^shiso\s*[,;:]\s*/i, '');
   const afterVerb = /^(?:please\s+)?(?:create|make|generate|write|build)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+)?(?:new\s+)?(.+)$/i.exec(leading);
   if (!afterVerb?.[1]) return '';
   const candidate = afterVerb[1].replace(/^recipe\s+(?:for|called|named)\s+/i, '').replace(/^recipe\s+/i, '');
-  return trimDishClause(candidate);
+  return validDish(candidate);
 }
 
 /** Extract an explicit replacement dish ("change it to X", "use X instead"). */

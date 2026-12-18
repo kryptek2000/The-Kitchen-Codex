@@ -11,6 +11,7 @@
  */
 
 import { SHISO_LIMITS, type ShisoObservation } from '../core/shiso/protocol';
+import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
   encodeShisoEvidenceLedger,
   fitShisoEvidenceLedgerForWire,
@@ -44,6 +45,8 @@ interface RecipeEvidence {
   instructions: Map<number, string>;
   instructionTotal: number;
   instructionsTruncated: boolean;
+  /** Detail source itself reported truncated instructions (not merely local capture/page coverage). */
+  instructionsSourceTruncated: boolean;
 }
 
 interface KitchenSlotEvidence {
@@ -618,7 +621,23 @@ function captureVaultInvestigation(store: ShisoTaskEvidenceStore, data: Record<s
   };
 }
 
-function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string, unknown>): void {
+function instructionCoverageComplete(
+  instructions: ReadonlyMap<number, string>,
+  total: number,
+): boolean {
+  if (!Number.isFinite(total) || total < 0 || !Number.isInteger(total)) return false;
+  if (instructions.size < total) return false;
+  for (let index = 0; index < total; index += 1) {
+    if (!instructions.has(index)) return false;
+  }
+  return true;
+}
+
+function captureRecipeDetails(
+  store: ShisoTaskEvidenceStore,
+  data: Record<string, unknown>,
+  sourceTool: ShisoObservation['tool'],
+): void {
   const {
     title,
     provenance,
@@ -643,10 +662,32 @@ function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string
     const step = instructionText(entry);
     if (step.length > 0) instructions.set(instructionIndex(entry, index), step);
   });
-  const instructionTotal = numberValue(data['instructions_total']) ?? instructions.size;
-  const ingredientsTruncated = data['ingredients_truncated'] === true || ingredientEntries.length > MAX_INGREDIENTS;
-  const instructionsTruncated = data['instructions_truncated'] === true || data['instructions_complete'] === false;
-  if (ingredients.length === 0 && instructions.size === 0) return;
+  const rawInstructionTotal = numberValue(data['instructions_total']);
+  const instructionTotal = Math.max(
+    rawInstructionTotal ?? Math.max(instructions.size, sameRevision ? existing.instructionTotal : 0),
+    instructions.size,
+    sameRevision ? existing.instructionTotal : 0,
+  );
+  const ingredientTotal = Math.max(
+    numberValue(data['ingredients_total']) ?? ingredients.length,
+    ingredients.length,
+  );
+  const ingredientsTruncated = data['ingredients_truncated'] === true
+    || ingredientEntries.length > MAX_INGREDIENTS
+    || ingredients.length < ingredientTotal;
+  const rawInstructionsTruncated = data['instructions_truncated'] === true;
+  const instructionsSourceTruncated = (sourceTool === 'get_vault_recipe' || sourceTool === 'get_current_recipe')
+    && rawInstructionsTruncated;
+  const instructionsTruncated = rawInstructionsTruncated
+    || instructionEntries.length > MAX_INSTRUCTIONS
+    || !instructionCoverageComplete(instructions, instructionTotal);
+  const declaredEvidence =
+    (numberValue(data['ingredients_total']) ?? 0) > 0
+    || (numberValue(data['instructions_total']) ?? 0) > 0
+    || data['ingredients_truncated'] === true
+    || data['instructions_truncated'] === true
+    || data['instructions_complete'] === false;
+  if (ingredients.length === 0 && instructions.size === 0 && !declaredEvidence) return;
   store.recipes.delete(key);
   store.recipes.set(key, {
     title,
@@ -657,11 +698,12 @@ function captureRecipeDetails(store: ShisoTaskEvidenceStore, data: Record<string
     servings: data['servings'] === undefined || data['servings'] === null ? 'not provided' : text(String(data['servings']), 40),
     timing: timingText(data),
     ingredients,
-    ingredientTotal: Math.max(numberValue(data['ingredients_total']) ?? ingredients.length, ingredients.length),
+    ingredientTotal,
     ingredientsTruncated,
     instructions,
-    instructionTotal: Math.max(instructionTotal, instructions.size),
+    instructionTotal,
     instructionsTruncated,
+    instructionsSourceTruncated,
   });
 }
 
@@ -814,19 +856,19 @@ export function captureShisoTaskEvidence(
       captureRecipeDetails(store, {
         ...row,
         ...(vaultScope ? { vault_scope: vaultScope } : {}),
-      });
+      }, 'investigate_vault_recipes');
     }
     const source = asRecord(data['source_recipe']);
     if (source) {
       captureRecipeDetails(store, {
         ...source,
         ...(vaultScope ? { vault_scope: vaultScope } : {}),
-      });
+      }, 'investigate_vault_recipes');
     }
     return;
   }
   if (observation.tool !== 'get_vault_recipe' && observation.tool !== 'get_current_recipe') return;
-  captureRecipeDetails(store, observation.data);
+  captureRecipeDetails(store, observation.data, observation.tool);
 }
 
 function buildLedgerKitchen(kitchen: KitchenEvidence): ShisoLedgerKitchen {
@@ -1057,6 +1099,382 @@ export function buildShisoEvidenceLedger(store: ShisoTaskEvidenceStore): ShisoEv
   };
 }
 
+export type ShisoVaultRelationshipMode = 'compare' | 'similar' | 'shared';
+
+/**
+ * A bounded, application-derived evidence gap for the current user objective.
+ * This is internal orchestration metadata used to decide whether a model reply
+ * may end the turn; it is never presented as the user's answer.
+ */
+export interface ShisoTaskEvidenceDetailIssue {
+  readonly id: string;
+  readonly title: string;
+  readonly recorded: boolean;
+  readonly ingredientsCaptured: number;
+  readonly ingredientsTotal: number;
+  readonly ingredientsIncomplete: boolean;
+  readonly ingredientsTruncated: boolean;
+  readonly ingredientsRetrievable: boolean;
+  readonly instructionsCaptured: number;
+  readonly instructionsTotal: number;
+  readonly instructionsIncomplete: boolean;
+  readonly instructionsTruncated: boolean;
+  readonly instructionsRetrievable: boolean;
+  readonly instructionsPaginationAvailable: boolean;
+}
+
+export interface ShisoTaskEvidenceGap {
+  readonly kind: 'vault_investigation' | 'recipe_details';
+  readonly mode: ShisoVaultRelationshipMode;
+  readonly missing: readonly { readonly id: string; readonly title: string }[];
+  /** Detailed incompleteness for recipe_details gaps; never model-supplied. */
+  readonly detailIssues?: readonly ShisoTaskEvidenceDetailIssue[];
+}
+
+export interface ShisoTaskEvidenceGapOptions {
+  /** Current-turn authority: an explicit no-Vault instruction disables the gate. */
+  readonly turnRestrictions?: ShisoTurnRestrictions;
+  readonly vaultInvestigationAvailable?: boolean;
+  readonly recipeReadAvailable?: boolean;
+  /** Read-only pagination for the CURRENT active recipe (never a candidate switch). */
+  readonly recipePaginationAvailable?: boolean;
+  readonly activeRecipeAvailable?: boolean;
+  /** Canonical id of the owner's active recipe; only it may use active pagination. */
+  readonly activeRecipeId?: string | null;
+  readonly investigationFailed?: boolean;
+  readonly attemptedRecipeReadIds?: ReadonlySet<string>;
+}
+
+const NUMBER_WORD_VALUES: Readonly<Record<string, number>> = Object.freeze({
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+});
+
+function normalizedObjective(message: string): string {
+  return String(message ?? '')
+    .normalize('NFKC')
+    .replace(/[’‘]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function requestedVaultRelationshipMode(message: string): ShisoVaultRelationshipMode | null {
+  const text = normalizedObjective(message);
+  if (text.length === 0) return null;
+  const similarPattern =
+    /\b(?:similar|comparable)\b[^.!?]{0,100}\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?|active\s+recipe|current\s+recipe|vault)\b/i;
+  const similarAfterNoun =
+    /\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?)\b[^.!?]{0,100}\b(?:similar|comparable)\b/i;
+  if (similarPattern.test(text) || similarAfterNoun.test(text)) return 'similar';
+  const sharedPattern =
+    /\b(?:share|shares|sharing|shared|common|overlap|overlapping|same)\b[^.!?]{0,100}\b(?:ingredients?|components?|foods?)\b/i;
+  const sharedAfterNoun =
+    /\b(?:ingredients?|components?|foods?)\b[^.!?]{0,80}\b(?:in\s+common|shared|overlap|overlapping)\b/i;
+  if (sharedPattern.test(text) || sharedAfterNoun.test(text)) return 'shared';
+  const comparePattern =
+    /\b(?:compare|comparison|contrast|versus|vs\.?|rank)\b[^.!?]{0,100}\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?|options?|candidates?)\b/i;
+  const compareAfterNoun =
+    /\b(?:recipes?|dishes?|meals?|dinners?|salads?|soups?)\b[^.!?]{0,80}\b(?:compare|comparison|contrast|versus|vs\.?|rank)\b/i;
+  if (comparePattern.test(text) || compareAfterNoun.test(text)) return 'compare';
+  return null;
+}
+
+function requestedVaultItemCount(message: string): number | null {
+  const text = normalizedObjective(message);
+  const match = /\b(one|two|three|four|five|six|seven|eight|[1-8])\b\s+(?:(?:[a-z][a-z-]*)\s+){0,4}(?:recipes?|dishes?|dinners?|meals?|salads?|soups?|options?|candidates?)\b/i.exec(text);
+  if (!match?.[1]) return null;
+  const raw = match[1].toLowerCase();
+  return NUMBER_WORD_VALUES[raw] ?? Number(raw);
+}
+
+function findRecipeEvidence(
+  store: ShisoTaskEvidenceStore,
+  id: string,
+): RecipeEvidence | undefined {
+  if (!id) return undefined;
+  for (const recipe of store.recipes.values()) {
+    if (recipe.canonicalId === id) return recipe;
+  }
+  return undefined;
+}
+
+function recipeIngredientsComplete(recipe: RecipeEvidence): boolean {
+  return !recipe.ingredientsTruncated && recipe.ingredients.length >= recipe.ingredientTotal;
+}
+
+function recipeInstructionsComplete(recipe: RecipeEvidence): boolean {
+  return !recipe.instructionsTruncated && instructionCoverageComplete(recipe.instructions, recipe.instructionTotal);
+}
+
+/**
+ * Full recipe evidence requires BOTH complete ingredient lines and complete
+ * instructions. Existing totals and truncation/pagination state determine this;
+ * a partial record is never promoted to full evidence.
+ */
+function recipeEvidenceComplete(recipe: RecipeEvidence): boolean {
+  return recipeIngredientsComplete(recipe) && recipeInstructionsComplete(recipe);
+}
+
+function completeRecipeCount(store: ShisoTaskEvidenceStore): number {
+  let count = 0;
+  for (const recipe of store.recipes.values()) {
+    if (recipeEvidenceComplete(recipe)) count += 1;
+  }
+  return count;
+}
+
+function hasFullRecipeEvidence(store: ShisoTaskEvidenceStore, id: string): boolean {
+  const recipe = findRecipeEvidence(store, id);
+  return recipe !== undefined && recipeEvidenceComplete(recipe);
+}
+
+function capturedInstructionCount(recipe: RecipeEvidence): number {
+  let count = 0;
+  for (const index of recipe.instructions.keys()) {
+    if (index >= 0 && index < recipe.instructionTotal) count += 1;
+  }
+  return count;
+}
+
+function detailIssueFor(
+  entry: { readonly id: string; readonly title: string },
+  recipe: RecipeEvidence | undefined,
+  options: ShisoTaskEvidenceGapOptions,
+): ShisoTaskEvidenceDetailIssue {
+  if (recipe === undefined) {
+    return Object.freeze({
+      id: entry.id,
+      title: entry.title || 'Untitled recipe',
+      recorded: false,
+      ingredientsCaptured: 0,
+      ingredientsTotal: 0,
+      ingredientsIncomplete: false,
+      ingredientsTruncated: false,
+      ingredientsRetrievable: false,
+      instructionsCaptured: 0,
+      instructionsTotal: 0,
+      instructionsIncomplete: false,
+      instructionsTruncated: false,
+      instructionsRetrievable: false,
+      instructionsPaginationAvailable: false,
+    });
+  }
+  const ingredientsIncomplete = !recipeIngredientsComplete(recipe);
+  const instructionsIncomplete = !recipeInstructionsComplete(recipe);
+  const activePaginationAvailable = instructionsIncomplete
+    && options.recipePaginationAvailable === true
+    && typeof options.activeRecipeId === 'string'
+    && options.activeRecipeId.length > 0
+    && options.activeRecipeId === entry.id;
+  const vaultReadPaginationAvailable = instructionsIncomplete
+    && options.recipeReadAvailable !== false
+    && !recipe.instructionsSourceTruncated;
+  return Object.freeze({
+    id: entry.id,
+    title: entry.title || recipe.title || 'Untitled recipe',
+    recorded: true,
+    ingredientsCaptured: recipe.ingredients.length,
+    ingredientsTotal: recipe.ingredientTotal,
+    ingredientsIncomplete,
+    ingredientsTruncated: recipe.ingredientsTruncated,
+    // There is no ingredient pagination capability; a partial/capped ingredient
+    // list cannot be expanded with the existing tools.
+    ingredientsRetrievable: false,
+    instructionsCaptured: capturedInstructionCount(recipe),
+    instructionsTotal: recipe.instructionTotal,
+    instructionsIncomplete,
+    instructionsTruncated: recipe.instructionsTruncated,
+    // Read-only retrieval only: paged get_vault_recipe by canonical id, or
+    // get_current_recipe pagination when the candidate IS the active recipe.
+    // No automatic candidate selection is ever part of evidence recovery.
+    instructionsRetrievable: activePaginationAvailable || vaultReadPaginationAvailable,
+    instructionsPaginationAvailable: activePaginationAvailable,
+  });
+}
+
+function inspectRecipeEvidence(
+  store: ShisoTaskEvidenceStore,
+  entries: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  options: ShisoTaskEvidenceGapOptions,
+): {
+  readonly missing: readonly { readonly id: string; readonly title: string }[];
+  readonly detailIssues: readonly ShisoTaskEvidenceDetailIssue[];
+} {
+  const missing: Array<{ readonly id: string; readonly title: string }> = [];
+  const detailIssues: ShisoTaskEvidenceDetailIssue[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.id || seen.has(entry.id)) continue;
+    const existing = findRecipeEvidence(store, entry.id);
+    if (existing !== undefined) {
+      if (recipeEvidenceComplete(existing)) continue;
+      seen.add(entry.id);
+      missing.push(Object.freeze({ id: entry.id, title: entry.title || 'Untitled recipe' }));
+      detailIssues.push(detailIssueFor(entry, existing, options));
+      continue;
+    }
+    // A failed/empty read that was already attempted must not trap the bounded
+    // loop asking for it repeatedly. A recorded partial recipe is handled above
+    // and remains incomplete until the evidence itself is expanded.
+    if (options.attemptedRecipeReadIds?.has(entry.id) === true) continue;
+    seen.add(entry.id);
+    missing.push(Object.freeze({ id: entry.id, title: entry.title || 'Untitled recipe' }));
+    detailIssues.push(detailIssueFor(entry, undefined, options));
+  }
+  return {
+    missing: Object.freeze(missing),
+    detailIssues: Object.freeze(detailIssues),
+  };
+}
+
+/**
+ * CKI-01-F3 — detects when a Vault relationship/research reply is premature
+ * because the existing evidence ledger still lacks the investigation result or
+ * the full candidate recipes needed for synthesis. This is purely structural
+ * over verified application evidence and the user's requested outcome; it never
+ * executes anything and never produces user-facing answer text.
+ */
+export function pendingShisoTaskEvidenceGap(
+  userMessage: string,
+  store: ShisoTaskEvidenceStore,
+  options: ShisoTaskEvidenceGapOptions = {},
+): ShisoTaskEvidenceGap | null {
+  // Explicit current-turn authority: a user instruction prohibiting Vault
+  // access disables Vault investigation/recovery orchestration entirely.
+  // Capability execution independently blocks Vault tools with the same
+  // existing turn-restriction mechanism.
+  const restrictions = options.turnRestrictions ?? classifyTurnRestrictions(userMessage);
+  if (restrictions.prohibitVaultAccess) return null;
+  const requestedMode = requestedVaultRelationshipMode(userMessage);
+  const investigation = store.investigation;
+
+  // Once an authoritative similarity result exists, the concrete candidates
+  // must have full recipe records before a final recommendation/comparison.
+  if (investigation?.mode === 'similar') {
+    if (options.recipeReadAvailable === false) return null;
+    const inspected = inspectRecipeEvidence(store, investigation.similar, options);
+    return inspected.missing.length > 0
+      ? Object.freeze({
+          kind: 'recipe_details',
+          mode: 'similar',
+          missing: inspected.missing,
+          detailIssues: inspected.detailIssues,
+        })
+      : null;
+  }
+
+  if (requestedMode === 'similar') {
+    if (options.vaultInvestigationAvailable === false || options.investigationFailed === true) return null;
+    if (options.activeRecipeAvailable === false) return null;
+    return Object.freeze({ kind: 'vault_investigation', mode: 'similar', missing: Object.freeze([]) });
+  }
+
+  if (requestedMode === 'shared' || requestedMode === 'compare') {
+    if (investigation?.mode === requestedMode) {
+      if (requestedMode === 'compare' && options.recipeReadAvailable !== false) {
+        const inspected = inspectRecipeEvidence(store, investigation.recipeRefs, options);
+        if (inspected.missing.length > 0) {
+          return Object.freeze({
+            kind: 'recipe_details',
+            mode: 'compare',
+            missing: inspected.missing,
+            detailIssues: inspected.detailIssues,
+          });
+        }
+      }
+      return null;
+    }
+    const requestedCount = requestedVaultItemCount(userMessage);
+    if (requestedCount !== null && requestedCount >= 2 && completeRecipeCount(store) >= requestedCount) {
+      return null;
+    }
+    if (options.vaultInvestigationAvailable === false || options.investigationFailed === true) return null;
+    if (
+      store.vaultIndex !== null &&
+      store.vaultIndex.totalRecipes > 0 &&
+      store.vaultIndex.totalRecipes < 2
+    ) {
+      return null;
+    }
+    return Object.freeze({ kind: 'vault_investigation', mode: requestedMode, missing: Object.freeze([]) });
+  }
+
+  return null;
+}
+
+function issueCounts(issue: ShisoTaskEvidenceDetailIssue): string {
+  const parts: string[] = [];
+  if (issue.ingredientsIncomplete) {
+    parts.push(`ingredients ${issue.ingredientsCaptured}/${issue.ingredientsTotal}${issue.ingredientsTruncated ? ' truncated' : ' incomplete'}`);
+  }
+  if (issue.instructionsIncomplete) {
+    parts.push(`instructions ${issue.instructionsCaptured}/${issue.instructionsTotal}${issue.instructionsTruncated ? ' truncated' : ' incomplete'}`);
+  }
+  return parts.join(', ');
+}
+
+/** Formats a bounded internal continuation requirement for the model prompt. */
+export function formatShisoTaskEvidenceGap(gap: ShisoTaskEvidenceGap): string {
+  if (gap.kind === 'vault_investigation') {
+    return `Verified Vault evidence is incomplete: no completed ${gap.mode} relationship investigation is in the ledger. Use the existing investigate_vault_recipes capability before producing a final answer; do not stop with a plan or promise.`;
+  }
+  const issues = gap.detailIssues ?? [];
+  const recordedIssues = issues.filter((issue) => issue.recorded);
+  const unrecorded = issues.filter((issue) => !issue.recorded);
+  if (recordedIssues.length === 0) {
+    const shown = gap.missing.slice(0, 3).map((entry) => {
+      const title = entry.title.slice(0, 40);
+      const id = entry.id.slice(0, 40);
+      return `${title} [${id}]`;
+    }).join('; ');
+    const extra = gap.missing.length > 3 ? `; plus ${gap.missing.length - 3} more` : '';
+    return `Verified Vault evidence is incomplete: full recipe details are missing for ${gap.missing.length} candidate recipe${gap.missing.length === 1 ? '' : 's'}: ${shown}${extra}. Read the missing full recipes with get_vault_recipe before synthesizing the final answer.`;
+  }
+  const shown = recordedIssues.slice(0, 2).map((issue) => {
+    const counts = issueCounts(issue);
+    return `${issue.title.slice(0, 32)} [${issue.id.slice(0, 32)}]${counts ? `: ${counts}` : ''}`;
+  }).join('; ');
+  const extra = recordedIssues.length > 2 ? `; plus ${recordedIssues.length - 2} more` : '';
+  const actions: string[] = [];
+  if (unrecorded.length > 0) {
+    actions.push(`read ${unrecorded.length} unread recipe(s) with get_vault_recipe`);
+  }
+  if (recordedIssues.some((issue) => issue.instructionsIncomplete && issue.instructionsRetrievable)) {
+    if (recordedIssues.some((issue) => issue.instructionsIncomplete && issue.instructionsPaginationAvailable)) {
+      actions.push('use paged get_current_recipe for the active recipe, or state the remaining limitation');
+    } else {
+      actions.push('use read-only paged get_vault_recipe for incomplete instructions, or state the remaining limitation');
+    }
+  }
+  if (recordedIssues.some((issue) => issue.ingredientsIncomplete || (issue.instructionsIncomplete && !issue.instructionsRetrievable))) {
+    actions.push('if details cannot be retrieved without changing the active recipe, state the limitation in the final answer');
+  }
+  return `Verified Vault evidence is incomplete for ${gap.missing.length} candidate recipe${gap.missing.length === 1 ? '' : 's'}: ${shown}${extra}. ${actions.join('; ')}.`;
+}
+
+/**
+ * User-facing limitation for a final reply that is allowed to proceed while
+ * recipe evidence remains partial. It is application-derived from captured
+ * counts, contains no internal instructions or tool names, and is appended
+ * only when a recorded recipe is still incomplete at finalization.
+ */
+export function formatShisoTaskEvidenceLimitation(gap: ShisoTaskEvidenceGap): string {
+  const incomplete = (gap.detailIssues ?? []).filter((issue) =>
+    issue.recorded && (issue.ingredientsIncomplete || issue.instructionsIncomplete));
+  if (incomplete.length === 0) return '';
+  const parts = incomplete.slice(0, 3).map((issue) => {
+    const bits: string[] = [];
+    if (issue.ingredientsIncomplete) {
+      bits.push(`${issue.ingredientsCaptured} of ${issue.ingredientsTotal} ingredients captured${issue.ingredientsTruncated ? ' (truncated)' : ''}`);
+    }
+    if (issue.instructionsIncomplete) {
+      bits.push(`${issue.instructionsCaptured} of ${issue.instructionsTotal} instructions captured${issue.instructionsTruncated ? ' (truncated/incomplete)' : ''}`);
+    }
+    return `${issue.title}: ${bits.join('; ')}`;
+  });
+  const extra = incomplete.length > 3 ? `; plus ${incomplete.length - 3} more recipe(s)` : '';
+  return `Evidence limitation: I could not verify complete recipe details for ${parts.join(' | ')}${extra}. This answer does not treat that recipe as fully reviewed.`;
+}
+
 /** Bounded structured evidence sent over the turn wire (<= 10,000 chars). */
 export function serializeShisoTaskEvidence(
   store: ShisoTaskEvidenceStore,
@@ -1196,6 +1614,16 @@ export function renderShisoUserTaskEvidence(store: ShisoTaskEvidenceStore): stri
       .slice(0, 1400);
     if (steps.length > 0) {
       lines.push(`Method: ${steps}${recipe.instructionTotal > Math.min(recipe.instructions.size, 10) ? ' …' : ''}.`);
+    }
+    const limitationParts: string[] = [];
+    if (recipe.ingredientsTruncated || recipe.ingredients.length < recipe.ingredientTotal) {
+      limitationParts.push(`${recipe.ingredients.length} of ${recipe.ingredientTotal} ingredients captured${recipe.ingredientsTruncated ? ' (truncated)' : ''}`);
+    }
+    if (recipe.instructionsTruncated || !instructionCoverageComplete(recipe.instructions, recipe.instructionTotal)) {
+      limitationParts.push(`${capturedInstructionCount(recipe)} of ${recipe.instructionTotal} instructions captured${recipe.instructionsTruncated ? ' (truncated/incomplete)' : ''}`);
+    }
+    if (limitationParts.length > 0) {
+      lines.push(`Known limitation: recipe details for ${recipe.title} are incomplete (${limitationParts.join('; ')}).`);
     }
   }
   if (store.investigation !== null) {

@@ -208,7 +208,7 @@ import { resolveShisoImageTask } from '../application/shisoImageTaskResolution';
 import { RecipeImageBatchController } from '../application/recipeImageBatch';
 import { RecipeImageSaveConflictError } from '../application/recipeImageSave';
 import { RecipeImageLocalizationConflictError } from '../application/recipeImageLocalization';
-import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage } from '../core/shiso/creationIntent';
+import { answerCreationConversation, answerCreationQuestion, classifyCreationMessage, isNutritionOperationRequest } from '../core/shiso/creationIntent';
 import {
   CreationTaskMismatchError,
   CreationTaskRequirementError,
@@ -1408,6 +1408,7 @@ export function ShisoModal({
     vaultScope: '',
     restrictions: null as ShisoTurnRestrictions | null,
   });
+  const prohibitVaultAccessRef = useRef(false);
   const activeTurnControllerRef = useRef<AbortController | null>(null);
   // One non-revivable transcript owner per mounted surface. Compact/full
   // presentation changes reuse this owner. A replacement application instance
@@ -2414,7 +2415,8 @@ export function ShisoModal({
   // selected recipe prop. Read the capability's bounded, application-derived
   // selection for that short handoff window; the normal prop remains the UI
   // authority after the render completes.
-  const currentToolRecipe = () => latest.current.recipeContext ?? selectedVaultRecipeContext(vaultCapabilities);
+  const currentToolRecipe = () => latest.current.recipeContext
+    ?? (prohibitVaultAccessRef.current ? null : selectedVaultRecipeContext(vaultCapabilities));
 
   const describeNutritionContributions = useCallback((additions: readonly AiNutrientContribution[]) => {
     const current = latest.current;
@@ -3722,6 +3724,11 @@ export function ShisoModal({
     const retry = options?.retry === true;
     const message = (requestedMessage ?? draft).trim();
     if (message.length === 0 || conversationLoading) return;
+    // Current-turn restrictions are derived from the raw owner message before
+    // any model work. A no-Vault instruction also prevents the UI/tool context
+    // from reading the selected Vault recipe as a fallback.
+    const turnRestrictions = classifyTurnRestrictions(message);
+    prohibitVaultAccessRef.current = turnRestrictions.prohibitVaultAccess;
     // R1-2 defense in depth: the current objective's explicit restrictions
     // narrow standing kitchen authority at the UI grant lookup too. The core
     // conversation boundary independently enforces the same rule.
@@ -3765,7 +3772,8 @@ export function ShisoModal({
     // extractor; it is not a new keyword gate.
     const clearNewCreation =
       creationClassification.kind === 'create' && createTaskIdentity(message) !== null;
-    const runCreationFlow = !imageFollowUpReference && !imageOperationOnly && (
+    const nutritionOperation = isNutritionOperationRequest(message);
+    const runCreationFlow = !nutritionOperation && !imageFollowUpReference && !imageOperationOnly && (
       creationMode
       || (!hasCreationContext && clearNewCreation)
       || (hasCreationContext && (creationAction || classifySaveIntent(message).authorized))
@@ -3786,7 +3794,11 @@ export function ShisoModal({
     // late provider completion can never be appended to the next transcript.
     const turnGeneration = conversationGenerationRef.current;
     const turnKey = conversationKey;
-    const turnVaultState = { lifecycle: liveVaultLifecycle(), used: false, stale: false };
+    const turnVaultState = {
+      lifecycle: turnRestrictions.prohibitVaultAccess ? '' : liveVaultLifecycle(),
+      used: false,
+      stale: false,
+    };
     activeTurnVaultRef.current = turnVaultState;
     const noteTurnVaultUse = (): boolean => {
       if (turnVaultState.stale) return false;
@@ -4286,7 +4298,6 @@ export function ShisoModal({
     // message that does not ask to save, which clears any previous turn's
     // authorization. The model never sees or influences this decision.
     const saveIntent = classifySaveIntent(message);
-    const turnRestrictions = classifyTurnRestrictions(message);
     if (saveIntent.authorized && imageState.phase !== 'idle') {
       const report = await saveActiveImagePreview();
       setEntries((prev) => [...prev, { key: `a${seq}`, role: 'assistant', text: report, tools: ['image workflow'] }]);
@@ -4296,7 +4307,9 @@ export function ShisoModal({
       return;
     }
     trustedNutritionSelectionMessageRef.current = message;
-    const authorizationRecipe = getSaveAuthorizationRecipe?.() ?? recipe ?? selectedVaultRecipeContext(vaultCapabilities);
+    const authorizationRecipe = getSaveAuthorizationRecipe?.()
+      ?? recipe
+      ?? (turnRestrictions.prohibitVaultAccess ? null : selectedVaultRecipeContext(vaultCapabilities));
     const authorizationRecipeIdentity = recipeIdentityOf(authorizationRecipe);
     nutritionSavePolicyRef.current = {
       turn: seq,
@@ -4327,6 +4340,9 @@ export function ShisoModal({
           : '',
       nutritionAuthority.enabled && nutritionAuthority.vaultScope.length > 0
         ? 'Standing nutrition authority is active for this Vault. For an equal authored alternative, select one reasonable branch, state the assumption, and complete the existing nutrition workflow; never combine alternatives.'
+        : '',
+      turnRestrictions.prohibitVaultAccess
+        ? 'The current user instruction explicitly prohibits accessing the Vault in this turn. Do not call Vault read, search, selection, inventory, or investigation capabilities; answer from general culinary knowledge and state any limitation.'
         : '',
     ].filter(Boolean).join(' ');
     const turnVaultCapability = vaultCapabilities === undefined
