@@ -304,37 +304,104 @@ export function extractTotalTime(
 }
 
 /**
- * Extracts servings/yield accurately as a parsed integer
+ * Parses an explicit person-serving count (integer/number, "4 servings",
+ * "Serves 4", "6 people"). Ranges and descriptive item yields ("12 cheese
+ * balls", "3 to 6 servings", "about 30 cookies") intentionally return undefined.
+ */
+function parsePersonServingCount(rawVal: unknown): number | undefined {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return undefined;
+  if (typeof rawVal === 'number') {
+    return Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : undefined;
+  }
+  const str = String(rawVal).trim();
+  if (!str) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    return Number.isFinite(num) && num > 0 ? Math.round(num) : undefined;
+  }
+  if (/(?:^|\D)\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?(?=\s|$|[^\d])/i.test(str)) {
+    return undefined;
+  }
+  const patterns = [
+    /^\s*serves\s+(\d+(?:\.\d+)?)\b/i,
+    /\b(\d+(?:\.\d+)?)\s*(?:servings?|portions?|people|persons?)\b/i,
+    /\b(?:servings?|portions?)\s*[:\-]?\s*(\d+(?:\.\d+)?)\b/i,
+  ];
+  for (const pattern of patterns) {
+    const match = str.match(pattern);
+    if (match?.[1]) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+    }
+  }
+  return undefined;
+}
+
+function cleanYieldLabelText(rawVal: unknown): string | undefined {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return undefined;
+  if (typeof rawVal !== 'string') return undefined;
+  const str = rawVal.trim();
+  if (!str || /^\d+(?:\.\d+)?$/.test(str)) return undefined;
+  return str;
+}
+
+/**
+ * Extracts authored descriptive or ranged yield labels. Simple person-serving
+ * yields stay numeric via extractServings and are not duplicated as labels.
+ */
+export function extractYieldLabel(
+  frontmatter: Record<string, any>,
+  dataview: Record<string, string>,
+  content: string
+): string | undefined {
+  const rawVal =
+    findFlexibleKey(frontmatter, ['yield', 'yield_label', 'yieldLabel', 'yield_text', 'yieldText']) ??
+    findFlexibleKey(dataview, ['yield', 'yield_label', 'yieldLabel', 'yield_text', 'yieldText']) ??
+    extractFromBodyRegex(content, [
+      /(?:^|\n)\s*[-*•]?\s*(?:\*{1,2}|_{1,2})?(?:yield|yields|makes)\s*(?:\*{1,2}|_{1,2})?[:\-–]\s*([^\n\r,;|]+)/i
+    ]);
+  const label = cleanYieldLabelText(rawVal);
+  if (!label) return undefined;
+  if (parsePersonServingCount(label) !== undefined) return undefined;
+  return label;
+}
+
+/**
+ * Extracts servings accurately as a parsed person-serving count.
+ * Descriptive item yields and ranges never become a numeric serving count.
  */
 export function extractServings(
   frontmatter: Record<string, any>,
   dataview: Record<string, string>,
   content: string
 ): number | undefined {
-  const rawVal =
-    findFlexibleKey(frontmatter, [
-      'servings', 'serving', 'serves', 'yield', 'yields', 'portion', 'portions', 'makes'
-    ]) ??
-    findFlexibleKey(dataview, [
-      'servings', 'serving', 'serves', 'yield', 'yields', 'portion', 'portions', 'makes'
-    ]) ??
-    extractFromBodyRegex(content, [
-      /(?:^|\n)\s*[-*•]?\s*(?:\*{1,2}|_{1,2})?(?:servings?|yields?|serves|makes|portions?)\s*(?:\*{1,2}|_{1,2})?[:\-–]\s*([^\n\r,;|]+)/i
-    ]);
+  const yieldRaw =
+    findFlexibleKey(frontmatter, ['yield', 'yields', 'makes']) ??
+    findFlexibleKey(dataview, ['yield', 'yields', 'makes']);
 
-  if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
-    if (typeof rawVal === 'number' && !isNaN(rawVal) && rawVal > 0) {
-      return Math.round(rawVal);
+  if (yieldRaw !== undefined && yieldRaw !== null && yieldRaw !== '') {
+    const yieldLabel = cleanYieldLabelText(yieldRaw);
+    if (yieldLabel) {
+      // An authored descriptive/range yield is authoritative and never turns
+      // into an invented person-serving count, even if an older save also has
+      // a numeric `servings` key.
+      return parsePersonServingCount(yieldLabel);
     }
-    const str = String(rawVal);
-    const numMatch = str.match(/(\d+)/);
-    if (numMatch) {
-      const parsed = parseInt(numMatch[1], 10);
-      if (!isNaN(parsed) && parsed > 0) return parsed;
-    }
+    const direct = parsePersonServingCount(yieldRaw);
+    if (direct !== undefined) return direct;
   }
 
-  return undefined;
+  const explicitServings =
+    findFlexibleKey(frontmatter, ['servings', 'serving', 'serves', 'portion', 'portions']) ??
+    findFlexibleKey(dataview, ['servings', 'serving', 'serves', 'portions']);
+  if (explicitServings !== undefined && explicitServings !== null && explicitServings !== '') {
+    return parsePersonServingCount(explicitServings);
+  }
+
+  const bodyVal = extractFromBodyRegex(content, [
+    /(?:^|\n)\s*[-*•]?\s*(?:\*{1,2}|_{1,2})?(?:servings?|yields?|serves|makes|portions?)\s*(?:\*{1,2}|_{1,2})?[:\-–]\s*([^\n\r,;|]+)/i
+  ]);
+  return parsePersonServingCount(bodyVal);
 }
 
 /**
@@ -623,6 +690,7 @@ export function parseObsidianRecipeMarkdown(
   const cookTime = extractCookTime(frontmatter, dataviewFields, content);
   const totalTime = extractTotalTime(frontmatter, dataviewFields, content);
   const servings = extractServings(frontmatter, dataviewFields, content);
+  const yieldLabel = extractYieldLabel(frontmatter, dataviewFields, content);
   const calories = extractCalories(frontmatter, dataviewFields, content);
 
   // Nutrition parsing (frontmatter.nutrition or top-level macro fields)
@@ -838,6 +906,7 @@ export function parseObsidianRecipeMarkdown(
     cookTime,
     totalTime,
     ...(typeof servings === 'number' ? { servings } : {}),
+    ...(yieldLabel ? { yieldLabel } : {}),
     difficulty,
     rating,
     isFavorite,
@@ -1170,8 +1239,21 @@ export function serializeRecipeToObsidianMarkdown(recipe: Partial<ObsidianRecipe
     cleanAlternateFrontmatterKeys(frontmatterObj, 'total_time', ['total_time', 'totalTime', 'total-time', 'total', 'totaltime']);
     frontmatterObj.total_time = recipeToSerialize.totalTime.trim();
   }
-  if (recipeToSerialize.servings !== undefined && recipeToSerialize.servings !== null) {
+  const hasYieldLabel = Boolean(
+    recipeToSerialize.yieldLabel && recipeToSerialize.yieldLabel.trim()
+  );
+  if (hasYieldLabel) {
+    // A descriptive/range yield label is authoritative. Never persist a
+    // conflicting numeric person-serving count alongside it (including stale
+    // numbers copied from older frontmatter).
+    delete frontmatterObj.servings;
+    delete frontmatterObj.serving;
+  } else if (recipeToSerialize.servings !== undefined && recipeToSerialize.servings !== null) {
     frontmatterObj.servings = recipeToSerialize.servings;
+  }
+  if (hasYieldLabel) {
+    cleanAlternateFrontmatterKeys(frontmatterObj, 'yield', ['yield', 'yield_label', 'yieldLabel', 'yield-text', 'yield_text', 'yieldText']);
+    frontmatterObj.yield = recipeToSerialize.yieldLabel!.trim();
   }
   if (
     recipeToSerialize.calories !== undefined &&

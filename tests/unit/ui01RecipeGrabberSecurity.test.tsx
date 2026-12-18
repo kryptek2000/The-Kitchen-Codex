@@ -298,7 +298,7 @@ describe('UI-01-F1 — preview image reference allowlist', () => {
     expect(photo.getAttribute('src')).toBe(ownedBlobUrl);
 
     // Markdown parity keeps the editable local Vault reference.
-    fireEvent.click(screen.getByRole('tab', { name: /Obsidian Markdown \(\.md\)/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Recipe Markdown \(\.md\)/i }));
     expect(screen.getByTestId('rg-markdown-preview').textContent).toContain('image: Assets/curry.jpg');
     fireEvent.click(screen.getByRole('tab', { name: /Visual Recipe Note/i }));
     expect(screen.getByRole('img').getAttribute('src')).toBe(ownedBlobUrl);

@@ -224,6 +224,12 @@ export function RecipeDetailView({
   const description = storedRecipeDescription(recipe);
   const { tags: visibleTags, remaining: remainingTags } = visibleRecipeTags(recipe.tags, 6);
 
+  const authoredYieldLabel = recipe.yieldLabel?.trim();
+  const hasServingCount =
+    !authoredYieldLabel &&
+    typeof recipe.servings === 'number' &&
+    Number.isFinite(recipe.servings) &&
+    recipe.servings > 0;
   const baseServings = recipe.servings || 4;
   const recipeHealth = assessRecipeHealth(recipe);
 
@@ -284,7 +290,9 @@ export function RecipeDetailView({
 
   const handleAddAllToShopping = () => {
     const list = recipe.ingredients.map((ing) =>
-      scaleIngredientText(ing.original, baseServings, currentServings)
+      hasServingCount
+        ? scaleIngredientText(ing.original, baseServings, currentServings)
+        : ing.original
     );
     onAddToShoppingList(recipe, list);
     setIsAddedToShop(true);
@@ -910,9 +918,15 @@ export function RecipeDetailView({
                 <Users className="w-5 h-5" />
               </div>
               <div>
-                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">Servings</span>
+                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">
+                  {authoredYieldLabel ? 'Yield' : 'Servings'}
+                </span>
                 <span className="text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                  {recipe.servings ? `${currentServings} ${currentServings === 1 ? 'person' : 'people'}` : '—'}
+                  {authoredYieldLabel
+                    ? authoredYieldLabel
+                    : hasServingCount
+                      ? `${currentServings} ${currentServings === 1 ? 'person' : 'people'}`
+                      : '—'}
                 </span>
               </div>
             </div>
@@ -999,33 +1013,35 @@ export function RecipeDetailView({
                   <span>Ingredients</span>
                 </h3>
 
-                {/* Serving Scaler */}
-                <div className="flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-1">
-                  <button
-                    id="decrease-servings-btn"
-                    aria-label="Decrease servings"
-                    onClick={() => setCurrentServings((prev) => Math.max(1, prev - 1))}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm bg-[var(--bg-surface,#141414)] p-1 text-[var(--text-primary,#F3F4F6)] transition-colors duration-[140ms] hover:bg-[var(--bg-elevated,#1E1E1E)]"
-                    title="Decrease servings"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <span className="px-1 font-mono text-xs font-bold text-[var(--accent-text,#F59E0B)]">
-                    {currentServings}
-                  </span>
-                  <button
-                    id="increase-servings-btn"
-                    aria-label="Increase servings"
-                    onClick={() => setCurrentServings((prev) => prev + 1)}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm bg-[var(--bg-surface,#141414)] p-1 text-[var(--text-primary,#F3F4F6)] transition-colors duration-[140ms] hover:bg-[var(--bg-elevated,#1E1E1E)]"
-                    title="Increase servings"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
+                {/* Serving Scaler — only for recipes with a numeric serving count */}
+                {hasServingCount && (
+                  <div className="flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-1">
+                    <button
+                      id="decrease-servings-btn"
+                      aria-label="Decrease servings"
+                      onClick={() => setCurrentServings((prev) => Math.max(1, prev - 1))}
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm bg-[var(--bg-surface,#141414)] p-1 text-[var(--text-primary,#F3F4F6)] transition-colors duration-[140ms] hover:bg-[var(--bg-elevated,#1E1E1E)]"
+                      title="Decrease servings"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <span className="px-1 font-mono text-xs font-bold text-[var(--accent-text,#F59E0B)]">
+                      {currentServings}
+                    </span>
+                    <button
+                      id="increase-servings-btn"
+                      aria-label="Increase servings"
+                      onClick={() => setCurrentServings((prev) => prev + 1)}
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm bg-[var(--bg-surface,#141414)] p-1 text-[var(--text-primary,#F3F4F6)] transition-colors duration-[140ms] hover:bg-[var(--bg-elevated,#1E1E1E)]"
+                      title="Increase servings"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {currentServings !== baseServings && (
+              {hasServingCount && currentServings !== baseServings && (
                 <div className="mb-3 flex items-center justify-between rounded-sm border border-[var(--accent-subtle,rgba(245,158,11,0.15))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] p-2 text-[11px] font-medium text-[var(--accent-text,#F59E0B)]">
                   <span>Scaled from {baseServings} to {currentServings} servings</span>
                   <button
@@ -1043,11 +1059,9 @@ export function RecipeDetailView({
                   const isChecked = !!checkedIngredients[idx];
                   const rawClean = (ing.original || '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').trim();
                   const cleanText = rawClean.replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1');
-                  const scaledText = scaleIngredientText(
-                    cleanText,
-                    baseServings,
-                    currentServings
-                  );
+                  const scaledText = hasServingCount
+                    ? scaleIngredientText(cleanText, baseServings, currentServings)
+                    : cleanText;
 
                   return (
                     <li
