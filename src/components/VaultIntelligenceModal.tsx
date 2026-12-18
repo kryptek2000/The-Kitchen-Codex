@@ -27,6 +27,8 @@ import {
   Search,
   Image,
   ImageOff,
+  ArrowLeft,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ObsidianRecipe,
@@ -58,6 +60,25 @@ import {
   type RecipeImageRecoveryState,
 } from '../application/recipeImageRecovery';
 import { createTemporaryPreviewUrl, releaseTemporaryPreviewUrl } from '../utils/assetProvenance';
+import {
+  createShisoVaultCapability,
+  type ShisoVaultCapability,
+  type ShisoVaultInvestigationResult,
+} from '../application/shisoVaultCapabilities';
+import { recipeIdentity } from '../utils/recipeRelationships';
+import { formatSimilarityPercent } from './RecipeRelationshipsPanel';
+import {
+  IMAGE_HEALTH_CATEGORIES,
+  VAULT_INTELLIGENCE_SECTIONS,
+  buildVaultIntelligenceOverview,
+  imageHealthCategory,
+  imageHealthCategoryDescription,
+  imageHealthCategoryLabel,
+  imageHealthDetailLabel,
+  metadataFieldLabel,
+  type ImageHealthCategory,
+  type VaultIntelligenceSection,
+} from '../utils/vaultIntelligenceWorkspace';
 
 interface VaultIntelligenceModalProps {
   isOpen: boolean;
@@ -66,6 +87,8 @@ interface VaultIntelligenceModalProps {
   onSaveRecipe: (updated: ObsidianRecipe) => Promise<void> | void;
   onBatchSaveRecipes?: (updatedList: ObsidianRecipe[]) => Promise<void> | void;
   initialSelectedRecipeId?: string | null;
+  /** Optional workspace section to open (recipe-specific entry opens Recovery). */
+  initialSection?: VaultIntelligenceSection;
   network: NetworkAdapter;
   /**
    * Vault Intelligence Image Recovery (v0.7 2B): shell-provided support object.
@@ -77,6 +100,10 @@ interface VaultIntelligenceModalProps {
   imageRecoveryUnavailableReason?: string;
   /** In-memory canonical update after a successful image save (no re-write). */
   onRecipeImageSaved?: (recipeId: string, imagePath: string) => void;
+  /** Live application-owned CKI-01 read-only Vault investigation capability. */
+  vaultCapabilities?: ShisoVaultCapability;
+  /** Explicit owner action to open a related recipe in the normal recipe view. */
+  onOpenRecipe?: (recipeId: string) => void;
 }
 
 export interface RecipeImageFindingViewProps {
@@ -130,8 +157,8 @@ export function RecipeImageFindingView({
   const finding = (() => {
     if (!health) {
       return (
-        <div className="text-[11px] text-gray-500 flex items-center gap-2">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+        <div className="kc-vi-finding-note">
+          <RefreshCw className="kc-vi-spin h-4 w-4 shrink-0" aria-hidden="true" />
           <span>Checking image status...</span>
         </div>
       );
@@ -139,80 +166,88 @@ export function RecipeImageFindingView({
     switch (health.kind) {
       case 'missing':
         return (
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <ImageOff className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="kc-vi-finding-row">
+            <div className="kc-vi-finding-main">
+              <ImageOff className="kc-vi-finding-icon kc-vi-finding-icon--warning" aria-hidden="true" />
               <div className="min-w-0">
-                <div className="text-xs font-bold text-amber-300">No image</div>
-                <p className="text-[11px] text-gray-400 mt-0.5">{health.reason}</p>
+                <div className="kc-vi-finding-title kc-vi-finding-title--warning">No image</div>
+                <p className="kc-vi-finding-desc">{health.reason}</p>
               </div>
             </div>
             {canGenerate ? (
               <button
+                type="button"
                 onClick={onGenerate}
                 disabled={busy}
                 data-testid="generate-image"
-                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                className="kc-vi-primary-btn kc-vi-generate-btn"
               >
-                <Sparkles className={`w-3.5 h-3.5 ${phase === 'generating' ? 'animate-spin' : ''}`} />
+                <Sparkles className={`h-4 w-4 ${phase === 'generating' ? 'kc-vi-spin' : ''}`} aria-hidden="true" />
                 <span>{phase === 'generating' ? 'Generating...' : 'Generate Image'}</span>
               </button>
             ) : (
               unavailableReason && (
-                <span className="shrink-0 text-[10px] text-gray-500 italic max-w-[220px] text-right">{unavailableReason}</span>
+                <span className="kc-vi-unavailable-reason">{unavailableReason}</span>
               )
             )}
           </div>
         );
       case 'broken_local':
         return (
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <ImageOff className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="kc-vi-finding-row">
+            <div className="kc-vi-finding-main">
+              <ImageOff className="kc-vi-finding-icon kc-vi-finding-icon--danger" aria-hidden="true" />
               <div className="min-w-0">
-                <div className="text-xs font-bold text-rose-300">Broken local image</div>
-                <p className="text-[11px] text-gray-400 mt-0.5 break-all">{health.reason}</p>
-                <p className="text-[10px] text-gray-500 mt-1 font-mono break-all">{health.imageRef}</p>
+                <div className="kc-vi-finding-title kc-vi-finding-title--danger">Broken local image</div>
+                <p className="kc-vi-finding-desc">{health.reason}</p>
+                <p className="kc-vi-finding-ref">{health.imageRef}</p>
                 {canGenerate && (
-                  <p className="text-[10px] text-gray-500 mt-1">A generated replacement can repair the image field. The old broken file is not deleted.</p>
+                  <p className="kc-vi-finding-note">
+                    A generated replacement can repair the image field. The old broken file is not deleted.
+                  </p>
                 )}
               </div>
             </div>
             {canGenerate ? (
               <button
+                type="button"
                 onClick={onGenerate}
                 disabled={busy}
                 data-testid="generate-image"
-                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                className="kc-vi-primary-btn kc-vi-generate-btn"
               >
-                <Sparkles className={`w-3.5 h-3.5 ${phase === 'generating' ? 'animate-spin' : ''}`} />
+                <Sparkles className={`h-4 w-4 ${phase === 'generating' ? 'kc-vi-spin' : ''}`} aria-hidden="true" />
                 <span>{phase === 'generating' ? 'Generating...' : 'Generate Image'}</span>
               </button>
             ) : (
               unavailableReason && (
-                <span className="shrink-0 text-[10px] text-gray-500 italic max-w-[220px] text-right">{unavailableReason}</span>
+                <span className="kc-vi-unavailable-reason">{unavailableReason}</span>
               )
             )}
           </div>
         );
       case 'invalid_remote':
         return (
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-amber-300">Invalid remote image reference</div>
-              <p className="text-[11px] text-gray-400 mt-0.5">{health.reason}</p>
-              <p className="text-[10px] text-gray-500 mt-1 font-mono break-all">{health.imageRef}</p>
+          <div className="kc-vi-finding-row">
+            <div className="kc-vi-finding-main">
+              <AlertTriangle className="kc-vi-finding-icon kc-vi-finding-icon--warning" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="kc-vi-finding-title kc-vi-finding-title--warning">Invalid remote image reference</div>
+                <p className="kc-vi-finding-desc">{health.reason}</p>
+                <p className="kc-vi-finding-ref">{health.imageRef}</p>
+              </div>
             </div>
           </div>
         );
       case 'unverifiable_local':
         return (
-          <div className="flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-gray-300">Local image could not be verified</div>
-              <p className="text-[11px] text-gray-400 mt-0.5">{health.reason}</p>
+          <div className="kc-vi-finding-row">
+            <div className="kc-vi-finding-main">
+              <Info className="kc-vi-finding-icon kc-vi-finding-icon--info" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="kc-vi-finding-title kc-vi-finding-title--info">Local image could not be verified</div>
+                <p className="kc-vi-finding-desc">{health.reason}</p>
+              </div>
             </div>
           </div>
         );
@@ -220,11 +255,13 @@ export function RecipeImageFindingView({
       case 'remote_present':
       default:
         return (
-          <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-emerald-300">Image looks healthy</div>
-              <p className="text-[11px] text-gray-400 mt-0.5">{health.reason}</p>
+          <div className="kc-vi-finding-row">
+            <div className="kc-vi-finding-main">
+              <CheckCircle2 className="kc-vi-finding-icon kc-vi-finding-icon--success" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="kc-vi-finding-title kc-vi-finding-title--success">Image looks healthy</div>
+                <p className="kc-vi-finding-desc">{health.reason}</p>
+              </div>
             </div>
           </div>
         );
@@ -232,11 +269,11 @@ export function RecipeImageFindingView({
   })();
 
   return (
-    <div className="p-4 rounded-2xl bg-[#141414] border border-white/10 space-y-3" data-testid="recipe-image-section">
-      <div className="flex items-center gap-2 pb-2 border-b border-white/5">
-        <Image className="w-4 h-4 text-purple-400" />
-        <span className="text-xs font-bold text-white">Recipe Image</span>
-        <span className="text-[10px] text-gray-500 uppercase tracking-wider ml-auto">Image Recovery</span>
+    <div className="kc-vi-image-finding" data-testid="recipe-image-section">
+      <div className="kc-vi-image-finding-head">
+        <Image className="h-4 w-4" aria-hidden="true" />
+        <span className="kc-vi-image-finding-title">Recipe Image</span>
+        <span className="kc-vi-image-finding-tag">Image Recovery</span>
       </div>
 
       {finding}
@@ -244,15 +281,19 @@ export function RecipeImageFindingView({
       {/* Message banner (bounded, user-facing only) */}
       {message && (
         <div
-          className={`p-2.5 rounded-xl text-xs flex items-start gap-2 ${
+          className={`kc-vi-alert ${
             messageKind === 'success'
-              ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+              ? 'kc-vi-alert--success'
               : messageKind === 'error'
-                ? 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
-                : 'bg-blue-500/10 border border-blue-500/30 text-blue-300'
+                ? 'kc-vi-alert--danger'
+                : 'kc-vi-alert--info'
           }`}
         >
-          {messageKind === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+          {messageKind === 'success' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
           <span>{message}</span>
         </div>
       )}
@@ -260,34 +301,31 @@ export function RecipeImageFindingView({
       {/* Paid/variable quote: provider, exact model, credential source, and the
           truthful pricing classification BEFORE the one confirmed generation. */}
       {phase === 'confirming' && quote && (
-        <div
-          data-testid="image-generation-quote"
-          className="space-y-2 p-3 rounded-xl bg-[#0C0C0C] border border-amber-500/30"
-        >
-          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-            Confirm image generation
-          </div>
-          <div className="text-[11px] text-gray-200">{quote.provider.name}</div>
-          <div className="text-[11px] text-gray-400 font-mono">{quote.model}</div>
-          <div className="text-[10px] text-gray-500">
+        <div data-testid="image-generation-quote" className="kc-vi-image-quote">
+          <div className="kc-vi-image-quote-kicker">Confirm image generation</div>
+          <div className="kc-vi-image-quote-provider">{quote.provider.name}</div>
+          <div className="kc-vi-image-quote-model">{quote.model}</div>
+          <div className="kc-vi-image-quote-credential">
             {quote.credentialSource === 'session_only' ? 'Using your temporary API key' : 'Using server API key'}
           </div>
-          <div className="text-[11px] text-amber-300">{quote.costLabel}</div>
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="kc-vi-image-quote-cost">{quote.costLabel}</div>
+          <div className="kc-vi-image-actions">
             <button
+              type="button"
               onClick={onCancel}
               disabled={busy}
-              className="px-3 py-1.5 text-xs text-gray-400 hover:text-white rounded-lg disabled:opacity-40"
+              className="kc-vi-quiet-btn"
             >
               Cancel
             </button>
             <button
+              type="button"
               onClick={onConfirm}
               disabled={busy || !onConfirm}
               data-testid="confirm-generate-image"
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-black disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+              className="kc-vi-primary-btn"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
               <span>Confirm &amp; Generate</span>
             </button>
           </div>
@@ -298,54 +336,57 @@ export function RecipeImageFindingView({
           managed object URL built from authenticated preview bytes — never a
           plain protected-route request and never a base64/data URL. */}
       {preview && (
-        <div className="space-y-2.5 p-3 rounded-xl bg-[#0C0C0C] border border-purple-500/20">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">AI-generated preview</span>
-            <span className="text-[10px] text-gray-500">nothing saved yet</span>
+        <div className="kc-vi-image-preview">
+          <div className="kc-vi-image-preview-head">
+            <span className="kc-vi-image-preview-kicker">AI-generated preview</span>
+            <span className="kc-vi-image-preview-hint">nothing saved yet</span>
           </div>
           {previewUrl ? (
             <img
               src={previewUrl}
               alt="AI-generated recipe preview"
               data-testid="recipe-image-preview"
-              className="max-h-56 rounded-lg border border-white/10 w-full object-contain bg-black/40"
+              className="kc-vi-preview-image"
             />
           ) : (
             <div
               data-testid="recipe-image-preview-loading"
               role="status"
-              className="max-h-56 rounded-lg border border-white/10 w-full bg-black/40 py-8 text-center text-[11px] text-gray-400"
+              className="kc-vi-preview-loading"
             >
               Loading secure preview…
             </div>
           )}
-          <div className="text-[10px] text-gray-500 font-mono">
+          <div className="kc-vi-image-preview-meta">
             {preview.provider} · {preview.model}
           </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="kc-vi-image-actions">
             <button
+              type="button"
               onClick={onCancel}
               disabled={busy}
-              className="px-3 py-1.5 text-xs text-gray-400 hover:text-white rounded-lg disabled:opacity-40"
+              className="kc-vi-quiet-btn"
             >
               Cancel
             </button>
             <button
+              type="button"
               onClick={onRegenerate}
               disabled={busy}
               data-testid="regenerate-image"
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-white/10 hover:bg-white/15 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+              className="kc-vi-secondary-btn"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${phase === 'generating' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${phase === 'generating' ? 'kc-vi-spin' : ''}`} aria-hidden="true" />
               <span>{phase === 'generating' ? 'Generating...' : 'Regenerate'}</span>
             </button>
             <button
+              type="button"
               onClick={onSave}
               disabled={busy}
               data-testid="save-image"
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-emerald-500/20"
+              className="kc-vi-primary-btn kc-vi-success-btn"
             >
-              <Check className="w-4 h-4" />
+              <Check className="h-4 w-4" aria-hidden="true" />
               <span>{phase === 'saving' ? 'Saving...' : 'Save Image'}</span>
             </button>
           </div>
@@ -355,22 +396,211 @@ export function RecipeImageFindingView({
   );
 }
 
-export function VaultIntelligenceModal({
-  isOpen,
+export interface VaultIntelligenceWorkspaceProps {
+  onClose: () => void;
+  recipes: ObsidianRecipe[];
+  onSaveRecipe: (updated: ObsidianRecipe) => Promise<void> | void;
+  onBatchSaveRecipes?: (updatedList: ObsidianRecipe[]) => Promise<void> | void;
+  initialSelectedRecipeId?: string | null;
+  initialSection?: VaultIntelligenceSection;
+  network: NetworkAdapter;
+  /**
+   * Vault Intelligence Image Recovery (v0.7 2B): shell-provided support object.
+   * PRESENT only when every capability is real (writable vault + AssetAdapter +
+   * generation wiring + vault session id). Never fake support.
+   */
+  imageRecovery?: RecipeImageRecoverySupport;
+  /** Truthful reason shown when image recovery is unavailable on this surface. */
+  imageRecoveryUnavailableReason?: string;
+  /** In-memory canonical update after a successful image save (no re-write). */
+  onRecipeImageSaved?: (recipeId: string, imagePath: string) => void;
+  /**
+   * The live application-owned CKI-01 read-only Vault capability. Reusing it
+   * directly keeps Vault-session identity, lifecycle checks and deterministic
+   * relationship evidence identical to the conversational investigation path —
+   * without any conversational AI round trip.
+   */
+  vaultCapabilities?: ShisoVaultCapability;
+  /** Explicit owner action to open a related recipe in the normal recipe view. */
+  onOpenRecipe?: (recipeId: string) => void;
+}
+
+const METADATA_STATUS_META: Readonly<
+  Record<
+    MetadataHealthStatus,
+    { readonly label: string; readonly shortDescription: string; readonly badgeClass: string }
+  >
+> = {
+  complete: {
+    label: 'Complete',
+    shortDescription: 'Core metadata is fully authored.',
+    badgeClass: 'kc-vi-badge--success',
+  },
+  mostly_complete: {
+    label: 'Mostly complete',
+    shortDescription: 'A few optional metadata fields remain.',
+    badgeClass: 'kc-vi-badge--info',
+  },
+  incomplete: {
+    label: 'Incomplete',
+    shortDescription: 'Key timings or yield still need review.',
+    badgeClass: 'kc-vi-badge--warning',
+  },
+  legacy: {
+    label: 'Legacy format',
+    shortDescription: 'Older frontmatter lacks modern metadata.',
+    badgeClass: 'kc-vi-badge--accent',
+  },
+};
+
+const SECTION_TABS: ReadonlyArray<{
+  id: VaultIntelligenceSection;
+  index: string;
+  label: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+}> = [
+  {
+    id: 'overview',
+    index: '01',
+    label: 'Overview',
+    subtitle: 'Collection intelligence',
+    icon: BrainCircuit,
+  },
+  {
+    id: 'relationships',
+    index: '02',
+    label: 'Relationships',
+    subtitle: 'Similar & shared',
+    icon: Layers,
+  },
+  {
+    id: 'recovery',
+    index: '03',
+    label: 'Recovery',
+    subtitle: 'Review & Recovery Queue',
+    icon: Sparkles,
+  },
+  {
+    id: 'images',
+    index: '04',
+    label: 'Images',
+    subtitle: 'Inventory & recovery',
+    icon: Image,
+  },
+];
+
+type RecoveryHealthFilter = 'all' | MetadataHealthStatus;
+type ImageFilter = 'all' | ImageHealthCategory;
+
+interface ImageInventoryEntry {
+  readonly recipe: ObsidianRecipe;
+  readonly health: RecipeImageHealth;
+  readonly category: ImageHealthCategory;
+}
+
+interface ImageInventoryState {
+  readonly loading: boolean;
+  readonly entries: readonly ImageInventoryEntry[];
+  readonly scanned: number;
+  readonly total: number;
+}
+
+function describeInvestigationCoverage(
+  result: ShisoVaultInvestigationResult | null,
+): { readonly label: string; readonly detail: string; readonly complete: boolean } {
+  if (!result) {
+    return {
+      label: 'Read-only analysis unavailable',
+      detail: 'The Vault investigation authority is not available on this surface.',
+      complete: false,
+    };
+  }
+  if (result.termination === 'cancelled') {
+    return {
+      label: 'Investigation cancelled',
+      detail: 'The read-only investigation was cancelled. No evidence was accepted.',
+      complete: false,
+    };
+  }
+  if (result.termination === 'changed_source') {
+    return {
+      label: 'Vault changed',
+      detail: 'The active Vault changed during the investigation. The stale result was discarded.',
+      complete: false,
+    };
+  }
+  if (result.termination === 'read_failed') {
+    return {
+      label: 'Vault could not be read',
+      detail: result.message ?? 'The active Vault could not be read. No evidence was returned.',
+      complete: false,
+    };
+  }
+  if (result.termination === 'source_not_found') {
+    return {
+      label: 'Source recipe not found',
+      detail: result.message ?? 'The source recipe is not present in the active Vault.',
+      complete: false,
+    };
+  }
+  if (result.termination === 'invalid_request') {
+    return {
+      label: 'Investigation unavailable',
+      detail: result.message ?? 'The read-only investigation request is invalid.',
+      complete: false,
+    };
+  }
+  if (result.coverage_complete) {
+    return {
+      label: 'Complete Vault scan',
+      detail: `Reviewed ${result.scanned_recipes} of ${result.total_recipes} ${result.total_recipes === 1 ? 'recipe' : 'recipes'}.`,
+      complete: true,
+    };
+  }
+  return {
+    label: 'Partial coverage',
+    detail: `Scanned ${result.scanned_recipes} of ${result.total_recipes} recipes; results are not complete.${
+      result.message ? ` ${result.message}` : ''
+    }`,
+    complete: false,
+  };
+}
+
+function imageRefText(recipe: ObsidianRecipe): string {
+  const ref = typeof recipe.image === 'string' ? recipe.image.trim() : '';
+  return ref || 'No image reference assigned';
+}
+
+export function VaultIntelligenceWorkspace({
   onClose,
   recipes,
   onSaveRecipe,
-  onBatchSaveRecipes,
+  onBatchSaveRecipes: _onBatchSaveRecipes,
   initialSelectedRecipeId,
+  initialSection,
   network,
   imageRecovery,
   imageRecoveryUnavailableReason,
   onRecipeImageSaved,
-}: VaultIntelligenceModalProps) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'queue'>('overview');
-  const [healthFilter, setHealthFilter] = useState<'all' | 'legacy' | 'incomplete' | 'mostly_complete' | 'complete'>('all');
+  vaultCapabilities,
+  onOpenRecipe,
+}: VaultIntelligenceWorkspaceProps) {
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const initialResolvedSection: VaultIntelligenceSection = initialSection
+    ?? (initialSelectedRecipeId ? 'recovery' : 'overview');
+  const [activeSection, setActiveSection] = useState<VaultIntelligenceSection>(initialResolvedSection);
+  const [healthFilter, setHealthFilter] = useState<RecoveryHealthFilter>('all');
+  const [missingFieldFilter, setMissingFieldFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(
+    initialSelectedRecipeId ?? null,
+  );
+  const [relationshipSourceId, setRelationshipSourceId] = useState<string | null>(
+    initialSelectedRecipeId ?? recipes[0]?.id ?? null,
+  );
+  const [imageFilter, setImageFilter] = useState<ImageFilter>('all');
+  const [imageSearch, setImageSearch] = useState('');
 
   // Recovery state for currently selected recipe
   const [isRecovering, setIsRecovering] = useState(false);
@@ -391,57 +621,162 @@ export function VaultIntelligenceModal({
 
   // Batch recovery state
   const [isBatchRunning, setIsBatchRunning] = useState(false);
-  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; success: number }>({ current: 0, total: 0, success: 0 });
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; success: number }>({
+    current: 0,
+    total: 0,
+    success: 0,
+  });
   const [saveSuccessNotice, setSaveSuccessNotice] = useState<string | null>(null);
 
-  // Calculate vault health summary dynamically
-  const vaultHealth = useMemo(() => {
-    return summarizeVaultHealth(recipes);
+  // Entering the full-page workspace should always present its editorial
+  // introduction at the top of the main scroll region.
+  useEffect(() => {
+    const root = workspaceRef.current;
+    if (root && typeof root.scrollIntoView === 'function') {
+      root.scrollIntoView({ block: 'start' });
+    }
+  }, []);
+
+  // Derived overview data (metadata health, distributions, gaps, recovery status).
+  const vaultHealth = useMemo(() => summarizeVaultHealth(recipes), [recipes]);
+  const overview = useMemo(() => buildVaultIntelligenceOverview(recipes), [recipes]);
+  const recipeRelationshipMap = useMemo(() => {
+    const map = new Map<string, ObsidianRecipe>();
+    for (const recipe of recipes) {
+      const identity = recipeIdentity(recipe);
+      if (identity) map.set(identity, recipe);
+      if (recipe.id) map.set(recipe.id, recipe);
+    }
+    return map;
   }, [recipes]);
 
-  // Set initial selected recipe if passed
+  // Navigate from an overview finding into the appropriate workspace section.
+  const openRecovery = useCallback(
+    (options: {
+      readonly status?: RecoveryHealthFilter;
+      readonly missingField?: string | null;
+      readonly recipeId?: string | null;
+    } = {}) => {
+      if (options.status !== undefined) setHealthFilter(options.status);
+      if (options.missingField !== undefined) setMissingFieldFilter(options.missingField);
+      if (options.recipeId) setSelectedRecipeId(options.recipeId);
+      setActiveSection('recovery');
+    },
+    [],
+  );
+
+  const switchSection = useCallback((section: VaultIntelligenceSection) => {
+    setActiveSection(section);
+    const root = workspaceRef.current;
+    if (root && typeof root.scrollIntoView === 'function') {
+      root.scrollIntoView({ block: 'start' });
+    }
+  }, []);
+
+  const handleTabKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>, section: VaultIntelligenceSection) => {
+      const index = VAULT_INTELLIGENCE_SECTIONS.indexOf(section);
+      let nextSection: VaultIntelligenceSection | null = null;
+      if (event.key === 'ArrowRight') {
+        nextSection = VAULT_INTELLIGENCE_SECTIONS[(index + 1) % VAULT_INTELLIGENCE_SECTIONS.length]!;
+      } else if (event.key === 'ArrowLeft') {
+        nextSection = VAULT_INTELLIGENCE_SECTIONS[
+          (index - 1 + VAULT_INTELLIGENCE_SECTIONS.length) % VAULT_INTELLIGENCE_SECTIONS.length
+        ]!;
+      } else if (event.key === 'Home') {
+        nextSection = VAULT_INTELLIGENCE_SECTIONS[0]!;
+      } else if (event.key === 'End') {
+        nextSection = VAULT_INTELLIGENCE_SECTIONS[VAULT_INTELLIGENCE_SECTIONS.length - 1]!;
+      }
+      if (!nextSection) return;
+      event.preventDefault();
+      setActiveSection(nextSection);
+      const nextButton = document.getElementById(`vi-tab-${nextSection}`);
+      if (nextButton instanceof HTMLElement) nextButton.focus();
+    },
+    [],
+  );
+
+  // Keep the selected recipe valid as the live collection changes.
+  useEffect(() => {
+    if (recipes.length === 0) {
+      if (selectedRecipeId !== null) setSelectedRecipeId(null);
+      return;
+    }
+    if (selectedRecipeId && recipes.some((recipe) => recipe.id === selectedRecipeId)) return;
+    if (initialSelectedRecipeId && recipes.some((recipe) => recipe.id === initialSelectedRecipeId)) {
+      setSelectedRecipeId(initialSelectedRecipeId);
+      return;
+    }
+    const firstLegacy = recipes.find((recipe) => assessRecipeHealth(recipe).status === 'legacy');
+    const firstIncomplete = recipes.find((recipe) => assessRecipeHealth(recipe).status === 'incomplete');
+    setSelectedRecipeId(firstLegacy?.id || firstIncomplete?.id || recipes[0]!.id);
+  }, [initialSelectedRecipeId, recipes, selectedRecipeId]);
+
   useEffect(() => {
     if (initialSelectedRecipeId) {
       setSelectedRecipeId(initialSelectedRecipeId);
-      setActiveTab('queue');
-    } else if (recipes.length > 0 && !selectedRecipeId) {
-      // Find first legacy or incomplete recipe
-      const firstLegacy = recipes.find((r) => assessRecipeHealth(r).status === 'legacy');
-      const firstIncomplete = recipes.find((r) => assessRecipeHealth(r).status === 'incomplete');
-      setSelectedRecipeId(firstLegacy?.id || firstIncomplete?.id || recipes[0].id);
+      setActiveSection(initialSection ?? 'recovery');
     }
-  }, [initialSelectedRecipeId, recipes]);
+  }, [initialSelectedRecipeId, initialSection]);
 
-  const selectedRecipe = useMemo(() => {
-    return recipes.find((r) => r.id === selectedRecipeId) || null;
-  }, [recipes, selectedRecipeId]);
+  useEffect(() => {
+    if (recipes.length === 0) {
+      if (relationshipSourceId !== null) setRelationshipSourceId(null);
+      return;
+    }
+    if (relationshipSourceId && recipes.some((recipe) => recipe.id === relationshipSourceId)) return;
+    setRelationshipSourceId(
+      initialSelectedRecipeId && recipes.some((recipe) => recipe.id === initialSelectedRecipeId)
+        ? initialSelectedRecipeId
+        : recipes[0]!.id,
+    );
+  }, [initialSelectedRecipeId, recipes, relationshipSourceId]);
 
-  const selectedHealthReport = useMemo(() => {
-    if (!selectedRecipe) return null;
-    return assessRecipeHealth(selectedRecipe);
-  }, [selectedRecipe]);
+  const selectedRecipe = useMemo(
+    () => recipes.find((recipe) => recipe.id === selectedRecipeId) ?? null,
+    [recipes, selectedRecipeId],
+  );
+  const selectedHealthReport = useMemo(
+    () => (selectedRecipe ? assessRecipeHealth(selectedRecipe) : null),
+    [selectedRecipe],
+  );
 
-  // Reset recovered data when selected recipe changes
+  // Reset recovered data when selected recipe changes.
   useEffect(() => {
     setRecoveredData(null);
     setRecoveryError(null);
     setSaveSuccessNotice(null);
   }, [selectedRecipeId]);
 
+  // Filtered reports for the recovery queue.
+  const filteredReports = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return vaultHealth.reports.filter((report) => {
+      if (healthFilter !== 'all' && report.status !== healthFilter) return false;
+      if (missingFieldFilter && !report.missingFields.includes(missingFieldFilter)) return false;
+      if (query) {
+        return (
+          report.recipeTitle.toLowerCase().includes(query)
+          || report.fileName.toLowerCase().includes(query)
+          || report.missingFields.some((field) => field.toLowerCase().includes(query)
+            || metadataFieldLabel(field).toLowerCase().includes(query))
+        );
+      }
+      return true;
+    });
+  }, [vaultHealth, healthFilter, missingFieldFilter, searchQuery]);
+
   // ---- Vault Intelligence Image Recovery (v0.7 2B) -------------------------
-  // Controller lifecycle: a fresh session per open/support change. close() on
+  // Controller lifecycle: a fresh session per mount/support change. close() on
   // unmount/close advances the epoch so late generation/save results can never
-  // repopulate the UI (same liveness pattern as Create for Me).
+  // repopulate the UI.
   const [imageRecoveryState, setImageRecoveryState] = useState<RecipeImageRecoveryState>({ phase: 'idle' });
   const imageControllerRef = useRef<RecipeImageRecoveryController | null>(null);
-  const selectedRecipeIdRef = useRef<string | null>(selectedRecipeId);
   const pendingImageSaveRecipeIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    selectedRecipeIdRef.current = selectedRecipeId;
-  }, [selectedRecipeId]);
 
   useEffect(() => {
-    if (!isOpen || !imageRecovery || !isImageRecoverySupported(imageRecovery)) {
+    if (!imageRecovery || !isImageRecoverySupported(imageRecovery)) {
       imageControllerRef.current?.close();
       imageControllerRef.current = null;
       setImageRecoveryState({ phase: 'idle' });
@@ -463,22 +798,123 @@ export function VaultIntelligenceModal({
       controller.close();
       imageControllerRef.current = null;
     };
-  }, [isOpen, network, imageRecovery, onRecipeImageSaved]);
+  }, [network, imageRecovery, onRecipeImageSaved]);
 
-  // Live image-health finding via assessRecipeImageHealth (canonical truth is
-  // the recipe.image field + the asset boundary — NEVER getRecipeImage()).
-  const [imageHealth, setImageHealth] = useState<RecipeImageHealth | null>(null);
+  // Live selected-recipe image-health finding via assessRecipeImageHealth
+  // (canonical truth is the recipe.image field + asset boundary — NEVER getRecipeImage()).
+  const [selectedImageHealth, setSelectedImageHealth] = useState<RecipeImageHealth | null>(null);
   useEffect(() => {
     let cancelled = false;
-    setImageHealth(null);
+    setSelectedImageHealth(null);
     if (!selectedRecipe) return;
-    assessRecipeImageHealth({ image: selectedRecipe.image }, { asset: imageRecovery?.asset }).then((h) => {
-      if (!cancelled) setImageHealth(h);
+    assessRecipeImageHealth({ image: selectedRecipe.image }, { asset: imageRecovery?.asset }).then((health) => {
+      if (!cancelled) setSelectedImageHealth(health);
     });
     return () => {
       cancelled = true;
     };
-  }, [selectedRecipe, imageRecovery]);
+  }, [selectedRecipe, imageRecovery?.asset]);
+
+  // Collection-wide image inventory (deterministic, local-only: no network I/O,
+  // no generation and no replacement). Scanning every recipe proves all four
+  // owner-facing health groups across the live collection.
+  const [imageInventory, setImageInventory] = useState<ImageInventoryState>({
+    loading: false,
+    entries: [],
+    scanned: 0,
+    total: 0,
+  });
+  const imageAsset = imageRecovery?.asset;
+  useEffect(() => {
+    let cancelled = false;
+    const recipeList = recipes.slice();
+    if (recipeList.length === 0) {
+      setImageInventory({ loading: false, entries: [], scanned: 0, total: 0 });
+      return;
+    }
+    setImageInventory({ loading: true, entries: [], scanned: 0, total: recipeList.length });
+    void (async () => {
+      const entries: ImageInventoryEntry[] = [];
+      for (const recipe of recipeList) {
+        if (cancelled) return;
+        let health: RecipeImageHealth;
+        try {
+          health = await assessRecipeImageHealth({ image: recipe.image }, { asset: imageAsset });
+        } catch {
+          const imageRef = typeof recipe.image === 'string' ? recipe.image.trim() : '';
+          health = imageRef
+            ? {
+                kind: 'unverifiable_local',
+                imageRef,
+                deterministic: true,
+                reason: 'The image reference could not be assessed on this surface.',
+              }
+            : {
+                kind: 'missing',
+                deterministic: true,
+                reason: 'No image is assigned to this recipe.',
+              };
+        }
+        if (cancelled) return;
+        entries.push({
+          recipe,
+          health,
+          category: imageHealthCategory(health.kind),
+        });
+        if (!cancelled) {
+          setImageInventory({
+            loading: true,
+            entries: entries.slice(),
+            scanned: entries.length,
+            total: recipeList.length,
+          });
+        }
+      }
+      if (!cancelled) {
+        setImageInventory({
+          loading: false,
+          entries,
+          scanned: entries.length,
+          total: recipeList.length,
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [recipes, imageAsset]);
+
+  const imageInventoryCounts = useMemo(() => {
+    const counts: Record<ImageHealthCategory, number> = {
+      missing: 0,
+      healthy: 0,
+      broken: 0,
+      unverifiable: 0,
+    };
+    for (const entry of imageInventory.entries) counts[entry.category] += 1;
+    return counts;
+  }, [imageInventory.entries]);
+
+  const selectedImageEntry = useMemo(
+    () => imageInventory.entries.find((entry) => entry.recipe.id === selectedRecipeId) ?? null,
+    [imageInventory.entries, selectedRecipeId],
+  );
+  const displayedImageHealth = selectedImageEntry?.health ?? selectedImageHealth;
+
+  const filteredImageEntries = useMemo(() => {
+    const query = imageSearch.trim().toLowerCase();
+    return imageInventory.entries.filter((entry) => {
+      if (imageFilter !== 'all' && entry.category !== imageFilter) return false;
+      if (!query) return true;
+      return (
+        entry.recipe.title.toLowerCase().includes(query)
+        || entry.recipe.fileName.toLowerCase().includes(query)
+        || imageRefText(entry.recipe).toLowerCase().includes(query)
+        || imageHealthDetailLabel(entry.health.kind).toLowerCase().includes(query)
+        || (entry.health.reason ?? '').toLowerCase().includes(query)
+      );
+    });
+  }, [imageInventory.entries, imageFilter, imageSearch]);
 
   const canGenerateImage =
     isImageRecoverySupported(imageRecovery) &&
@@ -501,30 +937,29 @@ export function VaultIntelligenceModal({
   const handleImageCancel = useCallback(() => {
     void imageControllerRef.current?.cancel();
   }, []);
-  const handleCloseModal = useCallback(() => {
+  const handleCloseWorkspace = useCallback(() => {
     imageControllerRef.current?.close();
     onClose();
   }, [onClose]);
 
-  // Secure transient preview (F1): the preview token renders ONLY through a
-  // managed object URL built from bytes fetched over the authenticated
-  // `NetworkAdapter.getBytes` path (same current endpoint token as JSON). A
-  // plain protected-route `<img src>` could not attach authorization, so it is
-  // never used. The URL is revoked on token change, cancellation, close, and
-  // unmount; an adapter without a binary path fails closed with a bounded
-  // placeholder (no provider retry, no unauthenticated fallback).
+  // Secure transient preview (F1): managed object URL built from authenticated
+  // NetworkAdapter.getBytes bytes; revoked on token change, cancellation,
+  // close, and unmount. An adapter without a binary path fails closed.
   const previewToken = imageRecoveryState.preview?.token;
   const [securePreviewUrl, setSecurePreviewUrl] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     let url: string | null = null;
     setSecurePreviewUrl(null);
-    if (!isOpen || !previewToken) return;
+    if (!previewToken) return;
     (async () => {
       const viaAdapter = await fetchGeneratedPreviewBytes(network, previewToken);
       if (cancelled) return;
       if (!viaAdapter) return; // fail closed: bounded placeholder stays
-      url = createTemporaryPreviewUrl(new Blob([viaAdapter.bytes.slice()], { type: viaAdapter.contentType }), 'vault-intelligence-preview');
+      url = createTemporaryPreviewUrl(
+        new Blob([viaAdapter.bytes.slice()], { type: viaAdapter.contentType }),
+        'vault-intelligence-preview',
+      );
       if (cancelled) {
         releaseTemporaryPreviewUrl(url);
         return;
@@ -537,27 +972,64 @@ export function VaultIntelligenceModal({
       cancelled = true;
       if (url) releaseTemporaryPreviewUrl(url);
     };
-  }, [isOpen, network, previewToken]);
+  }, [network, previewToken]);
   // -------------------------------------------------------------------------
 
-  // Filtered reports for queue
-  const filteredReports = useMemo(() => {
-    return vaultHealth.reports.filter((report) => {
-      if (healthFilter !== 'all' && report.status !== healthFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        return (
-          report.recipeTitle.toLowerCase().includes(q) ||
-          report.fileName.toLowerCase().includes(q) ||
-          report.missingFields.some((f) => f.toLowerCase().includes(q))
-        );
-      }
-      return true;
-    });
-  }, [vaultHealth, healthFilter, searchQuery]);
+  // ---- Read-only CKI-01 investigation capability (no conversational turn) ----
+  const fallbackVaultCapability = useMemo(
+    () =>
+      createShisoVaultCapability({
+        getRecipes: () => recipes,
+        getNoteCount: () => 0,
+        getIdentity: () => ({ id: 'vault-intelligence-workspace-local', source: 'personal' }),
+        getLifecycleId: () => 'vault-intelligence-workspace-local',
+      }),
+    [recipes],
+  );
+  const activeVaultCapability = vaultCapabilities ?? fallbackVaultCapability;
 
-  if (!isOpen) return null;
+  // Derive the active source recipe and run both CKI-01 investigation modes
+  // directly. These calls are synchronous, deterministic and strictly read-only.
+  const similarInvestigation = useMemo<ShisoVaultInvestigationResult | null>(() => {
+    if (!relationshipSourceId || typeof activeVaultCapability.investigateRecipes !== 'function') return null;
+    try {
+      return activeVaultCapability.investigateRecipes({
+        mode: 'similar',
+        source_recipe_id: relationshipSourceId,
+        limit: 8,
+      });
+    } catch {
+      return null;
+    }
+  }, [activeVaultCapability, recipes, relationshipSourceId]);
 
+  const sharedInvestigation = useMemo<ShisoVaultInvestigationResult | null>(() => {
+    if (typeof activeVaultCapability.investigateRecipes !== 'function') return null;
+    try {
+      return activeVaultCapability.investigateRecipes({ mode: 'shared' });
+    } catch {
+      return null;
+    }
+  }, [activeVaultCapability, recipes]);
+
+  const relationshipSourceOptions = useMemo(
+    () =>
+      recipes.slice().sort((left, right) =>
+        left.title.localeCompare(right.title, undefined, { sensitivity: 'base' }),
+      ),
+    [recipes],
+  );
+  const relationshipTitleFor = useCallback(
+    (recipeId: string) =>
+      recipeRelationshipMap.get(recipeId)?.title
+      ?? sharedInvestigation?.recipe_summaries?.find((summary) => summary.id === recipeId)?.title
+      ?? recipeId,
+    [recipeRelationshipMap, sharedInvestigation],
+  );
+  const similarCoverage = describeInvestigationCoverage(similarInvestigation);
+  const sharedCoverage = describeInvestigationCoverage(sharedInvestigation);
+
+  // ---- Recovery handlers (preserved canonical save behavior) ----------------
   const handleTriggerRecovery = async (recipe: ObsidianRecipe) => {
     setIsRecovering(true);
     setRecoveryError(null);
@@ -582,14 +1054,16 @@ export function VaultIntelligenceModal({
         },
       };
 
-const res = await network.post<{ recovered?: any; error?: string }>(
+      const res = await network.post<{ recovered?: any; error?: string }>(
         '/api/recover-metadata',
         payload,
-        await buildAiSelectionRequestOptions()
+        await buildAiSelectionRequestOptions(),
       );
 
       if (!res.ok) {
-        throw new Error((res.data as { error?: string } | undefined)?.error || `Server returned error (${res.status})`);
+        throw new Error(
+          (res.data as { error?: string } | undefined)?.error || `Server returned error (${res.status})`,
+        );
       }
 
       const data = res.data;
@@ -604,7 +1078,7 @@ const res = await network.post<{ recovered?: any; error?: string }>(
       }
     } catch (err: any) {
       console.error('Metadata recovery failed:', err);
-      setRecoveryError(err.message || 'Failed to recover recipe metadata.');
+      setRecoveryError(err?.message || 'Failed to recover recipe metadata.');
     } finally {
       setIsRecovering(false);
     }
@@ -614,7 +1088,7 @@ const res = await network.post<{ recovered?: any; error?: string }>(
     if (!selectedRecipe || !recoveredData) return;
 
     const acceptedKeys = (Object.keys(acceptedFields) as (keyof RecoveredRecipeMetadata)[]).filter(
-      (key) => acceptedFields[key] && recoveredData[key]
+      (key) => acceptedFields[key] && recoveredData[key],
     );
 
     if (acceptedKeys.length === 0) {
@@ -625,16 +1099,18 @@ const res = await network.post<{ recovered?: any; error?: string }>(
     try {
       const merged = mergeRecoveredMetadata(selectedRecipe, recoveredData, acceptedKeys);
       await onSaveRecipe(merged);
-      setSaveSuccessNotice(`Successfully saved ${acceptedKeys.length} recovered metadata fields to "${selectedRecipe.title}".`);
+      setSaveSuccessNotice(
+        `Successfully saved ${acceptedKeys.length} recovered metadata fields to "${selectedRecipe.title}".`,
+      );
       setRecoveredData(null);
     } catch (err: any) {
-      setRecoveryError(`Failed to save to vault: ${err.message}`);
+      setRecoveryError(`Failed to save to vault: ${err?.message ?? err}`);
     }
   };
 
   const handleBulkRecoverAll = async () => {
-    const targetRecipes = recipes.filter((r) => {
-      const status = assessRecipeHealth(r).status;
+    const targetRecipes = recipes.filter((recipe) => {
+      const status = assessRecipeHealth(recipe).status;
       return status === 'legacy' || status === 'incomplete';
     });
 
@@ -651,8 +1127,8 @@ const res = await network.post<{ recovered?: any; error?: string }>(
 
     const updatedRecipes: ObsidianRecipe[] = [];
 
-    for (let i = 0; i < targetRecipes.length; i++) {
-      const rec = targetRecipes[i];
+    for (let i = 0; i < targetRecipes.length; i += 1) {
+      const rec = targetRecipes[i]!;
       setBatchProgress({ current: i + 1, total: targetRecipes.length, success: updatedRecipes.length });
 
       try {
@@ -674,18 +1150,18 @@ const res = await network.post<{ recovered?: any; error?: string }>(
           },
         };
 
-      const res = await network.post<{ recovered?: any; error?: string }>(
-        '/api/recover-metadata',
-        payload,
-        await buildAiSelectionRequestOptions()
-      );
+        const res = await network.post<{ recovered?: any; error?: string }>(
+          '/api/recover-metadata',
+          payload,
+          await buildAiSelectionRequestOptions(),
+        );
 
         if (res.ok) {
           const data = res.data;
           if (data?.recovered) {
             const missing = assessRecipeHealth(rec).missingFields;
             // Bulk recovery applies ONLY independently supported, high-confidence
-            // explicit/body-parsed values. Guesses stay in the per-recipe review.
+            // explicit/body-parsed values. Guesses stay in per-recipe review.
             const fieldsToAccept = selectBatchAcceptedRecoveredFields(data.recovered, missing);
             if (fieldsToAccept.length === 0) continue;
             const merged = mergeRecoveredMetadata(rec, data.recovered, fieldsToAccept);
@@ -703,630 +1179,1656 @@ const res = await network.post<{ recovered?: any; error?: string }>(
   };
 
   const getStatusBadge = (status: MetadataHealthStatus) => {
-    switch (status) {
-      case 'complete':
-        return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <CheckCircle2 className="w-3 h-3" />
-            <span>Complete</span>
-          </span>
-        );
-      case 'mostly_complete':
-        return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
-            <Check className="w-3 h-3" />
-            <span>Mostly Complete</span>
-          </span>
-        );
-      case 'incomplete':
-        return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
-            <AlertTriangle className="w-3 h-3" />
-            <span>Incomplete</span>
-          </span>
-        );
-      case 'legacy':
-        return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-300 border border-purple-500/20">
-            <FileQuestion className="w-3 h-3" />
-            <span>Legacy Format</span>
-          </span>
-        );
-    }
+    const meta = METADATA_STATUS_META[status];
+    return (
+      <span className={`kc-vi-badge ${meta.badgeClass}`}>
+        {status === 'complete' ? (
+          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : status === 'mostly_complete' ? (
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : status === 'incomplete' ? (
+          <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <FileQuestion className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+        <span>{meta.label}</span>
+      </span>
+    );
   };
 
   const getConfidenceBadge = (confidence: RecoveryConfidence) => {
     switch (confidence) {
       case 'high':
-        return (
-          <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-            High Confidence
-          </span>
-        );
+        return <span className="kc-vi-badge kc-vi-badge--success">High confidence</span>;
       case 'medium':
-        return (
-          <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-            Medium Confidence
-          </span>
-        );
+        return <span className="kc-vi-badge kc-vi-badge--warning">Medium confidence</span>;
       case 'low':
-        return (
-          <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-zinc-700/50 text-gray-300 border border-zinc-600/30">
-            Estimated
-          </span>
-        );
+      default:
+        return <span className="kc-vi-badge kc-vi-badge--neutral">Estimated</span>;
     }
   };
 
+  const imageRecoveryBusy =
+    imageRecoveryState.phase === 'quoting'
+    || imageRecoveryState.phase === 'generating'
+    || imageRecoveryState.phase === 'saving';
+
+  const openRelatedRecipe = useCallback(
+    (recipeId: string) => {
+      if (onOpenRecipe) onOpenRecipe(recipeId);
+    },
+    [onOpenRecipe],
+  );
+
+  const activeTabBadgeCounts: Partial<Record<VaultIntelligenceSection, number>> = {
+    recovery: vaultHealth.legacyCount + vaultHealth.incompleteCount,
+    images: imageInventory.loading ? 0 : imageInventoryCounts.missing + imageInventoryCounts.broken,
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-200">
-      <div className="bg-[#121212] border border-white/10 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-gray-200">
-        {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-white/10 bg-[#161616] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-400 flex items-center justify-center shrink-0">
-              <BrainCircuit className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-serif font-bold text-white tracking-tight">
-                  My Recipe Vault Intelligence
-                </h2>
-                <span className="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
-                  Legacy &amp; Metadata Recovery
-                </span>
-              </div>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Detect recipes with missing or legacy frontmatter, inspect confidence rationales, and safely enrich your markdown notes.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={handleCloseModal}
-            className="p-1.5 text-gray-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors"
-            title="Close Vault Intelligence"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <div
+      ref={workspaceRef}
+      id="vault-intelligence-workspace"
+      data-testid="vault-intelligence-workspace"
+      className="kc-vi-workspace mx-auto w-full max-w-7xl"
+    >
+      {/* Editorial workspace introduction */}
+      <header className="kc-vi-hero">
+        <div className="kc-vi-hero-copy">
+          <p className="kc-vi-eyebrow">The Kitchen Codex · Signature Edition</p>
+          <h1 className="kc-vi-title font-serif">Vault Intelligence</h1>
+          <p className="kc-vi-deck">
+            A dedicated, read-only view of your collection&apos;s metadata health, culinary
+            relationships and imagery. Investigate freely — nothing changes in your Vault unless
+            you explicitly review and save it.
+          </p>
         </div>
-
-        {/* Tab Navigation */}
-        <div className="px-5 py-2.5 bg-[#141414] border-b border-white/5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="kc-vi-hero-actions">
+          <div className="kc-vi-readonly-note" role="note">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              <strong>Read-only by default.</strong> Browsing and investigations never rewrite notes
+              or change your active recipe.
+            </span>
+          </div>
+          <div className="kc-vi-hero-buttons">
             <button
-              onClick={() => setActiveTab('overview')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                activeTab === 'overview'
-                  ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30 shadow-xs'
-                  : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
-              }`}
+              id="vi-auto-recover-missing"
+              type="button"
+              onClick={handleBulkRecoverAll}
+              disabled={
+                isBatchRunning
+                || (vaultHealth.legacyCount === 0 && vaultHealth.incompleteCount === 0)
+              }
+              className="kc-vi-primary-btn"
+              title="Scan and recover all legacy and incomplete recipe notes"
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Vault Health Dashboard</span>
+              {isBatchRunning ? (
+                <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Zap className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>
+                {isBatchRunning
+                  ? `Processing ${batchProgress.current}/${batchProgress.total}...`
+                  : 'Auto-Recover Missing'}
+              </span>
             </button>
-
             <button
-              onClick={() => setActiveTab('queue')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                activeTab === 'queue'
-                  ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30 shadow-xs'
-                  : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
-              }`}
+              id="vi-back-btn"
+              type="button"
+              onClick={handleCloseWorkspace}
+              className="kc-vi-back-btn"
+              title="Back to the previous view"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Review &amp; Recovery Queue</span>
-              {(vaultHealth.legacyCount > 0 || vaultHealth.incompleteCount > 0) && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-purple-500 text-black font-bold">
-                  {vaultHealth.legacyCount + vaultHealth.incompleteCount}
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Back</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Section navigation — compact numbered editorial tabs */}
+      <nav className="kc-vi-tabs" role="tablist" aria-label="Vault Intelligence sections">
+        {SECTION_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const selected = activeSection === tab.id;
+          const badgeCount = activeTabBadgeCounts[tab.id] ?? 0;
+          return (
+            <button
+              key={tab.id}
+              id={`vi-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`vi-panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              className="kc-vi-tab"
+              onClick={() => switchSection(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
+            >
+              <span className="kc-vi-tab-index" aria-hidden="true">{tab.index}</span>
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="kc-vi-tab-text">
+                <span className="kc-vi-tab-label">{tab.label}</span>
+                <span className="kc-vi-tab-sub">{tab.subtitle}</span>
+              </span>
+              {badgeCount > 0 && (
+                <span className="kc-vi-tab-count" aria-label={`${badgeCount} items need attention`}>
+                  {badgeCount}
                 </span>
               )}
             </button>
-          </div>
+          );
+        })}
+      </nav>
 
-          {/* Quick Bulk Action */}
+      {saveSuccessNotice && (
+        <div className="kc-vi-notice kc-vi-notice--success" role="status">
+          <span className="flex items-start gap-2">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{saveSuccessNotice}</span>
+          </span>
           <button
-            onClick={handleBulkRecoverAll}
-            disabled={isBatchRunning || (vaultHealth.legacyCount === 0 && vaultHealth.incompleteCount === 0)}
-            className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black disabled:opacity-40 disabled:hover:bg-purple-500 disabled:cursor-not-allowed transition-all shadow-xs"
-            title="Scan and recover all legacy & incomplete recipe notes"
+            type="button"
+            onClick={() => setSaveSuccessNotice(null)}
+            className="kc-vi-quiet-btn"
           >
-            {isBatchRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-            <span>{isBatchRunning ? `Processing ${batchProgress.current}/${batchProgress.total}...` : 'Auto-Recover Missing'}</span>
+            Dismiss
           </button>
         </div>
+      )}
 
-        {/* Global Success / Notice Banner */}
-        {saveSuccessNotice && (
-          <div className="mx-5 mt-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{saveSuccessNotice}</span>
+      <div className="kc-vi-body">
+        {/* =================================================================
+            01 · OVERVIEW
+           ================================================================= */}
+        {activeSection === 'overview' && (
+          <section
+            id="vi-panel-overview"
+            role="tabpanel"
+            aria-labelledby="vi-tab-overview"
+            className="kc-vi-section"
+          >
+            <div className="kc-vi-section-head">
+              <div>
+                <p className="kc-vi-eyebrow">Collection intelligence</p>
+                <h2 className="kc-vi-section-title font-serif">The shape of your cookbook</h2>
+                <p className="kc-vi-section-deck">
+                  Every statistic below is derived from the currently loaded Vault recipes —
+                  metadata health, missing fields, authored cuisines and categories.
+                </p>
+              </div>
+              <span className="kc-vi-section-meta">
+                {overview.totalRecipes} {overview.totalRecipes === 1 ? 'recipe' : 'recipes'} surveyed
+              </span>
             </div>
-            <button onClick={() => setSaveSuccessNotice(null)} className="text-emerald-400 hover:text-emerald-200 text-xs font-bold">
-              Dismiss
-            </button>
-          </div>
-        )}
 
-        {/* Modal Body */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-6">
-          {activeTab === 'overview' && (
-            <div className="space-y-6 animate-in fade-in duration-150">
-              {/* Vault Health Meter */}
-              <div className="p-5 rounded-2xl bg-gradient-to-r from-purple-950/20 via-[#161616] to-[#161616] border border-purple-500/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
-                <div className="space-y-1.5 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-purple-400" />
-                    <h3 className="font-serif font-bold text-base text-white">Overall Vault Metadata Health</h3>
-                  </div>
-                  <p className="text-xs text-gray-400">
-                    A high metadata health score powers instant cook-time filtering, automatic serving conversions, macro nutrition badges, and dynamic Dataview queries.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-4 bg-[#0C0C0C] p-4 rounded-xl border border-white/5 self-stretch sm:self-auto justify-center">
-                  <div className="text-right">
-                    <div className="text-3xl font-mono font-black text-purple-400">{vaultHealth.averageHealthScore}%</div>
-                    <div className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Health Score</div>
-                  </div>
-                  <div className="w-12 h-12 rounded-full border-4 border-purple-500/30 flex items-center justify-center relative">
-                    <div
-                      className="absolute inset-0 rounded-full border-4 border-purple-400 transition-all"
-                      style={{
-                        clipPath: `polygon(0 0, 100% 0, 100% ${vaultHealth.averageHealthScore}%, 0 ${vaultHealth.averageHealthScore}%)`,
-                      }}
-                    />
-                    <BrainCircuit className="w-5 h-5 text-purple-300" />
-                  </div>
-                </div>
+            <div className="kc-vi-stats-grid" data-testid="vi-overview-stats">
+              <div className="kc-vi-stat">
+                <span className="kc-vi-stat-label">Recipes</span>
+                <span className="kc-vi-stat-value font-serif" data-testid="vi-stat-recipes">
+                  {overview.totalRecipes}
+                </span>
+                <span className="kc-vi-stat-note">Collection total</span>
               </div>
-
-              {/* Status Breakdown 4-Card Grid */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                {/* Complete */}
-                <div
-                  onClick={() => {
-                    setHealthFilter('complete');
-                    setActiveTab('queue');
-                  }}
-                  className="p-4 rounded-xl bg-[#161616] border border-white/5 hover:border-emerald-500/30 cursor-pointer transition-all space-y-2 group"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-400 group-hover:text-emerald-400 transition-colors">Complete</span>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  </div>
-                  <div className="text-2xl font-mono font-bold text-white">{vaultHealth.completeCount}</div>
-                  <p className="text-[11px] text-gray-500">Timings, servings, tags &amp; nutrition fully defined.</p>
-                </div>
-
-                {/* Mostly Complete */}
-                <div
-                  onClick={() => {
-                    setHealthFilter('mostly_complete');
-                    setActiveTab('queue');
-                  }}
-                  className="p-4 rounded-xl bg-[#161616] border border-white/5 hover:border-blue-500/30 cursor-pointer transition-all space-y-2 group"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-400 group-hover:text-blue-400 transition-colors">Mostly Complete</span>
-                    <Check className="w-4 h-4 text-blue-400" />
-                  </div>
-                  <div className="text-2xl font-mono font-bold text-white">{vaultHealth.mostlyCompleteCount}</div>
-                  <p className="text-[11px] text-gray-500">Core timings present; missing nutrition or tags.</p>
-                </div>
-
-                {/* Incomplete */}
-                <div
-                  onClick={() => {
-                    setHealthFilter('incomplete');
-                    setActiveTab('queue');
-                  }}
-                  className="p-4 rounded-xl bg-[#161616] border border-white/5 hover:border-amber-500/30 cursor-pointer transition-all space-y-2 group"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-400 group-hover:text-amber-400 transition-colors">Incomplete</span>
-                    <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  </div>
-                  <div className="text-2xl font-mono font-bold text-white">{vaultHealth.incompleteCount}</div>
-                  <p className="text-[11px] text-gray-500">Missing prep/cook timings or servings yield.</p>
-                </div>
-
-                {/* Legacy */}
-                <div
-                  onClick={() => {
-                    setHealthFilter('legacy');
-                    setActiveTab('queue');
-                  }}
-                  className="p-4 rounded-xl bg-[#161616] border border-white/5 hover:border-purple-500/30 cursor-pointer transition-all space-y-2 group"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-400 group-hover:text-purple-400 transition-colors">Legacy Format</span>
-                    <FileQuestion className="w-4 h-4 text-purple-400" />
-                  </div>
-                  <div className="text-2xl font-mono font-bold text-white">{vaultHealth.legacyCount}</div>
-                  <p className="text-[11px] text-gray-500">Created before modern metadata structure existed.</p>
-                </div>
+              <div className="kc-vi-stat">
+                <span className="kc-vi-stat-label">Metadata health</span>
+                <span className="kc-vi-stat-value font-serif" data-testid="vi-stat-health-score">
+                  {overview.averageHealthScore}%
+                </span>
+                <span className="kc-vi-stat-note">Average quality score</span>
               </div>
-
-              {/* Action Banner to go to Queue */}
-              <div className="p-4 rounded-xl bg-[#141414] border border-white/5 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-amber-500/10 text-amber-400">
-                    <Info className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs text-gray-400">
-                    <span className="text-white font-medium">Vault Safe-Write Guarantee:</span> Metadata recovery only touches frontmatter keys you review and accept. Wikilinks, callouts, and raw note markdown are preserved with 100% fidelity.
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setActiveTab('queue')}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-white/10 hover:bg-white/15 text-white transition-colors shrink-0"
-                >
-                  <span>Open Review Queue</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+              <div className="kc-vi-stat">
+                <span className="kc-vi-stat-label">Distinct ingredients</span>
+                <span className="kc-vi-stat-value font-serif" data-testid="vi-stat-ingredients">
+                  {overview.distinctIngredients}
+                </span>
+                <span className="kc-vi-stat-note">
+                  {overview.totalIngredientLines} authored ingredient {overview.totalIngredientLines === 1 ? 'line' : 'lines'}
+                </span>
+              </div>
+              <div className="kc-vi-stat">
+                <span className="kc-vi-stat-label">Needs recovery</span>
+                <span className="kc-vi-stat-value font-serif" data-testid="vi-stat-needs-recovery">
+                  {overview.needsRecoveryCount}
+                </span>
+                <span className="kc-vi-stat-note">Legacy or incomplete recipes</span>
               </div>
             </div>
-          )}
 
-          {activeTab === 'queue' && (
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 animate-in fade-in duration-150 h-full">
-              {/* Left Column: Recipe List / Queue */}
-              <div className="md:col-span-5 flex flex-col space-y-3">
-                {/* Filters and Search */}
-                <div className="space-y-2">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Filter recipes in queue..."
-                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0C0C0C] border border-white/10 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-purple-500"
-                    />
+            <div className="kc-vi-overview-grid">
+              {/* Metadata health + recovery status */}
+              <section className="kc-vi-panel kc-vi-health-panel" aria-labelledby="vi-health-heading">
+                <div className="kc-vi-health-top">
+                  <div className="kc-vi-health-copy">
+                    <p className="kc-vi-eyebrow">Metadata health &amp; recovery status</p>
+                    <h3 id="vi-health-heading" className="kc-vi-panel-title font-serif">
+                      A clear view of what is complete
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      {overview.needsRecoveryCount > 0
+                        ? `${overview.needsRecoveryCount} ${overview.needsRecoveryCount === 1 ? 'recipe needs' : 'recipes need'} metadata recovery; ${vaultHealth.completeCount} ${vaultHealth.completeCount === 1 ? 'recipe is' : 'recipes are'} complete.`
+                        : `Every recipe is beyond the legacy/incomplete threshold — ${vaultHealth.completeCount} complete and ${vaultHealth.mostlyCompleteCount} mostly complete.`}
+                    </p>
                   </div>
+                  <div
+                    className="kc-vi-score-ring"
+                    role="img"
+                    aria-label={`Average metadata health score ${overview.averageHealthScore} percent`}
+                    style={{ ['--vi-score' as string]: `${overview.averageHealthScore}` } as React.CSSProperties}
+                  >
+                    <div className="kc-vi-score-inner">
+                      <span className="kc-vi-score-value font-serif">{overview.averageHealthScore}%</span>
+                      <span className="kc-vi-score-label">Health score</span>
+                    </div>
+                  </div>
+                </div>
 
-                  <div className="flex items-center gap-1 overflow-x-auto pb-1">
-                    {(['all', 'legacy', 'incomplete', 'mostly_complete', 'complete'] as const).map((filterVal) => (
+                <div className="kc-vi-status-grid">
+                  {(['complete', 'mostly_complete', 'incomplete', 'legacy'] as const).map((status) => {
+                    const meta = METADATA_STATUS_META[status];
+                    const count = overview.statusCounts[status];
+                    return (
                       <button
-                        key={filterVal}
-                        onClick={() => setHealthFilter(filterVal)}
-                        className={`text-[10px] font-semibold px-2.5 py-1 rounded-md capitalize whitespace-nowrap transition-colors ${
-                          healthFilter === filterVal
-                            ? 'bg-purple-500 text-black font-bold'
-                            : 'bg-[#161616] text-gray-400 hover:text-white border border-white/5'
-                        }`}
+                        key={status}
+                        id={`vi-status-${status}`}
+                        type="button"
+                        className="kc-vi-status-card"
+                        data-status={status}
+                        onClick={() => openRecovery({ status })}
+                        aria-label={`Review ${meta.label.toLowerCase()} recipes (${count})`}
                       >
-                        {filterVal.replace('_', ' ')}
+                        <span className="kc-vi-status-card-top">
+                          <span className="kc-vi-status-card-label">{meta.label}</span>
+                          <span className="kc-vi-status-card-count font-serif">{count}</span>
+                        </span>
+                        <span className="kc-vi-status-card-desc">{meta.shortDescription}</span>
+                        <span className="kc-vi-link-btn">
+                          Review in Recovery
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {overview.missingMetadataRecipeCount > 0 && (
+                  <p className="kc-vi-missing-callout" data-testid="vi-missing-metadata-summary">
+                    <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong>{overview.missingMetadataRecipeCount}</strong>{' '}
+                      {overview.missingMetadataRecipeCount === 1 ? 'recipe has' : 'recipes have'} at
+                      least one missing metadata field across{' '}
+                      <strong>{overview.missingMetadataFieldCount}</strong>{' '}
+                      {overview.missingMetadataFieldCount === 1 ? 'field type' : 'field types'}. Select a
+                      field below to focus the Recovery queue.
+                    </span>
+                  </p>
+                )}
+
+                <div className="kc-vi-panel-actions">
+                  <button
+                    type="button"
+                    className="kc-vi-primary-btn"
+                    onClick={() => openRecovery({ status: 'all', missingField: null })}
+                  >
+                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                    Open Recovery workspace
+                  </button>
+                  <button
+                    type="button"
+                    className="kc-vi-secondary-btn"
+                    onClick={() => switchSection('relationships')}
+                  >
+                    <Layers className="h-4 w-4" aria-hidden="true" />
+                    Explore relationships
+                  </button>
+                </div>
+              </section>
+
+              {/* Metadata gaps */}
+              <section className="kc-vi-panel" aria-labelledby="vi-gaps-heading">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Missing metadata</p>
+                    <h3 id="vi-gaps-heading" className="kc-vi-panel-title font-serif">
+                      What the collection still lacks
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      Missing fields counted across every recipe. Select one to filter the Recovery
+                      queue to the affected notes.
+                    </p>
+                  </div>
+                </div>
+                {overview.metadataGaps.length === 0 ? (
+                  <p className="kc-vi-empty">
+                    All tracked metadata fields are present across the collection.
+                  </p>
+                ) : (
+                  <div className="kc-vi-gap-list" data-testid="vi-metadata-gaps">
+                    {overview.metadataGaps.map((gap) => {
+                      const percent = overview.totalRecipes > 0
+                        ? Math.round((gap.count / overview.totalRecipes) * 100)
+                        : 0;
+                      return (
+                        <button
+                          key={gap.field}
+                          id={`vi-missing-field-${gap.field}`}
+                          type="button"
+                          className="kc-vi-gap-row"
+                          onClick={() => openRecovery({ status: 'all', missingField: gap.field })}
+                          aria-label={`Review ${gap.count} ${gap.label} gaps in Recovery`}
+                        >
+                          <span className="kc-vi-gap-label">{gap.label}</span>
+                          <span className="kc-vi-gap-bar" aria-hidden="true">
+                            <span
+                              className="kc-vi-gap-fill"
+                              style={{ width: `${Math.max(percent, gap.count > 0 ? 4 : 0)}%` }}
+                            />
+                          </span>
+                          <span className="kc-vi-gap-count">{gap.count}</span>
+                          <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="kc-vi-unknown-summary" data-testid="vi-unknown-metadata-summary">
+                  <span>
+                    <strong>Unknown cuisine:</strong> {overview.unknownCuisineCount}{' '}
+                    {overview.unknownCuisineCount === 1 ? 'recipe' : 'recipes'}
+                  </span>
+                  <span>
+                    <strong>Unclassified category:</strong> {overview.unclassifiedCategoryCount}{' '}
+                    {overview.unclassifiedCategoryCount === 1 ? 'recipe' : 'recipes'}
+                  </span>
+                </div>
+              </section>
+            </div>
+
+            <div className="kc-vi-overview-grid">
+              {/* Cuisine distribution */}
+              <section className="kc-vi-panel" aria-labelledby="vi-cuisine-heading">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Collection distribution</p>
+                    <h3 id="vi-cuisine-heading" className="kc-vi-panel-title font-serif">
+                      Cuisines in this Vault
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      Authored cuisine values derived from the loaded recipes. Blank or
+                      &ldquo;General&rdquo; values remain explicitly unknown.
+                    </p>
+                  </div>
+                </div>
+                <div className="kc-vi-dist-list" data-testid="vi-cuisine-distribution">
+                  {overview.totalRecipes === 0 ? (
+                    <p className="kc-vi-empty">No recipes are loaded.</p>
+                  ) : overview.cuisineDistribution.length === 0 ? (
+                    <p className="kc-vi-empty">All recipes have an unknown cuisine.</p>
+                  ) : (
+                    overview.cuisineDistribution.map((row) => {
+                      const content = (
+                        <>
+                          <span className="kc-vi-dist-label">
+                            {row.label}
+                            {row.missing && <span className="kc-vi-chip kc-vi-chip--missing">Unknown</span>}
+                          </span>
+                          <span className="kc-vi-dist-track" aria-hidden="true">
+                            <span
+                              className={`kc-vi-dist-fill${row.missing ? ' kc-vi-dist-fill--missing' : ''}`}
+                              style={{ width: `${Math.max(row.percent, row.count > 0 ? 4 : 0)}%` }}
+                            />
+                          </span>
+                          <span className="kc-vi-dist-count">
+                            {row.count} <small>{row.percent}%</small>
+                          </span>
+                        </>
+                      );
+                      return row.missing ? (
+                        <button
+                          key="unknown-cuisine"
+                          type="button"
+                          className="kc-vi-dist-row kc-vi-dist-row--button"
+                          onClick={() => openRecovery({ status: 'all', missingField: 'cuisine' })}
+                          aria-label={`Review ${row.count} recipes with unknown cuisine`}
+                        >
+                          {content}
+                          <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <div key={row.label} className="kc-vi-dist-row">
+                          {content}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <p className="kc-vi-dist-note">
+                  Unknown cuisine: <strong>{overview.unknownCuisineCount}</strong>{' '}
+                  {overview.unknownCuisineCount === 1 ? 'recipe' : 'recipes'} · known distribution
+                  covers {overview.authoredCuisineCount}.
+                </p>
+              </section>
+
+              {/* Category distribution */}
+              <section className="kc-vi-panel" aria-labelledby="vi-category-heading">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Collection distribution</p>
+                    <h3 id="vi-category-heading" className="kc-vi-panel-title font-serif">
+                      Categories in this Vault
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      Authored category values derived from the loaded recipes. Blank or
+                      &ldquo;General&rdquo; values remain explicitly unclassified.
+                    </p>
+                  </div>
+                </div>
+                <div className="kc-vi-dist-list" data-testid="vi-category-distribution">
+                  {overview.totalRecipes === 0 ? (
+                    <p className="kc-vi-empty">No recipes are loaded.</p>
+                  ) : overview.categoryDistribution.length === 0 ? (
+                    <p className="kc-vi-empty">All recipes have an unclassified category.</p>
+                  ) : (
+                    overview.categoryDistribution.map((row) => {
+                      const content = (
+                        <>
+                          <span className="kc-vi-dist-label">
+                            {row.label}
+                            {row.missing && <span className="kc-vi-chip kc-vi-chip--missing">Unclassified</span>}
+                          </span>
+                          <span className="kc-vi-dist-track" aria-hidden="true">
+                            <span
+                              className={`kc-vi-dist-fill${row.missing ? ' kc-vi-dist-fill--missing' : ''}`}
+                              style={{ width: `${Math.max(row.percent, row.count > 0 ? 4 : 0)}%` }}
+                            />
+                          </span>
+                          <span className="kc-vi-dist-count">
+                            {row.count} <small>{row.percent}%</small>
+                          </span>
+                        </>
+                      );
+                      return row.missing ? (
+                        <button
+                          key="unclassified-category"
+                          type="button"
+                          className="kc-vi-dist-row kc-vi-dist-row--button"
+                          onClick={() => openRecovery({ status: 'all', missingField: 'category' })}
+                          aria-label={`Review ${row.count} recipes with an unclassified category`}
+                        >
+                          {content}
+                          <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <div key={row.label} className="kc-vi-dist-row">
+                          {content}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <p className="kc-vi-dist-note">
+                  Unclassified category: <strong>{overview.unclassifiedCategoryCount}</strong>{' '}
+                  {overview.unclassifiedCategoryCount === 1 ? 'recipe' : 'recipes'} · classified
+                  distribution covers {overview.authoredCategoryCount}.
+                </p>
+              </section>
+            </div>
+
+            <div className="kc-vi-overview-grid">
+              {/* Recipes needing attention */}
+              <section className="kc-vi-panel" aria-labelledby="vi-attention-heading">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Recovery findings</p>
+                    <h3 id="vi-attention-heading" className="kc-vi-panel-title font-serif">
+                      Recipes that need attention
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      Lowest metadata scores appear first. Select a recipe to open its recovery
+                      review directly.
+                    </p>
+                  </div>
+                </div>
+                {overview.recipesNeedingRecovery.length === 0 ? (
+                  <p className="kc-vi-empty">
+                    Every recipe is complete. Open Recovery to review the full collection.
+                  </p>
+                ) : (
+                  <div className="kc-vi-attention-list" data-testid="vi-attention-list">
+                    {overview.recipesNeedingRecovery.slice(0, 5).map((report) => (
+                      <button
+                        key={report.recipeId}
+                        id={`vi-attention-recipe-${report.recipeId}`}
+                        type="button"
+                        className="kc-vi-attention-row"
+                        onClick={() => openRecovery({ status: 'all', missingField: null, recipeId: report.recipeId })}
+                      >
+                        <span className="kc-vi-attention-copy">
+                          <span className="kc-vi-attention-title">{report.recipeTitle}</span>
+                          <span className="kc-vi-attention-meta">
+                            {report.missingFields.length > 0
+                              ? `Missing: ${report.missingFields.map((field) => metadataFieldLabel(field)).join(', ')}`
+                              : 'Complete metadata'}
+                          </span>
+                        </span>
+                        <span className="kc-vi-attention-side">
+                          <span className="kc-vi-attention-score">{report.healthScore}%</span>
+                          {getStatusBadge(report.status)}
+                        </span>
+                        <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                       </button>
                     ))}
                   </div>
-                </div>
+                )}
+                {overview.recipesNeedingRecovery.length > 5 && (
+                  <p className="kc-vi-dist-note">
+                    +{overview.recipesNeedingRecovery.length - 5} more recipes appear in the
+                    Recovery queue.
+                  </p>
+                )}
+              </section>
 
-                {/* List of Recipe Reports */}
-                <div className="overflow-y-auto space-y-2 max-h-[500px] pr-1">
-                  {filteredReports.length === 0 ? (
-                    <div className="text-center py-10 text-gray-500 text-xs">
-                      No recipes matching this filter.
+              {/* Image inventory at a glance */}
+              <section className="kc-vi-panel" aria-labelledby="vi-overview-images-heading">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Image inventory</p>
+                    <h3 id="vi-overview-images-heading" className="kc-vi-panel-title font-serif">
+                      Collection imagery at a glance
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      Deterministic local image health for all loaded recipes. Healthy images are
+                      never replaced automatically.
+                    </p>
+                  </div>
+                </div>
+                <div className="kc-vi-image-summary kc-vi-image-summary--compact">
+                  {IMAGE_HEALTH_CATEGORIES.map((category) => (
+                    <button
+                      key={category}
+                      type="button"
+                      className="kc-vi-image-summary-card"
+                      data-category={category}
+                      onClick={() => {
+                        setImageFilter(category);
+                        setImageSearch('');
+                        switchSection('images');
+                      }}
+                      aria-label={`Open ${imageHealthCategoryLabel(category)} images in Images`}
+                    >
+                      <span className="kc-vi-image-summary-count font-serif">
+                        {imageInventory.loading ? '…' : imageInventoryCounts[category]}
+                      </span>
+                      <span className="kc-vi-image-summary-label">
+                        {imageHealthCategoryLabel(category)}
+                      </span>
+                      <span className="kc-vi-image-summary-desc">
+                        {imageHealthCategoryDescription(category)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="kc-vi-panel-actions">
+                  <button
+                    type="button"
+                    className="kc-vi-secondary-btn"
+                    onClick={() => switchSection('images')}
+                  >
+                    <Image className="h-4 w-4" aria-hidden="true" />
+                    Open image inventory
+                  </button>
+                </div>
+                {imageInventory.loading && (
+                  <p className="kc-vi-image-scan-status" role="status">
+                    Inspecting images… {imageInventory.scanned} of {imageInventory.total} recipes checked.
+                  </p>
+                )}
+              </section>
+            </div>
+          </section>
+        )}
+
+        {/* =================================================================
+            02 · RELATIONSHIPS
+           ================================================================= */}
+        {activeSection === 'relationships' && (
+          <section
+            id="vi-panel-relationships"
+            role="tabpanel"
+            aria-labelledby="vi-tab-relationships"
+            className="kc-vi-section"
+          >
+            <div className="kc-vi-section-head">
+              <div>
+                <p className="kc-vi-eyebrow">Read-only culinary relationships</p>
+                <h2 className="kc-vi-section-title font-serif">Similar dishes &amp; shared ingredients</h2>
+                <p className="kc-vi-section-deck">
+                  Powered directly by the existing CKI-01 Vault investigation authority — the same
+                  deterministic relationship index, dish-family evidence and meaningful
+                  shared-ingredient rules used by SHISO, with no conversational round trip.
+                </p>
+              </div>
+              <span className="kc-vi-section-meta">Read-only · No selection change</span>
+            </div>
+
+            {recipes.length === 0 ? (
+              <div className="kc-vi-panel">
+                <p className="kc-vi-empty">No recipes are loaded to investigate.</p>
+              </div>
+            ) : (
+              <>
+                <section className="kc-vi-panel kc-vi-source-panel" aria-labelledby="vi-source-heading">
+                  <div className="kc-vi-panel-head">
+                    <div>
+                      <p className="kc-vi-eyebrow">Similar recipes</p>
+                      <h3 id="vi-source-heading" className="kc-vi-panel-title font-serif">
+                        Find culinary neighbors
+                      </h3>
+                      <p className="kc-vi-panel-sub">
+                        Choose a source recipe. Similar dishes are ranked by dish family first,
+                        then cuisine/course and meaningful shared ingredients.
+                      </p>
                     </div>
+                  </div>
+                  <div className="kc-vi-source-controls">
+                    <label htmlFor="vi-relationship-source" className="kc-vi-select-label">
+                      Source recipe
+                    </label>
+                    <select
+                      id="vi-relationship-source"
+                      className="kc-vi-select"
+                      value={relationshipSourceId ?? ''}
+                      onChange={(event) => setRelationshipSourceId(event.target.value || null)}
+                    >
+                      {relationshipSourceOptions.map((recipe) => (
+                        <option key={recipe.id} value={recipe.id}>
+                          {recipe.title}
+                        </option>
+                      ))}
+                    </select>
+                    {similarInvestigation?.source_recipe && (
+                      <div className="kc-vi-source-card" data-testid="vi-relationship-source-card">
+                        <span className="kc-vi-source-card-title">
+                          {similarInvestigation.source_recipe.title}
+                        </span>
+                        <span className="kc-vi-source-card-meta">
+                          {[
+                            similarInvestigation.source_recipe.dish_family
+                              ? `${similarInvestigation.source_recipe.dish_family} family`
+                              : null,
+                            similarInvestigation.source_recipe.category || null,
+                            similarInvestigation.source_recipe.cuisine || null,
+                          ].filter(Boolean).join(' · ') || 'Sparse metadata · ingredient evidence only'}
+                        </span>
+                        {similarInvestigation.source_recipe.ingredient_preview.length > 0 && (
+                          <span className="kc-vi-source-card-preview">
+                            Key ingredients: {similarInvestigation.source_recipe.ingredient_preview.slice(0, 5).join(', ')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div
+                    className={`kc-vi-coverage ${similarInvestigation?.coverage_complete ? 'kc-vi-coverage--complete' : 'kc-vi-coverage--partial'}`}
+                    role="status"
+                    data-testid="vi-similar-coverage"
+                  >
+                    <span className="kc-vi-coverage-label">{similarCoverage.label}</span>
+                    <span className="kc-vi-coverage-detail">{similarCoverage.detail}</span>
+                  </div>
+                </section>
+
+                <div className="kc-vi-relationships-grid">
+                  <section className="kc-vi-panel" aria-labelledby="vi-similar-heading">
+                    <div className="kc-vi-panel-head">
+                      <div>
+                        <p className="kc-vi-eyebrow">Evidence-backed matches</p>
+                        <h3 id="vi-similar-heading" className="kc-vi-panel-title font-serif">
+                          Similar to {relationshipSourceId ? relationshipTitleFor(relationshipSourceId) : 'your recipe'}
+                        </h3>
+                        <p className="kc-vi-panel-sub">
+                          {similarInvestigation?.similar?.length
+                            ? `${similarInvestigation.similar.length} ${similarInvestigation.similar.length === 1 ? 'match' : 'matches'} from the current Vault scan.`
+                            : 'No strongly similar recipes were returned by the relationship authority.'}
+                        </p>
+                      </div>
+                    </div>
+                    {!similarInvestigation ? (
+                      <p className="kc-vi-empty">The read-only investigation authority is unavailable on this surface.</p>
+                    ) : similarInvestigation.termination === 'source_not_found' || similarInvestigation.termination === 'invalid_request' ? (
+                      <p className="kc-vi-empty">{similarInvestigation.message ?? 'Choose an available source recipe to investigate.'}</p>
+                    ) : (similarInvestigation.similar?.length ?? 0) === 0 ? (
+                      <p className="kc-vi-empty">
+                        {similarInvestigation.message ?? 'No strongly similar recipes found in this Vault.'}
+                      </p>
+                    ) : (
+                      <div className="kc-vi-similar-list" data-testid="vi-similar-list">
+                        {similarInvestigation.similar!.map((entry) => {
+                          const relatedRecipe = recipeRelationshipMap.get(entry.id);
+                          return (
+                            <article
+                              key={entry.id}
+                              className="kc-vi-similar-card"
+                              data-testid={`vi-similar-${entry.id}`}
+                            >
+                              <div className="kc-vi-card-head">
+                                <div className="min-w-0">
+                                  <h4 className="kc-vi-card-title font-serif">{entry.title}</h4>
+                                  <p className="kc-vi-card-meta">
+                                    {[
+                                      entry.dish_family ? `${entry.dish_family} family` : null,
+                                      entry.category || null,
+                                      entry.cuisine || null,
+                                    ].filter(Boolean).join(' · ') || 'Culinary relationship'}
+                                  </p>
+                                </div>
+                                <span className="kc-vi-score-pill" title="Culinary relationship score">
+                                  {formatSimilarityPercent(entry.score)}
+                                </span>
+                              </div>
+                              <p className="kc-vi-reason">
+                                <ChefHat className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                <span>{entry.reason}</span>
+                              </p>
+                              <div className="kc-vi-shared-block">
+                                <span className="kc-vi-shared-label">
+                                  Shared meaningful ingredients
+                                </span>
+                                {entry.shared_ingredients.length > 0 ? (
+                                  <span className="kc-vi-chip-row">
+                                    {entry.shared_ingredients.map((ingredient) => (
+                                      <span key={ingredient} className="kc-vi-chip kc-vi-chip--accent">
+                                        {ingredient}
+                                      </span>
+                                    ))}
+                                  </span>
+                                ) : (
+                                  <span className="kc-vi-shared-empty">
+                                    Matched by culinary family/cuisine; no non-pantry shared ingredients.
+                                  </span>
+                                )}
+                              </div>
+                              <div className="kc-vi-card-actions">
+                                <button
+                                  type="button"
+                                  className="kc-vi-quiet-btn"
+                                  onClick={() => setRelationshipSourceId(entry.id)}
+                                >
+                                  Use as source
+                                </button>
+                                <button
+                                  type="button"
+                                  id={`vi-open-similar-${entry.id}`}
+                                  className="kc-vi-open-btn"
+                                  data-testid={`vi-open-similar-${entry.id}`}
+                                  disabled={!relatedRecipe || !onOpenRecipe}
+                                  onClick={() => relatedRecipe && openRelatedRecipe(relatedRecipe.id)}
+                                >
+                                  <BookOpen className="h-4 w-4" aria-hidden="true" />
+                                  Open recipe
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="kc-vi-panel" aria-labelledby="vi-shared-heading">
+                    <div className="kc-vi-panel-head">
+                      <div>
+                        <p className="kc-vi-eyebrow">Shared ingredients</p>
+                        <h3 id="vi-shared-heading" className="kc-vi-panel-title font-serif">
+                          Meaningful connections across the Vault
+                        </h3>
+                        <p className="kc-vi-panel-sub">
+                          Only ingredients shared by two or more recipes are shown. Pantry staples
+                          such as salt, oil, garlic and water are excluded by the relationship authority.
+                        </p>
+                      </div>
+                    </div>
+                    <div
+                      className={`kc-vi-coverage ${sharedInvestigation?.coverage_complete ? 'kc-vi-coverage--complete' : 'kc-vi-coverage--partial'}`}
+                      role="status"
+                      data-testid="vi-shared-coverage"
+                    >
+                      <span className="kc-vi-coverage-label">{sharedCoverage.label}</span>
+                      <span className="kc-vi-coverage-detail">{sharedCoverage.detail}</span>
+                    </div>
+                    {!sharedInvestigation ? (
+                      <p className="kc-vi-empty">The read-only investigation authority is unavailable on this surface.</p>
+                    ) : sharedInvestigation.termination === 'cancelled' || sharedInvestigation.termination === 'changed_source' || sharedInvestigation.termination === 'read_failed' ? (
+                      <p className="kc-vi-empty">{sharedInvestigation.message ?? 'The Vault could not be investigated.'}</p>
+                    ) : (
+                      <>
+                        {(sharedInvestigation.shared_ingredients?.length ?? 0) === 0 ? (
+                          <p className="kc-vi-empty">
+                            {sharedInvestigation.message ?? 'No meaningful shared ingredients were found across the Vault.'}
+                          </p>
+                        ) : (
+                          <div className="kc-vi-shared-groups" data-testid="vi-shared-groups">
+                            {sharedInvestigation.shared_ingredients!.map((group, groupIndex) => (
+                              <article
+                                key={group.ingredient}
+                                className="kc-vi-shared-group"
+                                data-testid={`vi-shared-group-${groupIndex}`}
+                              >
+                                <div className="kc-vi-shared-group-head">
+                                  <h4 className="kc-vi-shared-group-title font-serif">{group.ingredient}</h4>
+                                  <span className="kc-vi-chip kc-vi-chip--neutral">
+                                    {group.recipe_count} {group.recipe_count === 1 ? 'recipe' : 'recipes'}
+                                  </span>
+                                </div>
+                                <div className="kc-vi-shared-recipe-list">
+                                  {group.recipe_ids.map((recipeId) => {
+                                    const related = recipeRelationshipMap.get(recipeId);
+                                    const title = relationshipTitleFor(recipeId);
+                                    return (
+                                      <button
+                                        key={recipeId}
+                                        type="button"
+                                        className="kc-vi-recipe-link"
+                                        data-testid={`vi-open-shared-${groupIndex}-${recipeId}`}
+                                        disabled={!related || !onOpenRecipe}
+                                        onClick={() => related && openRelatedRecipe(related.id)}
+                                        title={`Open ${title}`}
+                                      >
+                                        <span>{title}</span>
+                                        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {group.omitted_recipe_count > 0 && (
+                                  <p className="kc-vi-shared-empty">
+                                    +{group.omitted_recipe_count} more {group.omitted_recipe_count === 1 ? 'recipe' : 'recipes'} use this ingredient.
+                                  </p>
+                                )}
+                              </article>
+                            ))}
+                          </div>
+                        )}
+                        {typeof sharedInvestigation.omitted_shared_groups === 'number' && sharedInvestigation.omitted_shared_groups > 0 && (
+                          <p className="kc-vi-dist-note">
+                            +{sharedInvestigation.omitted_shared_groups} additional shared-ingredient groups are omitted from this bounded view.
+                          </p>
+                        )}
+
+                        {(sharedInvestigation.pairs?.length ?? 0) > 0 && (
+                          <div className="kc-vi-pairs-block">
+                            <div className="kc-vi-pairs-head">
+                              <p className="kc-vi-eyebrow">Strongest ingredient bridges</p>
+                              <p className="kc-vi-panel-sub">
+                                Recipe pairs ranked by shared meaningful ingredients and culinary overlap.
+                              </p>
+                            </div>
+                            <div className="kc-vi-pairs-list" data-testid="vi-shared-pairs">
+                              {sharedInvestigation.pairs!.map((pair, pairIndex) => (
+                                <article key={`${pair.recipe_ids[0]}-${pair.recipe_ids[1]}-${pairIndex}`} className="kc-vi-pair-card">
+                                  <div className="kc-vi-pair-recipes">
+                                    <button
+                                      type="button"
+                                      className="kc-vi-recipe-link"
+                                      disabled={!recipeRelationshipMap.get(pair.recipe_ids[0]) || !onOpenRecipe}
+                                      onClick={() => {
+                                        const related = recipeRelationshipMap.get(pair.recipe_ids[0]);
+                                        if (related) openRelatedRecipe(related.id);
+                                      }}
+                                    >
+                                      {relationshipTitleFor(pair.recipe_ids[0])}
+                                    </button>
+                                    <span className="kc-vi-pair-arrow" aria-hidden="true">↔</span>
+                                    <button
+                                      type="button"
+                                      className="kc-vi-recipe-link"
+                                      disabled={!recipeRelationshipMap.get(pair.recipe_ids[1]) || !onOpenRecipe}
+                                      onClick={() => {
+                                        const related = recipeRelationshipMap.get(pair.recipe_ids[1]);
+                                        if (related) openRelatedRecipe(related.id);
+                                      }}
+                                    >
+                                      {relationshipTitleFor(pair.recipe_ids[1])}
+                                    </button>
+                                  </div>
+                                  <div className="kc-vi-pair-evidence">
+                                    <span className="kc-vi-shared-label">
+                                      {pair.shared_non_generic_count} shared meaningful {pair.shared_non_generic_count === 1 ? 'ingredient' : 'ingredients'}
+                                    </span>
+                                    <span className="kc-vi-chip-row">
+                                      {pair.shared_ingredients.map((ingredient) => (
+                                        <span key={ingredient} className="kc-vi-chip kc-vi-chip--accent">
+                                          {ingredient}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  </div>
+                                </article>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* =================================================================
+            03 · RECOVERY
+           ================================================================= */}
+        {activeSection === 'recovery' && (
+          <section
+            id="vi-panel-recovery"
+            role="tabpanel"
+            aria-labelledby="vi-tab-recovery"
+            className="kc-vi-section"
+          >
+            <div className="kc-vi-section-head">
+              <div>
+                <p className="kc-vi-eyebrow">Safe metadata review &amp; recovery</p>
+                <h2 className="kc-vi-section-title font-serif">Review &amp; Recovery Queue</h2>
+                <p className="kc-vi-section-deck">
+                  Analyze individual recipes, review every suggestion with its confidence and
+                  explanation, select only the fields you want, and save through the canonical
+                  Vault write path. Wikilinks, callouts and note markdown stay intact.
+                </p>
+              </div>
+              <span className="kc-vi-section-meta">
+                {vaultHealth.legacyCount} legacy · {vaultHealth.incompleteCount} incomplete
+              </span>
+            </div>
+
+            <div className="kc-vi-recovery-summary" aria-label="Recovery queue summary">
+              <span><strong>{vaultHealth.legacyCount}</strong> legacy</span>
+              <span><strong>{vaultHealth.incompleteCount}</strong> incomplete</span>
+              <span><strong>{vaultHealth.mostlyCompleteCount}</strong> mostly complete</span>
+              <span><strong>{vaultHealth.completeCount}</strong> complete</span>
+            </div>
+
+            <div className="kc-vi-recovery-grid">
+              {/* Recovery queue */}
+              <div className="kc-vi-panel kc-vi-recovery-queue">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Recipe queue</p>
+                    <h3 className="kc-vi-panel-title font-serif">Choose a recipe to review</h3>
+                  </div>
+                </div>
+                <div className="kc-vi-filter-stack">
+                  <div className="relative">
+                    <Search className="kc-vi-search-icon" aria-hidden="true" />
+                    <input
+                      id="vi-recovery-search"
+                      type="search"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Filter recovery queue by recipe or missing field..."
+                      aria-label="Filter recovery queue"
+                      className="kc-vi-search"
+                    />
+                  </div>
+                  <div className="kc-vi-filter-row" role="group" aria-label="Filter recovery queue by health status">
+                    {(['all', 'legacy', 'incomplete', 'mostly_complete', 'complete'] as const).map((filterVal) => (
+                      <button
+                        key={filterVal}
+                        type="button"
+                        id={`vi-health-filter-${filterVal}`}
+                        aria-pressed={healthFilter === filterVal}
+                        onClick={() => setHealthFilter(filterVal)}
+                        className="kc-vi-filter-chip"
+                      >
+                        {filterVal === 'all'
+                          ? 'All'
+                          : filterVal === 'mostly_complete'
+                            ? 'Mostly complete'
+                            : METADATA_STATUS_META[filterVal].label}
+                      </button>
+                    ))}
+                  </div>
+                  {missingFieldFilter && (
+                    <div className="kc-vi-active-filter" data-testid="vi-active-missing-filter">
+                      <span>
+                        Focused on missing field: <strong>{metadataFieldLabel(missingFieldFilter)}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        className="kc-vi-quiet-btn"
+                        onClick={() => setMissingFieldFilter(null)}
+                      >
+                        Clear field filter
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="kc-vi-queue-count" role="status">
+                  {filteredReports.length} of {vaultHealth.reports.length}{' '}
+                  {vaultHealth.reports.length === 1 ? 'recipe' : 'recipes'} shown
+                </p>
+                <div className="kc-vi-queue-list">
+                  {filteredReports.length === 0 ? (
+                    <p className="kc-vi-empty">No recipes match this filter.</p>
                   ) : (
                     filteredReports.map((report) => {
                       const isSelected = selectedRecipeId === report.recipeId;
                       return (
-                        <div
+                        <button
                           key={report.recipeId}
+                          id={`vi-recovery-recipe-${report.recipeId}`}
+                          type="button"
+                          aria-pressed={isSelected}
                           onClick={() => setSelectedRecipeId(report.recipeId)}
-                          className={`p-3 rounded-xl border cursor-pointer transition-all ${
-                            isSelected
-                              ? 'bg-purple-950/30 border-purple-500/50 shadow-xs'
-                              : 'bg-[#161616] border-white/5 hover:border-white/20 hover:bg-[#1a1a1a]'
-                          }`}
+                          className="kc-vi-queue-item"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <h4 className="font-serif font-bold text-xs text-white truncate">
-                                {report.recipeTitle}
-                              </h4>
-                              <p className="text-[10px] text-gray-500 font-mono truncate mt-0.5">
-                                {report.fileName}
-                              </p>
-                            </div>
+                          <span className="kc-vi-queue-item-copy">
+                            <span className="kc-vi-queue-title font-serif">{report.recipeTitle}</span>
+                            <span className="kc-vi-queue-file">{report.fileName}</span>
+                          </span>
+                          <span className="kc-vi-queue-item-side">
                             {getStatusBadge(report.status)}
-                          </div>
-
-                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-white/5 text-[10px] text-gray-400">
-                            <span>Score: {report.healthScore}%</span>
-                            <span>
-                              {report.missingFields.length > 0
-                                ? `${report.missingFields.length} missing fields`
-                                : 'All metadata complete'}
+                            <span className="kc-vi-queue-score">
+                              {report.healthScore}% · {report.missingFields.length > 0
+                                ? `${report.missingFields.length} missing`
+                                : 'metadata complete'}
                             </span>
-                          </div>
-                        </div>
+                          </span>
+                        </button>
                       );
                     })
                   )}
                 </div>
               </div>
 
-              {/* Right Column: Side-by-Side Diff Inspector & Recovery Action */}
-              <div className="md:col-span-7 flex flex-col space-y-4 bg-[#161616] p-4 sm:p-5 rounded-2xl border border-white/10">
+              {/* Selected recipe detail & recovery workflow */}
+              <div className="kc-vi-panel kc-vi-recovery-detail">
                 {selectedRecipe && selectedHealthReport ? (
-                  <div className="space-y-4">
-                    {/* Header */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-white/5">
-                      <div>
-                        <h3 className="font-serif font-bold text-sm text-white">
-                          {selectedRecipe.title}
-                        </h3>
-                        <div className="flex items-center gap-2 mt-1">
+                  <div className="space-y-5">
+                    <div className="kc-vi-detail-head">
+                      <div className="min-w-0">
+                        <p className="kc-vi-eyebrow">Selected recipe</p>
+                        <h3 className="kc-vi-detail-title font-serif">{selectedRecipe.title}</h3>
+                        <div className="kc-vi-detail-meta">
                           {getStatusBadge(selectedHealthReport.status)}
-                          <span className="text-[10px] text-gray-400">
-                            Health Score: <span className="font-mono text-purple-400 font-bold">{selectedHealthReport.healthScore}%</span>
+                          <span>
+                            Health score:{' '}
+                            <strong className="font-mono">{selectedHealthReport.healthScore}%</strong>
                           </span>
+                          <span className="kc-vi-queue-file">{selectedRecipe.fileName}</span>
                         </div>
                       </div>
-
-                      <button
-                        onClick={() => handleTriggerRecovery(selectedRecipe)}
-                        disabled={isRecovering}
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black disabled:opacity-40 transition-all self-start sm:self-auto shadow-xs"
-                      >
-                        <Sparkles className={`w-3.5 h-3.5 ${isRecovering ? 'animate-spin' : ''}`} />
-                        <span>{isRecovering ? 'Analyzing Recipe...' : 'Analyze & Recover'}</span>
-                      </button>
+                      <div className="kc-vi-detail-actions">
+                        <button
+                          id="vi-analyze-recipe"
+                          type="button"
+                          onClick={() => handleTriggerRecovery(selectedRecipe)}
+                          disabled={isRecovering}
+                          className="kc-vi-primary-btn"
+                        >
+                          {isRecovering ? (
+                            <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Sparkles className="h-4 w-4" aria-hidden="true" />
+                          )}
+                          <span>{isRecovering ? 'Analyzing recipe...' : 'Analyze & Recover'}</span>
+                        </button>
+                        {onOpenRecipe && (
+                          <button
+                            type="button"
+                            className="kc-vi-secondary-btn"
+                            onClick={() => onOpenRecipe(selectedRecipe.id)}
+                          >
+                            <BookOpen className="h-4 w-4" aria-hidden="true" />
+                            Open recipe
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Legacy Markers / Missing Badges */}
+                    {/* Legacy markers */}
                     {selectedHealthReport.legacyMarkers.length > 0 && (
-                      <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-300 text-xs space-y-1">
-                        <div className="font-bold flex items-center gap-1.5 text-[11px]">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Detected Legacy Patterns:</span>
+                      <div className="kc-vi-alert kc-vi-alert--warning">
+                        <div className="kc-vi-alert-title">
+                          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Detected legacy patterns</span>
                         </div>
-                        <ul className="list-disc list-inside space-y-0.5 text-[10px] text-gray-300">
-                          {selectedHealthReport.legacyMarkers.map((marker, i) => (
-                            <li key={i}>{marker}</li>
+                        <ul className="kc-vi-alert-list">
+                          {selectedHealthReport.legacyMarkers.map((marker, index) => (
+                            <li key={index}>{marker}</li>
                           ))}
                         </ul>
                       </div>
                     )}
 
-                    {/* Recovery Error Message */}
+                    {/* Missing metadata chips — always explicit */}
+                    <div id="vi-recovery-missing-fields" className="kc-vi-missing-fields-block" data-testid="vi-recovery-missing-fields">
+                      <span className="kc-vi-shared-label">Missing or incomplete metadata</span>
+                      {selectedHealthReport.missingFields.length > 0 ? (
+                        <span className="kc-vi-chip-row">
+                          {selectedHealthReport.missingFields.map((field) => (
+                            <span key={field} className="kc-vi-chip kc-vi-chip--missing">
+                              {metadataFieldLabel(field)}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <span className="kc-vi-shared-empty">All tracked metadata fields are present.</span>
+                      )}
+                    </div>
+
                     {recoveryError && (
-                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <div className="kc-vi-alert kc-vi-alert--danger" role="alert">
+                        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>{recoveryError}</span>
                       </div>
                     )}
 
-                    {/* Diff Inspection View */}
+                    {/* Diff inspection / recovered fields */}
                     {recoveredData ? (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between text-xs font-semibold text-gray-300 pb-1 border-b border-white/5">
-                          <span>Recovered Metadata Fields</span>
-                          <span className="text-[10px] text-gray-500">Check fields to accept into note</span>
+                      <div className="kc-vi-recovered-panel">
+                        <div className="kc-vi-recovered-head">
+                          <span>Recovered metadata fields</span>
+                          <span className="kc-vi-recovered-hint">Check fields to accept into the note</span>
                         </div>
-
-                        <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-                          {/* Prep Time */}
+                        <div className="kc-vi-recovered-list">
                           {recoveredData.prepTime && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, prepTime: !p.prepTime }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.prepTime ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Prep Time</span>
-                                    {getConfidenceBadge(recoveredData.prepTime.confidence)}
-                                  </div>
-                                  <div className="text-xs font-mono font-bold text-purple-300 mt-0.5">
-                                    {recoveredData.prepTime.value}
-                                    {selectedRecipe.prepTime && (
-                                      <span className="text-[10px] text-gray-500 font-sans font-normal ml-2 line-through">
-                                        (was: {selectedRecipe.prepTime})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-gray-400 mt-1">{recoveredData.prepTime.explanation}</p>
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.prepTime)}
+                                aria-label="Accept prep time"
+                                data-testid="vi-accept-prepTime"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, prepTime: !previous.prepTime }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.prepTime ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Prep time</span>
+                                  {getConfidenceBadge(recoveredData.prepTime.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">
+                                  {recoveredData.prepTime.value}
+                                  {selectedRecipe.prepTime && (
+                                    <span className="kc-vi-recovered-was">(was: {selectedRecipe.prepTime})</span>
+                                  )}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.prepTime.explanation}</p>
                               </div>
                             </div>
                           )}
 
-                          {/* Cook Time */}
                           {recoveredData.cookTime && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, cookTime: !p.cookTime }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.cookTime ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Cook Time</span>
-                                    {getConfidenceBadge(recoveredData.cookTime.confidence)}
-                                  </div>
-                                  <div className="text-xs font-mono font-bold text-purple-300 mt-0.5">
-                                    {recoveredData.cookTime.value}
-                                    {selectedRecipe.cookTime && (
-                                      <span className="text-[10px] text-gray-500 font-sans font-normal ml-2 line-through">
-                                        (was: {selectedRecipe.cookTime})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-gray-400 mt-1">{recoveredData.cookTime.explanation}</p>
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.cookTime)}
+                                aria-label="Accept cook time"
+                                data-testid="vi-accept-cookTime"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, cookTime: !previous.cookTime }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.cookTime ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Cook time</span>
+                                  {getConfidenceBadge(recoveredData.cookTime.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">
+                                  {recoveredData.cookTime.value}
+                                  {selectedRecipe.cookTime && (
+                                    <span className="kc-vi-recovered-was">(was: {selectedRecipe.cookTime})</span>
+                                  )}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.cookTime.explanation}</p>
                               </div>
                             </div>
                           )}
 
-                          {/* Servings */}
+                          {recoveredData.totalTime && (
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.totalTime)}
+                                aria-label="Accept total time"
+                                data-testid="vi-accept-totalTime"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, totalTime: !previous.totalTime }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.totalTime ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Total time</span>
+                                  {getConfidenceBadge(recoveredData.totalTime.confidence)}
+                                </div>
+                                <div className="kc-vi-recovered-value">
+                                  {recoveredData.totalTime.value}
+                                  {selectedRecipe.totalTime && (
+                                    <span className="kc-vi-recovered-was">(was: {selectedRecipe.totalTime})</span>
+                                  )}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.totalTime.explanation}</p>
+                              </div>
+                            </div>
+                          )}
+
                           {recoveredData.servings && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, servings: !p.servings }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.servings ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Yield / Servings</span>
-                                    {getConfidenceBadge(recoveredData.servings.confidence)}
-                                  </div>
-                                  <div className="text-xs font-mono font-bold text-purple-300 mt-0.5">
-                                    {recoveredData.servings.value} servings
-                                    {selectedRecipe.servings && (
-                                      <span className="text-[10px] text-gray-500 font-sans font-normal ml-2 line-through">
-                                        (was: {selectedRecipe.servings})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-gray-400 mt-1">{recoveredData.servings.explanation}</p>
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.servings)}
+                                aria-label="Accept yield and servings"
+                                data-testid="vi-accept-servings"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, servings: !previous.servings }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.servings ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Yield / servings</span>
+                                  {getConfidenceBadge(recoveredData.servings.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">
+                                  {recoveredData.servings.value} servings
+                                  {selectedRecipe.servings && (
+                                    <span className="kc-vi-recovered-was">(was: {selectedRecipe.servings})</span>
+                                  )}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.servings.explanation}</p>
                               </div>
                             </div>
                           )}
 
-                          {/* Calories & Nutrition */}
                           {recoveredData.calories && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, calories: !p.calories, nutrition: !p.nutrition }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.calories ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Nutrition &amp; Calories</span>
-                                    {getConfidenceBadge(recoveredData.calories.confidence)}
-                                  </div>
-                                  <div className="text-xs font-mono font-bold text-purple-300 mt-0.5">
-                                    ~{recoveredData.calories.value} kcal / serving
-                                    {recoveredData.nutrition?.value && (
-                                      <span className="text-[10px] text-gray-400 font-sans font-normal ml-2">
-                                        (batch total: P {recoveredData.nutrition.value.protein}g | C {recoveredData.nutrition.value.carbohydrates}g | F {recoveredData.nutrition.value.fat}g)
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-gray-400 mt-1">{recoveredData.calories.explanation}</p>
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.calories)}
+                                aria-label="Accept nutrition and calories"
+                                data-testid="vi-accept-calories"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, calories: !previous.calories, nutrition: !previous.nutrition }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.calories ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Nutrition &amp; calories</span>
+                                  {getConfidenceBadge(recoveredData.calories.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">
+                                  ~{recoveredData.calories.value} kcal / serving
+                                  {recoveredData.nutrition?.value && (
+                                    <span className="kc-vi-recovered-was">
+                                      batch total: P {recoveredData.nutrition.value.protein}g | C {recoveredData.nutrition.value.carbohydrates}g | F {recoveredData.nutrition.value.fat}g
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.calories.explanation}</p>
                               </div>
                             </div>
                           )}
 
-                          {/* Category & Cuisine */}
                           {recoveredData.cuisine && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, cuisine: !p.cuisine, category: !p.category }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.cuisine ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Cuisine &amp; Category</span>
-                                    {getConfidenceBadge(recoveredData.cuisine.confidence)}
-                                  </div>
-                                  <div className="text-xs font-bold text-purple-300 mt-0.5">
-                                    {recoveredData.cuisine.value} • {recoveredData.category?.value || 'General'}
-                                  </div>
-                                  <p className="text-[10px] text-gray-400 mt-1">{recoveredData.cuisine.explanation}</p>
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.cuisine)}
+                                aria-label="Accept cuisine and category"
+                                data-testid="vi-accept-cuisine"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, cuisine: !previous.cuisine, category: !previous.category }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.cuisine ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Cuisine &amp; category</span>
+                                  {getConfidenceBadge(recoveredData.cuisine.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">
+                                  {recoveredData.cuisine.value} • {recoveredData.category?.value || 'General'}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.cuisine.explanation}</p>
                               </div>
                             </div>
                           )}
 
-                          {/* Suggested Tags */}
-                          {recoveredData.suggestedTags && recoveredData.suggestedTags.value.length > 0 && (
-                            <div className="p-3 rounded-xl bg-[#0C0C0C] border border-white/5 flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-2.5">
-                                <button
-                                  onClick={() => setAcceptedFields((p) => ({ ...p, suggestedTags: !p.suggestedTags }))}
-                                  className="mt-0.5 text-purple-400"
-                                >
-                                  {acceptedFields.suggestedTags ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-gray-600" />}
-                                </button>
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-gray-300">Obsidian Tags</span>
-                                    {getConfidenceBadge(recoveredData.suggestedTags.confidence)}
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5 mt-1">
-                                    {recoveredData.suggestedTags.value.map((t) => (
-                                      <span key={t} className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-purple-300 font-mono">
-                                        #{t}
-                                      </span>
-                                    ))}
-                                  </div>
+                          {recoveredData.difficulty && (
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.difficulty)}
+                                aria-label="Accept difficulty"
+                                data-testid="vi-accept-difficulty"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, difficulty: !previous.difficulty }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.difficulty ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Difficulty</span>
+                                  {getConfidenceBadge(recoveredData.difficulty.confidence)}
                                 </div>
+                                <div className="kc-vi-recovered-value">{recoveredData.difficulty.value}</div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.difficulty.explanation}</p>
+                              </div>
+                            </div>
+                          )}
+
+                          {recoveredData.suggestedTags && recoveredData.suggestedTags.value.length > 0 && (
+                            <div className="kc-vi-recovered-row">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={Boolean(acceptedFields.suggestedTags)}
+                                aria-label="Accept suggested tags"
+                                data-testid="vi-accept-suggestedTags"
+                                onClick={() => setAcceptedFields((previous) => ({ ...previous, suggestedTags: !previous.suggestedTags }))}
+                                className="kc-vi-check"
+                              >
+                                {acceptedFields.suggestedTags ? <CheckSquare className="h-4 w-4" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
+                              </button>
+                              <div className="min-w-0">
+                                <div className="kc-vi-recovered-field-head">
+                                  <span className="kc-vi-recovered-field-name">Obsidian tags</span>
+                                  {getConfidenceBadge(recoveredData.suggestedTags.confidence)}
+                                </div>
+                                <div className="kc-vi-chip-row mt-1.5">
+                                  {recoveredData.suggestedTags.value.map((tag) => (
+                                    <span key={tag} className="kc-vi-chip kc-vi-chip--neutral">#{tag}</span>
+                                  ))}
+                                </div>
+                                <p className="kc-vi-recovered-explanation">{recoveredData.suggestedTags.explanation}</p>
                               </div>
                             </div>
                           )}
                         </div>
-
-                        {/* Save Selected Fields Button */}
-                        <div className="pt-2 flex items-center justify-end gap-2 border-t border-white/5">
+                        <div className="kc-vi-save-bar">
                           <button
+                            type="button"
+                            className="kc-vi-quiet-btn"
                             onClick={() => setRecoveredData(null)}
-                            className="px-3 py-1.5 text-xs text-gray-400 hover:text-white rounded-lg"
                           >
                             Discard
                           </button>
-
                           <button
+                            type="button"
+                            id="vi-save-recovered-fields"
+                            className="kc-vi-primary-btn"
                             onClick={handleSaveRecoveredFields}
-                            className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black shadow-md shadow-emerald-500/20 transition-all"
                           >
-                            <Check className="w-4 h-4" />
+                            <Check className="h-4 w-4" aria-hidden="true" />
                             <span>Save Accepted Fields to Note</span>
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="text-center py-12 px-4 rounded-xl border border-dashed border-white/10 bg-[#0C0C0C] space-y-3">
-                        <Sparkles className="w-8 h-8 mx-auto text-purple-400/60" />
-                        <div className="space-y-1">
-                          <h4 className="text-xs font-bold text-white">Ready to Analyze Recipe</h4>
-                          <p className="text-[11px] text-gray-400 max-w-sm mx-auto">
-                            Click <strong className="text-purple-400 font-semibold">"Analyze &amp; Recover"</strong> to parse ingredient amounts and cooking steps for estimated timings, servings, and nutrition.
+                      <div className="kc-vi-analysis-empty">
+                        <Sparkles className="h-7 w-7" aria-hidden="true" />
+                        <div>
+                          <h4 className="font-serif text-[19px]">Ready to analyze this recipe</h4>
+                          <p>
+                            Choose <strong>Analyze &amp; Recover</strong> to parse ingredient amounts and
+                            cooking steps for estimated timings, servings, category and nutrition. Every
+                            suggestion stays reviewable before anything is saved.
                           </p>
                         </div>
                         <button
+                          type="button"
                           onClick={() => handleTriggerRecovery(selectedRecipe)}
                           disabled={isRecovering}
-                          className="px-4 py-1.5 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black transition-all shadow-xs"
+                          className="kc-vi-secondary-btn"
                         >
                           Start Analysis
                         </button>
                       </div>
                     )}
 
-                    {/* Image Recovery: finding + Generate/preview/Save flow (2B) */}
+                    <div className="kc-vi-recovery-image-block">
+                      <div className="kc-vi-recovery-image-head">
+                        <p className="kc-vi-eyebrow">Recipe image</p>
+                        <button
+                          type="button"
+                          className="kc-vi-quiet-btn"
+                          onClick={() => {
+                            const entry = imageInventory.entries.find((item) => item.recipe.id === selectedRecipe.id);
+                            if (entry) setImageFilter(entry.category);
+                            switchSection('images');
+                          }}
+                        >
+                          Open in Images inventory
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <RecipeImageFindingView
+                        health={displayedImageHealth}
+                        canGenerate={canGenerateImage}
+                        unavailableReason={imageRecoveryUnavailableReason}
+                        recoveryState={imageRecoveryState}
+                        busy={imageRecoveryBusy}
+                        onGenerate={handleImageGenerate}
+                        onConfirm={handleImageConfirm}
+                        onSave={handleImageSave}
+                        onRegenerate={handleImageRegenerate}
+                        onCancel={handleImageCancel}
+                        previewUrl={securePreviewUrl}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="kc-vi-empty">
+                    Select a recipe from the recovery queue to inspect metadata health and recovery
+                    suggestions.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* =================================================================
+            04 · IMAGES
+           ================================================================= */}
+        {activeSection === 'images' && (
+          <section
+            id="vi-panel-images"
+            role="tabpanel"
+            aria-labelledby="vi-tab-images"
+            className="kc-vi-section"
+          >
+            <div className="kc-vi-section-head">
+              <div>
+                <p className="kc-vi-eyebrow">Collection-wide image inventory</p>
+                <h2 className="kc-vi-section-title font-serif">Recipe imagery &amp; safe recovery</h2>
+                <p className="kc-vi-section-deck">
+                  Inspect every recipe&apos;s canonical image reference, distinguish missing,
+                  healthy, broken and unverifiable images, and use the existing preview,
+                  confirmation and save workflow only where you explicitly choose to act.
+                </p>
+              </div>
+              <span className="kc-vi-section-meta">No automatic replacement · No paid generation</span>
+            </div>
+
+            <div className="kc-vi-image-summary" data-testid="vi-image-summary">
+              {IMAGE_HEALTH_CATEGORIES.map((category) => {
+                const active = imageFilter === category;
+                return (
+                  <button
+                    key={category}
+                    id={`vi-image-filter-${category}`}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setImageFilter(active ? 'all' : category)}
+                    className="kc-vi-image-summary-card"
+                    data-category={category}
+                  >
+                    <span className="kc-vi-image-summary-count font-serif">
+                      {imageInventory.loading && imageInventoryCounts[category] === 0 ? '…' : imageInventoryCounts[category]}
+                    </span>
+                    <span className="kc-vi-image-summary-label">
+                      {imageHealthCategoryLabel(category)}
+                    </span>
+                    <span className="kc-vi-image-summary-desc">
+                      {imageHealthCategoryDescription(category)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="kc-vi-image-safeguard-note" role="note">
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                <strong>Healthy images are never replaced automatically.</strong> Generation is offered
+                only for missing or broken local images when a writable Vault capability is present,
+                starts only from an explicit button, and paid or variable quotes require confirmation.
+              </span>
+            </div>
+            {imageInventory.loading && (
+              <p className="kc-vi-image-scan-status" role="status">
+                Inspecting collection images… {imageInventory.scanned} of {imageInventory.total} recipes checked.
+              </p>
+            )}
+
+            <div className="kc-vi-image-layout">
+              <div className="kc-vi-panel kc-vi-image-inventory">
+                <div className="kc-vi-panel-head">
+                  <div>
+                    <p className="kc-vi-eyebrow">Image inventory</p>
+                    <h3 className="kc-vi-panel-title font-serif">
+                      {imageFilter === 'all'
+                        ? 'All recipes'
+                        : `${imageHealthCategoryLabel(imageFilter)} image references`}
+                    </h3>
+                    <p className="kc-vi-panel-sub">
+                      {filteredImageEntries.length} of {imageInventory.entries.length} scanned{' '}
+                      {imageInventory.entries.length === 1 ? 'recipe' : 'recipes'} shown.
+                    </p>
+                  </div>
+                  {imageFilter !== 'all' && (
+                    <button
+                      type="button"
+                      className="kc-vi-quiet-btn"
+                      onClick={() => setImageFilter('all')}
+                    >
+                      Show all
+                    </button>
+                  )}
+                </div>
+                <div className="kc-vi-filter-stack">
+                  <div className="relative">
+                    <Search className="kc-vi-search-icon" aria-hidden="true" />
+                    <input
+                      id="vi-image-search"
+                      type="search"
+                      value={imageSearch}
+                      onChange={(event) => setImageSearch(event.target.value)}
+                      placeholder="Filter by recipe, reference or status..."
+                      aria-label="Filter image inventory"
+                      className="kc-vi-search"
+                    />
+                  </div>
+                </div>
+                <div className="kc-vi-image-list">
+                  {filteredImageEntries.length === 0 ? (
+                    <p className="kc-vi-empty">
+                      {imageInventory.loading
+                        ? 'Checking image references...'
+                        : 'No recipes match this image filter.'}
+                    </p>
+                  ) : (
+                    filteredImageEntries.map((entry) => {
+                      const isSelected = selectedRecipeId === entry.recipe.id;
+                      return (
+                        <button
+                          key={entry.recipe.id}
+                          id={`vi-image-recipe-${entry.recipe.id}`}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedRecipeId(entry.recipe.id)}
+                          className="kc-vi-image-row"
+                          data-image-category={entry.category}
+                        >
+                          <span className="kc-vi-image-row-copy">
+                            <span className="kc-vi-image-row-title font-serif">{entry.recipe.title}</span>
+                            <span className="kc-vi-image-ref">{imageRefText(entry.recipe)}</span>
+                            {entry.health.reason && (
+                              <span className="kc-vi-image-row-reason">{entry.health.reason}</span>
+                            )}
+                          </span>
+                          <span className="kc-vi-image-row-side">
+                            <span className={`kc-vi-badge kc-vi-image-badge--${entry.category}`}>
+                              {imageHealthDetailLabel(entry.health.kind)}
+                            </span>
+                            <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="kc-vi-panel kc-vi-image-detail" data-testid="vi-image-detail">
+                {selectedRecipe ? (
+                  <>
+                    <div className="kc-vi-detail-head">
+                      <div className="min-w-0">
+                        <p className="kc-vi-eyebrow">Selected recipe image</p>
+                        <h3 className="kc-vi-detail-title font-serif">{selectedRecipe.title}</h3>
+                        <p className="kc-vi-queue-file">{selectedRecipe.fileName}</p>
+                        <p className="kc-vi-image-detail-ref">
+                          Reference: <span>{imageRefText(selectedRecipe)}</span>
+                        </p>
+                      </div>
+                      <div className="kc-vi-detail-actions">
+                        {selectedImageEntry && (
+                          <span className={`kc-vi-badge kc-vi-image-badge--${selectedImageEntry.category}`}>
+                            {imageHealthDetailLabel(selectedImageEntry.health.kind)}
+                          </span>
+                        )}
+                        {onOpenRecipe && (
+                          <button
+                            type="button"
+                            className="kc-vi-secondary-btn"
+                            onClick={() => onOpenRecipe(selectedRecipe.id)}
+                          >
+                            <BookOpen className="h-4 w-4" aria-hidden="true" />
+                            Open recipe
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {selectedImageEntry && (
+                      <div className="kc-vi-image-detail-evidence">
+                        <span className="kc-vi-shared-label">Assessment evidence</span>
+                        <p>{selectedImageEntry.health.reason ?? 'No assessment note was returned.'}</p>
+                      </div>
+                    )}
                     <RecipeImageFindingView
-                      health={imageHealth}
+                      health={displayedImageHealth}
                       canGenerate={canGenerateImage}
                       unavailableReason={imageRecoveryUnavailableReason}
                       recoveryState={imageRecoveryState}
-                      busy={
-                        imageRecoveryState.phase === 'quoting' ||
-                        imageRecoveryState.phase === 'generating' ||
-                        imageRecoveryState.phase === 'saving'
-                      }
+                      busy={imageRecoveryBusy}
                       onGenerate={handleImageGenerate}
                       onConfirm={handleImageConfirm}
                       onSave={handleImageSave}
@@ -1334,17 +2836,33 @@ const res = await network.post<{ recovered?: any; error?: string }>(
                       onCancel={handleImageCancel}
                       previewUrl={securePreviewUrl}
                     />
-                  </div>
+                  </>
                 ) : (
-                  <div className="text-center py-16 text-gray-500 text-xs">
-                    Select a recipe from the queue to view metadata health and recovery suggestions.
-                  </div>
+                  <p className="kc-vi-empty">
+                    Select a recipe from the image inventory to inspect its image reference and
+                    recovery options.
+                  </p>
                 )}
               </div>
             </div>
-          )}
-        </div>
+          </section>
+        )}
       </div>
     </div>
   );
+}
+
+/**
+ * Compatibility export used by legacy direct tests and any external caller that
+ * still imports the historic modal symbol. In the application shell the real
+ * route is `VaultIntelligenceWorkspace` rendered inside <main>; this wrapper
+ * renders that same workspace inline when `isOpen` is true rather than a
+ * separate fixed overlay modal.
+ */
+export function VaultIntelligenceModal({
+  isOpen,
+  ...workspaceProps
+}: VaultIntelligenceModalProps) {
+  if (!isOpen) return null;
+  return <VaultIntelligenceWorkspace {...workspaceProps} />;
 }

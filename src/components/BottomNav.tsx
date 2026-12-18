@@ -7,6 +7,8 @@ interface BottomNavProps {
   onStudio: () => void;
   onShiso: () => void;
   shisoActive?: boolean;
+  /** True while the full-page Vault Intelligence workspace owns the main view. */
+  vaultIntelligenceActive?: boolean;
   onMore: () => void;
 }
 
@@ -17,22 +19,23 @@ const item = (active: boolean) =>
       : 'text-[var(--text-secondary,#9CA3AF)] hover:text-[var(--text-primary,#F3F4F6)]'
   }`;
 
-export function BottomNav({ activeTab, onVault, onStudio, onShiso, shisoActive = false, onMore }: BottomNavProps) {
+export function BottomNav({ activeTab, onVault, onStudio, onShiso, shisoActive = false, vaultIntelligenceActive = false, onMore }: BottomNavProps) {
+  const pageActive = (condition: boolean) => !vaultIntelligenceActive && condition;
   return (
     <nav
       aria-label="Mobile primary"
       className="fixed inset-x-0 bottom-0 z-40 flex h-[76px] items-stretch border-t border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-header,#111111)] pb-[env(safe-area-inset-bottom)] lg:hidden md:h-20"
     >
-      <button type="button" aria-current={activeTab === 'grid' ? 'page' : undefined} className={item(activeTab === 'grid')} onClick={onVault}>
+      <button type="button" aria-current={pageActive(activeTab === 'grid') ? 'page' : undefined} className={item(pageActive(activeTab === 'grid'))} onClick={onVault}>
         <LayoutGrid className="w-5 h-5" /> Vault
       </button>
-      <button type="button" aria-current={activeTab === 'providers' ? 'page' : undefined} className={item(activeTab === 'providers')} onClick={onStudio}>
+      <button type="button" aria-current={pageActive(activeTab === 'providers') ? 'page' : undefined} className={item(pageActive(activeTab === 'providers'))} onClick={onStudio}>
         <BrainCircuit className="w-5 h-5" /> AI Studio
       </button>
-      <button type="button" aria-current={shisoActive ? 'page' : undefined} className={item(shisoActive)} onClick={onShiso}>
+      <button type="button" aria-current={pageActive(shisoActive) ? 'page' : undefined} className={item(pageActive(shisoActive))} onClick={onShiso}>
         <MessageCircle className="w-5 h-5" /> SHISO
       </button>
-      <button type="button" aria-haspopup="dialog" className={item(false)} onClick={onMore}>
+      <button type="button" aria-haspopup="dialog" aria-current={vaultIntelligenceActive ? 'page' : undefined} className={item(vaultIntelligenceActive)} onClick={onMore}>
         <MoreHorizontal className="w-5 h-5" /> More
       </button>
     </nav>

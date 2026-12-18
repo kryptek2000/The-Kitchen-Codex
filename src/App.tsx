@@ -312,7 +312,7 @@ import { ThemesView, themeBackgroundColor } from './components/ThemesView';
 import { ActiveTimersBar } from './components/ActiveTimersBar';
 import { ConnectVaultModal } from './components/ConnectVaultModal';
 import { RecipeGrabberModal } from './components/RecipeGrabberModal';
-import { VaultIntelligenceModal } from './components/VaultIntelligenceModal';
+import { VaultIntelligenceWorkspace } from './components/VaultIntelligenceModal';
 import { AboutUpdatesModal } from './components/AboutUpdatesModal';
 import { summarizeVaultHealth } from './utils/vaultIntelligence';
 
@@ -5895,6 +5895,30 @@ export default function App({
       setVaultView('all');
     }
   }, [shisoVaultCapabilityOverride, shisoVaultCapabilities]);
+  // CKI-02: the full-page Vault Intelligence workspace owns the main view. The
+  // shell (desktop rail / mobile navigation / header) stays mounted around it.
+  // Opening from a recipe selects that recipe in Recovery; opening from global
+  // navigation starts at Overview. Nothing here mutates a recipe or selection.
+  const openVaultIntelligence = useCallback((recipeId: string | null = null) => {
+    setVaultIntelligenceRecipeId(recipeId);
+    setIsVaultIntelligenceOpen(true);
+    setIsMoreOpen(false);
+    setIsFilterOpen(false);
+  }, []);
+  const closeVaultIntelligence = useCallback(() => {
+    setIsVaultIntelligenceOpen(false);
+    setVaultIntelligenceRecipeId(null);
+  }, []);
+  const openRecipeFromVaultIntelligence = useCallback((recipeId: string) => {
+    const target = recipesRef.current.find((entry) => entry.id === recipeId);
+    if (!target) return;
+    setIsVaultIntelligenceOpen(false);
+    setVaultIntelligenceRecipeId(null);
+    setSelectedRecipe(target);
+    setVaultView('all');
+    setActiveTab('grid');
+  }, []);
+
   const favoriteOperationIdRef = useRef<Map<string, number>>(new Map());
   const ratingOperationIdRef = useRef<Map<string, number>>(new Map());
 
@@ -6675,7 +6699,10 @@ export default function App({
       {/* Unified application shell — desktop sidebar */}
       <SideNav
         activeTab={activeTab}
+        vaultIntelligenceActive={isVaultIntelligenceOpen}
         setActiveTab={(tab) => {
+          setIsVaultIntelligenceOpen(false);
+          setVaultIntelligenceRecipeId(null);
           setActiveTab(tab);
           setSelectedRecipe(null);
           setIsMoreOpen(false);
@@ -6690,10 +6717,7 @@ export default function App({
           setIsEditorOpen(true);
         }}
         onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
-        onOpenVaultIntelligence={() => {
-          setVaultIntelligenceRecipeId(null);
-          setIsVaultIntelligenceOpen(true);
-        }}
+        onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onShisoOpen={() => shiso.open('global')}
         onOpenShisoWorkspace={() => {
@@ -6718,6 +6742,8 @@ export default function App({
         vaultView={vaultView}
         favoriteCount={favoriteRecipeCount}
         setActiveTab={(tab) => {
+          setIsVaultIntelligenceOpen(false);
+          setVaultIntelligenceRecipeId(null);
           setActiveTab(tab);
           setSelectedRecipe(null);
         }}
@@ -6735,10 +6761,7 @@ export default function App({
           setIsEditorOpen(true);
         }}
         onOpenRecipeGrabber={() => setIsGrabberOpen(true)}
-        onOpenVaultIntelligence={() => {
-          setVaultIntelligenceRecipeId(null);
-          setIsVaultIntelligenceOpen(true);
-        }}
+        onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onRefreshVault={async () => {
           if (vaultAuthority.writesBlocked()) {
@@ -6829,7 +6852,25 @@ export default function App({
             </div>
           </div>
         )}
-        {selectedRecipe && displayRecipe ? (
+        {isVaultIntelligenceOpen ? (
+          <VaultIntelligenceWorkspace
+            onClose={closeVaultIntelligence}
+            recipes={recipes}
+            initialSelectedRecipeId={vaultIntelligenceRecipeId}
+            network={networkAdapter}
+            imageRecovery={recipeImageRecoverySupport}
+            imageRecoveryUnavailableReason={imageRecoveryUnavailableReason}
+            onRecipeImageSaved={handleRecipeImageSaved}
+            vaultCapabilities={shisoVaultCapabilityOverride ?? shisoVaultCapabilities}
+            onOpenRecipe={openRecipeFromVaultIntelligence}
+            onSaveRecipe={async (updatedRecipe) => {
+              await handleSaveRecipe(updatedRecipe);
+              if (selectedRecipe && selectedRecipe.id === updatedRecipe.id) {
+                setSelectedRecipe(updatedRecipe);
+              }
+            }}
+          />
+        ) : selectedRecipe && displayRecipe ? (
           <>
             {/* SHISO H-2 — the ONE visible account of unauthorized-not-yet-saved
                 chat edits, with Save, one-step Undo, and Discard. */}
@@ -6952,10 +6993,7 @@ export default function App({
             onUpdateNutrition={handleUpdateNutrition}
             onSelectRecipe={(r) => setSelectedRecipe(r)}
             onSaveNoteToVault={handleSaveNoteToVault}
-            onOpenVaultIntelligence={(recipeId) => {
-              setVaultIntelligenceRecipeId(recipeId || null);
-              setIsVaultIntelligenceOpen(true);
-            }}
+            onOpenVaultIntelligence={(recipeId) => openVaultIntelligence(recipeId || null)}
             network={networkAdapter}
             voiceService={voiceService}
             advancedNutritionSession={advancedNutritionBundle.session}
@@ -7364,6 +7402,8 @@ export default function App({
       <BottomNav
         activeTab={activeTab}
         onVault={() => {
+          setIsVaultIntelligenceOpen(false);
+          setVaultIntelligenceRecipeId(null);
           setVaultView('all');
           setActiveTab('grid');
           setSelectedRecipe(null);
@@ -7373,11 +7413,18 @@ export default function App({
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onStudio={() => {
+          setIsVaultIntelligenceOpen(false);
+          setVaultIntelligenceRecipeId(null);
           setActiveTab('providers');
           setSelectedRecipe(null);
         }}
-        onShiso={() => shiso.open('global')}
+        onShiso={() => {
+          setIsVaultIntelligenceOpen(false);
+          setVaultIntelligenceRecipeId(null);
+          shiso.open('global');
+        }}
         shisoActive={isShisoWorkspaceOpen}
+        vaultIntelligenceActive={isVaultIntelligenceOpen}
         onMore={() => setIsMoreOpen(true)}
       />
 
@@ -7408,7 +7455,7 @@ export default function App({
               { label: 'New Recipe Note', action: () => { setEditingRecipe(null); setIsEditorOpen(true); } },
               { label: 'Favorites', action: () => { setVaultView('favorites'); setActiveTab('grid'); } },
               { label: 'Grab from Web', action: () => setIsGrabberOpen(true) },
-              { label: 'Vault Intelligence', action: () => { setVaultIntelligenceRecipeId(null); setIsVaultIntelligenceOpen(true); } },
+              { label: 'Vault Intelligence', action: () => openVaultIntelligence(null) },
               { label: 'Meal Planner', action: () => setActiveTab('mealplan') },
               { label: 'Shopping List', action: () => setActiveTab('shopping') },
               { label: 'Themes', action: () => setActiveTab('themes') },
@@ -7419,6 +7466,8 @@ export default function App({
               <button
                 key={item.label}
                 onClick={() => {
+                  setIsVaultIntelligenceOpen(false);
+                  setVaultIntelligenceRecipeId(null);
                   item.action();
                   setSelectedRecipe(null);
                   setIsMoreOpen(false);
@@ -7551,27 +7600,6 @@ export default function App({
           setIsEditorOpen(true);
         }}
         network={networkAdapter}
-      />
-
-      {/* Vault Intelligence & Legacy Recovery Modal */}
-      <VaultIntelligenceModal
-        isOpen={isVaultIntelligenceOpen}
-        onClose={() => {
-          setIsVaultIntelligenceOpen(false);
-          setVaultIntelligenceRecipeId(null);
-        }}
-        recipes={recipes}
-        initialSelectedRecipeId={vaultIntelligenceRecipeId}
-        network={networkAdapter}
-        imageRecovery={recipeImageRecoverySupport}
-        imageRecoveryUnavailableReason={imageRecoveryUnavailableReason}
-        onRecipeImageSaved={handleRecipeImageSaved}
-        onSaveRecipe={async (updatedRecipe) => {
-          await handleSaveRecipe(updatedRecipe);
-          if (selectedRecipe && selectedRecipe.id === updatedRecipe.id) {
-            setSelectedRecipe(updatedRecipe);
-          }
-        }}
       />
 
       {/* SHISO — one conversational surface, opened from the global header,
