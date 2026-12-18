@@ -373,15 +373,13 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
       expect(result!.rawMarkdown).not.toMatch(/servings:\s*\d/);
     });
 
-    it("Test B: valid yield strings still resolve correctly", () => {
-      const cases: Array<[string, number]> = [
+    it("Test B: exact yields resolve numerically and ranges stay ranges without fabrication", () => {
+      const exactCases: Array<[string, number]> = [
         ["4 servings", 4],
         ["Serves 4", 4],
-        ["4 to 6 servings", 4],
-        ["4-6 servings", 4],
         ["Makes 24 cookies", 24],
       ];
-      for (const [yieldStr, expected] of cases) {
+      for (const [yieldStr, expected] of exactCases) {
         const r = parseRecipeFromJsonLd([{
           "@type": "Recipe",
           name: "Yielded Recipe",
@@ -390,6 +388,17 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
           recipeInstructions: ["Mix."],
         }]);
         expect(r?.servings).toBe(expected);
+      }
+      for (const yieldStr of ["4 to 6 servings", "4-6 servings"]) {
+        const r = parseRecipeFromJsonLd([{
+          "@type": "Recipe",
+          name: "Yield Range Recipe",
+          recipeYield: yieldStr,
+          recipeIngredient: ["1 cup flour"],
+          recipeInstructions: ["Mix."],
+        }]);
+        expect(r?.servings).toBeUndefined();
+        expect(r?.yieldLabel).toBe(yieldStr);
       }
     });
 

@@ -670,7 +670,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
     try {
       if (!req.body || typeof req.body !== "object") {
         return res.status(400).json({
+          success: false,
+          code: "INVALID_REQUEST",
           error: "Invalid request payload.",
+          message: "Invalid request payload.",
         });
       }
 
@@ -680,15 +683,15 @@ export function createApp(opts: CreateAppOptions): express.Express {
       let cleanUrl: string | undefined;
       if (url !== undefined && url !== null) {
         if (typeof url !== "string") {
-          return res.status(400).json({ error: "URL parameter must be a string." });
+          return res.status(400).json({ success: false, code: "INVALID_URL", error: "URL parameter must be a string.", message: "URL parameter must be a string." });
         }
         const trimmedUrl = url.trim();
         if (trimmedUrl.length > 2048) {
-          return res.status(400).json({ error: "URL exceeds maximum allowed length (2048 characters)." });
+          return res.status(400).json({ success: false, code: "INVALID_URL", error: "URL exceeds maximum allowed length (2048 characters).", message: "URL exceeds maximum allowed length (2048 characters)." });
         }
         if (trimmedUrl.length > 0) {
           if (!/^https?:\/\//i.test(trimmedUrl)) {
-            return res.status(400).json({ error: "Only HTTP and HTTPS URLs are supported." });
+            return res.status(400).json({ success: false, code: "INVALID_URL", error: "Only HTTP and HTTPS URLs are supported.", message: "Only HTTP and HTTPS URLs are supported." });
           }
           cleanUrl = trimmedUrl;
         }
@@ -698,11 +701,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
       let cleanRawText: string | undefined;
       if (rawText !== undefined && rawText !== null) {
         if (typeof rawText !== "string") {
-          return res.status(400).json({ error: "rawText parameter must be a string." });
+          return res.status(400).json({ success: false, code: "INVALID_REQUEST", error: "rawText parameter must be a string.", message: "rawText parameter must be a string." });
         }
         const trimmedText = rawText.trim();
         if (trimmedText.length > 100000) {
-          return res.status(400).json({ error: "Recipe text exceeds maximum allowed length (100,000 characters)." });
+          return res.status(400).json({ success: false, code: "SOURCE_TOO_LARGE", error: "Recipe text exceeds maximum allowed length (100,000 characters).", message: "Recipe text exceeds maximum allowed length (100,000 characters)." });
         }
         if (trimmedText.length > 0) {
           cleanRawText = trimmedText;
@@ -713,11 +716,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
       let cleanHtml: string | undefined;
       if (html !== undefined && html !== null) {
         if (typeof html !== "string") {
-          return res.status(400).json({ error: "html parameter must be a string." });
+          return res.status(400).json({ success: false, code: "INVALID_REQUEST", error: "html parameter must be a string.", message: "html parameter must be a string." });
         }
         const trimmedHtml = html.trim();
         if (trimmedHtml.length > 500000) {
-          return res.status(400).json({ error: "HTML content exceeds maximum allowed length (500,000 characters)." });
+          return res.status(400).json({ success: false, code: "SOURCE_TOO_LARGE", error: "HTML content exceeds maximum allowed length (500,000 characters).", message: "HTML content exceeds maximum allowed length (500,000 characters)." });
         }
         if (trimmedHtml.length > 0) {
           cleanHtml = trimmedHtml;
@@ -726,7 +729,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
       if (!cleanUrl && !cleanRawText && !cleanHtml) {
         return res.status(400).json({
+          success: false,
+          code: "INVALID_REQUEST",
           error: "Please provide a valid website URL or recipe text to import.",
+          message: "Please provide a valid website URL or recipe text to import.",
         });
       }
 
@@ -738,9 +744,59 @@ export function createApp(opts: CreateAppOptions): express.Express {
         html: cleanHtml,
       }, userSelection);
 
-      return res.json({ success: true, recipe });
+      const hasRecoveredRecipeContent =
+        recipe.ingredients.length > 0 ||
+        recipe.instructions.length > 0 ||
+        Boolean(
+          recipe.ingredientChoices?.some((choice) =>
+            choice.options.some((option) => option.ingredients.length > 0)
+          )
+        );
+
+      if (recipe.extractionStatus === "incomplete") {
+        const issues = recipe.extractionIssues?.length
+          ? recipe.extractionIssues
+          : ["The imported recipe is missing required details."];
+        if (hasRecoveredRecipeContent) {
+          // Preserve recoverable content for review, but do not label the
+          // import as a successful complete extraction. The UI disables direct
+          // Save and offers Editor completion / paste-text fallback.
+          return res.status(200).json({
+            success: false,
+            status: "incomplete",
+            code: "INCOMPLETE_EXTRACTION",
+            error: "Part of this recipe was recovered, but it is incomplete and needs review before saving.",
+            message: "Review the recovered recipe, complete the missing details in the Editor, or paste the full recipe.",
+            issues,
+            recipe,
+          });
+        }
+        if (recipe.providerFailure) {
+          return res.status(502).json({
+            success: false,
+            status: "incomplete",
+            code: "PROVIDER_FAILURE",
+            error: "The recipe needed AI assistance, but the extraction provider did not return a usable result. Please try again or paste the recipe text directly.",
+            issues,
+          });
+        }
+        return res.status(422).json({
+          success: false,
+          status: "incomplete",
+          code: "EXTRACTION_FAILED",
+          error: "We could not extract a usable recipe from this source. Please verify the URL or paste the recipe text directly.",
+          issues,
+        });
+      }
+
+      return res.json({
+        success: true,
+        status: "complete",
+        recipe,
+      });
     } catch (error: any) {
       const errorMsg = error?.message || "";
+      const rawCode = typeof error?.code === "string" ? error.code : "";
       const isWafBlock =
         error instanceof WafProtectionError ||
         error?.code === "WAF_PROTECTION_BLOCKED" ||
@@ -778,33 +834,59 @@ export function createApp(opts: CreateAppOptions): express.Express {
         });
       }
 
-      // Return safe, user-friendly error messages without leaking internal topology
       if (
-        errorMsg.includes("restricted") ||
-        errorMsg.includes("permitted") ||
-        errorMsg.includes("Invalid URL") ||
-        errorMsg.includes("credentials") ||
-        errorMsg.includes("resolve")
+        errorMsg.includes("timed out") ||
+        errorMsg.includes("8s limit") ||
+        rawCode === "TIMEOUT" ||
+        rawCode === "ETIMEDOUT"
       ) {
-        return res.status(400).json({
-          error: "The provided URL is invalid or cannot be fetched.",
-        });
-      }
-
-      if (errorMsg.includes("timed out") || errorMsg.includes("8s limit")) {
         return res.status(504).json({
+          success: false,
+          code: "FETCH_TIMEOUT",
           error: "The recipe website took too long to respond. Please try pasting the recipe text directly.",
+          message: "The recipe website took too long to respond. Please try pasting the recipe text directly.",
         });
       }
 
       if (errorMsg.includes("2MB limit") || errorMsg.includes("size exceeds")) {
         return res.status(413).json({
-          error: "The target website response is too large to process.",
+          success: false,
+          code: "SOURCE_TOO_LARGE",
+          error: "The target website response is too large to process. Please try pasting the recipe text directly.",
+          message: "The target website response is too large to process. Please try pasting the recipe text directly.",
+        });
+      }
+
+      if (
+        errorMsg.includes("restricted") ||
+        errorMsg.includes("permitted") ||
+        errorMsg.includes("Invalid URL") ||
+        errorMsg.includes("credentials")
+      ) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_URL",
+          error: "The provided URL is invalid or cannot be fetched.",
+          message: "The provided URL is invalid or cannot be fetched.",
+        });
+      }
+
+      if (
+        /(?:failed|unable) to resolve|fetch failed|econnrefused|enotfound|eai_again|econnreset|socket hang up|network/i.test(errorMsg)
+      ) {
+        return res.status(502).json({
+          success: false,
+          code: "NETWORK_ERROR",
+          error: "The recipe website could not be reached. Check the link or paste the recipe text directly.",
+          message: "The recipe website could not be reached. Check the link or paste the recipe text directly.",
         });
       }
 
       return res.status(500).json({
+        success: false,
+        code: "EXTRACTION_FAILED",
         error: "Failed to extract recipe from the provided source. Please verify the URL or paste the recipe text directly.",
+        message: "Failed to extract recipe from the provided source. Please verify the URL or paste the recipe text directly.",
       });
     }
   });
