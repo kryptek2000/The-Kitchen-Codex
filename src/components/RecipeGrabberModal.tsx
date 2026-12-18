@@ -39,6 +39,7 @@ import {
   cleanImageReference,
   type SaveImageDeps,
   type SessionAssetRunner,
+  type VaultAssetScope,
 } from '../utils/vaultAssets';
 import {
   extractImageReferences,
@@ -48,8 +49,13 @@ import { classifyAssetReference } from '../utils/assetProvenance';
 import { resolveNewRecipeVaultPath } from '../core/vaultPath';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from '../application/aiSelection';
+import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { useVaultImage } from '../hooks/useVaultImage';
-import { LOCAL_RECIPE_IMAGE_PLACEHOLDER } from '../utils/imageHelper';
+import {
+  LOCAL_RECIPE_IMAGE_PLACEHOLDER,
+  resolveBundledStarterImage,
+} from '../utils/imageHelper';
+import { STARTER_IMAGE_PATH_LIST } from '../data/starterImageAssets';
 
 export interface RecipeGrabberWorkspaceProps {
   onClose: () => void;
@@ -117,20 +123,76 @@ const SAMPLE_RECIPES = [
   },
 ];
 
-function isSafeHttpUrl(value: string | undefined): value is string {
-  if (!value) return false;
+/**
+ * Percent-encodes residual HTML metacharacters in an already validated URL.
+ * WHATWG URL canonicalization handles most of these, but apostrophes can
+ * remain in paths; encoding all four keeps React URL attributes inert and
+ * preserves URL semantics.
+ */
+function escapeUrlAttributeMetaCharacters(value: string): string {
+  return value.replace(
+    /[<>"']/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/**
+ * Validates and canonicalizes an untrusted outbound link or remote image URL.
+ * Only canonical http(s) URLs survive; original untrusted strings never reach
+ * an href/src attribute directly.
+ */
+export function canonicalHttpUrl(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
   try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return escapeUrlAttributeMetaCharacters(parsed.href);
   } catch {
-    return false;
+    return null;
   }
 }
 
+/**
+ * Resolves a preview <img> source through an explicit allowlist:
+ * - canonical http(s) remote URLs;
+ * - exact approved bundled Starter image paths;
+ * - active Vault-scope-owned or application temporary-preview blob URLs.
+ * Local Vault references are only rendered after the active asset scope
+ * resolves them to an owned object URL; raw local/data/foreign URLs are not
+ * rendered and instead fall back to the truthful no-photograph state.
+ */
+export function resolveSafePreviewImageUrl(
+  candidate: string | null | undefined,
+  assetScope?: VaultAssetScope | null,
+): string | null {
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (!trimmed) return null;
+
+  const remote = canonicalHttpUrl(trimmed);
+  if (remote) return remote;
+
+  const approvedStarter = resolveBundledStarterImage(trimmed);
+  if (approvedStarter) {
+    const exactApproved = STARTER_IMAGE_PATH_LIST.find((entry) => entry === approvedStarter);
+    if (exactApproved) return escapeUrlAttributeMetaCharacters(exactApproved);
+  }
+
+  const kind = classifyAssetReference(trimmed, assetScope ?? null).kind;
+  if (kind === 'scope-owned-blob' || kind === 'temporary-preview-blob') {
+    return escapeUrlAttributeMetaCharacters(trimmed);
+  }
+  return null;
+}
+
 function hostnameOf(value: string | null): string {
-  if (!value) return '';
+  const canonical = canonicalHttpUrl(value);
+  if (!canonical) return '';
   try {
-    return new URL(value).hostname.replace(/^www\./i, '');
+    return new URL(canonical).hostname.replace(/^www\./i, '');
   } catch {
     return '';
   }
@@ -202,6 +264,7 @@ export function RecipeGrabberWorkspace({
   initialUrl,
   network,
 }: RecipeGrabberWorkspaceProps) {
+  const assetScope = useVaultAssetScope();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const importRequestRef = useRef(0);
@@ -289,16 +352,13 @@ export function RecipeGrabberWorkspace({
     editServings !== undefined && Number.isFinite(editServings) && editServings > 0
       ? `${editServings} ${editServings === 1 ? 'serving' : 'servings'}`
       : '—';
-  const sourceHref = grabbedData
-    ? isSafeHttpUrl(grabbedData.sourceUrl)
-      ? grabbedData.sourceUrl
-      : isSafeHttpUrl(grabbedData.source)
-        ? grabbedData.source
-        : null
-    : null;
+  const sourceHref =
+    canonicalHttpUrl(grabbedData?.sourceUrl) ??
+    canonicalHttpUrl(grabbedData?.source);
   const sourceLabel =
     (grabbedData?.source || '').trim() || hostnameOf(sourceHref) || 'Imported source';
-  const safeWafUrl = isSafeHttpUrl(wafBlockedUrl || undefined) ? wafBlockedUrl : null;
+  const safeWafUrl = canonicalHttpUrl(wafBlockedUrl);
+  const safePreviewImageUrl = resolveSafePreviewImageUrl(previewImageUrl, assetScope);
 
   const buildUpdatedRecipeData = (finalImagePath?: string): Partial<ObsidianRecipe> => {
     if (!grabbedData) throw new Error('No grabbed recipe available');
@@ -447,13 +507,11 @@ export function RecipeGrabberWorkspace({
 
       const recipe = normalizeGrabbedRecipe(data.recipe);
       if (!mountedRef.current || requestId !== importRequestRef.current) return;
-      const resolvedSourceUrl = isSafeHttpUrl(recipe.sourceUrl)
-        ? recipe.sourceUrl
-        : isSafeHttpUrl(recipe.source)
-          ? recipe.source
-          : inputMode === 'url' && isSafeHttpUrl(trimmedUrl)
-            ? trimmedUrl
-            : undefined;
+      const resolvedSourceUrl =
+        canonicalHttpUrl(recipe.sourceUrl) ??
+        canonicalHttpUrl(recipe.source) ??
+        (inputMode === 'url' ? canonicalHttpUrl(trimmedUrl) : null) ??
+        undefined;
       setGrabbedData({ ...recipe, sourceUrl: resolvedSourceUrl });
       setEditTitle(recipe.title || 'Untitled Recipe');
       setEditCuisine(recipe.cuisine || 'General');
@@ -649,8 +707,7 @@ export function RecipeGrabberWorkspace({
   const showPhoto =
     Boolean(previewImageRef) &&
     !imageLoadFailed &&
-    Boolean(previewImageUrl) &&
-    previewImageUrl !== LOCAL_RECIPE_IMAGE_PLACEHOLDER;
+    Boolean(safePreviewImageUrl);
 
   return (
     <div
@@ -1084,7 +1141,7 @@ export function RecipeGrabberWorkspace({
                     <div className="kc-rg-recipe-photo">
                       {showPhoto ? (
                         <img
-                          src={previewImageUrl}
+                          src={safePreviewImageUrl ?? undefined}
                           alt={`${displayTitle} recipe photograph`}
                           referrerPolicy="no-referrer"
                           onError={() => setImageLoadFailed(true)}
