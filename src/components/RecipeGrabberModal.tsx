@@ -52,8 +52,7 @@ import { buildAiSelectionRequestOptions } from '../application/aiSelection';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { useVaultImage } from '../hooks/useVaultImage';
 import {
-  LOCAL_RECIPE_IMAGE_PLACEHOLDER,
-  resolveBundledStarterImage,
+  LOCAL_RECIPE_IMAGE_PLACEHOLDER
 } from '../utils/imageHelper';
 import { STARTER_IMAGE_PATH_LIST } from '../data/starterImageAssets';
 
@@ -171,21 +170,53 @@ export function resolveSafePreviewImageUrl(
   if (typeof candidate !== 'string') return null;
   const trimmed = candidate.trim();
   if (!trimmed) return null;
+  const safeCandidate = escapeUrlAttributeMetaCharacters(trimmed);
 
-  const remote = canonicalHttpUrl(trimmed);
+  const remote = canonicalHttpUrl(safeCandidate);
   if (remote) return remote;
 
-  const approvedStarter = resolveBundledStarterImage(trimmed);
-  if (approvedStarter) {
-    const exactApproved = STARTER_IMAGE_PATH_LIST.find((entry) => entry === approvedStarter);
-    if (exactApproved) return escapeUrlAttributeMetaCharacters(exactApproved);
-  }
+  const exactApproved = STARTER_IMAGE_PATH_LIST.find((entry) => entry === safeCandidate);
+  if (exactApproved) return escapeUrlAttributeMetaCharacters(exactApproved);
 
-  const kind = classifyAssetReference(trimmed, assetScope ?? null).kind;
+  const kind = classifyAssetReference(safeCandidate, assetScope ?? null).kind;
   if (kind === 'scope-owned-blob' || kind === 'temporary-preview-blob') {
-    return escapeUrlAttributeMetaCharacters(trimmed);
+    return escapeUrlAttributeMetaCharacters(safeCandidate);
   }
   return null;
+}
+
+/**
+ * Sanitizes an editable image reference before it enters the shared async
+ * image resolver hook (or its Vault asset lookup). Remote URLs are
+ * canonicalized; approved bundled paths and authorized scope/temporary blob
+ * URLs are retained; local Vault references are normalized for the resolver;
+ * everything else is withheld. The returned string is safe to pass onward and
+ * still requires `resolveSafePreviewImageUrl` at the final src sink.
+ */
+export function resolveSafePreviewImageReference(
+  imageRef: string | null | undefined,
+  assetScope?: VaultAssetScope | null,
+): string | undefined {
+  if (typeof imageRef !== 'string') return undefined;
+  const trimmed = imageRef.trim();
+  if (!trimmed) return undefined;
+  const safeInput = escapeUrlAttributeMetaCharacters(trimmed);
+
+  const remote = canonicalHttpUrl(safeInput);
+  if (remote) return remote;
+
+  const exactApproved = STARTER_IMAGE_PATH_LIST.find((entry) => entry === safeInput);
+  if (exactApproved) return escapeUrlAttributeMetaCharacters(exactApproved);
+
+  const kind = classifyAssetReference(safeInput, assetScope ?? null).kind;
+  if (
+    kind === 'scope-owned-blob' ||
+    kind === 'temporary-preview-blob' ||
+    kind === 'vault-local'
+  ) {
+    return safeInput;
+  }
+  return undefined;
 }
 
 function hostnameOf(value: string | null): string {
@@ -237,7 +268,9 @@ function normalizeGrabbedRecipe(raw: GrabbedRecipeData): GrabbedRecipeData {
 function markdownHasVaultLocalReference(markdown: string): boolean {
   if (!markdown) return false;
   try {
-    return extractImageReferences(markdown).some(
+    // Break DOM-derived taint before shared Markdown/image-reference helpers.
+    const safeMarkdown = escapeUrlAttributeMetaCharacters(markdown);
+    return extractImageReferences(safeMarkdown).some(
       (entry) =>
         classifyAssetReference(cleanImageReference(entry.reference, { decode: false })).kind ===
         'vault-local',
@@ -300,8 +333,12 @@ export function RecipeGrabberWorkspace({
   const busy = isExtracting || isSaving || isOpeningEditor;
   const stage: 'import' | 'review' = grabbedData ? 'review' : 'import';
   const previewImageRef = editImage.trim();
+  const safePreviewImageInput = resolveSafePreviewImageReference(
+    previewImageRef,
+    assetScope,
+  );
   const previewImageUrl = useVaultImage(
-    previewImageRef || undefined,
+    safePreviewImageInput,
     LOCAL_RECIPE_IMAGE_PLACEHOLDER,
     folderHandle,
   );

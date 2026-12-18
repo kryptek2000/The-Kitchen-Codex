@@ -15,6 +15,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import {
   RecipeGrabberWorkspace,
   canonicalHttpUrl,
+  resolveSafePreviewImageReference,
   resolveSafePreviewImageUrl,
 } from '../../src/components/RecipeGrabberModal';
 import { VaultAssetScopeProvider } from '../../src/hooks/VaultAssetScopeContext';
@@ -234,6 +235,37 @@ describe('UI-01-F1 — preview image reference allowlist', () => {
       await waitFor(() => expect(screen.queryByRole('img')).toBeNull());
       expect(screen.getByText('Photograph unavailable')).toBeTruthy();
     }
+  });
+
+  it('sanitizes preview inputs before the shared resolver without breaking authorized local resolution', async () => {
+    expect(resolveSafePreviewImageReference("HTTPS://Example.COM:443/Curry Photo/chef's.jpg", null)).toBe(
+      'https://example.com/Curry%20Photo/chef%27s.jpg',
+    );
+    expect(resolveSafePreviewImageReference(APPROVED_STARTER_IMAGE, null)).toBe(APPROVED_STARTER_IMAGE);
+    expect(resolveSafePreviewImageReference('javascript:alert(1)', null)).toBeUndefined();
+    expect(resolveSafePreviewImageReference('data:image/png;base64,AAAA', null)).toBeUndefined();
+    expect(resolveSafePreviewImageReference('blob:https://foreign.example/x', null)).toBeUndefined();
+    expect(resolveSafePreviewImageReference('Assets/chef\'s curry.jpg', null)).toBe(
+      'Assets/chef%27s curry.jpg',
+    );
+
+    const scope = createVaultAssetScope(31, { active: true });
+    activeScopes.push(scope);
+    scope.registerAsset("Assets/chef's curry.jpg", new Blob(['curry'], { type: 'image/jpeg' }));
+    const ownedBlobUrl = scope.get("Assets/chef's curry.jpg")?.blobUrl;
+    expect(ownedBlobUrl).toBeTruthy();
+    expect(resolveSafePreviewImageReference("Assets/chef's curry.jpg", scope)).toBe(
+      'Assets/chef%27s curry.jpg',
+    );
+
+    const props = baseProps({
+      network: makeNetwork({ image: "Assets/chef's curry.jpg" }),
+    });
+    await importWithProps(props, 'https://example.com/coconut-curry', (children) => (
+      <VaultAssetScopeProvider scope={scope}>{children}</VaultAssetScopeProvider>
+    ));
+    const photo = screen.getByRole('img', { name: /Coconut Curry Noodles recipe photograph/i });
+    expect(photo.getAttribute('src')).toBe(ownedBlobUrl);
   });
 
   it('allows exact approved bundled Starter images and rejects unapproved app-image paths', async () => {
