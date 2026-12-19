@@ -39,6 +39,16 @@ import { useVaultImage } from '../hooks/useVaultImage';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { createTemporaryPreviewUrl, getReferenceScheme, releaseTemporaryPreviewUrl } from '../utils/assetProvenance';
 import {
+  resolveSafePreviewImageReference,
+  resolveSafePreviewImageUrl,
+} from '../utils/recipeImageSafety';
+
+export {
+  canonicalHttpUrl,
+  resolveSafePreviewImageReference,
+  resolveSafePreviewImageUrl,
+} from '../utils/recipeImageSafety';
+import {
   canApplyNutritionEstimate,
   type NutritionAssessment,
 } from '../core/nutritionSanity';
@@ -569,7 +579,17 @@ export function RecipeEditorWorkspace({
     setAiPreview(null);
   };
 
-  const previewImageUrl = useVaultImage(image, undefined, folderHandle);
+  // DOM-derived editable image text is never passed raw to the shared image
+  // resolver or a rendering sink. Canonical remote, approved bundled, Vault
+  // local and scope/temporary-preview references survive; everything else is
+  // withheld (the raw input remains editable so the user can correct it).
+  const safeImageReference = resolveSafePreviewImageReference(image, assetScope);
+  const previewImageUrl = useVaultImage(safeImageReference, undefined, folderHandle);
+  const safePreviewImageUrl = resolveSafePreviewImageUrl(previewImageUrl, assetScope);
+  const safeRemoteImage =
+    safeImageReference && /^https?:\/\//i.test(safeImageReference)
+      ? safeImageReference
+      : undefined;
 
   // Callouts (all authored callouts survive; new/empty notes start with one
   // editable tip, omitted from the saved note while its content is blank).
@@ -673,6 +693,13 @@ export function RecipeEditorWorkspace({
     const scaledCalNum = nutritionTotals.calories;
 
     const hasNutrition = [scaledCalNum, scaledProtein, scaledCarbs, scaledFat, scaledFiber, scaledSodium].some(value => typeof value === 'number' && Number.isFinite(value));
+    // Keep untrusted editable input behind the same allowlist/canonicalizer
+    // before it can enter persisted recipe state (and downstream shared
+    // cards/exports) or temporary Markdown previews.
+    const safeImageForMarkdown =
+      imageOverride !== undefined
+        ? resolveSafePreviewImageReference(imageOverride, assetScope)
+        : safeImageReference;
     const activeCallouts: ObsidianCallout[] = callouts
       .map((callout) => ({
         type: (callout.type || 'tip') as ObsidianCallout['type'],
@@ -725,7 +752,7 @@ export function RecipeEditorWorkspace({
             };
           })()
         : undefined,
-      image: (imageOverride ?? image) || undefined,
+      image: safeImageForMarkdown || undefined,
       // Preserve the freeform intro/body prose. It may contain supported
       // Markdown/Obsidian/HTML image references that must survive the visual
       // save and reach destination validation rather than being silently lost.
@@ -1946,7 +1973,6 @@ export function RecipeEditorWorkspace({
   const resolvedBackLabel =
     backLabel ?? (initialRecipe ? 'Back to Recipe' : 'Back to Vault');
   const assetCount = assetScope?.getAll() ?? [];
-  const isRemoteImage = image.startsWith('http://') || image.startsWith('https://');
 
   const updateCallout = (index: number, patch: Partial<ObsidianCallout>) => {
     setCallouts((current) =>
@@ -2448,9 +2474,9 @@ export function RecipeEditorWorkspace({
                 </div>
 
                 <div className="kc-ed-photo-frame">
-                  {previewImageUrl ? (
+                  {safePreviewImageUrl ? (
                     <img
-                      src={previewImageUrl}
+                      src={safePreviewImageUrl}
                       alt="Preview"
                       referrerPolicy="no-referrer"
                       className="kc-ed-photo-image"
@@ -2563,14 +2589,14 @@ export function RecipeEditorWorkspace({
                       placeholder="Assets/filename.jpg or https://... food photo URL"
                       className="kc-ed-input kc-ed-input--mono"
                     />
-                    {isRemoteImage && (
+                    {safeRemoteImage && (
                       <button
                         type="button"
                         disabled={isSavingImageAsset}
                         onClick={async () => {
                           try {
                             setIsSavingImageAsset(true);
-                            const saved = await saveImmediateAsset(image);
+                            const saved = await saveImmediateAsset(safeRemoteImage);
                             if (!saved.success) throw new Error(saved.error || 'Could not save image.');
                             setImageManually(saved.relativePath);
                           } catch (err: any) {
