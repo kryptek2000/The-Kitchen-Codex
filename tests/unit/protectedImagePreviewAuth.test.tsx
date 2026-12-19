@@ -405,7 +405,7 @@ describe('secret containment — the endpoint token never leaks', () => {
     // Save writes canonical state only: no token in the recipe, Markdown, or provenance.
     fireEvent.click(screen.getByTestId('ai-image-use'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect(JSON.stringify(saved)).not.toContain(ENDPOINT_TOKEN);
@@ -542,7 +542,7 @@ describe('Recipe Editor — protected preview and Save through the authenticated
     fireEvent.click(screen.getByTestId('ai-image-use'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(asset.write).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
@@ -713,7 +713,7 @@ describe('licensed representative images — protected selected-preview, free se
     expect(authOf(calls, '/api/recipes/image/select-representative', 'POST')).toBe(`Bearer ${ENDPOINT_TOKEN}`);
     expect(authOf(calls, '/api/recipes/image/preview/tok-1', 'GET')).toBe(`Bearer ${ENDPOINT_TOKEN}`);
     expect(asset.write).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect((saved.frontmatter as Record<string, unknown>)['codex_representative_image']).toBeTruthy();

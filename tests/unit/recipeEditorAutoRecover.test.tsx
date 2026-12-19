@@ -142,7 +142,7 @@ describe('RecipeEditorModal — real Auto Recover interaction', () => {
     expect(screen.getByText(/Generated nutrition was omitted/)).toBeTruthy();
 
     // Trigger the REAL Save action.
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
@@ -217,7 +217,7 @@ describe('RecipeEditorModal — real Auto Recover interaction', () => {
     expect(inputValue('e.g. 6')).toBe('');
     expect(inputValue('e.g. 580')).toBe('');
 
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
@@ -236,7 +236,7 @@ describe('RecipeEditorModal — real Auto Recover interaction', () => {
     fireEvent.change(screen.getByPlaceholderText('e.g. 32'), { target: { value: '20' } });
     fireEvent.change(screen.getByPlaceholderText('e.g. 4'), { target: { value: '4' } });
     expect(inputValue('e.g. 32')).toBe('20');
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;

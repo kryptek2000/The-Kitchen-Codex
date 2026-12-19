@@ -179,8 +179,8 @@ async function openNewRecipe(title: string): Promise<void> {
 }
 
 async function saveEditor(): Promise<void> {
-  await waitFor(() => expect(screen.getByText('Save Obsidian Note')).toBeTruthy(), { timeout: 15000 });
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  await waitFor(() => expect(screen.getByText('Save Note to Vault')).toBeTruthy(), { timeout: 15000 });
+  fireEvent.click(screen.getByText('Save Note to Vault'));
 }
 
 beforeEach(() => {

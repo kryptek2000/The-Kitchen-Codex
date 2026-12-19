@@ -148,7 +148,7 @@ describe('R3 — session-bound composite Asset + recipe saves', () => {
       />
     );
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(runner).toHaveBeenCalledTimes(1);
     expect(asset.write).toHaveBeenCalledTimes(1);
@@ -175,7 +175,7 @@ describe('R3 — session-bound composite Asset + recipe saves', () => {
       />
     );
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(deleted).toHaveLength(1));
     expect(files.has(deleted[0])).toBe(false);
@@ -212,7 +212,7 @@ describe('B1 — collision-safe Asset creation + transaction-owned rollback', ()
     const onSave = vi.fn();
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
     const writtenPath = (asset.write as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
@@ -232,7 +232,7 @@ describe('B1 — collision-safe Asset creation + transaction-owned rollback', ()
     });
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const writtenPath = (asset.write as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
     await waitFor(() => expect(deleted).toEqual([writtenPath]));
@@ -247,7 +247,7 @@ describe('B1 — collision-safe Asset creation + transaction-owned rollback', ()
     const onSave = vi.fn();
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect((saved.frontmatter as Record<string, unknown>)['codex_representative_image']).toMatchObject({
@@ -267,9 +267,9 @@ describe('B2 — Raw Markdown save applies the resolved image + provenance', () 
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
     // Switch to Raw .md mode and save through the real tab control.
-    fireEvent.click(screen.getByText('Raw .md'));
+    fireEvent.click(screen.getByRole('tab', { name: /Recipe Markdown/i }));
     await waitFor(() => expect(screen.getByText(/Direct Obsidian Markdown/)).toBeTruthy());
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect(saved.image).toMatch(/^Assets\//);
@@ -296,7 +296,7 @@ describe('B3 — full pre-save snapshot restored after a failed Save', () => {
     });
     render(<RecipeEditorModal initialRecipe={original} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText(/vault write failed/i)).toBeTruthy());
     // Retry succeeds with the RESTORED original (pending preview was restored,
@@ -304,7 +304,7 @@ describe('B3 — full pre-save snapshot restored after a failed Save', () => {
     // the user keeps the restored state; here we assert the retry path labels
     // exactly what was saved, with no phantom generated block).
     fail = false;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
     const saved = onSave.mock.calls[1][0] as ObsidianRecipe;
     const fm = saved.frontmatter as Record<string, unknown>;
@@ -329,7 +329,7 @@ describe('I1 — synchronous Save transaction lock', () => {
     });
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await acceptRepresentative();
-    const saveButton = screen.getByText('Save Obsidian Note');
+    const saveButton = screen.getByText('Save Note to Vault');
     fireEvent.click(saveButton);
     fireEvent.click(saveButton);
     await new Promise((r) => setTimeout(r, 50));
@@ -339,7 +339,7 @@ describe('I1 — synchronous Save transaction lock', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
     // Retry after completion is a NEW transaction.
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
   });
 });
@@ -432,7 +432,7 @@ describe('R6 — failed Save rollback unregisters the new scope asset and keeps 
     await acceptRepresentative();
     const previewSrc = (screen.getByAltText('Preview') as HTMLImageElement).src;
     expect(previewSrc).toMatch(/^blob:/);
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText(/vault write failed/i)).toBeTruthy());
     expect(deleted).toHaveLength(1);

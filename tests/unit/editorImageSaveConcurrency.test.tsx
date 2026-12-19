@@ -154,11 +154,11 @@ describe('B1 — two independent editors: atomic collision-safe Asset creation',
     expect(asset.write).not.toHaveBeenCalled();
 
     // Start A's save: it claims a path and pauses mid-write.
-    fireEvent.click(within(a.container).getByText('Save Obsidian Note'));
+    fireEvent.click(within(a.container).getByText('Save Note to Vault'));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     // Start B's save while A is paused: B must select the NEXT suffix.
-    fireEvent.click(within(b.container).getByText('Save Obsidian Note'));
+    fireEvent.click(within(b.container).getByText('Save Note to Vault'));
     await waitFor(() => expect(onSaveB).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(deleted.length).toBe(1));
 
@@ -189,7 +189,7 @@ describe('B1 — two independent editors: atomic collision-safe Asset creation',
     (onSaveB as ReturnType<typeof vi.fn>).mockImplementation(async (recipe: ObsidianRecipe) => {
       savedB.push(recipe);
     });
-    fireEvent.click(within(b.container).getByText('Save Obsidian Note'));
+    fireEvent.click(within(b.container).getByText('Save Note to Vault'));
     await waitFor(() => expect(onSaveB).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(savedB.length).toBe(2));
     expect(savedB[1].image).toMatch(/^Assets\/Blue Cheese Smashburgers( \(\d+\))?\.png$/);

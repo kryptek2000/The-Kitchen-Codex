@@ -110,7 +110,7 @@ async function editAndSave(
   const textarea = container.querySelector(selector) as HTMLTextAreaElement | null;
   expect(textarea).toBeTruthy();
   fireEvent.change(textarea!, { target: { value } });
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   return (onSave.mock.calls[0] as unknown[])[0] as ObsidianRecipe;
 }
@@ -239,7 +239,7 @@ describe('Favorite persistence across structured recipe edits', () => {
         onClose={() => {}}
       />
     );
-    fireEvent.click(screen.getByText('Raw .md'));
+    fireEvent.click(screen.getByRole('tab', { name: /Recipe Markdown/i }));
     const raw = await waitFor(() => {
       const area = document.getElementById('raw-markdown-editor') as HTMLTextAreaElement | null;
       expect(area).toBeTruthy();
@@ -247,7 +247,7 @@ describe('Favorite persistence across structured recipe edits', () => {
       return area!;
     });
     fireEvent.change(raw, { target: { value: raw.value.replace('isFavorite: true', 'isFavorite: false') } });
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = (onSave.mock.calls[0] as unknown[])[0] as ObsidianRecipe;
     expect(saved.isFavorite).toBe(false);

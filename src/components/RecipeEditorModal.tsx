@@ -1,26 +1,29 @@
 import { hasPreferredAdvancedNutrition } from '../application/recipeNutritionPresentation';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  X,
+  ArrowLeft,
   Save,
   FileCode,
   FileText,
   Plus,
   Trash2,
-  Download,
   Check,
   Sparkles,
-  Tag,
-  Clock,
-  Flame,
-  Users,
   FolderDown,
   Upload,
   Folder,
   Image as ImageIcon,
   BrainCircuit,
+  PenLine,
 } from 'lucide-react';
-import { ObsidianRecipe, ParsedIngredient, RecipeStep, RecipeNutrition, RecoveredRecipeMetadata } from '../types';
+import {
+  ObsidianRecipe,
+  ObsidianCallout,
+  ParsedIngredient,
+  RecipeStep,
+  RecipeNutrition,
+  RecoveredRecipeMetadata,
+} from '../types';
 import {
   parseObsidianRecipeMarkdown,
   serializeRecipePreservingContent,
@@ -35,6 +38,16 @@ import { buildAiSelectionRequestOptions } from '../application/aiSelection';
 import { useVaultImage } from '../hooks/useVaultImage';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { createTemporaryPreviewUrl, getReferenceScheme, releaseTemporaryPreviewUrl } from '../utils/assetProvenance';
+import {
+  resolveSafePreviewImageReference,
+  resolveSafePreviewImageUrl,
+} from '../utils/recipeImageSafety';
+
+export {
+  canonicalHttpUrl,
+  resolveSafePreviewImageReference,
+  resolveSafePreviewImageUrl,
+} from '../utils/recipeImageSafety';
 import {
   canApplyNutritionEstimate,
   type NutritionAssessment,
@@ -71,7 +84,7 @@ import {
   isRepresentativeImageProvenance,
 } from '../core/representativeImage';
 
-interface RecipeEditorModalProps {
+export interface RecipeEditorWorkspaceProps {
   initialRecipe?: ObsidianRecipe | null;
   folderHandle?: any;
   /** Injected asset save dependencies (asset boundary + binary downloader) from the shell. */
@@ -86,7 +99,11 @@ interface RecipeEditorModalProps {
   onClose: () => void;
   /** Opens AI Settings (used when no image provider is configured). */
   onOpenAiSettings?: () => void;
+  /** Contextual Back label supplied by the shell (recipe detail vs Vault). */
+  backLabel?: string;
 }
+
+export interface RecipeEditorModalProps extends RecipeEditorWorkspaceProps {}
 
 /**
  * Determines the provenance attached to a nutrition block on save.
@@ -228,7 +245,23 @@ export function planRecoveredMetadataApplication(
   };
 }
 
-export function RecipeEditorModal({
+/**
+ * The shared parser appends later unclassified body sections to `notes`.
+ * Visual editing should show only the authored notes block; unknown/custom
+ * sections remain untouched in the preserved Raw Markdown baseline.
+ */
+function editableNotesText(value: string | undefined): string {
+  if (!value) return '';
+  const lines = value.split('\n');
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (/^##\s+/.test(line)) break;
+    kept.push(line);
+  }
+  return kept.join('\n').trimEnd();
+}
+
+export function RecipeEditorWorkspace({
   initialRecipe,
   folderHandle,
   imageService,
@@ -238,7 +271,8 @@ export function RecipeEditorModal({
   onSave,
   onClose,
   onOpenAiSettings,
-}: RecipeEditorModalProps) {
+  backLabel,
+}: RecipeEditorWorkspaceProps) {
   const assetScope = useVaultAssetScope();
   const [activeTab, setActiveTab] = useState<'visual' | 'markdown'>('visual');
 
@@ -250,13 +284,24 @@ export function RecipeEditorModal({
   const [category, setCategory] = useState(initialRecipe?.category || '');
   const [prepTime, setPrepTime] = useState(initialRecipe?.prepTime || '');
   const [cookTime, setCookTime] = useState(initialRecipe?.cookTime || '');
+  const [totalTime, setTotalTime] = useState(initialRecipe?.totalTime || '');
+  const initialYieldLabel = initialRecipe?.yieldLabel?.trim() || '';
+  const [yieldLabel, setYieldLabel] = useState(initialYieldLabel);
+  const [yieldText, setYieldText] = useState(() =>
+    initialYieldLabel || (initialRecipe?.servings !== undefined ? String(initialRecipe.servings) : '')
+  );
   const [servings, setServings] = useState<string | number>(
-    initialRecipe?.servings !== undefined ? initialRecipe.servings : ''
+    initialYieldLabel ? '' : initialRecipe?.servings !== undefined ? initialRecipe.servings : ''
   );
   const [difficulty, setDifficulty] = useState<'Easy' | 'Medium' | 'Hard'>(
     initialRecipe?.difficulty || 'Easy'
   );
-  const [rating, setRating] = useState(initialRecipe?.rating ?? 5);
+  const [rating, setRating] = useState(initialRecipe?.rating ?? 0);
+  const [ratingExplicit, setRatingExplicit] = useState(
+    initialRecipe?.ratingExplicit === true || initialRecipe?.frontmatter?.rating !== undefined
+  );
+  const [source, setSource] = useState(initialRecipe?.source || '');
+  const [description, setDescription] = useState(initialRecipe?.description || '');
   // Initialize per-serving nutrition fields from the recipe's nutrition block.
   // If the block has a servings denominator, divide totals by servings to get per-serving.
   // Legacy: if only `calories` (string) is present without nutrition block, treat as per-serving.
@@ -357,7 +402,7 @@ export function RecipeEditorModal({
   const [saveError, setSaveError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleServingsChange = (value: string | number) => {
+  const applyServingsValue = (value: string | number, syncYieldText = true) => {
     const nextServings = typeof value === 'number' ? value : parseFloat(value);
     if (legacyNutritionNeedsServingBasis.current && Number.isFinite(nextServings) && nextServings > 0) {
       // Preserve legacy per-serving values when the first serving count is
@@ -372,6 +417,37 @@ export function RecipeEditorModal({
       legacyNutritionNeedsServingBasis.current = false;
     }
     setServings(value);
+    if (syncYieldText) {
+      setYieldLabel('');
+      setYieldText(value === '' || value === null || value === undefined ? '' : String(value));
+    }
+  };
+
+  const handleServingsChange = (value: string | number) => {
+    applyServingsValue(value, true);
+  };
+
+  /**
+   * One editorial Yield field: a pure positive number is a numeric serving
+   * yield; anything else (descriptive count, range, item yield) is preserved
+   * verbatim as the canonical `yieldLabel` and never becomes a person-serving
+   * count or nutrition denominator.
+   */
+  const handleYieldInputChange = (raw: string) => {
+    setYieldText(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setYieldLabel('');
+      applyServingsValue('', false);
+      return;
+    }
+    if (/^\d+(?:\.\d+)?$/.test(trimmed) && Number(trimmed) > 0) {
+      setYieldLabel('');
+      applyServingsValue(Number(trimmed), false);
+      return;
+    }
+    setYieldLabel(trimmed);
+    applyServingsValue('', false);
   };
 
   // Two-mode image chooser (Phase 2): Licensed Search (default, free) and
@@ -503,15 +579,28 @@ export function RecipeEditorModal({
     setAiPreview(null);
   };
 
-  const previewImageUrl = useVaultImage(image, undefined, folderHandle);
+  // DOM-derived editable image text is never passed raw to the shared image
+  // resolver or a rendering sink. Canonical remote, approved bundled, Vault
+  // local and scope/temporary-preview references survive; everything else is
+  // withheld (the raw input remains editable so the user can correct it).
+  const safeImageReference = resolveSafePreviewImageReference(image, assetScope);
+  const previewImageUrl = useVaultImage(safeImageReference, undefined, folderHandle);
+  const safePreviewImageUrl = resolveSafePreviewImageUrl(previewImageUrl, assetScope);
+  const safeRemoteImage =
+    safeImageReference && /^https?:\/\//i.test(safeImageReference)
+      ? safeImageReference
+      : undefined;
 
-  // Callout
-  const [calloutTitle, setCalloutTitle] = useState(
-    initialRecipe?.callouts?.[0]?.title || "Chef's Tip"
-  );
-  const [calloutContent, setCalloutContent] = useState(
-    initialRecipe?.callouts?.[0]?.content || ''
-  );
+  // Callouts (all authored callouts survive; new/empty notes start with one
+  // editable tip, omitted from the saved note while its content is blank).
+  const [callouts, setCallouts] = useState<ObsidianCallout[]>(() => {
+    const existing = (initialRecipe?.callouts || []).filter(
+      (callout) => callout && typeof callout.content === 'string'
+    );
+    return existing.length > 0
+      ? existing.map((callout) => ({ ...callout }))
+      : [{ type: 'tip', title: "Chef's Tip", content: '' }];
+  });
 
   // Ingredients text (line by line)
   const [ingredientsText, setIngredientsText] = useState(
@@ -527,18 +616,25 @@ export function RecipeEditorModal({
       .join('\n') || ''
   );
 
-  const [notes, setNotes] = useState(initialRecipe?.notes || '');
+  const [notes, setNotes] = useState(() => editableNotesText(initialRecipe?.notes));
 
-  // Raw Markdown buffer
+  // Raw Markdown buffer (the visual form and this buffer are synchronized only
+  // at explicit mode boundaries so authored changes on either side can never be
+  // silently overwritten).
   const [rawMarkdown, setRawMarkdown] = useState(initialRecipe?.rawMarkdown || '');
-
-  // Keep markdown synced when switching to markdown tab
-  useEffect(() => {
-    if (activeTab === 'markdown') {
-      const generated = generateCurrentMarkdown();
-      setRawMarkdown(generated);
-    }
-  }, [activeTab]);
+  const rawMarkdownTouchedRef = useRef(false);
+  // Canonical baseline for preserving unknown frontmatter and custom sections
+  // through visual edits. It advances only when raw Markdown is explicitly
+  // hydrated back into the visual form.
+  const baseRawMarkdownRef = useRef(initialRecipe?.rawMarkdown || '');
+  const baseFrontmatterRef = useRef<Record<string, unknown>>(
+    initialRecipe?.frontmatter ? { ...initialRecipe.frontmatter } : {}
+  );
+  const baseMetaRef = useRef({
+    isFavorite: initialRecipe?.isFavorite,
+    ratingExplicit: initialRecipe?.ratingExplicit,
+    ratingSource: initialRecipe?.ratingSource,
+  });
 
   const generateCurrentMarkdown = (
     imageOverride?: string,
@@ -565,13 +661,15 @@ export function RecipeEditorModal({
       }));
 
     const parsedServings = typeof servings === 'number' ? servings : parseFloat(String(servings));
+    const trimmedYieldLabel = yieldLabel.trim();
+    const numericServings =
+      !trimmedYieldLabel && !isNaN(parsedServings) && parsedServings > 0 ? parsedServings : undefined;
     // The editor fields hold PER-SERVING values for the CURRENT `servings` value.
     // On save, convert to WHOLE-RECIPE totals using the current parsedServings.
+    // A descriptive/range yield is never a numeric person-serving denominator.
     const nutritionUsesServings =
       nutritionFromEstimate || nutritionDirty || Object.keys(nutritionTotals).length > 0;
-    const nutritionServings = nutritionUsesServings && !isNaN(parsedServings) && parsedServings > 0
-      ? parsedServings
-      : undefined;
+    const nutritionServings = nutritionUsesServings && numericServings ? numericServings : undefined;
 
     // Calories may be entered as a plain number or with a unit suffix ("520 kcal").
     // Parse the numeric value WITHOUT stripping the decimal point (the old
@@ -595,6 +693,20 @@ export function RecipeEditorModal({
     const scaledCalNum = nutritionTotals.calories;
 
     const hasNutrition = [scaledCalNum, scaledProtein, scaledCarbs, scaledFat, scaledFiber, scaledSodium].some(value => typeof value === 'number' && Number.isFinite(value));
+    // Keep untrusted editable input behind the same allowlist/canonicalizer
+    // before it can enter persisted recipe state (and downstream shared
+    // cards/exports) or temporary Markdown previews.
+    const safeImageForMarkdown =
+      imageOverride !== undefined
+        ? resolveSafePreviewImageReference(imageOverride, assetScope)
+        : safeImageReference;
+    const activeCallouts: ObsidianCallout[] = callouts
+      .map((callout) => ({
+        type: (callout.type || 'tip') as ObsidianCallout['type'],
+        title: callout.title?.trim() || undefined,
+        content: callout.content || '',
+      }))
+      .filter((callout) => callout.content.trim().length > 0);
 
     const partial: Partial<ObsidianRecipe> = {
       title: title || 'Untitled Recipe',
@@ -603,13 +715,17 @@ export function RecipeEditorModal({
       category: category || 'Main Course',
       prepTime: prepTime.trim() || undefined,
       cookTime: cookTime.trim() || undefined,
-      servings: !isNaN(parsedServings) && parsedServings > 0 ? parsedServings : undefined,
+      totalTime: totalTime.trim() || undefined,
+      servings: numericServings,
+      yieldLabel: trimmedYieldLabel || undefined,
       difficulty,
       rating,
+      ratingExplicit,
+      source: source.trim() || undefined,
       // `isFavorite` is not edited by this modal. Carry it through the
       // regenerated Markdown so an unrelated visual edit cannot silently turn a
       // favorite off. Leave it absent for legacy/new recipes without a flag.
-      isFavorite: initialRecipe?.isFavorite,
+      isFavorite: baseMetaRef.current.isFavorite,
       // Legacy calories field: store PER-SERVING value (not scaled) for backward compatibility.
       calories: calories.trim() || (parsedCalNum !== undefined ? parsedCalNum.toString() : undefined),
       nutrition: hasNutrition
@@ -636,17 +752,17 @@ export function RecipeEditorModal({
             };
           })()
         : undefined,
-      image: (imageOverride ?? image) || undefined,
+      image: safeImageForMarkdown || undefined,
       // Preserve the freeform intro/body prose. It may contain supported
       // Markdown/Obsidian/HTML image references that must survive the visual
       // save and reach destination validation rather than being silently lost.
-      description: initialRecipe?.description,
-      callouts: calloutContent ? [{ type: 'tip', title: calloutTitle, content: calloutContent }] : [],
+      description: description || '',
+      callouts: activeCallouts,
       ingredients: parsedIngs,
       instructions: parsedSteps,
       notes: notes || undefined,
       frontmatter: (() => {
-        const fm: Record<string, unknown> = { ...(initialRecipe?.frontmatter || {}) };
+        const fm: Record<string, unknown> = { ...baseFrontmatterRef.current };
         if (generatedOverride) {
           // An AI-generated image must not retain stale representative provenance.
           delete fm['codex_representative_image'];
@@ -661,11 +777,248 @@ export function RecipeEditorModal({
           delete fm['codex_representative_image'];
           delete fm['codex_generated_image'];
         }
+        // The canonical serializer only writes these three fields when their
+        // frontmatter slot already exists. Carry the current edited values so
+        // new recipes and custom-frontmatter edits never lose them.
+        fm.cuisine = cuisine || 'General';
+        fm.category = category || 'Main Course';
+        fm.difficulty = difficulty;
         return fm;
       })(),
     };
 
     return serializeRecipeToObsidianMarkdown(partial);
+  };
+
+  /**
+   * Builds the canonical recipe represented by the current visual form while
+   * preserving the authored Markdown body/frontmatter baseline for unknown
+   * sections and custom metadata.
+   */
+  const buildVisualRecipeBase = (options?: {
+    imagePathOverride?: string;
+    provenanceOverride?: RepresentativeImageProvenance | null;
+    generatedOverride?: Record<string, unknown> | null;
+  }): ObsidianRecipe => {
+    const md = generateCurrentMarkdown(
+      options?.imagePathOverride,
+      options?.provenanceOverride !== undefined
+        ? options.provenanceOverride
+        : representativeProvenance,
+      options?.generatedOverride !== undefined
+        ? options.generatedOverride
+        : generatedProvenance
+    );
+    const safeName = fileName.endsWith('.md')
+      ? fileName
+      : `${(title || 'New Recipe').replace(/[\/\\?%*:|"<>]/g, '-')}.md`;
+    const finalRecipe = parseObsidianRecipeMarkdown(
+      md,
+      safeName,
+      // Existing recipe: keep authoritative filePath. New recipe: connected root.
+      initialRecipe?.filePath || resolveNewRecipeVaultPath(safeName)
+    );
+    if (baseRawMarkdownRef.current) {
+      // Existing authored body (including unknown headings/sections) anchors
+      // the preserving serializer. New recipes keep the generated body.
+      finalRecipe.rawMarkdown = baseRawMarkdownRef.current;
+    }
+    if (initialRecipe) {
+      finalRecipe.isFavorite = baseMetaRef.current.isFavorite;
+      finalRecipe.ratingSource = baseMetaRef.current.ratingSource;
+    }
+    finalRecipe.ratingExplicit = ratingExplicit;
+    if (initialRecipe?.id) finalRecipe.id = initialRecipe.id;
+    if (initialRecipe?.fileHandle) finalRecipe.fileHandle = initialRecipe.fileHandle;
+    return finalRecipe;
+  };
+
+  /**
+   * Applies explicit Recipe Markdown edits back onto the visual form so a mode
+   * switch is a lossless view change, never a silent reset of authored content.
+   */
+  const hydrateVisualFromParsedMarkdown = (markdown: string, parsed: ObsidianRecipe) => {
+    baseRawMarkdownRef.current = markdown;
+    baseFrontmatterRef.current = { ...(parsed.frontmatter || {}) };
+    baseMetaRef.current = {
+      isFavorite: parsed.isFavorite,
+      ratingExplicit: parsed.ratingExplicit === true,
+      ratingSource: parsed.ratingSource,
+    };
+
+    setTitle(parsed.title || '');
+    setTagsInput((parsed.tags || []).join(', '));
+    setCuisine(parsed.cuisine || '');
+    setCategory(parsed.category || '');
+    setPrepTime(parsed.prepTime || '');
+    setCookTime(parsed.cookTime || '');
+    setTotalTime(parsed.totalTime || '');
+    const nextYieldLabel = parsed.yieldLabel?.trim() || '';
+    setYieldLabel(nextYieldLabel);
+    if (nextYieldLabel) {
+      setServings('');
+      setYieldText(nextYieldLabel);
+    } else if (parsed.servings !== undefined && parsed.servings !== null) {
+      setServings(parsed.servings);
+      setYieldText(String(parsed.servings));
+    } else {
+      setServings('');
+      setYieldText('');
+    }
+    setDifficulty(parsed.difficulty || 'Easy');
+    setRating(parsed.rating ?? 0);
+    setRatingExplicit(parsed.ratingExplicit === true);
+    setSource(parsed.source || '');
+    setDescription(parsed.description || '');
+    setIngredientsText((parsed.ingredients || []).map((ingredient) => ingredient.original).join('\n'));
+    setInstructionsText(
+      (parsed.instructions || [])
+        .map((step) => `${step.stepNumber}. ${step.text}`)
+        .join('\n')
+    );
+    setNotes(editableNotesText(parsed.notes));
+    setCallouts(
+      parsed.callouts && parsed.callouts.length > 0
+        ? parsed.callouts.map((callout) => ({ ...callout }))
+        : [{ type: 'tip', title: "Chef's Tip", content: '' }]
+    );
+
+    // Re-hydrate nutrition using the same total/per-serving contract as load.
+    const block = parsed.nutrition;
+    const blockHasDenominator =
+      typeof block?.servings === 'number' && Number.isFinite(block.servings) && block.servings > 0;
+    if (block) {
+      const multiplier = blockHasDenominator ? 1 : Number(parsed.servings) || 1;
+      const nextTotals: Partial<RecipeNutrition> = {
+        ...(typeof block.calories === 'number' ? { calories: block.calories * multiplier } : {}),
+        ...(typeof block.protein === 'number' ? { protein: block.protein * multiplier } : {}),
+        ...(typeof block.carbohydrates === 'number' ? { carbohydrates: block.carbohydrates * multiplier } : {}),
+        ...(typeof block.fat === 'number' ? { fat: block.fat * multiplier } : {}),
+        ...(typeof block.fiber === 'number' ? { fiber: block.fiber * multiplier } : {}),
+        ...(typeof block.sodium === 'number' ? { sodium: block.sodium * multiplier } : {}),
+      };
+      setNutritionTotals(nextTotals);
+      const perBasis = blockHasDenominator ? (block.servings as number) : 1;
+      setCalories(
+        block.calories !== undefined
+          ? computePerServing(block.calories, perBasis, true)
+          : parsed.calories?.toString() || ''
+      );
+      setProtein(block.protein !== undefined ? computePerServing(block.protein, perBasis) : '');
+      setCarbs(block.carbohydrates !== undefined ? computePerServing(block.carbohydrates, perBasis) : '');
+      setFat(block.fat !== undefined ? computePerServing(block.fat, perBasis) : '');
+      setFiber(block.fiber !== undefined ? computePerServing(block.fiber, perBasis) : '');
+      setSodium(block.sodium !== undefined ? computePerServing(block.sodium, perBasis, true) : '');
+      setNutritionProvenance({
+        source: block.source,
+        confidence: block.confidence,
+        confidenceNote: block.confidenceNote,
+      });
+      legacyNutritionNeedsServingBasis.current =
+        !blockHasDenominator &&
+        !(typeof parsed.servings === 'number' && parsed.servings > 0) &&
+        Object.keys(nextTotals).length > 0;
+    } else if (
+      parsed.calories !== undefined &&
+      parsed.calories !== null &&
+      String(parsed.calories).trim() !== ''
+    ) {
+      setCalories(String(parsed.calories));
+      setProtein('');
+      setCarbs('');
+      setFat('');
+      setFiber('');
+      setSodium('');
+      const rawCalories = parseFloat(String(parsed.calories));
+      setNutritionTotals(
+        Number.isFinite(rawCalories) ? { calories: rawCalories * (Number(parsed.servings) || 1) } : {}
+      );
+      setNutritionProvenance({});
+      legacyNutritionNeedsServingBasis.current =
+        Number.isFinite(rawCalories) && !(typeof parsed.servings === 'number' && parsed.servings > 0);
+    } else {
+      setCalories('');
+      setProtein('');
+      setCarbs('');
+      setFat('');
+      setFiber('');
+      setSodium('');
+      setNutritionTotals({});
+      setNutritionProvenance({});
+      legacyNutritionNeedsServingBasis.current = false;
+    }
+    setNutritionDirtyFields(new Set());
+    setNutritionFromEstimate(false);
+    setNutritionPartial(false);
+    setPartialOverwriteApproved(false);
+    setNutritionError(null);
+    setNutritionSuccess(false);
+    setNutritionCoverageNote(null);
+    setNutritionDirty(false);
+
+    const nextImage = parsed.image || '';
+    if (pendingImage && nextImage !== image) {
+      setPendingImage(null);
+      aiPreviewRef.current = null;
+      setAiPreview(null);
+    }
+    setImage(nextImage);
+    const fm = parsed.frontmatter || {};
+    const nextRepresentative = fm['codex_representative_image'];
+    setRepresentativeProvenance(
+      isRepresentativeImageProvenance(nextRepresentative) ? nextRepresentative : null
+    );
+    const nextGenerated = fm['codex_generated_image'];
+    setGeneratedProvenance(
+      nextGenerated && typeof nextGenerated === 'object' && !Array.isArray(nextGenerated)
+        ? (nextGenerated as Record<string, unknown>)
+        : null
+    );
+    setImageProvenanceCleared(false);
+    setSaveError(null);
+  };
+
+  const handleSelectMode = (nextMode: 'visual' | 'markdown') => {
+    if (nextMode === activeTab) return;
+    if (nextMode === 'markdown') {
+      const canonicalMarkdown = serializeRecipePreservingContent(buildVisualRecipeBase());
+      setRawMarkdown(canonicalMarkdown);
+      rawMarkdownTouchedRef.current = false;
+      setActiveTab('markdown');
+      return;
+    }
+    if (rawMarkdownTouchedRef.current) {
+      const safeName = fileName.endsWith('.md')
+        ? fileName
+        : `${(title || 'New Recipe').replace(/[\/\\?%*:|"<>]/g, '-')}.md`;
+      try {
+        const parsed = parseObsidianRecipeMarkdown(
+          rawMarkdown,
+          safeName,
+          initialRecipe?.filePath || resolveNewRecipeVaultPath(fileName)
+        );
+        hydrateVisualFromParsedMarkdown(rawMarkdown, parsed);
+        rawMarkdownTouchedRef.current = false;
+      } catch {
+        // Never discard authored Markdown on a failed view switch.
+        setSaveError(
+          'The Recipe Markdown could not be read. Your Markdown is still here; fix it before switching to Visual Editor.'
+        );
+        return;
+      }
+    }
+    setActiveTab('visual');
+  };
+
+  const handleModeTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    current: 'visual' | 'markdown'
+  ) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next: 'visual' | 'markdown' = current === 'visual' ? 'markdown' : 'visual';
+    handleSelectMode(next);
+    document.getElementById(next === 'visual' ? 'editor-visual-tab' : 'editor-markdown-tab')?.focus();
   };
 
   // Recompute per-serving display values when servings changes.
@@ -939,7 +1292,11 @@ export function RecipeEditorModal({
 
         if (plan.updates.prepTime !== undefined) setPrepTime(plan.updates.prepTime);
         if (plan.updates.cookTime !== undefined) setCookTime(plan.updates.cookTime);
-        if (plan.updates.servings !== undefined) handleServingsChange(plan.updates.servings);
+        // A descriptive/range yield label is authored truth and is never
+        // replaced by a recovered numeric person-serving count.
+        if (plan.updates.servings !== undefined && !yieldLabel.trim()) {
+          handleServingsChange(plan.updates.servings);
+        }
         if (plan.updates.category !== undefined) setCategory(plan.updates.category);
         if (plan.updates.cuisine !== undefined) setCuisine(plan.updates.cuisine);
         if (plan.updates.difficulty !== undefined) setDifficulty(plan.updates.difficulty);
@@ -1533,28 +1890,14 @@ export function RecipeEditorModal({
       parsed.rawMarkdown = rawMarkdown;
       finalRecipe = parsed;
     } else {
-      const md = generateCurrentMarkdown(imagePathOverride, provenanceOverride, generatedOverride);
-      const safeName = fileName.endsWith('.md') ? fileName : `${(title || 'New Recipe').replace(/[\/\\?%*:|"<>]/g, '-')}.md`;
-      finalRecipe = parseObsidianRecipeMarkdown(
-        md,
-        safeName,
-        // Existing recipe: keep authoritative filePath. New recipe: connected root.
-        initialRecipe?.filePath || resolveNewRecipeVaultPath(safeName)
-      );
-      // Existing recipes retain their original body so unknown/custom sections
-      // survive an unrelated structured edit. New recipes use the generated md.
-      if (initialRecipe?.rawMarkdown) {
-        finalRecipe.rawMarkdown = initialRecipe.rawMarkdown;
-      }
-      if (initialRecipe) {
-        // Preserve the exact pre-edit favorite value (including a legacy absent
-        // value). This field is not edited by the visual form, so the save path
-        // must not reinterpret its omission as an intentional favorite removal.
-        // The write rebase still keeps a newer committed favorite/rating if one
-        // landed while this editor was open. The Raw Markdown tab is intentionally
-        // excluded: an explicit text edit there remains authoritative.
-        finalRecipe.isFavorite = initialRecipe.isFavorite;
-      }
+      // Existing recipes retain their authored body and unknown frontmatter so
+      // unknown/custom sections survive unrelated structured edits. The Raw
+      // Markdown tab remains authoritative for explicit text edits.
+      finalRecipe = buildVisualRecipeBase({
+        imagePathOverride,
+        provenanceOverride,
+        generatedOverride,
+      });
     }
 
     if (initialRecipe?.id) {
@@ -1627,419 +1970,591 @@ export function RecipeEditorModal({
     }
   };
 
+  const resolvedBackLabel =
+    backLabel ?? (initialRecipe ? 'Back to Recipe' : 'Back to Vault');
+  const assetCount = assetScope?.getAll() ?? [];
+
+  const updateCallout = (index: number, patch: Partial<ObsidianCallout>) => {
+    setCallouts((current) =>
+      current.map((callout, i) => (i === index ? { ...callout, ...patch } : callout))
+    );
+  };
+  const addCallout = () => {
+    setCallouts((current) => [...current, { type: 'tip', title: "Chef's Tip", content: '' }]);
+  };
+  const removeCallout = (index: number) => {
+    setCallouts((current) => {
+      if (current.length <= 1) return [{ type: 'tip', title: "Chef's Tip", content: '' }];
+      return current.filter((_, i) => i !== index);
+    });
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="bg-[#141414] rounded-2xl border border-white/10 max-w-3xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-auto max-h-[92vh] flex flex-col text-gray-200">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-white/5">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center font-bold">
-              <FileText className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-serif font-bold text-white">
-                {initialRecipe ? `Edit: ${initialRecipe.title}` : 'Create New Recipe Note'}
-              </h2>
-              <span className="text-xs text-gray-500 font-mono">
-                {initialRecipe ? initialRecipe.filePath : fileName}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* Tab switch */}
-            <div className="flex bg-[#0C0C0C] p-1 rounded-lg border border-white/5 text-xs">
-              <button
-                onClick={() => setActiveTab('visual')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
-                  activeTab === 'visual'
-                    ? 'bg-white/10 text-amber-400 border border-white/10 shadow-xs font-semibold'
-                    : 'text-gray-400 hover:text-gray-200'
-                }`}
-              >
-                Visual Editor
-              </button>
-              <button
-                onClick={() => setActiveTab('markdown')}
-                className={`px-2.5 py-1 rounded-md transition-all ${
-                  activeTab === 'markdown'
-                    ? 'bg-white/10 text-amber-400 border border-white/10 shadow-xs font-semibold'
-                    : 'text-gray-400 hover:text-gray-200'
-                }`}
-              >
-                Raw .md
-              </button>
-            </div>
-
-            <button
-              onClick={handleCloseModal}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+    <div
+      id="recipe-editor-workspace"
+      data-testid="recipe-editor-workspace"
+      data-mode={activeTab}
+      data-context={initialRecipe ? 'edit' : 'create'}
+      className="kc-ed-workspace mx-auto w-full max-w-7xl"
+    >
+      {/* Editorial workspace masthead */}
+      <header className="kc-ed-hero">
+        <div className="kc-ed-hero-copy">
+          <p className="kc-ed-eyebrow">The Kitchen Codex · Signature Edition</p>
+          <h1 className="kc-ed-title font-serif">
+            {initialRecipe ? 'Edit Recipe' : 'Create New Recipe'}
+          </h1>
+          <p className="kc-ed-deck">
+            {initialRecipe ? (
+              <>
+                Refine <span className="kc-ed-deck-em">{initialRecipe.title || title || 'this recipe'}</span>{' '}
+                in your cookbook. Your Vault stays untouched until you save.
+              </>
+            ) : (
+              'Author a new note for My Recipe Vault, from the first ingredient to the final plated detail.'
+            )}
+          </p>
         </div>
+        <div className="kc-ed-hero-actions">
+          <span className="kc-ed-draft-note" role="note">
+            <PenLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Local draft · nothing is written until you save.</span>
+          </span>
+          <button
+            id="recipe-editor-back-btn"
+            type="button"
+            onClick={handleCloseModal}
+            className="kc-ed-back-btn"
+            title={`Leave the editor and return without saving (${resolvedBackLabel})`}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>{resolvedBackLabel}</span>
+          </button>
+        </div>
+      </header>
 
-        {/* Body Content */}
-        <div className="overflow-y-auto flex-1 pr-1 space-y-4">
-          {activeTab === 'markdown' ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-gray-400">
-                <span>Direct Obsidian Markdown &amp; Frontmatter</span>
-                <span className="font-mono text-[11px] text-amber-400">YAML + Wikilinks [[...]]</span>
-              </div>
-              <textarea
-                id="raw-markdown-editor"
-                value={rawMarkdown}
-                onChange={(e) => setRawMarkdown(e.target.value)}
-                rows={18}
-                className="w-full font-mono text-xs p-3.5 bg-[#0C0C0C] text-gray-200 rounded-xl border border-white/10 focus:outline-none focus:border-amber-500 selection:bg-amber-500/30 selection:text-amber-200"
-                placeholder="---\ntitle: ...\n---\n# Recipe Title..."
-              />
+      {/* Mode and authoring utilities */}
+      <div className="kc-ed-toolbar">
+        <div className="kc-ed-mode-tabs" role="tablist" aria-label="Recipe editor mode">
+          <button
+            id="editor-visual-tab"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'visual'}
+            aria-controls="editor-visual-panel"
+            tabIndex={activeTab === 'visual' ? 0 : -1}
+            onClick={() => handleSelectMode('visual')}
+            onKeyDown={(event) => handleModeTabKeyDown(event, 'visual')}
+            className="kc-ed-mode-tab"
+          >
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Visual Editor</span>
+          </button>
+          <button
+            id="editor-markdown-tab"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'markdown'}
+            aria-controls="editor-markdown-panel"
+            tabIndex={activeTab === 'markdown' ? 0 : -1}
+            onClick={() => handleSelectMode('markdown')}
+            onKeyDown={(event) => handleModeTabKeyDown(event, 'markdown')}
+            className="kc-ed-mode-tab"
+          >
+            <FileCode className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Recipe Markdown</span>
+          </button>
+        </div>
+        <div className="kc-ed-toolbar-meta">
+          <span className="kc-ed-file-pill" title={initialRecipe?.filePath || fileName}>
+            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{fileName || 'New Recipe.md'}</span>
+          </span>
+          <button
+            type="button"
+            onClick={handleAutoRecoverMetadata}
+            disabled={isRecoveringMetadata || (!ingredientsText && !instructionsText)}
+            className="kc-ed-assist-btn"
+            title="Auto-estimate prep/cook times, yield and details from the recipe text"
+          >
+            <BrainCircuit className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{isRecoveringMetadata ? 'Analyzing...' : 'Auto-Fill Missing Fields'}</span>
+          </button>
+        </div>
+      </div>
+
+      {metadataRecoverySuccess && (
+        <div className="kc-ed-notice kc-ed-notice--success kc-ed-toolbar-notice" role="status">
+          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{metadataRecoverySuccess}</span>
+        </div>
+      )}
+
+      {activeTab === 'markdown' ? (
+        <section
+          id="editor-markdown-panel"
+          role="tabpanel"
+          aria-labelledby="editor-markdown-tab"
+          className="kc-ed-markdown-panel"
+        >
+          <div className="kc-ed-markdown-head">
+            <div>
+              <p className="kc-ed-section-eyebrow">Recipe source</p>
+              <h2 className="kc-ed-section-title font-serif">Recipe Markdown</h2>
+              <p className="kc-ed-markdown-sub">Direct Obsidian Markdown &amp; frontmatter</p>
             </div>
-          ) : (
-            <div className="space-y-4 text-xs">
-              {/* Quick AI Metadata Recovery Toolbar Button */}
-              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-purple-950/20 border border-purple-500/30 text-purple-200">
-                <div className="flex items-center gap-2">
-                  <BrainCircuit className="w-4 h-4 text-purple-400 shrink-0" />
-                  <span className="text-[11px]">
-                    Vault Intelligence: Auto-estimate prep/cook times, servings, and macros from ingredients and steps.
-                  </span>
-                </div>
+            <span className="kc-ed-mono-hint">YAML + Wikilinks [[...]]</span>
+          </div>
+          <label htmlFor="raw-markdown-editor" className="kc-ed-visually-hidden">
+            Recipe Markdown editor
+          </label>
+          <textarea
+            id="raw-markdown-editor"
+            value={rawMarkdown}
+            onChange={(e) => {
+              setRawMarkdown(e.target.value);
+              rawMarkdownTouchedRef.current = true;
+            }}
+            rows={26}
+            spellCheck={false}
+            className="kc-ed-markdown-textarea"
+            placeholder={'---\ntitle: ...\n---\n# Recipe Title...'}
+          />
+        </section>
+      ) : (
+        <div
+          id="editor-visual-panel"
+          role="tabpanel"
+          aria-labelledby="editor-visual-tab"
+          className="kc-ed-visual-panel"
+        >
+          {/* 01 — Recipe information -------------------------------------- */}
+          <section className="kc-ed-section kc-ed-info-section" aria-labelledby="editor-info-heading">
+            <div className="kc-ed-section-head">
+              <div>
+                <p className="kc-ed-section-eyebrow">01 · Overture</p>
+                <h2 id="editor-info-heading" className="kc-ed-section-title font-serif">
+                  Recipe information
+                </h2>
+              </div>
+            </div>
 
-                <button
-                  type="button"
-                  onClick={handleAutoRecoverMetadata}
-                  disabled={isRecoveringMetadata || (!ingredientsText && !instructionsText)}
-                  className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-purple-500 hover:bg-purple-400 text-black disabled:opacity-40 transition-all shadow-xs cursor-pointer"
+            <div className="kc-ed-title-row">
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-title-input" className="kc-ed-label">
+                  Recipe Title
+                </label>
+                <input
+                  id="recipe-title-input"
+                  type="text"
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (!initialRecipe) {
+                      setFileName(`${e.target.value.replace(/[\/\\?%*:|"<>]/g, '-')}.md`);
+                    }
+                  }}
+                  placeholder="e.g. Sourdough Rosemary Focaccia"
+                  className="kc-ed-input kc-ed-input--title font-serif"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-file-name-input" className="kc-ed-label">
+                  Recipe File Name
+                </label>
+                <input
+                  id="recipe-file-name-input"
+                  type="text"
+                  value={fileName}
+                  onChange={(e) => setFileName(e.target.value)}
+                  placeholder="e.g. Sourdough Focaccia.md"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+              </div>
+            </div>
+
+            <div className="kc-ed-info-grid">
+              <div className="kc-ed-field kc-ed-field--span2">
+                <label htmlFor="recipe-tags-input" className="kc-ed-label">
+                  Tags (comma separated)
+                </label>
+                <input
+                  id="recipe-tags-input"
+                  type="text"
+                  value={tagsInput}
+                  onChange={(e) => setTagsInput(e.target.value)}
+                  placeholder="food/recipes, dinner, italian"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-cuisine-input" className="kc-ed-label">
+                  Cuisine
+                </label>
+                <input
+                  id="recipe-cuisine-input"
+                  type="text"
+                  value={cuisine}
+                  onChange={(e) => setCuisine(e.target.value)}
+                  placeholder="Italian, Japanese, etc."
+                  className="kc-ed-input"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-category-input" className="kc-ed-label">
+                  Category
+                </label>
+                <input
+                  id="recipe-category-input"
+                  type="text"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  placeholder="Main Course, Baking, Soup"
+                  className="kc-ed-input"
+                />
+              </div>
+
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-prep-time-input" className="kc-ed-label">
+                  Prep Time
+                </label>
+                <input
+                  id="recipe-prep-time-input"
+                  type="text"
+                  value={prepTime}
+                  onChange={(e) => setPrepTime(e.target.value)}
+                  placeholder="e.g. 15 mins"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-cook-time-input" className="kc-ed-label">
+                  Cook Time
+                </label>
+                <input
+                  id="recipe-cook-time-input"
+                  type="text"
+                  value={cookTime}
+                  onChange={(e) => setCookTime(e.target.value)}
+                  placeholder="e.g. 30 mins"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-total-time-input" className="kc-ed-label">
+                  Total Time
+                </label>
+                <input
+                  id="recipe-total-time-input"
+                  type="text"
+                  value={totalTime}
+                  onChange={(e) => setTotalTime(e.target.value)}
+                  placeholder="e.g. 40 mins"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+              </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-yield-input" className="kc-ed-label">
+                  Yield
+                </label>
+                <input
+                  id="recipe-yield-input"
+                  type="text"
+                  inputMode="text"
+                  value={yieldText}
+                  onChange={(e) => handleYieldInputChange(e.target.value)}
+                  placeholder="e.g. 4"
+                  aria-describedby="recipe-yield-hint"
+                  className="kc-ed-input kc-ed-input--mono"
+                />
+                <span id="recipe-yield-hint" className="kc-ed-hint">
+                  Servings or descriptive yield (e.g. 12 cheese balls)
+                </span>
+              </div>
+
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-difficulty-select" className="kc-ed-label">
+                  Difficulty
+                </label>
+                <select
+                  id="recipe-difficulty-select"
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value as 'Easy' | 'Medium' | 'Hard')}
+                  className="kc-ed-select"
                 >
-                  <Sparkles className={`w-3.5 h-3.5 ${isRecoveringMetadata ? 'animate-spin' : ''}`} />
-                  <span>{isRecoveringMetadata ? 'Analyzing...' : 'Auto-Fill Missing Fields'}</span>
-                </button>
+                  <option value="Easy">Easy</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
               </div>
-
-              {metadataRecoverySuccess && (
-                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  <span>{metadataRecoverySuccess}</span>
-                </div>
-              )}
-
-              {/* Title & File Name */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">
-                    Recipe Title
-                  </label>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => {
-                      setTitle(e.target.value);
-                      if (!initialRecipe) {
-                        setFileName(`${e.target.value.replace(/[\/\\?%*:|"<>]/g, '-')}.md`);
-                      }
-                    }}
-                    placeholder="e.g. Sourdough Rosemary Focaccia"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-white font-medium focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">
-                    Recipe File Name
-                  </label>
-                  <input
-                    type="text"
-                    value={fileName}
-                    onChange={(e) => setFileName(e.target.value)}
-                    placeholder="e.g. Sourdough Focaccia.md"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 font-mono text-gray-300 focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
+              <div className="kc-ed-field">
+                <label htmlFor="recipe-rating-select" className="kc-ed-label">
+                  Rating
+                </label>
+                <select
+                  id="recipe-rating-select"
+                  value={rating}
+                  onChange={(e) => {
+                    setRating(Number(e.target.value));
+                    setRatingExplicit(true);
+                  }}
+                  className="kc-ed-select"
+                >
+                  <option value={0}>Unrated</option>
+                  {[1, 2, 3, 4, 5].map((value) => (
+                    <option key={value} value={value}>
+                      {value} {value === 1 ? 'star' : 'stars'}
+                    </option>
+                  ))}
+                </select>
               </div>
-
-              {/* Frontmatter row 1: Tags, Cuisine, Category */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">
-                    Tags (comma separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={tagsInput}
-                    onChange={(e) => setTagsInput(e.target.value)}
-                    placeholder="food/recipes, dinner, italian"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 font-mono text-gray-300 focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">
-                    Cuisine
-                  </label>
-                  <input
-                    type="text"
-                    value={cuisine}
-                    onChange={(e) => setCuisine(e.target.value)}
-                    placeholder="Italian, Japanese, etc."
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">
-                    Category
-                  </label>
-                  <input
-                    type="text"
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    placeholder="Main Course, Baking, Soup"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
+              <div className="kc-ed-field kc-ed-field--span2">
+                <label htmlFor="recipe-source-input" className="kc-ed-label">
+                  Source attribution
+                </label>
+                <input
+                  id="recipe-source-input"
+                  type="text"
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  placeholder="Publication, cookbook, family note or URL"
+                  className="kc-ed-input"
+                />
               </div>
-
-              {/* Frontmatter row 2: Prep, Cook, Servings, Calories, Difficulty */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">Prep Time</label>
-                  <input
-                    type="text"
-                    value={prepTime}
-                    onChange={(e) => setPrepTime(e.target.value)}
-                    placeholder="e.g. 15 mins"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 font-mono focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">Cook Time</label>
-                  <input
-                    type="text"
-                    value={cookTime}
-                    onChange={(e) => setCookTime(e.target.value)}
-                    placeholder="e.g. 30 mins"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 font-mono focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">Servings</label>
-                  <input
-                    type="number"
-                    value={servings}
-                    onChange={(e) => handleServingsChange(e.target.value === '' ? '' : parseFloat(e.target.value))}
-                    min={1}
-                    placeholder="e.g. 4"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 font-mono focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">{nutritionPartial ? 'Calories (kcal) · subtotal' : 'Calories (kcal)'}</label>
-                  <input
-                    type="text"
-                    value={calories}
-                    onChange={(e) => handleNutritionChange('calories', setCalories, e.target.value)}
-                    placeholder="e.g. 520"
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 font-mono focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-gray-300 mb-1">Difficulty</label>
-                  <select
-                    value={difficulty}
-                    onChange={(e) => setDifficulty(e.target.value as any)}
-                    className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  >
-                    <option value="Easy">Easy</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Hard">Hard</option>
-                  </select>
-                </div>
+              <div className="kc-ed-field kc-ed-field--span4">
+                <label htmlFor="recipe-description-input" className="kc-ed-label">
+                  Introduction
+                </label>
+                <textarea
+                  id="recipe-description-input"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  rows={2}
+                  placeholder="A short introductory note for the recipe page…"
+                  className="kc-ed-textarea kc-ed-textarea--intro"
+                />
               </div>
+            </div>
+          </section>
 
-              {/* Nutrition & Macros Breakdown Box */}
-              <div className="p-3.5 rounded-xl bg-[#0F0F0F] border border-white/10 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 font-bold text-white">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Nutrition &amp; Macros (per serving)</span>
+          <div className="kc-ed-columns">
+            <div className="kc-ed-main-column">
+              {/* 02 — Ingredients --------------------------------------- */}
+              <section className="kc-ed-section" aria-labelledby="editor-ingredients-heading">
+                <div className="kc-ed-section-head">
+                  <div>
+                    <p className="kc-ed-section-eyebrow">02 · The market</p>
+                    <h2 id="editor-ingredients-heading" className="kc-ed-section-title font-serif">
+                      Ingredients
+                    </h2>
+                    <p className="kc-ed-section-sub">
+                      One ingredient per line. Supports [[Wikilinks]] and checklists.
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleEstimateNutrition}
-                    disabled={isEstimatingNutrition}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors disabled:opacity-50"
-                  >
-                    <Sparkles className={`w-3.5 h-3.5 ${isEstimatingNutrition ? 'animate-spin' : ''}`} />
-                    <span>{isEstimatingNutrition ? 'Calculating…' : 'Calculate Basic Nutrition'}</span>
+                  <span className="kc-ed-mono-hint">- [ ] 2 tbsp [[Olive Oil]]</span>
+                </div>
+                <label htmlFor="editor-ingredients-input" className="kc-ed-visually-hidden">
+                  Ingredients (one per line, supports [[Wikilinks]])
+                </label>
+                <textarea
+                  id="editor-ingredients-input"
+                  value={ingredientsText}
+                  onChange={(e) => setIngredientsText(e.target.value)}
+                  rows={10}
+                  className="kc-ed-textarea kc-ed-textarea--ingredients"
+                  placeholder={'- [ ] 2 tbsp [[Olive Oil]]\n- [ ] 3 cloves [[Garlic]]'}
+                />
+              </section>
+
+              {/* 03 — Method -------------------------------------------- */}
+              <section className="kc-ed-section" aria-labelledby="editor-instructions-heading">
+                <div className="kc-ed-section-head">
+                  <div>
+                    <p className="kc-ed-section-eyebrow">03 · The method</p>
+                    <h2 id="editor-instructions-heading" className="kc-ed-section-title font-serif">
+                      Instructions
+                    </h2>
+                    <p className="kc-ed-section-sub">
+                      One step per line. Durations such as &ldquo;bake for 20 mins&rdquo; become timers.
+                    </p>
+                  </div>
+                </div>
+                <label htmlFor="editor-instructions-input" className="kc-ed-visually-hidden">
+                  Instructions (one step per line)
+                </label>
+                <textarea
+                  id="editor-instructions-input"
+                  value={instructionsText}
+                  onChange={(e) => setInstructionsText(e.target.value)}
+                  rows={10}
+                  className="kc-ed-textarea kc-ed-textarea--method"
+                  placeholder={'1. Prep ingredients.\n2. Sauté for 5 minutes.'}
+                />
+              </section>
+
+              {/* 04 — Notes & callouts ---------------------------------- */}
+              <section className="kc-ed-section kc-ed-section--last" aria-labelledby="editor-notes-heading">
+                <div className="kc-ed-section-head">
+                  <div>
+                    <p className="kc-ed-section-eyebrow">04 · Cook&apos;s notes</p>
+                    <h2 id="editor-notes-heading" className="kc-ed-section-title font-serif">
+                      Notes &amp; callouts
+                    </h2>
+                  </div>
+                  <button type="button" onClick={addCallout} className="kc-ed-quiet-btn">
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add callout</span>
                   </button>
                 </div>
+                <div className="kc-ed-field">
+                  <label htmlFor="editor-notes-input" className="kc-ed-label">
+                    Notes, Pairings &amp; Variations
+                  </label>
+                  <textarea
+                    id="editor-notes-input"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    rows={4}
+                    className="kc-ed-textarea"
+                    placeholder="Storage tips, wine pairings..."
+                  />
+                </div>
+                <div className="kc-ed-callouts">
+                  {callouts.map((callout, index) => (
+                    <div className="kc-ed-callout" key={index}>
+                      <div className="kc-ed-callout-head">
+                        <span className="kc-ed-callout-label">
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          Obsidian callout · [!{callout.type || 'tip'}]
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeCallout(index)}
+                          className="kc-ed-icon-btn"
+                          aria-label={`Remove callout ${index + 1}`}
+                          title="Remove callout"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <div className="kc-ed-callout-grid">
+                        <input
+                          type="text"
+                          value={callout.title || ''}
+                          onChange={(e) => updateCallout(index, { title: e.target.value })}
+                          placeholder="Callout Title (e.g. Chef's Tip)"
+                          aria-label={`Callout ${index + 1} title`}
+                          className="kc-ed-input kc-ed-input--callout-title"
+                        />
+                        <input
+                          type="text"
+                          value={callout.content}
+                          onChange={(e) => updateCallout(index, { content: e.target.value })}
+                          placeholder="Callout content or secret..."
+                          aria-label={`Callout ${index + 1} content`}
+                          className="kc-ed-input"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
 
-                {initialRecipe && hasPreferredAdvancedNutrition(initialRecipe) && (
-                  <p className="text-[11px] text-amber-300">
-                    These are Basic nutrition fields. The recipe page uses the separately saved Advanced report.
-                    Review and recalculate Advanced Nutrition to update that report; saving these fields does not replace it.
-                  </p>
-                )}
-                {nutritionError && (
-                  <p className="text-[11px] text-rose-300 bg-rose-950/40 p-2 rounded-lg border border-rose-800/40">
-                    {nutritionError}
-                  </p>
-                )}
-                {nutritionSuccess && (
-                  <p className="text-[11px] text-emerald-300 bg-emerald-950/40 p-2 rounded-lg border border-emerald-800/40">
-                    Basic nutrition calculated and populated — these are estimates. Review or edit them; nothing is
-                    saved until you save the recipe.
-                  </p>
-                )}
-                {nutritionCoverageNote && (
-                  <p className="text-[11px] text-amber-300 bg-amber-950/40 p-2 rounded-lg border border-amber-800/40">
-                    {nutritionCoverageNote}
-                  </p>
-                )}
-                {nutritionFromEstimate && nutritionPartial && (
-                  <p data-testid="editor-basic-partial" className="text-[11px] text-amber-200 bg-amber-950/40 p-2 rounded-lg border border-amber-800/40">
-                    Partial subtotal: unresolved ingredients are excluded. These values are not full recipe totals.
-                    {priorCompleteNutrition && (
-                      <label className="mt-2 flex items-start gap-2">
-                        <input type="checkbox" checked={partialOverwriteApproved} onChange={(event) => setPartialOverwriteApproved(event.target.checked)} />
-                        <span>I understand this will replace the existing complete nutrition with the labeled partial subtotal.</span>
-                      </label>
-                    )}
-                  </p>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <aside className="kc-ed-side-column" aria-label="Photography and nutrition">
+              {/* Photography ------------------------------------------------- */}
+              <section className="kc-ed-section" aria-labelledby="editor-photo-heading">
+                <div className="kc-ed-section-head">
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">{nutritionPartial ? 'Protein (g) · subtotal' : 'Protein (g)'}</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={protein}
-                      onChange={(e) => handleNutritionChange('protein', setProtein, e.target.value)}
-                      placeholder="e.g. 32"
-                      className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-emerald-400 font-mono focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">{nutritionPartial ? 'Carbs (g) · subtotal' : 'Carbs (g)'}</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={carbs}
-                      onChange={(e) => handleNutritionChange('carbohydrates', setCarbs, e.target.value)}
-                      placeholder="e.g. 45"
-                      className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-blue-400 font-mono focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">{nutritionPartial ? 'Fat (g) · subtotal' : 'Fat (g)'}</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={fat}
-                      onChange={(e) => handleNutritionChange('fat', setFat, e.target.value)}
-                      placeholder="e.g. 18"
-                      className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-amber-400 font-mono focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">{nutritionPartial ? 'Fiber (g) · subtotal' : 'Fiber (g)'}</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={fiber}
-                      onChange={(e) => handleNutritionChange('fiber', setFiber, e.target.value)}
-                      placeholder="e.g. 6"
-                      className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-purple-400 font-mono focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">{nutritionPartial ? 'Sodium (mg) · subtotal' : 'Sodium (mg)'}</label>
-                    <input
-                      type="number"
-                      value={sodium}
-                      onChange={(e) => handleNutritionChange('sodium', setSodium, e.target.value)}
-                      placeholder="e.g. 580"
-                      className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-orange-400 font-mono focus:border-amber-500 focus:outline-none"
-                    />
+                    <p className="kc-ed-section-eyebrow">Photography</p>
+                    <h2 id="editor-photo-heading" className="kc-ed-section-title font-serif">
+                      Recipe image
+                    </h2>
                   </div>
                 </div>
-              </div>
 
-              {/* Recipe Cover Image URL or Vault Asset */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block font-medium text-gray-300">
-                    Recipe Food Image (Vault Asset or Web URL)
-                  </label>
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setIsAssetPickerOpen(!isAssetPickerOpen)}
-                      className="px-2 py-1 bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 rounded-md flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <Folder className="w-3 h-3 text-amber-400" />
-                      <span>Vault Assets ({(assetScope?.getAll() ?? []).length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-2 py-1 bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 rounded-md flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <Upload className="w-3 h-3 text-amber-400" />
-                      <span>Upload to Assets/</span>
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          try {
-                            setIsSavingImageAsset(true);
-                            const saved = await saveImmediateAsset(file);
-                            if (!saved.success) throw new Error(saved.error || 'Could not save image.');
-                            setImageManually(saved.relativePath);
-                          } catch (err: any) {
-                            setSaveError(sessionAssetErrorMessage(err, 'Failed to upload image to vault Assets/.'));
-                          } finally {
-                            setIsSavingImageAsset(false);
-                            if (fileInputRef.current) fileInputRef.current.value = '';
-                          }
-                        }
-                      }}
+                <div className="kc-ed-photo-frame">
+                  {safePreviewImageUrl ? (
+                    <img
+                      src={safePreviewImageUrl}
+                      alt="Preview"
+                      referrerPolicy="no-referrer"
+                      className="kc-ed-photo-image"
                     />
-                  </div>
+                  ) : (
+                    <div className="kc-ed-photo-empty">
+                      <ImageIcon className="h-6 w-6" aria-hidden="true" />
+                      <p className="font-serif">No photograph yet</p>
+                      <span>Add an image URL or choose a Vault asset.</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="kc-ed-photo-toolbar">
+                  <button
+                    type="button"
+                    onClick={() => setIsAssetPickerOpen(!isAssetPickerOpen)}
+                    className="kc-ed-tool-btn"
+                    aria-expanded={isAssetPickerOpen}
+                  >
+                    <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Vault Assets ({assetCount.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isSavingImageAsset}
+                    className="kc-ed-tool-btn"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isSavingImageAsset ? 'Saving…' : 'Upload to Assets/'}</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        try {
+                          setIsSavingImageAsset(true);
+                          const saved = await saveImmediateAsset(file);
+                          if (!saved.success) throw new Error(saved.error || 'Could not save image.');
+                          setImageManually(saved.relativePath);
+                        } catch (err: any) {
+                          setSaveError(
+                            sessionAssetErrorMessage(err, 'Failed to upload image to vault Assets/.')
+                          );
+                        } finally {
+                          setIsSavingImageAsset(false);
+                          if (fileInputRef.current) fileInputRef.current.value = '';
+                        }
+                      }
+                    }}
+                  />
                 </div>
 
                 {isAssetPickerOpen && (
-                  <div className="p-3 bg-[#0A0A0A] border border-amber-500/30 rounded-xl space-y-2 max-h-48 overflow-y-auto">
-                    <div className="flex items-center justify-between text-xs text-amber-400 font-semibold pb-1 border-b border-white/5">
+                  <div className="kc-ed-asset-picker">
+                    <div className="kc-ed-asset-picker-head">
                       <span>Select Image from Vault Assets</span>
                       <button
                         type="button"
                         onClick={() => setIsAssetPickerOpen(false)}
-                        className="text-gray-400 hover:text-white"
+                        className="kc-ed-quiet-btn"
                       >
-                        ✕
+                        Close
                       </button>
                     </div>
-                    {(assetScope?.getAll() ?? []).length === 0 ? (
-                      <p className="text-xs text-gray-500 py-2 text-center">
-                        No image assets currently cached in vault. Upload an image or add files to your vault's Assets/ folder.
+                    {assetCount.length === 0 ? (
+                      <p className="kc-ed-empty-note">
+                        No image assets currently cached in vault. Upload an image or add files to your
+                        vault&apos;s Assets/ folder.
                       </p>
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                        {(assetScope?.getAll() ?? []).map((item) => (
+                      <div className="kc-ed-asset-grid">
+                        {assetCount.map((item) => (
                           <button
                             key={item.path}
                             type="button"
@@ -2047,20 +2562,13 @@ export function RecipeEditorModal({
                               setImageManually(item.path);
                               setIsAssetPickerOpen(false);
                             }}
-                            className={`group text-left p-1.5 rounded-lg border transition-all flex flex-col gap-1 items-center bg-[#141414] ${
-                              image === item.path ? 'border-amber-500 bg-amber-500/10' : 'border-white/5 hover:border-white/20'
-                            }`}
+                            data-selected={image === item.path ? 'true' : 'false'}
+                            className="kc-ed-asset-item"
                           >
-                            <div className="w-full h-16 rounded bg-black/60 overflow-hidden">
-                              <img
-                                src={item.blobUrl}
-                                alt={item.fileName}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                            <span className="text-[10px] text-gray-300 truncate w-full font-mono text-center group-hover:text-amber-300">
-                              {item.fileName}
+                            <span className="kc-ed-asset-thumb">
+                              <img src={item.blobUrl} alt={item.fileName} />
                             </span>
+                            <span className="kc-ed-asset-name">{item.fileName}</span>
                           </button>
                         ))}
                       </div>
@@ -2068,206 +2576,295 @@ export function RecipeEditorModal({
                   </div>
                 )}
 
-                <div className="flex items-center gap-3">
-                  <input
-                    type="text"
-                    value={image}
-                    onChange={(e) => setImageManually(e.target.value)}
-                    placeholder="Assets/filename.jpg or https://... food photo URL"
-                    className="flex-1 bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 font-mono text-xs focus:border-amber-500 focus:outline-none"
-                  />
-                  {image && (image.startsWith('http://') || image.startsWith('https://')) && (
-                    <button
-                      type="button"
-                      disabled={isSavingImageAsset}
-                      onClick={async () => {
-                        try {
-                          setIsSavingImageAsset(true);
-                          const saved = await saveImmediateAsset(image);
-                          if (!saved.success) throw new Error(saved.error || 'Could not save image.');
-                          setImageManually(saved.relativePath);
-                        } catch (err: any) {
-                          setSaveError(sessionAssetErrorMessage(err, 'Failed to download image to Assets/.'));
-                        } finally {
-                          setIsSavingImageAsset(false);
-                        }
-                      }}
-                      className="px-2.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
-                      title="Save remote image permanently to vault Assets/ folder"
-                    >
-                      <FolderDown className="w-3.5 h-3.5" />
-                      <span>{isSavingImageAsset ? 'Saving...' : 'Save to Assets/'}</span>
-                    </button>
-                  )}
-                  {previewImageUrl && (
-                    <div className="w-10 h-10 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-black">
-                      <img
-                        src={previewImageUrl}
-                        alt="Preview"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  )}
+                <div className="kc-ed-field kc-ed-image-field">
+                  <label htmlFor="editor-image-input" className="kc-ed-label">
+                    Image URL or Vault asset
+                  </label>
+                  <div className="kc-ed-image-row">
+                    <input
+                      id="editor-image-input"
+                      type="text"
+                      value={image}
+                      onChange={(e) => setImageManually(e.target.value)}
+                      placeholder="Assets/filename.jpg or https://... food photo URL"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                    {safeRemoteImage && (
+                      <button
+                        type="button"
+                        disabled={isSavingImageAsset}
+                        onClick={async () => {
+                          try {
+                            setIsSavingImageAsset(true);
+                            const saved = await saveImmediateAsset(safeRemoteImage);
+                            if (!saved.success) throw new Error(saved.error || 'Could not save image.');
+                            setImageManually(saved.relativePath);
+                          } catch (err: any) {
+                            setSaveError(
+                              sessionAssetErrorMessage(err, 'Failed to download image to Assets/.')
+                            );
+                          } finally {
+                            setIsSavingImageAsset(false);
+                          }
+                        }}
+                        className="kc-ed-tool-btn kc-ed-tool-btn--accent"
+                        title="Save remote image permanently to vault Assets/ folder"
+                      >
+                        <FolderDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{isSavingImageAsset ? 'Saving...' : 'Save to Assets/'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Explicit image-source actions (Phase 2): licensed search is the
                     free default; Generate with AI is an explicit opt-in. Opening
                     either makes ZERO provider calls. */}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="kc-ed-photo-tools">
                   <button
                     type="button"
                     data-testid="find-representative-image"
                     onClick={handleFindRepresentativeImage}
                     disabled={representativeBusy}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors disabled:opacity-50"
+                    className="kc-ed-tool-btn kc-ed-tool-btn--accent"
                   >
-                    <ImageIcon className="w-3.5 h-3.5" />
+                    <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{representativeBusy ? 'Searching…' : 'Find Representative Image'}</span>
                   </button>
                   <button
                     type="button"
                     data-testid="generate-image-ai"
                     onClick={handleOpenAiImageMode}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition-colors"
+                    className="kc-ed-tool-btn"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Generate with AI</span>
                   </button>
-                  {representativeMessage && (
-                    <span className="text-[11px] text-gray-400">{representativeMessage}</span>
-                  )}
                 </div>
+
+                {representativeMessage && (
+                  <p className="kc-ed-inline-message">{representativeMessage}</p>
+                )}
 
                 {/* Truthful image provenance (never a copyright/accuracy claim). */}
                 {generatedProvenance && !imageProvenanceCleared && (
-                  <p className="text-[10px] text-purple-300" data-testid="generated-image-provenance">
+                  <p
+                    className="kc-ed-provenance kc-ed-provenance--generated"
+                    data-testid="generated-image-provenance"
+                  >
                     AI-generated · {String(generatedProvenance['provider'] ?? 'unknown')} ·{' '}
                     {String(generatedProvenance['model'] ?? 'unknown')}
-                    {generatedProvenance['generated_at'] ? ` · ${String(generatedProvenance['generated_at'])}` : ''}
+                    {generatedProvenance['generated_at']
+                      ? ` · ${String(generatedProvenance['generated_at'])}`
+                      : ''}
                   </p>
                 )}
                 {representativeProvenance && !imageProvenanceCleared && (
-                  <p className="text-[10px] text-emerald-300" data-testid="representative-image-provenance">
+                  <p
+                    className="kc-ed-provenance kc-ed-provenance--representative"
+                    data-testid="representative-image-provenance"
+                  >
                     Representative image · {representativeProvenance.source}
                     {representativeProvenance.creator ? ` · ${representativeProvenance.creator}` : ''} ·{' '}
                     {representativeProvenance.license}
                   </p>
                 )}
-              </div>
+              </section>
 
-              {/* Obsidian Callout Box */}
-              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 space-y-2">
-                <div className="flex items-center gap-1.5 font-bold text-amber-300">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Obsidian Callout &gt; [!tip]</span>
+              {/* Nutrition --------------------------------------------------- */}
+              <section className="kc-ed-section kc-ed-section--last" aria-labelledby="editor-nutrition-heading">
+                <div className="kc-ed-section-head">
+                  <div>
+                    <p className="kc-ed-section-eyebrow">Nutrition</p>
+                    <h2 id="editor-nutrition-heading" className="kc-ed-section-title font-serif">
+                      Nutrition &amp; macros
+                    </h2>
+                    <p className="kc-ed-section-sub">Basic nutrition per serving</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleEstimateNutrition}
+                    disabled={isEstimatingNutrition}
+                    className="kc-ed-action-btn"
+                  >
+                    <Sparkles
+                      className={`h-3.5 w-3.5 ${isEstimatingNutrition ? 'kc-ed-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{isEstimatingNutrition ? 'Calculating…' : 'Calculate Basic Nutrition'}</span>
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={calloutTitle}
-                    onChange={(e) => setCalloutTitle(e.target.value)}
-                    placeholder="Callout Title (e.g. Chef's Tip)"
-                    className="bg-[#0C0C0C] border border-white/10 rounded-lg p-1.5 text-white font-medium focus:border-amber-500 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={calloutContent}
-                    onChange={(e) => setCalloutContent(e.target.value)}
-                    placeholder="Callout content or secret..."
-                    className="sm:col-span-2 bg-[#0C0C0C] border border-white/10 rounded-lg p-1.5 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-              </div>
 
-              {/* Ingredients Textarea with Wikilink support */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-medium text-gray-300">
-                    Ingredients (one per line, supports [[Wikilinks]])
-                  </label>
-                  <span className="text-[11px] text-amber-400 font-mono">
-                    - [ ] amount unit [[Ingredient]]
-                  </span>
-                </div>
-                <textarea
-                  value={ingredientsText}
-                  onChange={(e) => setIngredientsText(e.target.value)}
-                  rows={5}
-                  className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2.5 font-mono text-gray-300 focus:border-amber-500 focus:outline-none"
-                  placeholder="- [ ] 2 tbsp [[Olive Oil]]\n- [ ] 3 cloves [[Garlic]]"
-                />
-              </div>
+                {initialRecipe && hasPreferredAdvancedNutrition(initialRecipe) && (
+                  <p className="kc-ed-inline-message kc-ed-inline-message--accent">
+                    These are Basic nutrition fields. The recipe page uses the separately saved Advanced
+                    report. Review and recalculate Advanced Nutrition to update that report; saving these
+                    fields does not replace it.
+                  </p>
+                )}
+                {nutritionError && (
+                  <p className="kc-ed-notice kc-ed-notice--error" role="alert">
+                    {nutritionError}
+                  </p>
+                )}
+                {nutritionSuccess && (
+                  <p className="kc-ed-notice kc-ed-notice--success" role="status">
+                    Basic nutrition calculated and populated — these are estimates. Review or edit them;
+                    nothing is saved until you save the recipe.
+                  </p>
+                )}
+                {nutritionCoverageNote && (
+                  <p className="kc-ed-notice kc-ed-notice--warning">{nutritionCoverageNote}</p>
+                )}
+                {nutritionFromEstimate && nutritionPartial && (
+                  <div
+                    data-testid="editor-basic-partial"
+                    className="kc-ed-notice kc-ed-notice--warning kc-ed-partial"
+                  >
+                    <p>
+                      Partial subtotal: unresolved ingredients are excluded. These values are not full
+                      recipe totals.
+                    </p>
+                    {priorCompleteNutrition && (
+                      <label className="kc-ed-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={partialOverwriteApproved}
+                          onChange={(event) => setPartialOverwriteApproved(event.target.checked)}
+                        />
+                        <span>
+                          I understand this will replace the existing complete nutrition with the labeled
+                          partial subtotal.
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
 
-              {/* Instructions Textarea */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-medium text-gray-300">
-                    Instructions (one step per line)
-                  </label>
-                  <span className="text-[11px] text-gray-500">
-                    Mention durations like &quot;bake for 20 mins&quot; for auto-timers
-                  </span>
+                <div className="kc-ed-nutrition-grid">
+                  <div className="kc-ed-field kc-ed-nutrition-field kc-ed-nutrition-field--wide">
+                    <label htmlFor="editor-calories-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Calories (kcal) · subtotal' : 'Calories (kcal)'}
+                    </label>
+                    <input
+                      id="editor-calories-input"
+                      type="text"
+                      value={calories}
+                      onChange={(e) => handleNutritionChange('calories', setCalories, e.target.value)}
+                      placeholder="e.g. 520"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
+                  <div className="kc-ed-field kc-ed-nutrition-field">
+                    <label htmlFor="editor-protein-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Protein (g) · subtotal' : 'Protein (g)'}
+                    </label>
+                    <input
+                      id="editor-protein-input"
+                      type="number"
+                      step="0.1"
+                      value={protein}
+                      onChange={(e) => handleNutritionChange('protein', setProtein, e.target.value)}
+                      placeholder="e.g. 32"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
+                  <div className="kc-ed-field kc-ed-nutrition-field">
+                    <label htmlFor="editor-carbs-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Carbs (g) · subtotal' : 'Carbs (g)'}
+                    </label>
+                    <input
+                      id="editor-carbs-input"
+                      type="number"
+                      step="0.1"
+                      value={carbs}
+                      onChange={(e) => handleNutritionChange('carbohydrates', setCarbs, e.target.value)}
+                      placeholder="e.g. 45"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
+                  <div className="kc-ed-field kc-ed-nutrition-field">
+                    <label htmlFor="editor-fat-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Fat (g) · subtotal' : 'Fat (g)'}
+                    </label>
+                    <input
+                      id="editor-fat-input"
+                      type="number"
+                      step="0.1"
+                      value={fat}
+                      onChange={(e) => handleNutritionChange('fat', setFat, e.target.value)}
+                      placeholder="e.g. 18"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
+                  <div className="kc-ed-field kc-ed-nutrition-field">
+                    <label htmlFor="editor-fiber-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Fiber (g) · subtotal' : 'Fiber (g)'}
+                    </label>
+                    <input
+                      id="editor-fiber-input"
+                      type="number"
+                      step="0.1"
+                      value={fiber}
+                      onChange={(e) => handleNutritionChange('fiber', setFiber, e.target.value)}
+                      placeholder="e.g. 6"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
+                  <div className="kc-ed-field kc-ed-nutrition-field">
+                    <label htmlFor="editor-sodium-input" className="kc-ed-label">
+                      {nutritionPartial ? 'Sodium (mg) · subtotal' : 'Sodium (mg)'}
+                    </label>
+                    <input
+                      id="editor-sodium-input"
+                      type="number"
+                      value={sodium}
+                      onChange={(e) => handleNutritionChange('sodium', setSodium, e.target.value)}
+                      placeholder="e.g. 580"
+                      className="kc-ed-input kc-ed-input--mono"
+                    />
+                  </div>
                 </div>
-                <textarea
-                  value={instructionsText}
-                  onChange={(e) => setInstructionsText(e.target.value)}
-                  rows={5}
-                  className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2.5 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  placeholder="1. Prep ingredients.\n2. Sauté for 5 minutes."
-                />
-              </div>
-
-              {/* Notes */}
-              <div>
-                <label className="block font-medium text-gray-300 mb-1">
-                  Notes, Pairings &amp; Variations
-                </label>
-                <textarea
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  rows={2}
-                  className="w-full bg-[#0C0C0C] border border-white/10 rounded-lg p-2 text-gray-300 focus:border-amber-500 focus:outline-none"
-                  placeholder="Storage tips, wine pairings..."
-                />
-              </div>
-            </div>
-          )}
+              </section>
+            </aside>
+          </div>
         </div>
+      )}
 
-        {/* Footer Actions */}
+      <footer className="kc-ed-footer">
         {saveError && (
-          <div className="mx-4 px-3 py-2 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
-            <span>⚠️</span>
-            <span className="flex-1">{saveError}</span>
+          <div className="kc-ed-save-error" role="alert">
+            <span className="kc-ed-save-error-copy">{saveError}</span>
             <button
               type="button"
               onClick={() => setSaveError(null)}
-              className="text-rose-300 hover:text-white text-[11px] underline"
+              className="kc-ed-save-error-dismiss"
             >
               Dismiss
             </button>
           </div>
         )}
-        <div className="pt-3 border-t border-white/5 flex items-center justify-between gap-2">
+        <div className="kc-ed-footer-row">
           <button
+            type="button"
+            id="editor-cancel-btn"
             onClick={handleCloseModal}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-400 hover:bg-white/5 hover:text-gray-200 transition-colors"
+            className="kc-ed-cancel-btn"
           >
             Cancel
           </button>
-
           <button
+            type="button"
             id="save-recipe-modal-btn"
             onClick={handleSave}
             disabled={isSaving}
-            className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold shadow-md shadow-amber-500/20 transition-colors disabled:opacity-50"
+            className="kc-ed-save-btn"
           >
-            <Save className="w-4 h-4" />
-            <span>{isSaving ? 'Saving…' : 'Save Obsidian Note'}</span>
+            <Save className="h-4 w-4" aria-hidden="true" />
+            <span>{isSaving ? 'Saving…' : 'Save Note to Vault'}</span>
           </button>
         </div>
-      </div>
+      </footer>
 
       {representativeOpen && (
         <RecipeImageChooser
@@ -2314,6 +2911,20 @@ export function RecipeEditorModal({
           }}
         />
       )}
+    </div>
+  );
+}
+
+/**
+ * Backwards-compatible modal entry point for legacy callers and direct tests.
+ * Inside the App shell the real route is `RecipeEditorWorkspace` rendered
+ * directly inside <main>; this wrapper renders that same full workspace inline
+ * when mounted rather than a fixed overlay.
+ */
+export function RecipeEditorModal(props: RecipeEditorModalProps) {
+  return (
+    <div id="recipe-editor-modal" data-testid="recipe-editor-modal">
+      <RecipeEditorWorkspace {...props} />
     </div>
   );
 }

@@ -284,7 +284,7 @@ async function openEditor(title: string): Promise<void> {
   fireEvent.click(titleButton);
   await waitFor(() => expect(document.getElementById('recipe-detail-view')).toBeTruthy());
   fireEvent.click(document.getElementById('edit-recipe-btn')!);
-  await waitFor(() => expect(document.body.textContent).toContain('Save Obsidian Note'));
+  await waitFor(() => expect(document.body.textContent).toContain('Save Note to Vault'));
 }
 
 function editorPreviewSrc(): string {
@@ -435,7 +435,7 @@ describe('R4 — App-level Vault asset isolation', () => {
 
     await openEditor('Body Foreign');
     const writesBefore = b.harness.writes.length;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(screen.getByText(/not present in the active Vault/i)).toBeTruthy());
     expect(b.harness.writes.length).toBe(writesBefore);
     expect(b.harness.writes.filter((write) => write.path === bodyName)).toHaveLength(0);
@@ -460,7 +460,7 @@ describe('R4 — App-level Vault asset isolation', () => {
 
     await openEditor('Body Valid');
     const writesBefore = b.harness.writes.length;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(b.harness.writes.length).toBeGreaterThan(writesBefore));
     expect(b.harness.writes.filter((write) => write.path === bodyName)).toHaveLength(1);
     expect(String(b.harness.writes.find((write) => write.path === bodyName)?.content)).toContain(
@@ -500,7 +500,7 @@ Arbitrary **rich** content that must survive.
 
     await openEditor('Custom Recipe');
     const writesBefore = b.harness.writes.length;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(b.harness.writes.length).toBeGreaterThan(writesBefore));
     const written = String(b.harness.writes.find((write) => write.path === customName)?.content || '');
     expect(written).toContain('custom_flag: keep-me');
@@ -530,7 +530,7 @@ Arbitrary **rich** content that must survive.
 
     await openEditor('Blob Recipe');
     const writesBefore = b.harness.writes.length;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(screen.getByText(/preview|not owned by the active Vault/i)).toBeTruthy());
     expect(b.harness.writes.length).toBe(writesBefore);
     expect(b.harness.writes.filter((write) => write.path === blobName)).toHaveLength(0);
@@ -552,7 +552,7 @@ Arbitrary **rich** content that must survive.
 
     await openEditor('Stale Recipe');
     const writesBefore = b.harness.writes.length;
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(screen.getByText(/not present in the active Vault/i)).toBeTruthy());
     expect(b.harness.writes.length).toBe(writesBefore);
     expect(b.harness.writes.filter((write) => write.path === staleName)).toHaveLength(0);

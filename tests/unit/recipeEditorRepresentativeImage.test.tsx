@@ -176,7 +176,7 @@ describe('RecipeEditorModal — explicit representative image flow (deferred sav
     await selectFirstCandidate();
     expect(asset.write).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
     const call = (asset.write as any).mock.calls[0] as any[];
@@ -210,7 +210,7 @@ describe('RecipeEditorModal — explicit representative image flow (deferred sav
     await selectFirstCandidate();
     await selectFirstCandidate();
     expect(asset.write).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
   });
@@ -230,7 +230,7 @@ describe('RecipeEditorModal — explicit representative image flow (deferred sav
     // Manually replace the image via the URL input, then Save.
     const imageInput = screen.getByPlaceholderText(/Assets\/filename\.jpg/) as HTMLInputElement;
     fireEvent.change(imageInput, { target: { value: 'Assets/Manual.jpg' } });
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect(saved.image).toBe('Assets/Manual.jpg');
@@ -293,7 +293,7 @@ describe('RecipeEditorModal — rollback surfacing, object-URL lifecycle, Escape
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('bare preview fetch must not occur'); }));
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await selectFirstCandidate();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(asset.delete).toHaveBeenCalledTimes(1));
     const created = (asset.write as any).mock.calls[0][0];
     expect((asset.delete as any).mock.calls[0][0]).toBe(created);
@@ -315,7 +315,7 @@ describe('RecipeEditorModal — rollback surfacing, object-URL lifecycle, Escape
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('bare preview fetch must not occur'); }));
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await selectFirstCandidate();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(screen.getByText(/may remain in Assets/)).toBeTruthy());
     expect((asset as any).delete).toBeUndefined();
   });
@@ -330,7 +330,7 @@ describe('RecipeEditorModal — rollback surfacing, object-URL lifecycle, Escape
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('bare preview fetch must not occur'); }));
     render(<RecipeEditorModal initialRecipe={makeRecipe()} imageService={{ asset }} network={network} onSave={onSave} onClose={() => {}} />);
     await selectFirstCandidate();
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(screen.getByText(/may remain in Assets/)).toBeTruthy());
     expect(asset.delete).toHaveBeenCalledTimes(1);
   });
@@ -351,7 +351,7 @@ describe('RecipeEditorModal — rollback surfacing, object-URL lifecycle, Escape
       />
     );
     fireEvent.change(screen.getByPlaceholderText(/Assets\/filename\.jpg/), { target: { value: 'Assets/Manual.jpg' } });
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).not.toHaveBeenCalled();
     expect(asset.delete).not.toHaveBeenCalled();
@@ -370,7 +370,7 @@ describe('RecipeEditorModal — rollback surfacing, object-URL lifecycle, Escape
     const previewUrl = createdUrls().slice(-1)[0];
     expect(previewUrl.startsWith('blob:')).toBe(true);
     expect(revokeMock()).not.toHaveBeenCalledWith(previewUrl);
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(revokeMock()).toHaveBeenCalledWith(previewUrl));
   });

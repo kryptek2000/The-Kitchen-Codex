@@ -1440,7 +1440,7 @@ describe('SHISO agent foundation real App save closure', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }, { timeout: 15000 }));
     const imageInput = await screen.findByPlaceholderText(/Assets\/filename\.jpg/, {}, { timeout: 15000 }) as HTMLInputElement;
     fireEvent.change(imageInput, { target: { value: 'Assets/Trout.png' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save Obsidian Note/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Note to Vault/i }));
     await waitFor(() => expect(screen.queryByPlaceholderText(/Assets\/filename\.jpg/)).toBeNull(), { timeout: 15000 });
     expect(await readFile(recipePath, 'utf8')).toContain('image: Assets/Trout.png');
 
