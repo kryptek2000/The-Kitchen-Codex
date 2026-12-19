@@ -84,6 +84,7 @@ interface GrabbedRecipeData {
   cookTime: string;
   totalTime: string;
   servings?: number;
+  yieldLabel?: string;
   calories?: string | number;
   rating: number;
   ratingSource?: 'imported' | 'personal';
@@ -97,6 +98,19 @@ interface GrabbedRecipeData {
   callouts: ObsidianCallout[];
   notes?: string;
   rawMarkdown: string;
+  extractionStatus?: 'complete' | 'incomplete';
+  extractionIssues?: string[];
+  ingredientChoices?: GrabbedIngredientChoice[];
+}
+
+export interface GrabbedIngredientChoiceOption {
+  label: string;
+  ingredients: ParsedIngredient[];
+}
+
+export interface GrabbedIngredientChoice {
+  label: string;
+  options: GrabbedIngredientChoiceOption[];
 }
 
 const SAMPLE_RECIPES = [
@@ -237,6 +251,60 @@ function normalizeDifficulty(value: unknown): 'Easy' | 'Medium' | 'Hard' {
   return value === 'Easy' || value === 'Medium' || value === 'Hard' ? value : 'Medium';
 }
 
+function normalizeGrabbedIngredient(raw: any): ParsedIngredient | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const original =
+    typeof raw.original === 'string'
+      ? raw.original
+      : typeof raw.name === 'string'
+        ? raw.name
+        : '';
+  if (!original.trim()) return null;
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : original.trim();
+  return {
+    ...raw,
+    original,
+    name,
+    ...(typeof raw.amount === 'number' || raw.amount === null ? { amount: raw.amount } : {}),
+    ...(typeof raw.unit === 'string' ? { unit: raw.unit } : {}),
+    ...(typeof raw.note === 'string' ? { note: raw.note } : {}),
+  } as ParsedIngredient;
+}
+
+function normalizeIngredientChoices(raw: unknown): GrabbedIngredientChoice[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const choices = raw
+    .map((choice: any): GrabbedIngredientChoice | null => {
+      if (!choice || typeof choice !== 'object' || !Array.isArray(choice.options)) return null;
+      const options = choice.options
+        .map((option: any): GrabbedIngredientChoiceOption | null => {
+          if (!option || typeof option !== 'object' || !Array.isArray(option.ingredients)) return null;
+          const ingredients = option.ingredients
+            .map(normalizeGrabbedIngredient)
+            .filter((ingredient: ParsedIngredient | null): ingredient is ParsedIngredient => Boolean(ingredient));
+          if (ingredients.length === 0) return null;
+          return {
+            label:
+              typeof option.label === 'string' && option.label.trim()
+                ? option.label.trim()
+                : 'Option',
+            ingredients,
+          };
+        })
+        .filter((option: GrabbedIngredientChoiceOption | null): option is GrabbedIngredientChoiceOption => Boolean(option));
+      if (options.length < 2) return null;
+      return {
+        label:
+          typeof choice.label === 'string' && choice.label.trim()
+            ? choice.label.trim()
+            : 'Ingredient choice',
+        options,
+      };
+    })
+    .filter((choice: GrabbedIngredientChoice | null): choice is GrabbedIngredientChoice => Boolean(choice));
+  return choices.length > 0 ? choices : undefined;
+}
+
 function normalizeGrabbedRecipe(raw: GrabbedRecipeData): GrabbedRecipeData {
   return {
     ...raw,
@@ -252,6 +320,10 @@ function normalizeGrabbedRecipe(raw: GrabbedRecipeData): GrabbedRecipeData {
       typeof raw.servings === 'number' && Number.isFinite(raw.servings) && raw.servings > 0
         ? raw.servings
         : undefined,
+    yieldLabel:
+      typeof raw.yieldLabel === 'string' && raw.yieldLabel.trim()
+        ? raw.yieldLabel.trim()
+        : undefined,
     rating: typeof raw.rating === 'number' && Number.isFinite(raw.rating) ? raw.rating : 0,
     source: typeof raw.source === 'string' ? raw.source : '',
     image: typeof raw.image === 'string' ? raw.image : '',
@@ -261,6 +333,11 @@ function normalizeGrabbedRecipe(raw: GrabbedRecipeData): GrabbedRecipeData {
     callouts: Array.isArray(raw.callouts) ? raw.callouts : [],
     notes: typeof raw.notes === 'string' ? raw.notes : '',
     rawMarkdown: typeof raw.rawMarkdown === 'string' ? raw.rawMarkdown : '',
+    extractionStatus: raw.extractionStatus === 'incomplete' ? 'incomplete' : 'complete',
+    extractionIssues: Array.isArray(raw.extractionIssues)
+      ? raw.extractionIssues.filter((issue): issue is string => typeof issue === 'string' && Boolean(issue.trim()))
+      : [],
+    ingredientChoices: normalizeIngredientChoices(raw.ingredientChoices),
   };
 }
 
@@ -312,11 +389,13 @@ export function RecipeGrabberWorkspace({
   const [isOpeningEditor, setIsOpeningEditor] = useState(false);
   const [loadingStep, setLoadingStep] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [wafBlockedUrl, setWafBlockedUrl] = useState<string | null>(null);
 
   // Extracted Result State
   const [grabbedData, setGrabbedData] = useState<GrabbedRecipeData | null>(null);
   const [previewTab, setPreviewTab] = useState<'visual' | 'markdown'>('visual');
+  const [selectedChoices, setSelectedChoices] = useState<Record<number, number | null>>({});
 
   // Editable Form fields on grabbed data
   const [editTitle, setEditTitle] = useState('');
@@ -363,7 +442,9 @@ export function RecipeGrabberWorkspace({
     setGrabbedData(null);
     setTextInput('');
     setErrorMsg(null);
+    setErrorCode(null);
     setWafBlockedUrl(null);
+    setSelectedChoices({});
     setIsExtracting(false);
     setLoadingStep('');
     setPreviewTab('visual');
@@ -382,13 +463,36 @@ export function RecipeGrabberWorkspace({
     }
   }, [stage]);
 
+  const isIncomplete = grabbedData?.extractionStatus === 'incomplete';
+  const ingredientChoices = grabbedData?.ingredientChoices ?? [];
+  const choicesResolved =
+    ingredientChoices.length === 0 ||
+    ingredientChoices.every((choice, index) => {
+      const selected = selectedChoices[index];
+      return selected !== undefined && selected !== null && selected >= 0 && selected < choice.options.length;
+    });
+  const resolvedIngredients = useMemo(() => {
+    if (!grabbedData) return [];
+    if (ingredientChoices.length === 0) return grabbedData.ingredients;
+    const combined: ParsedIngredient[] = [...grabbedData.ingredients];
+    ingredientChoices.forEach((choice, choiceIndex) => {
+      const selected = selectedChoices[choiceIndex];
+      if (selected !== undefined && selected !== null && selected >= 0 && selected < choice.options.length) {
+        combined.push(...choice.options[selected].ingredients);
+      }
+    });
+    return combined;
+  }, [grabbedData, ingredientChoices, selectedChoices]);
+
   const displayTitle = editTitle.trim() || 'Untitled Recipe';
   const displayCuisine = editCuisine.trim() || 'General';
   const displayCategory = editCategory.trim() || 'Main Course';
   const displayServings =
     editServings !== undefined && Number.isFinite(editServings) && editServings > 0
-      ? `${editServings} ${editServings === 1 ? 'serving' : 'servings'}`
-      : '—';
+      ? grabbedData?.yieldLabel && editServings === grabbedData.servings
+        ? grabbedData.yieldLabel
+        : `${editServings} ${editServings === 1 ? 'serving' : 'servings'}`
+      : grabbedData?.yieldLabel?.trim() || '—';
   const sourceHref =
     canonicalHttpUrl(grabbedData?.sourceUrl) ??
     canonicalHttpUrl(grabbedData?.source);
@@ -396,6 +500,19 @@ export function RecipeGrabberWorkspace({
     (grabbedData?.source || '').trim() || hostnameOf(sourceHref) || 'Imported source';
   const safeWafUrl = canonicalHttpUrl(wafBlockedUrl);
   const safePreviewImageUrl = resolveSafePreviewImageUrl(previewImageUrl, assetScope);
+  const errorAlertTitle = wafBlockedUrl
+    ? 'WAF / Bot Protection Blocked Fetch'
+    : errorCode === 'FETCH_TIMEOUT'
+      ? 'Website Timed Out'
+      : errorCode === 'NETWORK_ERROR' || errorCode === 'PROVIDER_FAILURE'
+        ? 'Website or Provider Unavailable'
+        : errorCode === 'SOURCE_TOO_LARGE'
+          ? 'Website Response Too Large'
+          : errorCode === 'INVALID_URL'
+            ? 'Import Source Not Accepted'
+            : errorCode === 'EXTRACTION_FAILED'
+              ? 'Recipe Could Not Be Extracted'
+              : 'Extraction Error';
 
   const buildUpdatedRecipeData = (finalImagePath?: string): Partial<ObsidianRecipe> => {
     if (!grabbedData) throw new Error('No grabbed recipe available');
@@ -409,6 +526,12 @@ export function RecipeGrabberWorkspace({
     const fallbackSource = inputMode === 'url' ? urlInput.trim() : '';
     const sourceAttribution =
       (grabbedData.source || fallbackSource || 'Web Grabber').trim() || 'Web Grabber';
+    const yieldLabelPreserved =
+      grabbedData.yieldLabel &&
+      (editServings === undefined || editServings === grabbedData.servings)
+        ? grabbedData.yieldLabel.trim()
+        : undefined;
+    const persistedServings = yieldLabelPreserved ? undefined : editServings;
 
     return {
       title: cleanTitle,
@@ -418,7 +541,8 @@ export function RecipeGrabberWorkspace({
       cuisine: editCuisine.trim() || 'General',
       category: editCategory.trim() || 'Main Course',
       difficulty: editDifficulty,
-      servings: editServings,
+      servings: persistedServings,
+      ...(yieldLabelPreserved ? { yieldLabel: yieldLabelPreserved } : {}),
       prepTime: editPrepTime.trim() || undefined,
       cookTime: editCookTime.trim() || undefined,
       totalTime: grabbedData.totalTime.trim() || undefined,
@@ -433,7 +557,7 @@ export function RecipeGrabberWorkspace({
       source: sourceAttribution,
       image: resolvedImage || undefined,
       tags: grabbedData.tags.length > 0 ? grabbedData.tags : ['food/recipes'],
-      ingredients: grabbedData.ingredients,
+      ingredients: resolvedIngredients,
       instructions: grabbedData.instructions,
       callouts: grabbedData.callouts,
       description: grabbedData.description.trim() || undefined,
@@ -449,6 +573,7 @@ export function RecipeGrabberWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     grabbedData,
+    resolvedIngredients,
     editTitle,
     editCuisine,
     editCategory,
@@ -474,6 +599,7 @@ export function RecipeGrabberWorkspace({
     if (e) e.preventDefault();
     if (importInFlightRef.current) return;
     setErrorMsg(null);
+    setErrorCode(null);
     setWafBlockedUrl(null);
 
     const trimmedUrl = urlInput.trim();
@@ -505,9 +631,11 @@ export function RecipeGrabberWorkspace({
           trimmedText.includes('<script'));
       const response = await network.post<{
         success: boolean;
+        status?: 'complete' | 'incomplete';
         code?: string;
         error?: string;
         message?: string;
+        issues?: string[];
         recipe: GrabbedRecipeData;
       }>(
         '/api/grab-recipe',
@@ -522,27 +650,54 @@ export function RecipeGrabberWorkspace({
       if (!mountedRef.current || requestId !== importRequestRef.current) return;
 
       const data = response.data;
+      const incompleteRecovered =
+        Boolean(data?.recipe && typeof data.recipe === 'object') &&
+        (data?.status === 'incomplete' || data?.code === 'INCOMPLETE_EXTRACTION');
 
-      if (!response.ok || !data?.success) {
-        if (
+      if ((!response.ok || !data?.success) && !incompleteRecovered) {
+        const isWaf =
           data?.code === 'WAF_PROTECTION_BLOCKED' ||
           data?.error === 'WAF_PROTECTION_BLOCKED' ||
-          response.status === 403
-        ) {
+          response.status === 403;
+        const failureCode =
+          data?.code ||
+          (isWaf
+            ? 'WAF_PROTECTION_BLOCKED'
+            : response.status === 504
+              ? 'FETCH_TIMEOUT'
+              : response.status === 413
+                ? 'SOURCE_TOO_LARGE'
+                : response.status === 502
+                  ? 'NETWORK_ERROR'
+                  : response.status === 422
+                    ? 'EXTRACTION_FAILED'
+                    : null);
+        if (isWaf) {
           setWafBlockedUrl(trimmedUrl);
-          throw new Error(
-            data?.message ||
-              'This recipe website is protected by automated bot protection (Cloudflare / Akamai).',
-          );
         }
-        throw new Error(data?.error || 'Failed to extract recipe from website.');
+        const failure = new Error(
+          isWaf
+            ? data?.message ||
+                'This recipe website is protected by automated bot protection (Cloudflare / Akamai).'
+            : data?.error || 'Failed to extract recipe from website.',
+        ) as Error & { code?: string | null };
+        failure.code = failureCode;
+        throw failure;
       }
 
       if (!data.recipe || typeof data.recipe !== 'object') {
         throw new Error('The source did not return a recipe. Check the link or paste the recipe directly.');
       }
 
-      const recipe = normalizeGrabbedRecipe(data.recipe);
+      const recipe = normalizeGrabbedRecipe({
+        ...data.recipe,
+        extractionStatus:
+          data.recipe.extractionStatus ?? (incompleteRecovered ? 'incomplete' : 'complete'),
+        extractionIssues:
+          data.recipe.extractionIssues ??
+          data.issues ??
+          [],
+      });
       if (!mountedRef.current || requestId !== importRequestRef.current) return;
       const resolvedSourceUrl =
         canonicalHttpUrl(recipe.sourceUrl) ??
@@ -550,6 +705,7 @@ export function RecipeGrabberWorkspace({
         (inputMode === 'url' ? canonicalHttpUrl(trimmedUrl) : null) ??
         undefined;
       setGrabbedData({ ...recipe, sourceUrl: resolvedSourceUrl });
+      setSelectedChoices({});
       setEditTitle(recipe.title || 'Untitled Recipe');
       setEditCuisine(recipe.cuisine || 'General');
       setEditCategory(recipe.category || 'Main Course');
@@ -562,6 +718,7 @@ export function RecipeGrabberWorkspace({
       setPreviewTab('visual');
     } catch (err: any) {
       if (!mountedRef.current || requestId !== importRequestRef.current) return;
+      setErrorCode(typeof err?.code === 'string' ? err.code : null);
       setErrorMsg(
         err.message ||
           'An error occurred while grabbing the recipe. Check the URL and try again.',
@@ -582,6 +739,21 @@ export function RecipeGrabberWorkspace({
     setInputMode('url');
     setUrlInput(sampleUrl);
     setErrorMsg(null);
+    setErrorCode(null);
+    setWafBlockedUrl(null);
+  };
+
+  const switchToPasteMode = (leaveReview = false) => {
+    importRequestRef.current += 1;
+    importInFlightRef.current = false;
+    if (leaveReview) {
+      setGrabbedData(null);
+      setSelectedChoices({});
+      setPreviewTab('visual');
+    }
+    setInputMode('text');
+    setErrorMsg(null);
+    setErrorCode(null);
     setWafBlockedUrl(null);
   };
 
@@ -599,7 +771,7 @@ export function RecipeGrabberWorkspace({
       return cleanSrc;
     }
     try {
-      setLoadingStep('Saving food image to Assets/ folder in Obsidian vault...');
+      setLoadingStep('Saving food image to the Vault Assets/ folder...');
       const saved = await saveImageToVaultAssetsCollisionSafe(deps, titleToUse, cleanSrc);
       if (!saved.success || !saved.createdNew) {
         throw new Error(saved.error || 'Could not save the image to the active Vault.');
@@ -634,12 +806,24 @@ export function RecipeGrabberWorkspace({
     setSaveImageToAssets(true);
     setLoadingStep('');
     setErrorMsg(null);
+    setErrorCode(null);
     setWafBlockedUrl(null);
+    setSelectedChoices({});
     setIsExtracting(false);
   };
 
   const handleSaveToVault = async () => {
     if (operationLockRef.current || importInFlightRef.current || !grabbedData) return;
+    if (isIncomplete) {
+      setErrorMsg(
+        'This recipe is incomplete. Complete the missing details in the Editor or paste the full recipe before saving.',
+      );
+      return;
+    }
+    if (!choicesResolved) {
+      setErrorMsg('Choose one option for each ingredient alternative before saving.');
+      return;
+    }
     operationLockRef.current = 'save';
     setIsSaving(true);
     setErrorMsg(null);
@@ -682,6 +866,10 @@ export function RecipeGrabberWorkspace({
 
   const handleOpenEditor = async () => {
     if (operationLockRef.current || importInFlightRef.current || !grabbedData) return;
+    if (!choicesResolved) {
+      setErrorMsg('Choose one option for each ingredient alternative before continuing.');
+      return;
+    }
     operationLockRef.current = 'editor';
     setIsOpeningEditor(true);
     setErrorMsg(null);
@@ -905,8 +1093,8 @@ export function RecipeGrabberWorkspace({
                     />
                   </div>
                   <p className="kc-rg-field-hint">
-                    Paste the full http(s) link to a recipe page. The server fetches it through the
-                    existing protected import route.
+                    Paste the full http(s) link to a recipe page. TKC fetches the page securely and
+                    extracts the recipe for you to review.
                   </p>
                 </div>
 
@@ -985,8 +1173,8 @@ export function RecipeGrabberWorkspace({
                     {loadingStep || 'Extracting recipe data...'}
                   </p>
                   <p className="kc-rg-progress-copy">
-                    Parsing structured recipe data, ingredient measurements, cooking steps, and
-                    Obsidian-ready Markdown. Keep this page open while it finishes.
+                    Parsing recipe data, ingredients, cooking steps, and Recipe Markdown. Keep this
+                    page open while it finishes.
                   </p>
                 </div>
               </div>
@@ -997,38 +1185,36 @@ export function RecipeGrabberWorkspace({
                 <div className="kc-rg-alert-main">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <div>
-                    <p className="kc-rg-alert-title">
-                      {wafBlockedUrl ? 'WAF / Bot Protection Blocked Fetch' : 'Extraction Error'}
-                    </p>
+                    <p className="kc-rg-alert-title">{errorAlertTitle}</p>
                     <p className="kc-rg-alert-copy">{errorMsg}</p>
                   </div>
                 </div>
-                {wafBlockedUrl ? (
-                  <div className="kc-rg-alert-actions">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInputMode('text');
-                        setErrorMsg(null);
-                      }}
-                      className="kc-rg-primary-btn kc-rg-alert-btn"
+                <div className="kc-rg-alert-actions">
+                  <button
+                    type="button"
+                    onClick={() => switchToPasteMode(false)}
+                    className={
+                      wafBlockedUrl
+                        ? 'kc-rg-primary-btn kc-rg-alert-btn'
+                        : 'kc-rg-secondary-btn kc-rg-alert-btn'
+                    }
+                  >
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Switch to Paste Recipe Text / HTML</span>
+                  </button>
+                  {wafBlockedUrl && safeWafUrl && (
+                    <a
+                      href={safeWafUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="kc-rg-secondary-btn kc-rg-alert-btn"
                     >
-                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Switch to Paste Recipe Text / HTML</span>
-                    </button>
-                    {safeWafUrl && (
-                      <a
-                        href={safeWafUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="kc-rg-secondary-btn kc-rg-alert-btn"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Open Site in New Tab</span>
-                      </a>
-                    )}
-                  </div>
-                ) : (
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Open Site in New Tab</span>
+                    </a>
+                  )}
+                </div>
+                {!wafBlockedUrl && (
                   <p className="kc-rg-alert-tip">
                     Tip: If the website is blocked or behind a paywall, switch to the{' '}
                     <strong>Paste Recipe Text / HTML</strong> tab to import directly.
@@ -1081,8 +1267,8 @@ export function RecipeGrabberWorkspace({
                 <li>
                   <span className="kc-rg-next-index">1</span>
                   <span>
-                    <strong>Extract</strong> the recipe using the existing website, text, and HTML
-                    import pipeline.
+                    <strong>Extract</strong> the recipe from a website link, or paste the recipe text
+                    or HTML.
                   </span>
                 </li>
                 <li>
@@ -1095,8 +1281,8 @@ export function RecipeGrabberWorkspace({
                 <li>
                   <span className="kc-rg-next-index">3</span>
                   <span>
-                    <strong>Save explicitly</strong> as canonical Obsidian Markdown, or open the
-                    draft in the Editor first.
+                    <strong>Save explicitly</strong> as Recipe Markdown, or open the draft in the
+                    Editor first.
                   </span>
                 </li>
               </ol>
@@ -1121,6 +1307,54 @@ export function RecipeGrabberWorkspace({
                     <p className="kc-rg-alert-title">Recipe not saved</p>
                     <p className="kc-rg-alert-copy">{errorMsg}</p>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {isIncomplete && (
+              <div
+                className="kc-rg-alert kc-rg-alert--warning kc-rg-review-alert"
+                role="status"
+                data-testid="rg-incomplete-review"
+              >
+                <div className="kc-rg-alert-main">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="kc-rg-alert-title">This recipe needs review before saving</p>
+                    <p className="kc-rg-alert-copy">
+                      Some recipe details are missing or incomplete. TKC kept what it recovered, but
+                      direct Save stays off until the missing details are added.
+                    </p>
+                    {(grabbedData.extractionIssues?.length ?? 0) > 0 && (
+                      <ul className="kc-rg-issue-list">
+                        {grabbedData.extractionIssues!.map((issue, index) => (
+                          <li key={index}>{issue}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+                <div className="kc-rg-alert-actions">
+                  {onOpenInEditor && (
+                    <button
+                      type="button"
+                      onClick={handleOpenEditor}
+                      disabled={busy || !choicesResolved}
+                      className="kc-rg-primary-btn kc-rg-alert-btn"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit Missing Details</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => switchToPasteMode(true)}
+                    disabled={busy}
+                    className="kc-rg-secondary-btn kc-rg-alert-btn"
+                  >
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Paste Recipe Text / HTML Instead</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -1159,11 +1393,11 @@ export function RecipeGrabberWorkspace({
                       className="kc-rg-preview-tab"
                     >
                       <FileCode className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Obsidian Markdown (.md)</span>
+                      <span>Recipe Markdown (.md)</span>
                     </button>
                   </div>
                   <span className="kc-rg-preview-meta">
-                    {grabbedData.ingredients.length} ingredients · {grabbedData.instructions.length}{' '}
+                    {resolvedIngredients.length} ingredients · {grabbedData.instructions.length}{' '}
                     {grabbedData.instructions.length === 1 ? 'step' : 'steps'}
                   </span>
                 </div>
@@ -1261,14 +1495,84 @@ export function RecipeGrabberWorkspace({
                         </div>
                       </dl>
 
+                      {ingredientChoices.length > 0 && (
+                        <section
+                          className="kc-rg-choice-section"
+                          aria-labelledby="rg-choices-heading"
+                        >
+                          <h3
+                            id="rg-choices-heading"
+                            className="kc-rg-recipe-section-title font-serif"
+                          >
+                            Choose an ingredient option
+                          </h3>
+                          <p className="kc-rg-choice-intro">
+                            This source lists alternative ingredients. Pick one option so only that
+                            combination is included in the saved recipe, shopping list, and
+                            nutrition.
+                          </p>
+                          {ingredientChoices.map((choice, choiceIndex) => (
+                            <fieldset
+                              key={`${choice.label}-${choiceIndex}`}
+                              className="kc-rg-choice-group"
+                              data-testid={`rg-choice-group-${choiceIndex}`}
+                            >
+                              <legend>{choice.label}</legend>
+                              <div className="kc-rg-choice-options">
+                                {choice.options.map((option, optionIndex) => (
+                                  <label
+                                    key={`${option.label}-${optionIndex}`}
+                                    className="kc-rg-choice-option"
+                                    data-selected={
+                                      selectedChoices[choiceIndex] === optionIndex ? 'true' : 'false'
+                                    }
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`rg-choice-${choiceIndex}`}
+                                      value={optionIndex}
+                                      checked={selectedChoices[choiceIndex] === optionIndex}
+                                      onChange={() =>
+                                        setSelectedChoices((previous) => ({
+                                          ...previous,
+                                          [choiceIndex]: optionIndex,
+                                        }))
+                                      }
+                                      disabled={busy}
+                                    />
+                                    <span className="kc-rg-choice-copy">
+                                      <strong>{option.label}</strong>
+                                      <span>
+                                        {option.ingredients
+                                          .map((ingredient) =>
+                                            stripWikilinkMarkup(
+                                              ingredient.original || ingredient.name,
+                                            ),
+                                          )
+                                          .join(' · ')}
+                                      </span>
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </fieldset>
+                          ))}
+                          {!choicesResolved && (
+                            <p className="kc-rg-choice-required">
+                              Choose one option to unlock Save and Open in Editor.
+                            </p>
+                          )}
+                        </section>
+                      )}
+
                       <div className="kc-rg-recipe-grid">
                         <section className="kc-rg-recipe-section" aria-labelledby="rg-ingredients-heading">
                           <h3 id="rg-ingredients-heading" className="kc-rg-recipe-section-title font-serif">
                             Ingredients
                           </h3>
-                          {grabbedData.ingredients.length > 0 ? (
+                          {resolvedIngredients.length > 0 ? (
                             <ul className="kc-rg-ingredients">
-                              {grabbedData.ingredients.map((ing, index) => (
+                              {resolvedIngredients.map((ing, index) => (
                                 <li key={index}>
                                   <span className="kc-rg-ingredient-dot" aria-hidden="true" />
                                   <span>{stripWikilinkMarkup(ing.original || ing.name)}</span>
@@ -1340,7 +1644,7 @@ export function RecipeGrabberWorkspace({
                   >
                     <div className="kc-rg-markdown-head">
                       <div>
-                        <p className="kc-rg-panel-eyebrow">Canonical Obsidian Markdown</p>
+                        <p className="kc-rg-panel-eyebrow">Recipe Markdown</p>
                         <h2 className="kc-rg-markdown-title font-serif">
                           {displayTitle}.md
                         </h2>
@@ -1366,15 +1670,15 @@ export function RecipeGrabberWorkspace({
                     Ready when you are
                   </h2>
                   <p className="kc-rg-panel-sub">
-                    Nothing has been written to your Vault yet. Save a canonical note, or open this
-                    draft in the Editor to keep working on it.
+                    Nothing has been written to your Vault yet. Save the recipe as a note, or open
+                    this draft in the Editor to keep working on it.
                   </p>
                   <div className="kc-rg-action-stack">
                     <button
                       id="save-grabbed-recipe-btn"
                       type="button"
                       onClick={handleSaveToVault}
-                      disabled={busy}
+                      disabled={busy || isIncomplete || !choicesResolved}
                       className="kc-rg-primary-btn kc-rg-action-primary"
                     >
                       {isSaving ? (
@@ -1384,12 +1688,19 @@ export function RecipeGrabberWorkspace({
                       )}
                       <span>{isSaving ? 'Saving note...' : 'Save Note to Vault'}</span>
                     </button>
+                    {(isIncomplete || !choicesResolved) && (
+                      <p className="kc-rg-action-blocked-note" role="note">
+                        {isIncomplete
+                          ? 'This import is incomplete. Complete the recipe in the Editor or paste the full recipe before saving.'
+                          : 'Choose one ingredient option before saving or opening this draft in the Editor.'}
+                      </p>
+                    )}
                     {onOpenInEditor && (
                       <button
                         id="rg-open-editor-btn"
                         type="button"
                         onClick={handleOpenEditor}
-                        disabled={busy}
+                        disabled={busy || !choicesResolved}
                         className="kc-rg-secondary-btn kc-rg-action-secondary"
                       >
                         {isOpeningEditor ? (
@@ -1397,7 +1708,13 @@ export function RecipeGrabberWorkspace({
                         ) : (
                           <Edit3 className="h-4 w-4" aria-hidden="true" />
                         )}
-                        <span>{isOpeningEditor ? 'Opening editor...' : 'Open in Editor'}</span>
+                        <span>
+                          {isOpeningEditor
+                            ? 'Opening editor...'
+                            : isIncomplete
+                              ? 'Complete in Editor'
+                              : 'Open in Editor'}
+                        </span>
                       </button>
                     )}
                     <button
@@ -1421,7 +1738,7 @@ export function RecipeGrabberWorkspace({
                     Recipe details
                   </h2>
                   <p className="kc-rg-panel-sub">
-                    Changes update the recipe preview and the Obsidian Markdown that will be saved.
+                    Changes update the recipe preview and the Recipe Markdown that will be saved.
                   </p>
 
                   <div className="kc-rg-field-grid">

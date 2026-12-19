@@ -127,10 +127,15 @@ export interface RecipeMetadata {
   rating: number;
   /** User favorite flag */
   isFavorite: boolean;
-  /** Parsed yield count */
+  /** Parsed person-serving count; null for missing/descriptive/item yields */
   servings: number | null;
   /** Yield descriptor (e.g. "servings", "cookies", "portions") */
   yieldUnit?: string;
+  /**
+   * Authored descriptive yield or range (e.g. "12 cheese balls",
+   * "3 to 6 servings"). Not a person-serving count.
+   */
+  yieldLabel?: string;
   /** Hero image URL or local vault attachment path */
   image?: string;
 }

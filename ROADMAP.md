@@ -40,42 +40,43 @@ remains with the Product Owner.
 ## Current development priorities — Project Culinary Genius
 
 Updated December 18, 2026. The current merged baseline is
-`af912fd8b776d453e672c5546cacdcf7cbfc41c2` (PR #117, CKI-02), built on the
-CKI-01-F3–F5 baseline (`7421ffa3e487401d2412511b2d2a8d4ac7c9d190`) and the
-CKI-01-F2 controlled desktop installation
-(`6b3845e43d47bb3c91445d3186fcd3a158c174bd`). **CKI-02 — Premium Vault
-Intelligence Workspace** is owner-accepted and merged. The approved UI
-modernization sequence is:
+`1ec5845aaf42ae85e8b7c1e870406af770808293` (PR #118, UI-01-F1), built on
+CKI-02 (`af912fd8b776d453e672c5546cacdcf7cbfc41c2`, PR #117), the CKI-01-F3–F5
+baseline (`7421ffa3e487401d2412511b2d2a8d4ac7c9d190`) and the CKI-01-F2
+controlled desktop installation (`6b3845e43d47bb3c91445d3186fcd3a158c174bd`).
+**CKI-02 — Premium Vault Intelligence Workspace** is owner-accepted and merged.
+**UI-01 — Signature Edition Recipe Grabber** is merged via PR #118, controlled-
+installed at `1ec5845aaf42ae85e8b7c1e870406af770808293` and owner-accepted on
+presentation and saving. The approved UI modernization sequence is:
 
-1. **UI-01 — Recipe Grabber** (active implementation milestone on
-   `feat/ui01-signature-recipe-grabber`). It replaces the legacy Recipe Grabber
-   modal with a dedicated full-page Signature Edition import and review
-   workspace inside the existing shell: website URL, pasted recipe text and
-   pasted HTML import; preserved sample links; explicit extraction progress,
-   errors and blocked-site fallback; editable metadata; actual imported recipe
-   imagery when available; visual recipe and canonical Markdown previews; image
-   reference and optional local `Assets/` storage; Open in Editor; explicit Save
-   to Vault; source attribution; and session-bound asset/save workflows. The
-   existing extraction engine, providers, CKI-02 workspace and unrelated SHISO
-   or nutrition behavior are unchanged. The UI-01 candidate is in development
-   and is not merged, installed or released.
+1. **RGI-01 — Recipe Grabber Reliability** (active implementation milestone on
+   `feat/rgi01-recipe-grabber-reliability`). It makes the accepted Signature
+   Edition Recipe Grabber substantially more reliable across popular culinary
+   websites while preserving its interface and existing security architecture:
+   structured JSON-LD and common recipe-card extraction, entity decoding,
+   authored ingredient alternatives and yield ranges, honest complete/incomplete
+   results, explicit review choices, natural Recipe Markdown wording and a real
+   website compatibility benchmark. Existing providers, Nutrition, SHISO,
+   Vault Intelligence, the UI-01 security repairs and unrelated product
+   functionality are outside this milestone's changes.
 2. **UI-02 — Edit Recipe and Create New Recipe** — approved next UI
-   modernization slice after UI-01; not started. It is not part of the current
-   UI-01 assignment.
+   modernization slice after RGI-01 acceptance; not started. It is not part of
+   the current RGI-01 assignment.
 
 ### CKI and approved UI modernization status
 
 | Milestone | Status | Outcome |
 |---|---|---|
 | CKI-01 F1–F5 — Connected Vault investigations | Merged through `7421ffa…` (F1–F2 in the CKI-01-F2 baseline; F3–F5 via PR #116); automated verification complete | Bounded read-only `investigate_vault_recipes` compare/similar/shared investigations, evidence completion/orchestration, nutrition routing parity, no-Vault authority, evidence completeness and owner recipe-selection preservation. |
-| CKI-01 live-provider acceptance | **Deferred — not complete** | Live-provider validation of the final merged candidate is not claimed. F1's 9/9 synthetic-Vault live run used investigation-only instrumentation and a final-candidate rerun was blocked when OAuth refresh-token rotation invalidated the stored production session. F2–F5 were verified with offline/scripted synthetic providers, automated tests, typecheck and build only. The F2 executable boundary intentionally rejects prose-mixed tool requests as `INVALID_RESPONSE`; F3 bounded diagnostics did not capture raw provider output, so the exact malformed payload was not established. Any further native-provider contract work or live acceptance remains deferred and outside UI-01 scope. |
+| CKI-01 live-provider acceptance | **Deferred — not complete** | Live-provider validation of the final merged candidate is not claimed. F1's 9/9 synthetic-Vault live run used investigation-only instrumentation and a final-candidate rerun was blocked when OAuth refresh-token rotation invalidated the stored production session. F2–F5 were verified with offline/scripted synthetic providers, automated tests, typecheck and build only. The F2 executable boundary intentionally rejects prose-mixed tool requests as `INVALID_RESPONSE`; F3 bounded diagnostics did not capture raw provider output, so the exact malformed payload was not established. Any further native-provider contract work or live acceptance remains deferred and outside the current RGI-01 scope. |
 | CKI-02 — Premium Vault Intelligence Workspace | **Owner-accepted** — merged via PR #117 at `af912fd…`; controlled desktop installation verified | Dedicated full-page workspace in the existing shell: actual Vault statistics/distributions and metadata gaps; direct CKI-01 similar/shared relationship evidence with explicit recipe opening; preserved metadata recovery and batch safety; collection-wide image inventory with safe explicit image recovery. |
-| UI-01 — Recipe Grabber | In development (feature branch; not merged, installed or released) | Full-page Signature Edition import and review workspace integrated into the existing shell: staged import/review flow, preserved URL/text/HTML import, sample links, progress and blocked-site fallback, editable recipe metadata, actual imagery and visual/Markdown previews, optional local image storage, Open in Editor, explicit Save to Vault and stale-async protection. |
-| UI-02 — Edit Recipe and Create New Recipe | Approved next UI slice — not started | Follow-on Signature Edition modernization of recipe editing and creation after UI-01 acceptance; scope and acceptance remain owner-controlled. |
+| UI-01 — Recipe Grabber | **Owner-accepted** — merged via PR #118 at `1ec5845…`; controlled desktop installation verified at the exact merged commit | Full-page Signature Edition import and review workspace integrated into the existing shell: staged import/review flow, preserved URL/text/HTML import, sample links, progress and blocked-site fallback, editable recipe metadata, actual imagery and visual/Recipe Markdown previews, optional local image storage, Open in Editor, explicit Save to Vault and stale-async protection. Owner feedback on real-world extraction and saving is addressed by RGI-01. |
+| RGI-01 — Recipe Grabber Reliability | Active implementation milestone on `feat/rgi01-recipe-grabber-reliability` | Reliable deterministic extraction from structured JSON-LD and common recipe-card markup; safe entity decoding; preserved ingredient alternatives and yield ranges; honest incomplete/access/network/provider/extraction outcomes; explicit review choices; natural Recipe Markdown wording; real-website compatibility benchmark. |
+| UI-02 — Edit Recipe and Create New Recipe | Approved next UI slice — not started | Follow-on Signature Edition modernization of recipe editing and creation after RGI-01 acceptance; scope and acceptance remain owner-controlled. |
 
 The think tank synthesis remains approved as forward direction. ACI nutrition
 and SHISO work below is retained for program context and is not part of the
-current UI-01 assignment.
+current RGI-01 assignment.
 
 **Owner mandate: take the gloves off SHISO. Guard the data, not the intelligence.**
 SHISO is the culinary intelligence connecting TKC's features. Give it maximum
@@ -89,14 +90,14 @@ consolidates Claude, Astra, Dot and Muse's research into the target architecture
 culinary excellence standard, prompt experiments and acceptance benchmark.
 **One chef, one trusted executor. Optimize for time at the table, not time in the app.**
 
-**One active milestone at a time.** UI-01 — Recipe Grabber is the active
-implementation milestone, with UI-02 approved next after UI-01 acceptance. ACI
-nutrition work, CKI-01 live-provider acceptance and unrelated SHISO changes are
-deferred and are not in current implementation scope.
+**One active milestone at a time.** RGI-01 — Recipe Grabber Reliability is the
+active implementation milestone, with UI-02 approved next after RGI-01
+acceptance. ACI nutrition work, CKI-01 live-provider acceptance and unrelated
+SHISO changes are deferred and are not in current implementation scope.
 
 | Milestone | Status | Outcome |
 |---|---|---|
-| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in UI-01) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
+| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in RGI-01) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
 | ACI-02 — Unified SHISO Intelligence Foundation | Owner-approved next | Establish the culinary core early, modular instructions, knowledge authorities, one continuous conversation and provider-neutral capability execution. |
 | ACI-03 — Master Culinary Expertise | Planned | Advance an already intelligent companion: professional judgment, creative composition, food science, troubleshooting, teaching and controlled local personalization. |
 | ACI-04 — Autonomous Research | Planned | Independently investigate unfamiliar ingredients and techniques with authoritative evidence, bounded fallback and transparent uncertainty. |

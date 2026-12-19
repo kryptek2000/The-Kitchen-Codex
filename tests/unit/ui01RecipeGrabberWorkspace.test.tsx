@@ -201,7 +201,7 @@ describe('UI-01 — Import stage and extraction flows', () => {
     expect(screen.getByRole('button', { name: /Open in Editor/i })).toBeTruthy();
 
     // Markdown source preview uses canonical serialization.
-    fireEvent.click(screen.getByRole('tab', { name: /Obsidian Markdown \(\.md\)/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Recipe Markdown \(\.md\)/i }));
     const markdown = screen.getByTestId('rg-markdown-preview').textContent || '';
     expect(markdown).toContain('title: Coconut Curry Noodles');
     expect(markdown).toContain('cuisine: Thai');
@@ -418,7 +418,7 @@ describe('UI-01 — Review, editing, previews and image handling', () => {
     expect(document.querySelector('.kc-rg-recipe-kicker')?.textContent).toContain('Dinner');
     expect(document.querySelector('.kc-rg-recipe-kicker')?.textContent).toContain('Hard');
 
-    fireEvent.click(screen.getByRole('tab', { name: /Obsidian Markdown \(\.md\)/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Recipe Markdown \(\.md\)/i }));
     const markdown = screen.getByTestId('rg-markdown-preview').textContent || '';
     expect(markdown).toContain('title: Lemongrass Coconut Curry');
     expect(markdown).toContain('cuisine: Northern Thai');
@@ -431,7 +431,7 @@ describe('UI-01 — Review, editing, previews and image handling', () => {
     expect(markdown).not.toContain('https://example.com/curry.jpg');
 
     // Keyboard arrow navigation between preview tabs.
-    fireEvent.keyDown(screen.getByRole('tab', { name: /Obsidian Markdown \(\.md\)/i }), { key: 'ArrowLeft' });
+    fireEvent.keyDown(screen.getByRole('tab', { name: /Recipe Markdown \(\.md\)/i }), { key: 'ArrowLeft' });
     expect(screen.getByRole('tab', { name: /Visual Recipe Note/i }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { level: 2, name: 'Lemongrass Coconut Curry' })).toBeTruthy();
   });

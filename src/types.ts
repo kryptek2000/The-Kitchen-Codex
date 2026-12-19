@@ -64,6 +64,12 @@ export interface ObsidianRecipe {
   cookTime?: string;
   totalTime?: string;
   servings?: number;
+  /**
+   * Source-authored descriptive yield or range (e.g. "12 cheese balls",
+   * "3 to 6 servings"). When present, this is the display yield and is not a
+   * numeric person-serving count for scaling or nutrition denominators.
+   */
+  yieldLabel?: string;
   difficulty: 'Easy' | 'Medium' | 'Hard';
   rating: number; // 1-5 (0 = unrated/cleared)
   /**

@@ -80,6 +80,7 @@ export function canonicalToObsidianRecipe(
     ...(typeof canonical.metadata.servings === 'number'
       ? { servings: canonical.metadata.servings }
       : {}),
+    ...(canonical.metadata.yieldLabel ? { yieldLabel: canonical.metadata.yieldLabel } : {}),
     difficulty,
     rating: canonical.metadata.rating,
     calories: legacyCalories,
@@ -143,6 +144,11 @@ export function obsidianToCanonicalRecipe(legacy: ObsidianRecipe): CanonicalReci
       }
     : undefined;
 
+  const legacyYieldLabel =
+    typeof legacy.yieldLabel === 'string' && legacy.yieldLabel.trim()
+      ? legacy.yieldLabel.trim()
+      : undefined;
+
   return normalizeCanonicalRecipe({
     identity: {
       id: legacy.id,
@@ -162,7 +168,8 @@ export function obsidianToCanonicalRecipe(legacy: ObsidianRecipe): CanonicalReci
       difficulty: legacy.difficulty,
       rating: legacy.rating,
       isFavorite: Boolean(legacy.isFavorite),
-      servings: legacy.servings ?? null,
+      servings: legacyYieldLabel ? null : legacy.servings ?? null,
+      ...(legacyYieldLabel ? { yieldLabel: legacyYieldLabel } : {}),
       image: legacy.image,
     },
     prepTime: legacy.prepTime,
