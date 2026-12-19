@@ -134,7 +134,7 @@ export function SideNav({
           <Star className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Favorites
         </button>
         <button id="nav-dataview-table" aria-current={navActive(activeTab === 'dataview') ? 'page' : undefined} className={navItem(navActive(activeTab === 'dataview'))} onClick={() => setActiveTab('dataview')}>
-          <Table2 className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Dataview Table
+          <Table2 className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Recipe Index
         </button>
         <div className="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-secondary,#9CA3AF)]">Kitchen</div>
         <button id="nav-meal-planner" aria-current={navActive(activeTab === 'mealplan') ? 'page' : undefined} className={navItem(navActive(activeTab === 'mealplan'))} onClick={() => setActiveTab('mealplan')}>
