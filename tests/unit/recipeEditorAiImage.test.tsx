@@ -191,7 +191,7 @@ describe('RecipeEditorModal — Generate with AI (explicit, confirmed, deferred 
     // Deferred: no asset before Save.
     expect(asset.write).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(asset.write).toHaveBeenCalledTimes(1);
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
@@ -230,7 +230,7 @@ describe('RecipeEditorModal — Generate with AI (explicit, confirmed, deferred 
     fireEvent.click(screen.getByTestId('ai-image-confirm'));
     await waitFor(() => expect(screen.getByTestId('ai-image-preview')).toBeTruthy());
     fireEvent.click(screen.getByTestId('ai-image-use'));
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect((saved.frontmatter as Record<string, unknown>)['codex_generated_image']).toBeTruthy();
@@ -257,7 +257,7 @@ describe('RecipeEditorModal — Generate with AI (explicit, confirmed, deferred 
     fireEvent.change(screen.getByPlaceholderText(/Assets\/filename\.jpg/), {
       target: { value: 'Assets/Manual.jpg' },
     });
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = onSave.mock.calls[0][0] as ObsidianRecipe;
     expect(saved.image).toBe('Assets/Manual.jpg');

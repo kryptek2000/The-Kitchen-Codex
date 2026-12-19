@@ -7,8 +7,9 @@ here before treating an older phase document as current guidance.
 
 - [README](../README.md) — product introduction, current status and setup.
 - [Roadmap](../ROADMAP.md) — current master game plan, Project Culinary Genius
-  milestones, owner-accepted UI-01, active RGI-01 → UI-02 modernization
-  sequence and 1.0 direction (December 18, 2026).
+  milestones, owner-accepted RGI-01 (merged, controlled-installed), sole active
+  UI-02 Recipe Editor & Creation Workspace milestone, deferred Nutrition/SHISO
+  live-provider refinement and 1.0 direction (December 19, 2026).
 - [SHISO Intelligence-First Game Plan](SHISO-Intelligence-First-Gameplan.md) —
   mandatory owner direction, execution contracts, ACI-01–06 phase exit criteria,
   culinary benchmark and agent handoff rules.

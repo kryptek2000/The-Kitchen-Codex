@@ -322,8 +322,8 @@ import { summarizeVaultHealth } from './utils/vaultIntelligence';
 const CookingModeModal = React.lazy(() =>
   import('./components/CookingModeModal').then((m) => ({ default: m.CookingModeModal }))
 );
-const RecipeEditorModal = React.lazy(() =>
-  import('./components/RecipeEditorModal').then((m) => ({ default: m.RecipeEditorModal }))
+const RecipeEditorWorkspace = React.lazy(() =>
+  import('./components/RecipeEditorModal').then((m) => ({ default: m.RecipeEditorWorkspace }))
 );
 
 const INITIAL_FILTERS: FilterState = {
@@ -5904,12 +5904,34 @@ export default function App({
     setIsGrabberOpen(true);
     setIsVaultIntelligenceOpen(false);
     setVaultIntelligenceRecipeId(null);
+    setIsEditorOpen(false);
+    setEditingRecipe(null);
     setIsMoreOpen(false);
     setIsFilterOpen(false);
   }, []);
   const closeRecipeGrabber = useCallback(() => {
     setIsGrabberOpen(false);
     setGrabberInitialUrl('');
+  }, []);
+
+  // UI-02: the full-page Recipe Editor & Creation workspace owns the main view
+  // while the shell (desktop rail / mobile navigation / header) stays mounted.
+  // New Recipe, Edit Recipe and imported-draft entry points all use this same
+  // route; Cancel/Back simply return to the originating shell context without
+  // writing anything. The working draft remains intact across failed saves.
+  const closeRecipeEditor = useCallback(() => {
+    setIsEditorOpen(false);
+    setEditingRecipe(null);
+  }, []);
+  const openRecipeEditor = useCallback((recipe: ObsidianRecipe | null = null) => {
+    setIsGrabberOpen(false);
+    setGrabberInitialUrl('');
+    setIsVaultIntelligenceOpen(false);
+    setVaultIntelligenceRecipeId(null);
+    setEditingRecipe(recipe);
+    setIsEditorOpen(true);
+    setIsMoreOpen(false);
+    setIsFilterOpen(false);
   }, []);
 
   // CKI-02: the full-page Vault Intelligence workspace owns the main view. The
@@ -5921,6 +5943,8 @@ export default function App({
     setGrabberInitialUrl('');
     setVaultIntelligenceRecipeId(recipeId);
     setIsVaultIntelligenceOpen(true);
+    setIsEditorOpen(false);
+    setEditingRecipe(null);
     setIsMoreOpen(false);
     setIsFilterOpen(false);
   }, []);
@@ -6724,6 +6748,7 @@ export default function App({
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
           closeRecipeGrabber();
+          closeRecipeEditor();
           setActiveTab(tab);
           setSelectedRecipe(null);
           setIsMoreOpen(false);
@@ -6733,20 +6758,18 @@ export default function App({
         noteCount={notes.length}
         onReconnectVault={handleReconnectVault}
         onOpenConnectVaultModal={() => setIsConnectVaultOpen(true)}
-        onOpenNewRecipeModal={() => {
-          closeRecipeGrabber();
-          setEditingRecipe(null);
-          setIsEditorOpen(true);
-        }}
+        onOpenNewRecipeModal={() => openRecipeEditor(null)}
         onOpenRecipeGrabber={() => openRecipeGrabber()}
         onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
         onShisoOpen={() => {
           closeRecipeGrabber();
+          closeRecipeEditor();
           shiso.open('global');
         }}
         onOpenShisoWorkspace={() => {
           closeRecipeGrabber();
+          closeRecipeEditor();
           shiso.open('global');
           setIsShisoWorkspaceOpen(true);
         }}
@@ -6755,6 +6778,7 @@ export default function App({
         setVaultView={setVaultView}
         onFavorites={() => {
           closeRecipeGrabber();
+          closeRecipeEditor();
           setVaultView('favorites');
           setActiveTab('grid');
           setSelectedRecipe(null);
@@ -6772,6 +6796,7 @@ export default function App({
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
           closeRecipeGrabber();
+          closeRecipeEditor();
           setActiveTab(tab);
           setSelectedRecipe(null);
         }}
@@ -6784,11 +6809,7 @@ export default function App({
         recipeCount={recipes.length}
         noteCount={notes.length}
         onReconnectVault={handleReconnectVault}
-        onOpenNewRecipeModal={() => {
-          closeRecipeGrabber();
-          setEditingRecipe(null);
-          setIsEditorOpen(true);
-        }}
+        onOpenNewRecipeModal={() => openRecipeEditor(null)}
         onOpenRecipeGrabber={() => openRecipeGrabber()}
         onOpenVaultIntelligence={() => openVaultIntelligence(null)}
         legacyRecipeCount={vaultHealthSummary.legacyCount + vaultHealthSummary.incompleteCount}
@@ -6881,7 +6902,36 @@ export default function App({
             </div>
           </div>
         )}
-        {isGrabberOpen ? (
+        {isEditorOpen ? (
+          <React.Suspense
+            fallback={
+              <div className="kc-ed-workspace" role="status">
+                <p className="py-12 text-center text-[var(--text-secondary,#9CA3AF)]">Loading editor…</p>
+              </div>
+            }
+          >
+            <RecipeEditorWorkspace
+              key={editingRecipe ? `edit:${editingRecipe.id}:${editingRecipe.filePath}` : 'create'}
+              initialRecipe={editingRecipe}
+              folderHandle={vaultStatus.folderHandle}
+              imageService={imageService}
+              runSessionAsset={runSessionAssetOperation}
+              onBeforeSave={ensureDesktopVaultForSave}
+              network={networkAdapter}
+              onSave={handleSaveRecipe}
+              backLabel={
+                editingRecipe && selectedRecipe && sameCanonicalRecipeIdentity(editingRecipe, selectedRecipe)
+                  ? 'Back to Recipe'
+                  : 'Back to Vault'
+              }
+              onOpenAiSettings={() => {
+                closeRecipeEditor();
+                setActiveTab('providers');
+              }}
+              onClose={closeRecipeEditor}
+            />
+          </React.Suspense>
+        ) : isGrabberOpen ? (
           <RecipeGrabberWorkspace
             folderHandle={vaultStatus.folderHandle}
             imageService={imageService}
@@ -6892,10 +6942,7 @@ export default function App({
               await handleSaveRecipe(savedRecipe);
               setSelectedRecipe(savedRecipe);
             }}
-            onOpenInEditor={(recipe) => {
-              setEditingRecipe(recipe);
-              setIsEditorOpen(true);
-            }}
+            onOpenInEditor={(recipe) => openRecipeEditor(recipe)}
             network={networkAdapter}
           />
         ) : isVaultIntelligenceOpen ? (
@@ -7019,10 +7066,7 @@ export default function App({
             allNotes={notes}
             onBack={() => setSelectedRecipe(null)}
             onStartCooking={(recipe, servings) => handleStartCooking(recipe, servings)}
-            onEditRecipe={(recipe) => {
-              setEditingRecipe(recipe);
-              setIsEditorOpen(true);
-            }}
+            onEditRecipe={(recipe) => openRecipeEditor(recipe)}
             onSaveToVault={handleSaveStarterToVault}
             starterSaveState={starterSaveState}
             starterSavePending={starterSavePending}
@@ -7121,10 +7165,7 @@ export default function App({
                   <button
                     id="create-new-recipe-btn"
                     type="button"
-                    onClick={() => {
-                      setEditingRecipe(null);
-                      setIsEditorOpen(true);
-                    }}
+                    onClick={() => openRecipeEditor(null)}
                     className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-sm bg-[var(--accent,#F59E0B)] px-5 text-sm font-semibold text-[var(--accent-contrast,#0C0C0C)] transition-colors duration-[140ms] hover:bg-[var(--accent-hover,#D97706)]"
                   >
                     <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
@@ -7236,10 +7277,7 @@ export default function App({
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingRecipe(null);
-                        setIsEditorOpen(true);
-                      }}
+                      onClick={() => openRecipeEditor(null)}
                       className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-4 text-sm font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors hover:border-[var(--accent-text,#F59E0B)] hover:text-[var(--accent-text,#F59E0B)]"
                     >
                       New Recipe Note
@@ -7451,6 +7489,7 @@ export default function App({
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
           closeRecipeGrabber();
+          closeRecipeEditor();
           setVaultView('all');
           setActiveTab('grid');
           setSelectedRecipe(null);
@@ -7463,6 +7502,7 @@ export default function App({
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
           closeRecipeGrabber();
+          closeRecipeEditor();
           setActiveTab('providers');
           setSelectedRecipe(null);
         }}
@@ -7470,6 +7510,7 @@ export default function App({
           setIsVaultIntelligenceOpen(false);
           setVaultIntelligenceRecipeId(null);
           closeRecipeGrabber();
+          closeRecipeEditor();
           shiso.open('global');
         }}
         shisoActive={isShisoWorkspaceOpen}
@@ -7502,7 +7543,7 @@ export default function App({
               </button>
             </div>
             {[
-              { label: 'New Recipe Note', action: () => { setEditingRecipe(null); setIsEditorOpen(true); } },
+              { label: 'New Recipe Note', action: () => openRecipeEditor(null) },
               { label: 'Favorites', action: () => { setVaultView('favorites'); setActiveTab('grid'); } },
               { label: 'Grab from Web', action: () => openRecipeGrabber() },
               { label: 'Vault Intelligence', action: () => openVaultIntelligence(null) },
@@ -7520,6 +7561,7 @@ export default function App({
                   setVaultIntelligenceRecipeId(null);
                   setIsGrabberOpen(false);
                   setGrabberInitialUrl('');
+                  closeRecipeEditor();
                   item.action();
                   setSelectedRecipe(null);
                   setIsMoreOpen(false);
@@ -7558,30 +7600,6 @@ export default function App({
             onDeleteTimer={handleDeleteTimer}
             onAddCustomTimer={handleAddCustomTimer}
             onClose={() => setCookingMode(null)}
-          />
-        </React.Suspense>
-      )}
-
-      {/* Recipe Editor Modal */}
-      {isEditorOpen && (
-        <React.Suspense fallback={<div className="p-8 text-center text-gray-400">Loading editor…</div>}>
-          <RecipeEditorModal
-            initialRecipe={editingRecipe}
-            folderHandle={vaultStatus.folderHandle}
-            imageService={imageService}
-            runSessionAsset={runSessionAssetOperation}
-            onBeforeSave={ensureDesktopVaultForSave}
-            network={networkAdapter}
-            onSave={handleSaveRecipe}
-            onOpenAiSettings={() => {
-              setIsEditorOpen(false);
-              setEditingRecipe(null);
-              setActiveTab('providers');
-            }}
-            onClose={() => {
-              setIsEditorOpen(false);
-              setEditingRecipe(null);
-            }}
           />
         </React.Suspense>
       )}

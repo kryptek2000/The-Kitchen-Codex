@@ -786,8 +786,8 @@ describe('R6 — recovery/write and Refresh ordering', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'A Recipe' }));
     await waitFor(() => expect(document.getElementById('recipe-detail-view')).toBeTruthy());
     fireEvent.click(document.getElementById('edit-recipe-btn')!);
-    await waitFor(() => expect(document.body.textContent).toContain('Save Obsidian Note'));
-    fireEvent.click(screen.getByText('Save Obsidian Note'));
+    await waitFor(() => expect(document.body.textContent).toContain('Save Note to Vault'));
+    fireEvent.click(screen.getByText('Save Note to Vault'));
     await gateReached.promise;
 
     const scansBefore = a.scanStarted;

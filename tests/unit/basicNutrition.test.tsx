@@ -68,10 +68,10 @@ describe('nutrition production UI integration',()=>{
   expect((screen.getByPlaceholderText('e.g. 520') as HTMLInputElement).value).not.toBe('127');
   expect(save).not.toHaveBeenCalled();
   expect(r.nutrition.calories).toBe(762);
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText(/I understand this will replace the existing complete nutrition/));
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
   const saved=save.mock.calls[0][0];
   expect(saved.nutrition.confidenceNote).toMatch(/PARTIAL/);
@@ -108,7 +108,7 @@ describe('nutrition production UI integration',()=>{
   fireEvent.change(servings,{target:{value:'6'}});
   await waitFor(()=>expect(Number(cal.value)).toBe(estimate.perServing.calories));
   expect(onSave).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(()=>expect(onSave).toHaveBeenCalledTimes(1));
   const saved=onSave.mock.calls[0][0] as ObsidianRecipe;
   expect(saved.nutrition?.calories).toBe(estimate.totals.calories);
@@ -119,7 +119,7 @@ describe('nutrition production UI integration',()=>{
   view.unmount();view=render(editor(reopened));
   expect(Number((screen.getByPlaceholderText('e.g. 520') as HTMLInputElement).value)).toBe(estimate.perServing.calories);
   fireEvent.change(screen.getByPlaceholderText('e.g. 4'),{target:{value:'8'}});
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(()=>expect(onSave).toHaveBeenCalledTimes(2));
   expect(onSave.mock.calls[1][0].nutrition.servings).toBe(8);
   expect(onSave.mock.calls[1][0].nutrition.calories).toBe(estimate.totals.calories);
@@ -154,13 +154,13 @@ describe('nutrition production UI integration',()=>{
   const r=makeRecipe();r.calories='374.8 kcal';r.nutrition=undefined;
   const save=vi.fn();
   const view=render(<RecipeEditorModal initialRecipe={r} network={network} onSave={save} onClose={()=>{}} />);
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
   expect(save.mock.calls[0][0].nutrition.calories).toBeCloseTo(374.8*6,8);
   view.unmount();
   render(<RecipeEditorModal initialRecipe={r} network={network} onSave={save} onClose={()=>{}} />);
   fireEvent.change(screen.getByPlaceholderText('e.g. 520'),{target:{value:'123.45'}});
-  fireEvent.click(screen.getByText('Save Obsidian Note'));
+  fireEvent.click(screen.getByText('Save Note to Vault'));
   await waitFor(()=>expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1][0].nutrition.calories).toBeCloseTo(123.45*6,8);
  });
