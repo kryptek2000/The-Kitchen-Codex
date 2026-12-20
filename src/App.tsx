@@ -272,6 +272,7 @@ import ProviderSettings from './application-ui/ProviderSettings';
 import { CodexAtelier } from './components/CodexAtelier';
 import { generatedDraftToObsidianRecipe, saveGeneratedRecipeToVault, GeneratedRecipePathCollisionError } from './application/createForMe';
 import type { GeneratedRecipeDraft, GeneratedRecipeProvenance } from './schema/generatedRecipe';
+import { parseDurationToMinutes } from './schema/recipeValidator';
 import {
   sameCanonicalRecipeIdentity,
   reconcileActiveRecipe,
@@ -6511,10 +6512,11 @@ export default function App({
       // Navigation-only Favorites view. This is separate from the manual filter
       // controls, so navigating never erases the user's filters.
       if (vaultView === 'favorites' && activeTab === 'grid' && !recipe.isFavorite) return false;
-      // Max Cook Time
+      // Max Cook Time — recognized durations only; missing/unrecognized values
+      // never masquerade as an invented 30-minute cook time.
       if (filters.maxCookTime) {
-        const cookMin = parseInt(recipe.cookTime, 10) || 30;
-        if (cookMin > filters.maxCookTime) return false;
+        const cookMin = parseDurationToMinutes(recipe.cookTime);
+        if (cookMin === null || cookMin > filters.maxCookTime) return false;
       }
 
       return true;
@@ -6524,8 +6526,11 @@ export default function App({
       } else if (filters.sortBy === 'rating') {
         return (b.rating || 0) - (a.rating || 0);
       } else if (filters.sortBy === 'cookTime') {
-        const minA = parseInt(a.cookTime, 10) || 0;
-        const minB = parseInt(b.cookTime, 10) || 0;
+        const minA = parseDurationToMinutes(a.cookTime);
+        const minB = parseDurationToMinutes(b.cookTime);
+        if (minA === null && minB === null) return 0;
+        if (minA === null) return 1;
+        if (minB === null) return -1;
         return minA - minB;
       } else if (filters.sortBy === 'servings') {
         return (b.servings || 0) - (a.servings || 0);
@@ -7406,9 +7411,18 @@ export default function App({
             )}
           </div>
         ) : activeTab === 'dataview' ? (
-          /* Dataview Table View */
+          /* Recipe Index — same Vault collection and shared search/filter authority */
           <DataviewTableView
             recipes={filteredRecipes}
+            totalRecipeCount={recipes.length}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            filters={filters}
+            onFiltersChange={setFilters}
+            onResetFilters={() => setFilters(INITIAL_FILTERS)}
+            activeFilterCount={activeFilterCount}
+            isFilterOpen={isFilterOpen}
+            onToggleFilterDrawer={() => setIsFilterOpen((prev) => !prev)}
             onSelectRecipe={(r) => setSelectedRecipe(r)}
             onStartCooking={(r) => handleStartCooking(r)}
           />
@@ -7552,7 +7566,7 @@ export default function App({
               { label: 'Themes', action: () => setActiveTab('themes') },
               { label: 'AI Settings', action: () => setActiveTab('providers') },
               { label: 'Connect Vault', action: () => setIsConnectVaultOpen(true) },
-              { label: 'Dataview Table', action: () => setActiveTab('dataview') },
+              { label: 'Recipe Index', action: () => setActiveTab('dataview') },
             ].map((item) => (
               <button
                 key={item.label}

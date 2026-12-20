@@ -2,7 +2,7 @@
 /**
  * UD-3P.2A-F4 cross-view navigation regression coverage.
  *
- * Favorites, My Recipe Vault, and Dataview Table are independent destinations.
+ * Favorites, My Recipe Vault, and Recipe Index are independent destinations.
  * These tests exercise the real App navigation/data flow.
  */
 
@@ -37,21 +37,21 @@ function removeFavoriteButton() {
   return screen.getByRole('button', { name: /remove from favorites/i });
 }
 
-describe('Dataview / Favorites cross-view navigation', () => {
-  it('A: zero favorites -> Dataview Table shows all nine recipes', async () => {
+describe('Recipe Index / Favorites cross-view navigation', () => {
+  it('A: zero favorites -> Recipe Index shows all nine recipes', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
     fireEvent.click(screen.getByRole('button', { name: /^Favorites$/i }));
     await waitFor(() => expect(screen.getByText('No favorite recipes yet')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
     expect(document.getElementById('nav-dataview-table')?.getAttribute('aria-current')).toBe('page');
     expect(document.getElementById('nav-favorites')?.getAttribute('aria-current')).toBeNull();
   });
 
-  it('B: one favorite -> Dataview Table still shows all nine recipes', async () => {
+  it('B: one favorite -> Recipe Index still shows all nine recipes', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
@@ -61,15 +61,15 @@ describe('Dataview / Favorites cross-view navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Favorites$/i }));
     await waitFor(() => expect(screen.getByText('Classic Roman Carbonara')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
   });
 
-  it('C: Dataview Table -> Favorites -> My Recipe Vault restores collection', async () => {
+  it('C: Recipe Index -> Favorites -> My Recipe Vault restores collection', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
 
     fireEvent.click(screen.getByRole('button', { name: /^Favorites$/i }));
@@ -84,7 +84,7 @@ describe('Dataview / Favorites cross-view navigation', () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
 
     const navIds = ['nav-recipe-vault', 'nav-favorites', 'nav-dataview-table'];
@@ -92,7 +92,7 @@ describe('Dataview / Favorites cross-view navigation', () => {
     expect(active).toEqual(['nav-dataview-table']);
   });
 
-  it('E: manual search is preserved across Dataview navigation', async () => {
+  it('E: manual search is preserved across Recipe Index navigation', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
@@ -100,14 +100,14 @@ describe('Dataview / Favorites cross-view navigation', () => {
     fireEvent.change(search, { target: { value: 'curry' } });
     await waitFor(() => expect(screen.getByText('Thai Green Coconut Curry')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(1));
 
     fireEvent.click(document.getElementById('nav-recipe-vault')!);
     await waitFor(() => expect(search.value).toBe('curry'));
   });
 
-  it('F: explicit manual Favorites Only filter still filters Dataview', async () => {
+  it('F: explicit manual Favorites Only filter still filters Recipe Index', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
@@ -120,11 +120,11 @@ describe('Dataview / Favorites cross-view navigation', () => {
     fireEvent.click(favoritesOnly);
     await waitFor(() => expect(favoritesOnly.className).toContain('bg-amber-500/10'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(1));
   });
 
-  it('G: mobile Favorites then Dataview shows all recipes', async () => {
+  it('G: mobile Favorites then Recipe Index shows all recipes', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
@@ -134,15 +134,15 @@ describe('Dataview / Favorites cross-view navigation', () => {
     // close not needed; More sheet closes on action
 
     fireEvent.click(moreButton);
-    fireEvent.click(await screen.findByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
   });
 
-  it('H: Dataview Table opened directly shows all nine recipes', async () => {
+  it('H: Recipe Index opened directly shows all nine recipes', async () => {
     render(<App />);
     await screen.findByText('Artisan Sourdough Boule');
 
-    fireEvent.click(screen.getByRole('button', { name: /Dataview Table/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Recipe Index/i }));
     await waitFor(() => expect(dataviewRowCount()).toBe(9));
     expect(document.getElementById('nav-dataview-table')?.getAttribute('aria-current')).toBe('page');
   });
