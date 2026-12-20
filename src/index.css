@@ -7574,11 +7574,16 @@ summary:focus-visible,
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
   background: var(--bg-surface, #141414);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 140ms ease;
 }
-.kc-ri-search:focus-within {
-  border-color: var(--accent-text, #F59E0B);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text, #F59E0B) 18%, transparent);
+/* One clean theme-aware ring around the field. The clear button keeps its own
+   global :focus-visible indicator and never causes a second wrapper ring. */
+.kc-ri-search:has(.kc-ri-search-input:focus) {
+  outline: 3px solid var(--focus-ring, var(--accent-text, #F59E0B));
+  outline-offset: 2px;
+}
+.kc-ri-search-input:focus-visible {
+  outline: none;
 }
 .kc-ri-search-icon {
   flex: 0 0 auto;
@@ -7804,7 +7809,8 @@ summary:focus-visible,
 }
 .kc-ri-table {
   width: 100%;
-  min-width: 980px;
+  min-width: 0;
+  table-layout: fixed;
   border-collapse: collapse;
   text-align: left;
   font-size: 12.5px;
@@ -7816,26 +7822,37 @@ summary:focus-visible,
   color: var(--text-secondary, #9CA3AF);
   font-weight: 600;
   vertical-align: middle;
-  white-space: nowrap;
+  white-space: normal;
 }
+/* Fixed column tracks keep metadata wrapping inside the table rather than
+   pushing Actions/Cook outside normal desktop viewports. */
+.kc-ri-col-title { width: 20%; }
+.kc-ri-col-cuisine { width: 11.5%; }
+.kc-ri-col-category { width: 9.5%; }
+.kc-ri-col-time { width: 9%; }
+.kc-ri-col-yield { width: 8.5%; }
+.kc-ri-col-rating { width: 8%; }
+.kc-ri-col-tags { width: 11.5%; }
+.kc-ri-col-actions { width: 90px; }
 .kc-ri-th.kc-ri-col-tags,
 .kc-ri-th.kc-ri-col-actions {
   height: 44px;
-  padding: 0 14px;
+  padding: 0 12px;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
-.kc-ri-th.kc-ri-col-actions { text-align: right; padding-right: 16px; }
+.kc-ri-th.kc-ri-col-actions { text-align: right; padding: 0 10px 0 4px; }
 .kc-ri-sort-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
+  min-width: 0;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -7843,12 +7860,17 @@ summary:focus-visible,
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   line-height: 1.4;
   text-align: left;
   text-transform: uppercase;
+  white-space: normal;
   cursor: pointer;
   transition: color 140ms ease, background-color 140ms ease;
+}
+.kc-ri-sort-btn > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .kc-ri-col-title .kc-ri-sort-btn { padding-left: 18px; }
 .kc-ri-sort-btn:hover,
@@ -7867,13 +7889,15 @@ summary:focus-visible,
   background: color-mix(in srgb, var(--accent-subtle, rgba(245, 158, 11, 0.12)) 58%, transparent);
 }
 .kc-ri-td {
-  padding: 12px;
+  padding: 11px 10px;
   border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   color: var(--text-secondary, #9CA3AF);
   vertical-align: middle;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .kc-ri-row:last-child .kc-ri-td { border-bottom: 0; }
-.kc-ri-cell-title { padding-left: 18px; min-width: 280px; max-width: 380px; }
+.kc-ri-cell-title { padding-left: 18px; min-width: 0; max-width: none; }
 .kc-ri-title-wrap {
   display: flex;
   align-items: center;
@@ -7939,14 +7963,15 @@ summary:focus-visible,
   line-height: 1.4;
   text-transform: uppercase;
 }
-.kc-ri-cell-text { font-size: 12px; line-height: 1.45; }
+.kc-ri-cell-text { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .kc-ri-cell-time,
 .kc-ri-cell-yield {
   color: var(--text-primary, #F3F4F6);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
   line-height: 1.45;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .kc-ri-cell-icon {
   display: inline-block;
@@ -7964,12 +7989,13 @@ summary:focus-visible,
 }
 .kc-ri-rating--unrated {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   color: var(--text-secondary, #9CA3AF);
   font-size: 11px;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
 }
 .kc-ri-rating--unrated svg { color: var(--text-muted, #6B7280); flex: 0 0 auto; }
 .kc-ri-rating-stars {
@@ -8002,16 +8028,20 @@ summary:focus-visible,
   letter-spacing: 0.06em;
   line-height: 1.35;
   text-transform: uppercase;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.kc-ri-cell-tags { max-width: 190px; }
+.kc-ri-cell-tags { max-width: none; min-width: 0; }
 .kc-ri-tags {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 .kc-ri-tag {
+  display: inline-block;
+  max-width: 100%;
   padding: 2px 5px;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 6px;
@@ -8020,7 +8050,8 @@ summary:focus-visible,
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 9.5px;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .kc-ri-tag-more {
   color: var(--text-muted, #6B7280);
@@ -8028,7 +8059,7 @@ summary:focus-visible,
   font-size: 9.5px;
 }
 .kc-ri-cell-actions {
-  padding-right: 16px;
+  padding: 11px 10px 11px 4px;
   text-align: right;
   white-space: nowrap;
 }
@@ -8037,8 +8068,9 @@ summary:focus-visible,
   align-items: center;
   justify-content: center;
   gap: 6px;
+  max-width: 100%;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 11px;
   border: 1px solid var(--accent, #F59E0B);
   border-radius: 9px;
   background: var(--accent, #F59E0B);
@@ -8047,6 +8079,7 @@ summary:focus-visible,
   font-size: 11.5px;
   font-weight: 700;
   line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 10px 20px -16px color-mix(in srgb, var(--accent, #F59E0B) 75%, transparent);
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -8110,6 +8143,20 @@ summary:focus-visible,
 }
 
 /* Responsive Recipe Index ------------------------------------------------- */
+@media (min-width: 768px) and (max-width: 1199.98px) {
+  .kc-ri-td { padding: 10px 6px; }
+  .kc-ri-cell-title { padding-left: 12px; }
+  .kc-ri-cell-actions { padding: 10px 8px 10px 2px; }
+  .kc-ri-cook-btn { gap: 4px; padding: 0 8px; font-size: 10.5px; }
+  .kc-ri-sort-btn { gap: 4px; padding: 0 6px; font-size: 9px; }
+  .kc-ri-th.kc-ri-col-tags,
+  .kc-ri-th.kc-ri-col-actions { padding: 0 8px; }
+  .kc-ri-th.kc-ri-col-actions { padding: 0 8px 0 2px; }
+  .kc-ri-thumb { width: 48px; height: 48px; flex-basis: 48px; }
+  .kc-ri-title-wrap { gap: 9px; }
+  .kc-ri-title-btn { font-size: 15.5px; }
+}
+
 @media (max-width: 767px) {
   .kc-ri-hero { padding-top: 22px; padding-bottom: 22px; align-items: flex-start; }
   .kc-ri-hero-actions { width: 100%; flex-basis: 100%; min-width: 0; align-items: flex-start; }

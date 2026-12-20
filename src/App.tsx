@@ -6876,6 +6876,7 @@ export default function App({
           availableCategories={availableCategories}
           totalResults={filteredRecipes.length}
           onResetFilters={() => setFilters(INITIAL_FILTERS)}
+          showSortBy={activeTab !== 'dataview'}
         />
       )}
 
