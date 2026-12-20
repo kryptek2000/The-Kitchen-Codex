@@ -28,6 +28,8 @@
  * delimited block. It is never instructions.
  */
 
+import type { GeneratedRecipeDraft } from '../../schema/generatedRecipe';
+
 export const SHISO_CONVERSATION_VERSION = 'shiso_conversation_v1' as const;
 export const SHISO_TURN_CONTRACT_VERSION = 'shiso_turn_request_v1' as const;
 export const SHISO_TOOL_SCHEMA_VERSION = 'shiso_tool_call_v1' as const;
@@ -355,6 +357,12 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   'apply_nutrition_corrections',
   'apply_nutrition_review',
   'save_working_recipe',
+  // SCR-01 CONVERSATIONAL RECIPE CONTINUITY. Hands the exact recipe agreed in
+  // ordinary conversation to the EXISTING validated GeneratedRecipeDraft
+  // creation engine. It creates/refines only an UNSAVED editable draft; saving
+  // remains the existing canonical Vault authority and needs current user
+  // authorization. Never a filesystem or direct persistence capability.
+  'create_recipe_draft',
 ] as const);
 
 export type ShisoToolName = (typeof SHISO_TOOL_NAMES)[number];
@@ -734,7 +742,41 @@ export type ShisoToolArgs =
        * authorizes saving; it fails closed when nothing is unsaved.
        */
       readonly tool: 'save_working_recipe';
+    }
+  | {
+      /**
+       * SCR-01. Hands the approved recipe developed in ordinary conversation
+       * to the EXISTING GeneratedRecipeDraft creation engine. The application
+       * validates/normalizes the complete draft with the one canonical schema,
+       * keeps it editable and UNSAVED, preserves its identity and agreed
+       * corrections, and carries any current-turn image request. If the current
+       * user request also explicitly authorizes saving, the same trusted turn
+       * reaches the canonical Vault save authority; the model never grants
+       * save or image permission. Omitted/invalid draft is refused.
+       */
+      readonly tool: 'create_recipe_draft';
+      readonly draft?: GeneratedRecipeDraft;
     };
+
+/** Verified application outcome of the conversational recipe handoff. */
+export interface ShisoRecipeDraftOutcome {
+  readonly ok: boolean;
+  /** True when a new unsaved creation draft was installed. */
+  readonly created: boolean;
+  /** True when an existing unsaved draft was refined in place. */
+  readonly updated: boolean;
+  /** True only after the existing canonical Vault save resolved successfully. */
+  readonly saved: boolean;
+  readonly title: string;
+  readonly servings: number | null;
+  readonly ingredient_count: number;
+  readonly step_count: number;
+  readonly image_requested: boolean;
+  readonly saved_recipe_id?: string;
+  readonly image_workflow_message?: string;
+  readonly message: string;
+  readonly code?: 'invalid_draft' | 'no_owner' | 'stale_context' | 'identity_conflict' | 'identity_unverified' | 'content_conflict';
+}
 
 // ---------------------------------------------------------------------------
 // H-2 — authorized ingredient editing (structured, line-scoped)
@@ -1656,6 +1698,57 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
             },
           },
         },
+        // SCR-01: exact structured handoff of a recipe agreed in conversation.
+        // Same GeneratedRecipeDraft fields as the existing creation engine.
+        draft: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'ingredients', 'steps'],
+          properties: {
+            title: { type: 'string', maxLength: 120 },
+            description: { type: 'string', maxLength: 500 },
+            servings: { type: 'integer', minimum: 1, maximum: 100 },
+            prepTime: { type: 'string', maxLength: 40 },
+            cookTime: { type: 'string', maxLength: 40 },
+            totalTime: { type: 'string', maxLength: 40 },
+            ingredients: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 60,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['name'],
+                properties: {
+                  amount: { type: 'number' },
+                  unit: { type: 'string', maxLength: 20 },
+                  name: { type: 'string', maxLength: 240 },
+                  preparation: { type: 'string', maxLength: 240 },
+                  optional: { type: 'boolean' },
+                },
+              },
+            },
+            steps: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 60,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['text'],
+                properties: {
+                  text: { type: 'string', maxLength: 2000 },
+                  timerMinutes: { type: 'number' },
+                },
+              },
+            },
+            tags: { type: 'array', maxItems: 30, items: { type: 'string', maxLength: 40 } },
+            cuisine: { type: 'string', maxLength: 60 },
+            course: { type: 'string', maxLength: 60 },
+            difficulty: { type: 'string', enum: ['Easy', 'Medium', 'Hard'] },
+            notes: { type: 'string', maxLength: 2000 },
+          },
+        },
         // NUT-INTEL-01-F1: the replacement authored ingredient text. The
         // application captures the exact old text and line identity itself.
         corrected_text: { type: 'string' },
@@ -1803,6 +1896,9 @@ export type ShisoTurnResponse =
       readonly research_calls_used?: number;
       /** ASA-02: physical provider invocations for this decision (diagnostic only). */
       readonly aiAttempts?: number;
+      /** Selected provider/model that produced this decision (non-secret provenance). */
+      readonly provider_id?: string;
+      readonly model?: string;
       readonly execution_turn_id?: string;
       readonly execution_attempts_remaining?: number;
       readonly execution_deadline_at?: number;
@@ -1816,6 +1912,9 @@ export type ShisoTurnResponse =
       readonly tool_calls_used: number;
       readonly research_calls_used?: number;
       readonly aiAttempts?: number;
+      /** Selected provider/model that produced this decision (non-secret provenance). */
+      readonly provider_id?: string;
+      readonly model?: string;
       readonly execution_turn_id?: string;
       readonly execution_attempts_remaining?: number;
       readonly execution_deadline_at?: number;
@@ -1828,6 +1927,9 @@ export type ShisoTurnResponse =
       readonly aiAttempted: boolean;
       /** ASA-02: physical provider invocations (diagnostic only). */
       readonly aiAttempts?: number;
+      /** Selected provider/model that produced this decision (non-secret provenance). */
+      readonly provider_id?: string;
+      readonly model?: string;
       readonly execution_turn_id?: string;
       readonly execution_attempts_remaining?: number;
       readonly execution_deadline_at?: number;

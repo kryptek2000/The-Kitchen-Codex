@@ -38,6 +38,7 @@ import {
   type ShisoRecipeEditOutcome,
   type ShisoRecipeScaleOutcome,
   type ShisoRecipeSaveOutcome,
+  type ShisoRecipeDraftOutcome,
   type ShisoToolArgs,
   type ShisoIngredientEditArgs,
   type ShisoCulinaryResearchResult,
@@ -62,6 +63,7 @@ import {
 import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
+import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft } from '../schema/generatedRecipe';
 
 import {
   adaptRecipe,
@@ -400,6 +402,35 @@ export interface ShisoToolContext {
    * model is allowed to call this.
    */
   readonly saveWorkingRecipe?: (() => Promise<ShisoRecipeSaveOutcome>) | undefined;
+  /**
+   * SCR-01. Hands the exact agreed conversational recipe to the existing
+   * validated editable draft owner. The application owns conversation/Vault
+   * binding, identity checks, image-request continuity and any authorized
+   * canonical save; this capability never writes by itself.
+   */
+  readonly createRecipeDraft?: ((input: {
+    readonly draft: GeneratedRecipeDraft;
+    readonly provider: { readonly providerId: string; readonly model: string } | null;
+    readonly imageRequested: boolean;
+    readonly saveAuthorized: boolean;
+    readonly signal?: AbortSignal;
+  }) => Promise<ShisoRecipeDraftOutcome>) | undefined;
+  /** Trusted current-turn image intent captured from the raw user message. */
+  readonly turnImageRequested?: boolean | undefined;
+  /**
+   * SCR-01-F1. Application-owned, single-use creation-save authorization bound
+   * to the exact normalized draft being handed over (and behind it to the
+   * current conversation, Vault and draft revision/proposal). The application
+   * claims and consumes it once; the model never supplies it.
+   */
+  readonly consumeCreationSaveAuthorization?: ((draft: GeneratedRecipeDraft) => boolean) | undefined;
+  /**
+   * Legacy boolean form kept for isolated executor probes. It is consumed at
+   * most once per context object; mounted surfaces use the bound callback.
+   */
+  readonly turnSaveAuthorized?: boolean | undefined;
+  /** Actual provider/model selected for this conversational decision. */
+  readonly turnProvider?: { readonly providerId: string; readonly model: string } | undefined;
   /**
    * Trusted current-user directive for an equal authored alternative. The
    * model cannot set this; the conversation surface derives it from the user
@@ -4374,6 +4405,95 @@ async function applyNutritionReview(ctx: ShisoToolContext): Promise<ShisoObserva
   });
 }
 
+/** Legacy unbound boolean contexts are also single-use at the executor boundary. */
+const LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS = new WeakSet<ShisoToolContext>();
+
+async function createRecipeDraft(
+  ctx: ShisoToolContext,
+  rawDraft: unknown,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.createRecipeDraft === undefined) {
+    return fail(
+      'create_recipe_draft',
+      'no_edit_owner',
+      'This SHISO surface does not own the recipe creation draft editor, so the discussed recipe was not converted or saved. The recipe remains in the conversation.',
+    );
+  }
+  if (rawDraft === undefined || rawDraft === null) {
+    return fail(
+      'create_recipe_draft',
+      'invalid_arguments',
+      'A complete recipe draft is required. Nothing was created or saved; the recipe remains in the conversation.',
+    );
+  }
+  let draft: GeneratedRecipeDraft;
+  try {
+    draft = normalizeGeneratedRecipeDraft(rawDraft);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'The recipe draft was invalid.';
+    return fail(
+      'create_recipe_draft',
+      'invalid_arguments',
+      `${detail} Nothing was created or saved; the existing draft or conversation recipe was kept.`,
+    );
+  }
+  const restrictionsAllow = ctx.turnRestrictions?.prohibitSave !== true;
+  let saveAuthorized = false;
+  if (restrictionsAllow && !LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.has(ctx)) {
+    if (ctx.consumeCreationSaveAuthorization !== undefined) {
+      LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.add(ctx);
+      try {
+        saveAuthorized = ctx.consumeCreationSaveAuthorization(draft) === true;
+      } catch {
+        saveAuthorized = false;
+      }
+    } else if (ctx.turnSaveAuthorized === true) {
+      LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.add(ctx);
+      saveAuthorized = true;
+    }
+  }
+  let outcome: ShisoRecipeDraftOutcome;
+  try {
+    outcome = await ctx.createRecipeDraft({
+      draft,
+      provider: ctx.turnProvider ?? null,
+      imageRequested: ctx.turnImageRequested === true,
+      saveAuthorized,
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch {
+    return fail(
+      'create_recipe_draft',
+      'unsupported',
+      'The recipe draft capability could not be completed. Nothing was saved; the recipe remains in the conversation.',
+    );
+  }
+  if (!outcome.ok) {
+    const code: ShisoObservationFailureCode =
+      outcome.code === 'invalid_draft'
+        ? 'invalid_arguments'
+        : outcome.code === 'stale_context'
+          ? 'vault_changed'
+          : outcome.code === 'identity_conflict' || outcome.code === 'identity_unverified' || outcome.code === 'content_conflict'
+            ? 'edit_rejected'
+            : 'no_edit_owner';
+    return fail('create_recipe_draft', code, outcome.message);
+  }
+  return ok('create_recipe_draft', outcome.message, {
+    created: outcome.created,
+    updated: outcome.updated,
+    saved: outcome.saved,
+    title: outcome.title,
+    servings: outcome.servings,
+    ingredient_count: outcome.ingredient_count,
+    step_count: outcome.step_count,
+    image_requested: outcome.image_requested,
+    ...(outcome.saved_recipe_id !== undefined ? { saved_recipe_id: outcome.saved_recipe_id } : {}),
+    ...(outcome.image_workflow_message !== undefined ? { image_workflow_message: outcome.image_workflow_message } : {}),
+  });
+}
+
 /**
  * H-2. Saves the UNSAVED working recipe through the EXISTING application save
  * path. This capability never writes anything itself: the application shell
@@ -4807,6 +4927,8 @@ export function executeShisoTool(
         return applyNutritionReview(ctx);
       case 'save_working_recipe':
         return saveWorkingRecipe(ctx);
+      case 'create_recipe_draft':
+        return createRecipeDraft(ctx, args.draft, signal);
       default:
         return fail(
           (args as { tool: ShisoObservation['tool'] }).tool,

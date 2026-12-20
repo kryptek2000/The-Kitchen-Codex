@@ -466,11 +466,14 @@ describe('H-1 Scenario F — unsupported requests are refused truthfully', () =>
     // the authorized 25-tool vocabulary.
     expect(SHISO_TOOL_NAMES).toContain('scale_recipe');
     expect(SHISO_TOOL_NAMES).toContain('research_culinary');
+    // SCR-01 adds the model-led conversational recipe handoff into the existing
+    // validated draft engine (never direct persistence).
+    expect(SHISO_TOOL_NAMES).toContain('create_recipe_draft');
     // ACI-05 adds five kitchen coordination capabilities over existing owners.
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES.length).toBe(35);
+    expect(SHISO_TOOL_NAMES.length).toBe(36);
     expect(SHISO_TOOL_NAMES).toContain('investigate_vault_recipes');
     expect(SHISO_TOOL_NAMES).toContain('get_vault_index');
   });

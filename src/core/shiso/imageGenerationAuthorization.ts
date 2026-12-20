@@ -162,10 +162,16 @@ export function classifyImageOperationRequest(message: string): ShisoImageOperat
     'i',
   ).test(text);
   const rawFollowUp = FOLLOW_UP_REQUEST.test(text) || FOLLOW_UP_REFERENCE.test(text);
+  // "Make it a recipe" / "Make it for six" use a creation or serving object,
+  // not an image operation. Keep ambiguous image follow-ups ("make that one",
+  // "generate one for it") while refusing to label recipe work as image work.
+  const recipeOrYieldHint = /\b(?:recipe|servings?|portions?|people|persons?)\b/i.test(text)
+    || /\bfor\s+(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.test(text);
+  const strongImageCommand = /\b(?:generate|produce|render)\b/i.test(text);
   const imageFollowUp = rawFollowUp && (
     explicitImage
-    || /\b(?:generate|create|produce|render)\b/i.test(text)
-    || !refinementHint
+    || strongImageCommand
+    || (!refinementHint && !recipeOrYieldHint)
   );
   const selected = /\b(?:this|current|selected)\s+(?:recipe|dish)\b/i.test(text);
   const scope: ShisoImageTargetScope = set

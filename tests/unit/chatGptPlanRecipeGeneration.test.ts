@@ -159,6 +159,43 @@ describe('ChatGPT plan Create for Me adapter', () => {
     expect(prompt).toContain('"ingredients"');
   });
 
+  it('carries the accepted currentDraft into native refinement and still validates the returned structured draft', async () => {
+    inferenceText = JSON.stringify({
+      ...VALID_DRAFT,
+      servings: 6,
+      ingredients: [
+        { amount: 3, unit: 'cup', name: 'rice' },
+        { name: 'lemon zest' },
+      ],
+    });
+    const result = await generateRecipeDraftOnServer(
+      {
+        prompt: 'Make it for six instead, preserving the lemon rice.',
+        constraints: { servings: 6 },
+        currentDraft: NORMALIZED_DRAFT,
+      },
+      { userSelection: nativeSelection() },
+    );
+    expect(result).toEqual({
+      draft: {
+        ...NORMALIZED_DRAFT,
+        servings: 6,
+        ingredients: [
+          { amount: 3, unit: 'cup', name: 'rice' },
+          { name: 'lemon zest' },
+        ],
+      },
+      provenance: { generated: true, providerId: 'chatgpt-plan', model: MODEL },
+    });
+    expect(inferCount).toBe(1);
+    expect(lastPrompt).toContain('REFINEMENT CONTEXT');
+    expect(lastPrompt).toContain('preserve this same recipe identity');
+    expect(lastPrompt).toContain('"title":"Weeknight Lemon Rice"');
+    expect(lastPrompt).toContain('"servings":4');
+    expect(lastPrompt).toContain('- servings: 6');
+    expect(lastPrompt).toContain('STRICT RESPONSE FORMAT');
+  });
+
   it('accepts a complete valid draft and returns it with truthful provenance', async () => {
     expect(isNativePlanRecipeSelection(nativeSelection())).toBe(true);
     const result = await generateRecipeDraftOnServer(

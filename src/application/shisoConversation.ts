@@ -133,6 +133,26 @@ function contextualToolContext(
   }) as ShisoToolContext;
 }
 
+/** Bind non-secret provider provenance to one tool execution for the draft handoff. */
+function withTurnProvider(
+  ctx: ShisoToolContext,
+  provider: { readonly providerId: string; readonly model: string } | undefined,
+): ShisoToolContext {
+  if (provider === undefined) return ctx;
+  return new Proxy(ctx, {
+    get(target, property, receiver) {
+      if (property === 'turnProvider') return provider;
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (property === 'turnProvider') {
+        return { value: provider, enumerable: true, configurable: true, writable: false };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+  }) as ShisoToolContext;
+}
+
 /** How many verified findings survive across turns for continuation. */
 const MAX_RETAINED_FINDINGS = 12;
 
@@ -1501,6 +1521,8 @@ function operationChangedState(attempt: OperationAttempt): boolean {
       return data['working_unsaved'] === true || data['recalculation'] !== undefined;
     case 'select_usda_nutrition_source':
       return data['changed'] === true;
+    case 'create_recipe_draft':
+      return data['created'] === true || data['updated'] === true || data['saved'] === true;
     default:
       return false;
   }
@@ -1713,6 +1735,7 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
   set_cooking_adjustment: 'cooking adjustment',
   apply_nutrition_review: 'nutrition apply',
   save_working_recipe: 'recipe save',
+  create_recipe_draft: 'recipe draft',
   update_meal_plan: 'meal-plan update',
   prepare_shopping_list: 'shopping-list preparation',
   start_cooking_mode: 'Cooking Mode',
@@ -1794,6 +1817,7 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
   if (ctx.applyNutritionCorrections !== undefined) tools.add('apply_nutrition_corrections');
   if (ctx.applyNutritionReview !== undefined) tools.add('apply_nutrition_review');
   if (ctx.saveWorkingRecipe !== undefined) tools.add('save_working_recipe');
+  if (ctx.createRecipeDraft !== undefined) tools.add('create_recipe_draft');
   return Object.freeze([...tools]);
 }
 
@@ -1932,6 +1956,7 @@ export async function runShisoConversationTurn(
     'run_nutrition_analysis',
     'apply_nutrition_review',
     'save_working_recipe',
+    'create_recipe_draft',
     'select_vault_recipe',
     'load_usda_catalog',
     'localize_recipe_images',
@@ -1966,6 +1991,7 @@ export async function runShisoConversationTurn(
   let executionAttemptsRemaining: number | undefined;
   let frozenSelectionOptions: NetworkRequestOptions | undefined;
   let observation: ShisoObservation | undefined;
+  let turnProvider: { readonly providerId: string; readonly model: string } | undefined;
   let finalizeSent = false;
   /** Set the moment a capability reports a missing prerequisite. */
   let block: ShisoBlock | null = null;
@@ -2640,6 +2666,7 @@ export async function runShisoConversationTurn(
     'select_usda_nutrition_source',
     'apply_nutrition_review',
     'save_working_recipe',
+    'create_recipe_draft',
     'localize_recipe_images',
   ]);
   /**
@@ -2664,7 +2691,9 @@ export async function runShisoConversationTurn(
     const editAttempted = toolsUsed.some((tool) => EDITING_TOOLS.has(tool));
     const editSucceeded = collected.some((f) => f.ok && EDITING_TOOLS.has(f.tool));
     const saveConfirmed = attempts.some((entry) =>
-      entry.observation.ok && entry.tool === 'save_working_recipe' && entry.observation.data['saved'] === true);
+      entry.observation.ok
+      && entry.observation.data['saved'] === true
+      && (entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft'));
     const applyConfirmed = attempts.some((entry) =>
       entry.observation.ok && entry.tool === 'apply_nutrition_review' && entry.observation.data['applied'] === true);
     const workingReviewTools = new Set([
@@ -2785,14 +2814,16 @@ export async function runShisoConversationTurn(
       .filter((entry) =>
         entry.observation.ok &&
         EDITING_TOOLS.has(entry.tool) &&
-        (entry.tool === 'save_working_recipe' || operationChangedState(entry))
+        ((entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft') || operationChangedState(entry))
       )
       .map((entry) => entry.observation as Extract<ShisoObservation, { ok: true }>);
     const attemptedEditing = attempts.some((entry) => EDITING_TOOLS.has(entry.tool));
     // A successful tool invocation is not a persistence claim: only an
     // observation that reports `saved: true` may be described as a Vault save.
     const saveConfirmed = attempts.some((entry) =>
-      entry.observation.ok && entry.tool === 'save_working_recipe' && entry.observation.data['saved'] === true);
+      entry.observation.ok
+      && entry.observation.data['saved'] === true
+      && (entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft'));
     const applyConfirmed = attempts.some((entry) =>
       entry.observation.ok &&
       entry.tool === 'apply_nutrition_review' &&
@@ -2819,7 +2850,7 @@ export async function runShisoConversationTurn(
           : null;
     const successes = successfulEditing.length > 0
       ? `Successful editing observations:\n${successfulEditing.map((entry, index) => {
-          const noOp = entry.tool === 'save_working_recipe' && entry.data['saved'] !== true;
+          const noOp = (entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft') && entry.data['saved'] !== true;
           return `${index + 1}. **${humanShisoToolLabel(entry.tool)}**${noOp ? ' (no-op)' : ''} — ${entry.summary}`;
         }).join('\n')}`
       : null;
@@ -2869,8 +2900,8 @@ export async function runShisoConversationTurn(
     const saveConfirmed = attempts.some((entry) =>
       entry.observation.ok &&
       entry.recipeKey === scope.recipeKey &&
-      entry.tool === 'save_working_recipe' &&
-      entry.observation.data['saved'] === true);
+      entry.observation.data['saved'] === true &&
+      (entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft'));
     const applyConfirmed = attempts.some((entry) =>
       entry.observation.ok &&
       entry.recipeKey === scope.recipeKey &&
@@ -3072,6 +3103,10 @@ export async function runShisoConversationTurn(
     }
 
     const turn = data;
+    if (typeof turn.provider_id === 'string' && turn.provider_id.length > 0
+      && typeof turn.model === 'string' && turn.model.length > 0) {
+      turnProvider = Object.freeze({ providerId: turn.provider_id, model: turn.model });
+    }
     if (turn.kind !== 'reply' && turn.kind !== 'tool_request') {
       return {
         ok: false, state: working, message: null,
@@ -3226,7 +3261,12 @@ export async function runShisoConversationTurn(
           }
         }
       } else try {
-        executed = await executeShisoTool(turn.args, deps.toolContext, deps.signal, trimmed);
+        executed = await executeShisoTool(
+          turn.args,
+          withTurnProvider(deps.toolContext, turnProvider),
+          deps.signal,
+          trimmed,
+        );
       } catch {
         executed = {
           ok: false,
@@ -3417,7 +3457,7 @@ export async function runShisoConversationTurn(
           : turn.args.tool === 'select_vault_recipe' ? turn.args.recipe_id : null;
         if (selectedId !== null && selectedId.length > 0) activeRecipeId = selectedId;
       }
-      if (executed.ok && (turn.tool === 'select_vault_recipe' || turn.tool === 'load_usda_catalog')) {
+      if (executed.ok && (turn.tool === 'select_vault_recipe' || turn.tool === 'load_usda_catalog' || turn.tool === 'create_recipe_draft')) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       if (turn.tool === 'apply_nutrition_corrections' && executed.ok) {
@@ -3450,9 +3490,9 @@ export async function runShisoConversationTurn(
           // it must not imply persistence that never happened.
           const saveVerifiedEarlier = attempts.some((entry) =>
             entry.observation.ok &&
-            entry.tool === 'save_working_recipe' &&
-            entry.recipeKey === deps.context.recipeKey &&
-            entry.observation.data['saved'] === true
+            entry.observation.data['saved'] === true &&
+            (entry.tool === 'save_working_recipe' || entry.tool === 'create_recipe_draft') &&
+            entry.recipeKey === deps.context.recipeKey
           );
           const reviewState = saveVerifiedEarlier
             ? 'Earlier valid decisions remain in the review'
@@ -3527,6 +3567,8 @@ export async function runShisoConversationTurn(
     // it is a deterministic completion, not a new write authority.
     let saveFallbackText: string | null = null;
     const saveRequested = classifySaveIntent(trimmed).authorized
+      && deps.toolContext.recipe !== null
+      && deps.toolContext.saveWorkingRecipe !== undefined
       && !turnRestrictions.readOnly
       && !turnRestrictions.prohibitWorkingReviewMutation
       && !turnRestrictions.prohibitRecipeMutation
@@ -3535,7 +3577,8 @@ export async function runShisoConversationTurn(
     // The ledger, not the cache, is authoritative for whether a Save was
     // already attempted. A failed Save is deliberately evicted from the cache
     // so it can be retried; that must not cause an automatic fallback Save.
-    const saveAttempted = attempts.some((attempt) => attempt.tool === 'save_working_recipe');
+    const saveAttempted = attempts.some((attempt) =>
+      attempt.tool === 'save_working_recipe' || attempt.tool === 'create_recipe_draft');
     if (saveRequested && !saveAttempted) {
       const contextNutrition = deps.toolContext.nutrition;
       const needsApply = contextNutrition !== null &&
@@ -3611,7 +3654,10 @@ export async function runShisoConversationTurn(
     const observedFailureText = failedOperationReport();
     const appliedReview = [...cache.values()].reverse().find((item): item is Extract<ShisoObservation, { ok: true }> =>
       item.ok && (item.tool === 'apply_nutrition_review' || item.tool === 'apply_nutrition_corrections'));
-    const saveObserved = [...cache.values()].some((finding): finding is Extract<ShisoObservation, { ok: true }> => finding.ok && finding.tool === 'save_working_recipe' && finding.data['saved'] === true);
+    const saveObserved = [...cache.values()].some((finding): finding is Extract<ShisoObservation, { ok: true }> =>
+      finding.ok
+      && (finding.tool === 'save_working_recipe' || finding.tool === 'create_recipe_draft')
+      && finding.data['saved'] === true);
     const applyWithoutSaveText = appliedReview && !saveObserved && /\b(?:saved|persisted|written|vault)\b/i.test(turn.text ?? '')
       ? `${appliedReview.summary} No successful Vault-save observation was recorded, so nothing is confirmed persisted.`
       : null;

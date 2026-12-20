@@ -101,15 +101,42 @@ beforeAll(async () => {
           });
           return;
         }
-        const prompt = body.input?.[0]?.content || '';
+        const prompt = (body.input ?? []).map((entry) => entry.content || '').join('\n');
         const source = `${body.instructions || ''}\n${prompt}`;
         const text = source.includes('REQUEST_RESEARCH')
           ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { question: 'test research' } })
           : source.includes('REQUEST_MALFORMED_RESEARCH')
             ? JSON.stringify({ kind: 'tool_request', tool: 'research_culinary', args: { aspects: ['x'] } })
-            : source.includes('Return exactly one JSON object')
-            ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
-            : `reply:${prompt}`;
+            : source.includes('REQUEST_CREATE_RECIPE_DRAFT_INVALID')
+              ? JSON.stringify({
+                  kind: 'tool_request',
+                  tool: 'create_recipe_draft',
+                  args: {
+                    tool: 'create_recipe_draft',
+                    draft: {
+                      title: 'Invalid Native Draft',
+                      ingredients: [{ name: 'rice', hiddenField: 'rejected' }],
+                      steps: [{ text: 'Cook.' }],
+                    },
+                  },
+                })
+              : source.includes('REQUEST_CREATE_RECIPE_DRAFT')
+                ? JSON.stringify({
+                    kind: 'tool_request',
+                    tool: 'create_recipe_draft',
+                    args: {
+                      tool: 'create_recipe_draft',
+                      draft: {
+                        title: 'Native Plan Sushi Test',
+                        servings: 4,
+                        ingredients: [{ amount: 1, unit: 'cup', name: 'sushi rice' }, { amount: 2, name: 'nori sheets' }],
+                        steps: [{ text: 'Cook the rice and roll.' }],
+                      },
+                    },
+                  })
+                : source.includes('Return exactly one JSON object')
+                  ? JSON.stringify({ kind: 'reply', text: 'Native Shiso reply' })
+                  : `reply:${prompt}`;
         json(res, 200, {
           ok: true,
           value: {
@@ -277,6 +304,71 @@ describe('ChatGPT plan selection', () => {
       'You are SHISO, the Master Culinary Companion'
     );
     expect(String((lastInfer?.input as Array<{ content?: string }>)?.[0]?.content)).toContain('User:');
+  });
+
+  it('executes a native plain-text create_recipe_draft tool request through the existing GeneratedRecipeDraft schema', async () => {
+    const body = readShisoTurnRequest({
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'REQUEST_CREATE_RECIPE_DRAFT: turn the discussed recipe into a draft',
+      history: [{ role: 'assistant', text: 'Here is the agreed Native Plan Sushi Test recipe.' }],
+      available_tools: ['create_recipe_draft'],
+      context: { recipe: null, nutrition: { available: false } },
+      model_invocations_used: 0,
+      tool_calls_used: 0,
+    });
+    if (!body) throw new Error('valid Shiso turn did not parse');
+    const response = await runShisoTurn(body, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(response).toMatchObject({
+      ok: true,
+      kind: 'tool_request',
+      tool: 'create_recipe_draft',
+      provider_id: 'chatgpt-plan',
+      model: MODEL,
+      args: {
+        tool: 'create_recipe_draft',
+        draft: {
+          title: 'Native Plan Sushi Test',
+          servings: 4,
+          ingredients: [
+            { amount: 1, unit: 'cup', name: 'sushi rice' },
+            { amount: 2, name: 'nori sheets' },
+          ],
+        },
+      },
+    });
+    expect(lastInfer).toMatchObject({ accountKey: ACCOUNT, model: MODEL });
+    const instructions = String((lastInfer as { instructions?: string } | null)?.instructions ?? '');
+    expect(instructions).toContain('create_recipe_draft');
+    expect(instructions).toContain('exact complete recipe agreed in conversation');
+  });
+
+  it('rejects invalid native plain-text draft fields without inventing or accepting a draft', async () => {
+    const body = readShisoTurnRequest({
+      turn_version: 'shiso_turn_request_v1',
+      user_message: 'REQUEST_CREATE_RECIPE_DRAFT_INVALID',
+      history: [],
+      available_tools: ['create_recipe_draft'],
+      context: { recipe: null, nutrition: { available: false } },
+      model_invocations_used: 0,
+      tool_calls_used: 0,
+    });
+    if (!body) throw new Error('valid Shiso turn did not parse');
+    const response = await runShisoTurn(body, {
+      registry: getRegisteredProviders(),
+      userSelection: selection(),
+    });
+    expect(response).toMatchObject({
+      ok: true,
+      kind: 'tool_request',
+      tool: 'create_recipe_draft',
+      args: { tool: 'create_recipe_draft' },
+    });
+    if (response.ok && response.kind === 'tool_request') {
+      expect('draft' in response.args).toBe(false);
+    }
   });
 
   it('reserves and caps research attempts independently of collected findings', async () => {

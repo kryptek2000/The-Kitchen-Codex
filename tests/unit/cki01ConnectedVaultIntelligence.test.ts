@@ -455,7 +455,7 @@ describe('CKI-01 — bounded read-only composite Vault investigation', () => {
 
   it('closes the tool vocabulary, schema and prompt guidance without adding mutation authority', () => {
     expect(SHISO_TOOL_NAMES).toContain('investigate_vault_recipes');
-    expect(SHISO_TOOL_NAMES).toHaveLength(35);
+    expect(SHISO_TOOL_NAMES).toHaveLength(36);
     expect(JSON.stringify(SHISO_DECISION_SCHEMA)).toContain('investigate_vault_recipes');
     expect(JSON.stringify(SHISO_DECISION_SCHEMA)).toContain('source_recipe_id');
     expect(JSON.stringify(SHISO_DECISION_SCHEMA)).toContain('similar');

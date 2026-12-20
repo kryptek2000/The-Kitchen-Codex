@@ -18,10 +18,15 @@ For current implementation facts, use the [documentation index](docs/README.md).
   recipe-linked ingredient flow.
 - **Cooking Mode and timers** — step-focused cooking surface, per-step timers and
   finished-state presentation.
-- **SHISO** — current Chat and Create surfaces (unification planned), bounded conversation storage, recipe and
-  nutrition tools, explicit Save authorization and native ChatGPT-plan support.
-- **AI Studio** — non-secret provider/model selection, capability visibility and
-  connection diagnostics.
+- **SHISO** — unified conversational experience: recipe creation, editable draft
+  handoff, images, nutrition, bounded conversation storage, explicit Save
+  authorization and native ChatGPT-plan support in one continuous conversation
+  (unification implemented on the active SCR-01 candidate branch; independent
+  audit and owner integration pending).
+- **AI Studio and Image Atelier** — engineering exists for non-secret
+  provider/model selection, capability visibility, connection diagnostics and
+  the image workflow (quote, explicit confirmation, preview and canonical
+  persistence).
 - **Basic and Advanced Nutrition development** — deterministic local Basic
   calculation and an AI-assisted Advanced review/Apply capability on `main`.
 - **Provider connection persistence** — session-only and encrypted desktop
@@ -39,26 +44,30 @@ remains with the Product Owner.
 
 ## Current development priorities — Project Culinary Genius
 
-Updated December 19, 2026. The current merged baseline is
-`e5a3a21cd57d4f8f400ccc653a18f53a14fcc7b3` (PR #120, UI-02), built on RGI-01
+Updated December 20, 2026. The current merged baseline is
+`712fd361b3ed363d62e1ef70209198eb4b486cb1` (PR #122, UI-03-F1), built on
+UI-03 (`4a4c0f67eeb54043eaff66d20d145111aa00418c`, PR #121), UI-02
+(`e5a3a21cd57d4f8f400ccc653a18f53a14fcc7b3`, PR #120), RGI-01
 (`20de118473174c86d32c9fcdea5925d9881163c3`, PR #119), UI-01-F1
 (`1ec5845aaf42ae85e8b7c1e870406af770808293`, PR #118), Premium Vault
 Intelligence / CKI-02 (`af912fd8b776d453e672c5546cacdcf7cbfc41c2`, PR #117),
 and the earlier merged engineering baseline.
 
-**UI-02 — Signature Edition Recipe Editor & Creation Workspace** is merged via
-PR #120 at `e5a3a21cd57d4f8f400ccc653a18f53a14fcc7b3`, installed and
-owner-accepted at the supplied baseline. The approved UI modernization sequence
-continues with:
+**UI-03 — Signature Edition Recipe Index** and **UI-03-F1 — Recipe Index owner
+acceptance polish** are merged, installed at the supplied baseline and
+owner-accepted. The approved UI modernization sequence is complete. The sole
+active implementation milestone is now:
 
-1. **UI-03 — Signature Edition Recipe Index** — the sole active implementation
-   milestone on `feat/ui03-signature-recipe-index`. It modernizes the existing
-   Dataview Table destination into a searchable, sortable, theme-aware editorial
-   index over the one active Recipe Vault while preserving the internal
-   `dataview` route, shared collection/search/filter authorities, canonical
-   metadata honesty, shared image safety, navigation behavior and direct Cooking
-   Mode actions. Nutrition development and SHISO live-provider refinement remain
-   deferred.
+1. **SCR-01 — Conversational Recipe Reliability** — on
+   `fix/scr01-conversational-recipe-reliability`. It unifies SHISO recipe
+   creation into one continuous conversation: the model hands an agreed
+   conversational recipe through the closed `create_recipe_draft` capability
+   into the existing validated, editable `GeneratedRecipeDraft` engine, keeping
+   identity, corrections, yield and image intent, and saves only with current
+   authorization through the existing canonical Vault save/collision/readback
+   and Image Atelier quote/confirmation/persistence authorities. Candidate
+   branch only; no merge, installation, deployment or release. Nutrition
+   refinement and SHISO live-provider refinement remain deferred.
 
 ### Architect-verified engineering status
 
@@ -76,10 +85,20 @@ validation remains deferred.
 - **RGI-01 — Recipe Grabber Reliability** — PR #119, owner-accepted.
 - **UI-02 — Signature Edition Recipe Editor & Creation Workspace** — PR #120,
   installed and owner-accepted at the supplied baseline.
+- **UI-03 — Signature Edition Recipe Index** — PR #121, installed and
+  owner-accepted.
+- **UI-03-F1 — Recipe Index owner acceptance polish** — PR #122, installed and
+  owner-accepted at the supplied baseline.
+- **SCR-01 — Conversational Recipe Reliability** — implemented on the active
+  candidate branch `fix/scr01-conversational-recipe-reliability`; independent
+  audit pending. Not merged or installed.
+- **AI Studio and Image Atelier engineering** — Premium AI Studio PR #110 and
+  Image Atelier PR #109 capability exists on `main`, with the provider and image
+  program work listed above.
 - **Meal Planner and Shopping List redesign** — PR #22.
 - **Signature Cooking Mode** — PR #29.
 
-Nutrition development and SHISO live-provider refinement remain deferred; no
+Nutrition refinement and SHISO live-provider refinement remain deferred; no
 new live-provider completion claim is made here.
 
 ### CKI and approved UI modernization status
@@ -87,16 +106,18 @@ new live-provider completion claim is made here.
 | Milestone | Status | Outcome |
 |---|---|---|
 | CKI-01 F1–F5 — Connected Vault investigations | Merged through `7421ffa…` (F1–F2 in the CKI-01-F2 baseline; F3–F5 via PR #116); automated verification complete | Bounded read-only `investigate_vault_recipes` compare/similar/shared investigations, evidence completion/orchestration, nutrition routing parity, no-Vault authority, evidence completeness and owner recipe-selection preservation. |
-| CKI-01 live-provider acceptance | **Deferred — not complete** | Live-provider validation of the final merged candidate is not claimed. F1's 9/9 synthetic-Vault live run used investigation-only instrumentation and a final-candidate rerun was blocked when OAuth refresh-token rotation invalidated the stored production session. F2–F5 were verified with offline/scripted synthetic providers, automated tests, typecheck and build only. The F2 executable boundary intentionally rejects prose-mixed tool requests as `INVALID_RESPONSE`; F3 bounded diagnostics did not capture raw provider output, so the exact malformed payload was not established. Any further native-provider contract work or live acceptance remains deferred and outside the current UI-03 scope. |
+| CKI-01 live-provider acceptance | **Deferred — not complete** | Live-provider validation of the final merged candidate is not claimed. F1's 9/9 synthetic-Vault live run used investigation-only instrumentation and a final-candidate rerun was blocked when OAuth refresh-token rotation invalidated the stored production session. F2–F5 were verified with offline/scripted synthetic providers, automated tests, typecheck and build only. The F2 executable boundary intentionally rejects prose-mixed tool requests as `INVALID_RESPONSE`; F3 bounded diagnostics did not capture raw provider output, so the exact malformed payload was not established. Any further native-provider contract work or live acceptance remains deferred and outside the current SCR-01 scope. |
 | CKI-02 — Premium Vault Intelligence Workspace | **Owner-accepted** — merged via PR #117 at `af912fd…`; controlled desktop installation verified | Dedicated full-page workspace in the existing shell: actual Vault statistics/distributions and metadata gaps; direct CKI-01 similar/shared relationship evidence with explicit recipe opening; preserved metadata recovery and batch safety; collection-wide image inventory with safe explicit image recovery. |
 | UI-01 — Recipe Grabber | **Owner-accepted** — merged via PR #118 at `1ec5845…`; controlled desktop installation verified at the exact merged commit | Full-page Signature Edition import and review workspace integrated into the existing shell: staged import/review flow, preserved URL/text/HTML import, sample links, progress and blocked-site fallback, editable recipe metadata, actual imagery and visual/Recipe Markdown previews, optional local image storage, Open in Editor, explicit Save to Vault and stale-async protection. Owner feedback on real-world extraction and saving is addressed by RGI-01. |
 | RGI-01 — Recipe Grabber Reliability | **Owner-accepted** — merged via PR #119 at `20de118473174c86d32c9fcdea5925d9881163c3`; controlled desktop installation verified | Reliable deterministic extraction from structured JSON-LD and common recipe-card markup; safe entity decoding; preserved ingredient alternatives and yield ranges; honest incomplete/access/network/provider/extraction outcomes; explicit review choices; natural Recipe Markdown wording; real-website compatibility benchmark. Controlled-installed at the exact merged main commit and owner-accepted. |
 | UI-02 — Signature Edition Recipe Editor & Creation Workspace | **Owner-accepted** — merged via PR #120 at `e5a3a21cd57d4f8f400ccc653a18f53a14fcc7b3`; installed and owner-accepted at the supplied baseline | Unified full-page Signature Edition authoring workspace for New Recipe and Edit Recipe inside the existing shell: editorial cookbook composition, theme-aware surfaces, desktop two-column and responsive mobile layouts, preserved Visual Editor and editable Recipe Markdown modes, natural Save Note to Vault language, lossless mode switching, and full preservation of recipe metadata, nutrition, imagery, yield/source fidelity, RGI-01 importer handoff and canonical Vault save boundaries. |
-| UI-03 — Signature Edition Recipe Index | **Active implementation milestone** on `feat/ui03-signature-recipe-index` | Modernizes the existing Dataview Table destination into an elegant, searchable and sortable editorial index over the one active Recipe Vault: theme-aware semantic tokens across all four themes, collection count, shared search/filter controls with visible clearable active filters, compact recipe photography with neutral placeholders, canonical numeric/duration sorting with honest missing/unrecognized values, preserved descriptive yields/rating provenance, accessible keyboard sort controls, responsive desktop/mobile layout without page-wide horizontal overflow, preserved recipe opening and direct Cooking Mode actions, and reused shared image-safety/Vault-asset contracts. Candidate branch only; no merge, installation, deployment or release. |
+| UI-03 — Signature Edition Recipe Index | **Owner-accepted** — merged via PR #121 at `4a4c0f67eeb54043eaff66d20d145111aa00418c`; installed and owner-accepted | Modernizes the existing Dataview Table destination into an elegant, searchable and sortable editorial index over the one active Recipe Vault: theme-aware semantic tokens across all four themes, collection count, shared search/filter controls with visible clearable active filters, compact recipe photography with neutral placeholders, canonical numeric/duration sorting with honest missing/unrecognized values, preserved descriptive yields/rating provenance, accessible keyboard sort controls, responsive desktop/mobile layout without page-wide horizontal overflow, preserved recipe opening and direct Cooking Mode actions, and reused shared image-safety/Vault-asset contracts. |
+| UI-03-F1 — Recipe Index owner acceptance polish | **Owner-accepted** — merged via PR #122 at `712fd361b3ed363d62e1ef70209198eb4b486cb1`; installed and owner-accepted at the supplied baseline | Repaired owner acceptance findings in the Recipe Index: one clean theme-aware search focus outline, constrained table tracks with readable wrapping and no clipped actions, and one index sorting authority with the redundant drawer Sort By hidden only on Recipe Index. |
+| SCR-01 — Conversational Recipe Reliability | **Active implementation milestone** on `fix/scr01-conversational-recipe-reliability`; candidate verified and pending independent audit | Unifies SHISO recipe creation in one continuous conversation: model-led `create_recipe_draft` handoff of the exact discussed recipe into the existing validated editable draft, preserved identity/corrections/yield/image intent, explicit save authorization and contextual confirmations, canonical Vault save/collision/readback, Image Atelier quote/confirmation/persistence, task continuity, cancellation/retry/ambiguity safety and conversation/Vault isolation. Automated/scripted verification only; no live-provider acceptance claim, merge, installation, deployment or release. |
 
 The think tank synthesis remains approved as forward direction. ACI nutrition,
 Nutrition refinement and SHISO live-provider work below are retained for
-program context and remain deferred outside the current UI-03 assignment.
+program context and remain deferred outside the current SCR-01 assignment.
 
 **Owner mandate: take the gloves off SHISO. Guard the data, not the intelligence.**
 SHISO is the culinary intelligence connecting TKC's features. Give it maximum
@@ -110,15 +131,16 @@ consolidates Claude, Astra, Dot and Muse's research into the target architecture
 culinary excellence standard, prompt experiments and acceptance benchmark.
 **One chef, one trusted executor. Optimize for time at the table, not time in the app.**
 
-**One active milestone at a time.** UI-03 — Signature Edition Recipe Index is
-the sole active implementation milestone on `feat/ui03-signature-recipe-index`.
-ACI nutrition work, CKI-01 live-provider acceptance, Nutrition and SHISO
-live-provider refinement, and unrelated SHISO changes remain deferred and are
-not in current implementation scope.
+**One active milestone at a time.** SCR-01 — Conversational Recipe Reliability
+is the sole active implementation milestone on
+`fix/scr01-conversational-recipe-reliability`. ACI nutrition work, CKI-01
+live-provider acceptance, Nutrition refinement, SHISO live-provider refinement
+and unrelated SHISO changes remain deferred and are not in current
+implementation scope.
 
 | Milestone | Status | Outcome |
 |---|---|---|
-| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in UI-03) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
+| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in SCR-01) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
 | ACI-02 — Unified SHISO Intelligence Foundation | Merged engineering via PR #98; live-provider acceptance not claimed | Establish the culinary core early, modular instructions, knowledge authorities, one continuous conversation and provider-neutral capability execution. Live-provider acceptance remains deferred. |
 | ACI-03 — Master Culinary Expertise | Merged engineering via PR #99; live-provider acceptance not claimed | Advance an already intelligent companion: professional judgment, creative composition, food science, troubleshooting, teaching and controlled local personalization. |
 | ACI-04 — Autonomous Research | Merged engineering via PR #100; live-provider acceptance not claimed | Independently investigate unfamiliar ingredients and techniques with authoritative evidence, bounded fallback and transparent uncertainty. |
@@ -151,6 +173,8 @@ Heirloom Rescue and Culinary Dojo remain future considerations, not launch scope
   engine, editable drafts, images, nutrition, historical conversations, task
   identity and write authorization. Keep manual New Recipe Note in the Vault.
   Specialized internal task states may remain; users should not manage them.
+  SCR-01 implements the unified conversational recipe-creation/draft handoff on
+  its active candidate branch; audit and owner acceptance remain pending.
 - **Spice Rack:** retired from the active and future roadmap. Do not build a
   replacement pantry inventory. Preserve SHISO's culinary spice knowledge.
   Any existing interface or code removal must be separately scoped, with user
