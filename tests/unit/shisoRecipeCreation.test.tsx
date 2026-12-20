@@ -67,6 +67,15 @@ async function send(text: string) {
   fireEvent.click(screen.getByText('Send'));
 }
 
+function draftText(): string {
+  return screen.getByTestId('shiso-created-recipe-draft').textContent ?? '';
+}
+
+async function openEdit(): Promise<void> {
+  fireEvent.click(screen.getByTestId('shiso-recipe-edit'));
+  await screen.findByTestId('shiso-recipe-editor');
+}
+
 describe('Create with Shiso', () => {
   it('saves and reopens a generated cookie recipe with intact ingredient lines and a readable nutrition basis', () => {
     const ingredients = [
@@ -127,7 +136,8 @@ describe('Create with Shiso', () => {
     await screen.findByTestId('shiso-created-recipe-draft');
     expect(save).not.toHaveBeenCalled();
     expect((bodies[0] as { constraints?: { servings?: number } }).constraints?.servings).toBe(6);
-    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(draftText()).toContain('Spicy Mexican Chicken Casserole');
+    expect(draftText()).toContain('Serves 6');
 
     await send('Make it dairy-free, add black beans, and change it to eight servings.');
     await waitFor(() => expect(bodies).toHaveLength(2));
@@ -135,8 +145,8 @@ describe('Create with Shiso', () => {
     expect((bodies[1] as { prompt?: string }).prompt).toContain('eight servings');
     expect((bodies[1] as { constraints?: { servings?: number } }).constraints?.servings).toBe(8);
     await screen.findAllByText(/I updated the existing/);
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('black beans');
-    expect(screen.getByDisplayValue('8')).toBeTruthy();
+    expect(draftText()).toContain('black beans');
+    expect(draftText()).toContain('Serves 8');
     expect(await screen.findAllByText(/nothing has been saved/i)).toHaveLength(2);
     expect(save).not.toHaveBeenCalled();
 
@@ -166,13 +176,13 @@ describe('Create with Shiso', () => {
 
     await send('Create a spicy Mexican chicken casserole for six people.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(draftText()).toContain('Spicy Mexican Chicken Casserole');
     expect(save).not.toHaveBeenCalled();
 
     await send('Make it dairy-free, add black beans, and change it to eight servings.');
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(screen.getByDisplayValue('8')).toBeTruthy();
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('black beans');
+    expect(draftText()).toContain('Serves 8');
+    expect(draftText()).toContain('black beans');
     expect(save).not.toHaveBeenCalled();
 
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
@@ -230,7 +240,7 @@ describe('Create with Shiso', () => {
         },
       },
     });
-    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(draftText()).toContain('Spicy Mexican Chicken Casserole');
     expect(screen.queryByText('Create with Shiso')).toBeNull();
   });
 
@@ -252,8 +262,8 @@ describe('Create with Shiso', () => {
     await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
     fireEvent.click(screen.getByText('open global'));
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
-    expect(screen.getByDisplayValue('6')).toBeTruthy();
+    expect(draftText()).toContain('Spicy Mexican Chicken Casserole');
+    expect(draftText()).toContain('Serves 6');
     expect(bodies).toHaveLength(1);
   });
 
@@ -290,7 +300,7 @@ describe('Create with Shiso', () => {
     fireEvent.click(screen.getByText('switch vault a'));
     fireEvent.click(screen.getByText('open global'));
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Spicy Mexican Chicken Casserole')).toBeTruthy();
+    expect(draftText()).toContain('Spicy Mexican Chicken Casserole');
     expect(bodies).toHaveLength(1);
   });
 
@@ -303,11 +313,11 @@ describe('Create with Shiso', () => {
     await screen.findByTestId('shiso-created-recipe-draft');
     await send('Add black beans and use eight servings.');
     await screen.findAllByText(/I updated the existing/);
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('black beans');
+    expect(draftText()).toContain('black beans');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     fireEvent.click(screen.getByText('Undo refinement'));
-    await waitFor(() => expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).not.toContain('black beans'));
-    expect(screen.getByDisplayValue('6')).toBeTruthy();
+    await waitFor(() => expect(draftText()).not.toContain('black beans'));
+    expect(draftText()).toContain('Serves 6');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     fireEvent.click(screen.getByTestId('shiso-created-save'));
     await screen.findByRole('alert');

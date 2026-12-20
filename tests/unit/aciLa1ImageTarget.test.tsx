@@ -247,7 +247,7 @@ describe('ACI-LA1 — exact recipe/image target continuity', () => {
     fireEvent.change(composer, { target: { value: 'Create me a recipe for Crispy Mango Habanero Wings, with image.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Crispy Mango Habanero Wings')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Crispy Mango Habanero Wings');
 
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     fireEvent.click(screen.getByTestId('shiso-created-save'));
@@ -258,7 +258,7 @@ describe('ACI-LA1 — exact recipe/image target continuity', () => {
 
     // The automatic image workflow for the saved recipe fails with the
     // provider-quota classification; retrying must use the SAME wings target.
-    await screen.findByText(/insufficient credits or quota/i);
+    await screen.findAllByText(/insufficient credits or quota/i);
     expect(net.generateBodies.length).toBeGreaterThanOrEqual(1);
     expect(net.generateBodies[0]?.['title']).toBe('Crispy Mango Habanero Wings');
 

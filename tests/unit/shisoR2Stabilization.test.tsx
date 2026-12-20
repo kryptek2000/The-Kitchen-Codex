@@ -84,9 +84,11 @@ function support(): RecipeImageRecoverySupport {
 
 interface Counters { recipeCalls: number; imageQuotes: number; imageGenerates: number; turns: number }
 
+const CREATION_PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+
 function creationNetwork(counters: Counters): NetworkAdapter {
   return {
-    post: async (path: string) => {
+    post: async (path: string, body?: unknown) => {
       if (path === '/api/recipes/generate') {
         counters.recipeCalls += 1;
         return { status: 200, ok: true, data: { draft: MANGO, provenance: { generated: true, providerId: 'fixture', model: 'fixture-model' } } };
@@ -99,7 +101,7 @@ function creationNetwork(counters: Counters): NetworkAdapter {
           data: {
             ok: true,
             kind: 'reply',
-            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            text: 'The requested image for Mango Habanero Wings is awaiting your explicit provider confirmation in the working recipe panel.',
             proposals: [],
             model_invocations_used: 1,
             tool_calls_used: 0,
@@ -126,6 +128,7 @@ function creationNetwork(counters: Counters): NetworkAdapter {
       }
       if (path === '/api/recipes/image/generate') {
         counters.imageGenerates += 1;
+        const record = (body ?? {}) as Record<string, unknown>;
         return {
           status: 200,
           ok: true,
@@ -134,7 +137,7 @@ function creationNetwork(counters: Counters): NetworkAdapter {
             contentType: 'image/png',
             provider: 'openrouter-image',
             model: 'google/gemini-2.5-flash-image',
-            recipeContentHash: 'a'.repeat(64),
+            recipeContentHash: String(record['recipeContentHash'] ?? ''),
             vaultSessionId: 'vault-session-stabilization',
             expiresAt: Date.now() + 60_000,
           },
@@ -143,6 +146,7 @@ function creationNetwork(counters: Counters): NetworkAdapter {
       return { status: 404, ok: false, data: {} };
     },
     get: async () => ({ status: 404, ok: false, data: {} }),
+    getBytes: async () => ({ status: 200, ok: true, bytes: CREATION_PNG, contentType: 'image/png' }),
     request: async () => ({ status: 404, ok: false, data: {} }),
   } as unknown as NetworkAdapter;
 }
@@ -180,6 +184,24 @@ function CreationHostInner({ network, settings, imageSupport, onSave, mode = 'cr
         settings={settings}
         imageRecovery={imageSupport}
         onSaveCreatedDraft={onSave}
+        onSaveWorkingRecipe={async (input) => {
+          const saved = await onSave(input.draft, input.provenance);
+          const recipe = saved ?? generatedDraftToObsidianRecipe({ draft: input.draft, provenance: input.provenance });
+          return {
+            recipe,
+            ...(input.stagedImage
+              ? {
+                  image: {
+                    imagePath: `Assets/${input.draft.title}.png`,
+                    provider: input.stagedImage.provider,
+                    model: input.stagedImage.model,
+                    generatedAt: '2026-11-29T12:00:00.000Z',
+                    registration: 'registered' as const,
+                  },
+                }
+              : {}),
+          };
+        }}
         nutritionSession={null}
         nutritionRows={[]}
         nutritionReviewRows={[]}
@@ -199,7 +221,7 @@ async function sendCreation(text: string) {
 }
 
 describe('SHISO R2 stabilization — creation with a requested image', () => {
-  it('retains image intent, answers the image question without regenerating, saves, and opens the existing confirmation', async () => {
+  it('opens the pre-save image quote, answers an image question without regenerating, and survives transcript re-entry without a stale quote', async () => {
     const counters: Counters = { recipeCalls: 0, imageQuotes: 0, imageGenerates: 0, turns: 0 };
     const settings = memorySettings();
     const imageSupport = support();
@@ -211,54 +233,45 @@ describe('SHISO R2 stabilization — creation with a requested image', () => {
     await sendCreation('Generate a recipe for Mango Habanero Wings, with recipe image.');
     await screen.findByTestId('shiso-created-recipe-draft');
     expect(counters.recipeCalls).toBe(1);
-    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
-    expect(screen.getByDisplayValue('Mango Habanero Wings')).toBeTruthy();
-
-    await sendCreation('why didnt you create the image too like I requested?');
-    await screen.findByText(/kept that request with this Mango Habanero Wings draft/i);
-    expect(counters.recipeCalls).toBe(1);
-    expect(screen.getByDisplayValue('Mango Habanero Wings')).toBeTruthy();
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('chicken wings');
-    expect(screen.queryByDisplayValue('Crispy Lemon-Paprika Chickpea Toasts')).toBeNull();
-
-    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    fireEvent.click(screen.getByTestId('shiso-created-save'));
-    await screen.findByTestId('shiso-image-panel');
-    await screen.findByText(/Awaiting confirmation/i);
-    const currentSaveStatus = screen.getByTestId('shiso-created-save-status');
-    expect(currentSaveStatus.textContent).toMatch(/image workflow status is shown in the image panel/i);
-    expect(currentSaveStatus.textContent).not.toMatch(/awaiting/i);
     expect(counters.imageQuotes).toBe(1);
     expect(counters.imageGenerates).toBe(0);
-    expect(screen.getByTestId('shiso-image-confirm')).toBeTruthy();
-    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Mango Habanero Wings');
+    await screen.findByTestId('shiso-image-confirm');
+    expect(onSave).not.toHaveBeenCalled();
 
-    // Switch transcripts and return: the same confirmation must be restored.
+    await sendCreation('why didnt you create the image too like I requested?');
+    await screen.findByText(/requested image for Mango Habanero Wings is awaiting your explicit provider confirmation/i);
+    expect(counters.recipeCalls).toBe(1);
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Mango Habanero Wings');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('chicken wings');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).not.toContain('Crispy Lemon-Paprika Chickpea Toasts');
+
+    // Switching transcripts drops the transient quote; returning restores the
+    // same unsaved working draft with its image intent intact (no stale token).
     fireEvent.click(screen.getByText('switch away'));
-    await waitFor(() => expect(screen.queryByTestId('shiso-image-panel')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
     fireEvent.click(screen.getByText('switch back'));
-    await waitFor(() => expect(screen.getByTestId('shiso-image-confirm')).toBeTruthy());
-    expect(screen.getByTestId('shiso-image-panel').textContent?.toLowerCase()).toContain('awaiting');
+    await waitFor(() => expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Mango Habanero Wings'));
+    expect(screen.queryByTestId('shiso-image-confirm')).toBeNull();
+    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
 
-    // Explicit confirmation performs exactly one provider call.
+    // A fresh explicit image action quotes again for the restored working recipe.
+    fireEvent.click(screen.getByTestId('shiso-recipe-generate-image'));
+    await waitFor(() => expect(counters.imageQuotes).toBe(2));
+    await screen.findByTestId('shiso-image-confirm');
     fireEvent.click(screen.getByTestId('shiso-image-confirm'));
     await waitFor(() => expect(counters.imageGenerates).toBe(1));
-    await screen.findByTestId('shiso-image-save');
+    await screen.findByTestId('shiso-image-preview');
 
-    // The unsaved preview is restored after another transcript switch too.
-    fireEvent.click(screen.getByText('switch away'));
-    await waitFor(() => expect(screen.queryByTestId('shiso-image-save')).toBeNull());
-    fireEvent.click(screen.getByText('switch back'));
-    await waitFor(() => expect(screen.getByTestId('shiso-image-save')).toBeTruthy());
-
-    // Cancel is not approval: no image save and no further provider call.
-    expect(counters.imageGenerates).toBe(1);
+    // Cancel is not approval: no save and no further provider call.
     fireEvent.click(screen.getByTestId('shiso-image-cancel'));
     await waitFor(() => expect(screen.queryByTestId('shiso-image-panel')).toBeNull());
     expect(counters.imageGenerates).toBe(1);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
-  it('keeps an image request with the correct draft in unified global Chat and preserves authorization', async () => {
+  it('keeps an image request with the correct draft in unified global Chat and commits the staged recipe + image together on explicit Save', async () => {
     const counters: Counters = { recipeCalls: 0, imageQuotes: 0, imageGenerates: 0, turns: 0 };
     const settings = memorySettings();
     const onSave = vi.fn(async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) =>
@@ -272,31 +285,33 @@ describe('SHISO R2 stabilization — creation with a requested image', () => {
     await sendCreation('Create Mango Habanero Wings with an image.');
     await screen.findByTestId('shiso-created-recipe-draft');
     expect(counters.recipeCalls).toBe(1);
-    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
-    expect(screen.getByDisplayValue('Mango Habanero Wings')).toBeTruthy();
-
-    await sendCreation('why didnt you create the image too like I requested?');
-    await screen.findByText(/kept that request with this Mango Habanero Wings draft/i);
-    expect(counters.recipeCalls).toBe(1);
-    expect(counters.turns).toBe(1);
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('chicken wings');
-
-    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    fireEvent.click(screen.getByTestId('shiso-created-save'));
-    await screen.findByTestId('shiso-image-panel');
-    await screen.findByText(/Awaiting confirmation/i);
     expect(counters.imageQuotes).toBe(1);
     expect(counters.imageGenerates).toBe(0);
-    expect(screen.getByTestId('shiso-image-confirm')).toBeTruthy();
-    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Mango Habanero Wings');
+    await screen.findByTestId('shiso-image-confirm');
+
+    await sendCreation('why didnt you create the image too like I requested?');
+    await screen.findByText(/requested image for Mango Habanero Wings is awaiting your explicit provider confirmation/i);
+    expect(counters.recipeCalls).toBe(1);
+    expect(counters.turns).toBe(1);
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('chicken wings');
+    expect(onSave).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('shiso-image-confirm'));
     await waitFor(() => expect(counters.imageGenerates).toBe(1));
-    await screen.findByTestId('shiso-image-save');
+    await screen.findByTestId('shiso-image-preview');
     expect(counters.imageGenerates).toBe(1);
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const status = await screen.findByTestId('shiso-created-save-status');
+    expect(status.textContent).toMatch(/Recipe saved successfully to the Vault/);
+    expect(status.textContent).toMatch(/Image saved to Assets\/Mango Habanero Wings\.png/);
   });
 
-  it('declining the image after save performs no provider call and no image save', async () => {
+  it('declining the image confirmation before save performs no provider call and lets explicit Save save the recipe without an image', async () => {
     const counters: Counters = { recipeCalls: 0, imageQuotes: 0, imageGenerates: 0, turns: 0 };
     const settings = memorySettings();
     const onSave = vi.fn(async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance) =>
@@ -307,12 +322,21 @@ describe('SHISO R2 stabilization — creation with a requested image', () => {
     await sendCreation('Create Mango Habanero Wings with an image.');
     await screen.findByTestId('shiso-created-recipe-draft');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    fireEvent.click(screen.getByTestId('shiso-created-save'));
-    await screen.findByTestId('shiso-image-cancel');
+    await screen.findByTestId('shiso-image-confirm');
+    expect(counters.imageQuotes).toBe(1);
+    expect(counters.imageGenerates).toBe(0);
+
     fireEvent.click(screen.getByTestId('shiso-image-cancel'));
     await waitFor(() => expect(screen.queryByTestId('shiso-image-panel')).toBeNull());
     expect(counters.imageGenerates).toBe(0);
-    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const status = await screen.findByTestId('shiso-created-save-status');
+    expect(status.textContent).toMatch(/Recipe saved successfully to the Vault/);
+    expect(status.textContent).not.toMatch(/Image saved to/);
+    expect(counters.imageGenerates).toBe(0);
   });
 });
 
@@ -342,7 +366,7 @@ function followUpNetwork(counters: Counters, inventoryCount: number, recipes: Ob
           data: {
             ok: true,
             kind: 'reply',
-            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            text: 'The requested image for Mango Habanero Wings is awaiting your explicit provider confirmation in the working recipe panel.',
             proposals: [],
             model_invocations_used: 1,
             tool_calls_used: 0,
@@ -499,12 +523,12 @@ describe('SHISO flagship reliability — creation task identity', () => {
     await screen.findAllByText(/instead of the requested "Fried Catfish"/i);
     expect(counters.recipeCalls).toBe(1);
     expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
-    expect(screen.queryByDisplayValue('Lemon-Paprika Chickpeas with Spinach and Yogurt')).toBeNull();
+    expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
 
     await sendCreation('try again');
     await screen.findByTestId('shiso-created-recipe-draft');
     expect(counters.recipeCalls).toBe(2);
-    expect(screen.getByDisplayValue('Southern Cornmeal-Fried Catfish')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Southern Cornmeal-Fried Catfish');
     expect(screen.getByTestId('shiso-created-task').textContent).toContain('Fried Catfish');
 
     await sendCreation('resume');
@@ -512,9 +536,9 @@ describe('SHISO flagship reliability — creation task identity', () => {
     expect(counters.recipeCalls).toBe(2);
 
     await sendCreation('image???');
-    await screen.findByText(/kept that request with this .*Catfish draft/i);
+    await screen.findByText(/kept that request with this .*Catfish working recipe/i);
     expect(counters.recipeCalls).toBe(2);
-    expect(screen.getByDisplayValue('Southern Cornmeal-Fried Catfish')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Southern Cornmeal-Fried Catfish');
     expect(screen.getByTestId('shiso-created-image-requested')).toBeTruthy();
   });
 });
@@ -659,7 +683,7 @@ describe('SHISO F1-B — culinary variation review', () => {
     fireEvent.click(screen.getByText('open create'));
     await sendCreation('Create a recipe for Tomato Soup.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Roasted Red Pepper Soup')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Roasted Red Pepper Soup');
     expect(screen.getByText(/culinary variation rather than a literal title match/i)).toBeTruthy();
     expect(screen.getByTestId('shiso-created-task').textContent).toContain('Tomato Soup');
     expect(counters.imageGenerates).toBe(0);
@@ -702,7 +726,7 @@ describe('SHISO F2-B — explicit ingredient enforcement', () => {
           data: {
             ok: true,
             kind: 'reply',
-            text: 'I kept that request with this Mango Habanero Wings draft. The recipe is still unsaved; the existing image workflow opens after you save it.',
+            text: 'The requested image for Mango Habanero Wings is awaiting your explicit provider confirmation in the working recipe panel.',
             proposals: [],
             model_invocations_used: 1,
             tool_calls_used: 0,
@@ -739,8 +763,8 @@ describe('SHISO F2-B — explicit ingredient enforcement', () => {
 
     await sendCreation('Replace the mushrooms with onions.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Tomato Soup')).toBeTruthy();
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('onions');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Tomato Soup');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('onions');
     expect(counters.recipeCalls).toBe(2);
     expect(screen.queryByText(/culinary variation rather than a literal title match/i)).toBeNull();
   });
@@ -754,7 +778,8 @@ describe('SHISO F2-B — explicit ingredient enforcement', () => {
     fireEvent.click(screen.getByText('open create'));
     await sendCreation('Create a recipe for Tomato Soup with onions.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    const ingredients = screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByTestId('shiso-recipe-edit'));
+    const ingredients = await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement;
     fireEvent.change(ingredients, { target: { value: '2 cups tomatoes' } });
     fireEvent.click(screen.getByTestId('shiso-created-save'));
     await screen.findAllByText(/explicitly required ingredient.*onions/i);
@@ -789,12 +814,12 @@ describe('SHISO F2-B — explicit ingredient enforcement', () => {
     fireEvent.click(screen.getByText('open create'));
     await sendCreation('Create a recipe for Tomato Soup with mushrooms.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('mushrooms');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('mushrooms');
 
     await sendCreation('Add onions.');
     await screen.findAllByText(/explicitly required ingredient.*onions/i);
     expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toContain('mushrooms');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('mushrooms');
     expect(onSave).not.toHaveBeenCalled();
     expect(counters.imageGenerates).toBe(0);
   });
@@ -813,15 +838,13 @@ describe('SHISO live owner acceptance correction — image status', () => {
     await sendCreation('Create a recipe for Mango Habanero Wings, with image.');
     await screen.findByTestId('shiso-created-recipe-draft');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    fireEvent.click(screen.getByTestId('shiso-created-save'));
     await screen.findByTestId('shiso-image-confirm');
-    expect(screen.getByTestId('shiso-created-save-status').textContent).not.toMatch(/awaiting/i);
     fireEvent.click(screen.getByTestId('shiso-image-confirm'));
-    await screen.findByTestId('shiso-image-save');
-    fireEvent.click(screen.getByTestId('shiso-image-save'));
-    await screen.findByText(/Image saved to Assets\/Mango Habanero Wings\.png/i);
-    const currentStatus = screen.getByTestId('shiso-created-save-status');
-    expect(currentStatus.textContent).toMatch(/image workflow status is shown in the image panel/i);
+    await screen.findByTestId('shiso-image-preview');
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    const currentStatus = await screen.findByTestId('shiso-created-save-status');
+    expect(currentStatus.textContent).toMatch(/Recipe saved successfully to the Vault/);
+    expect(currentStatus.textContent).toMatch(/Image saved to Assets\/Mango Habanero Wings\.png/);
     expect(currentStatus.textContent).not.toMatch(/awaiting/i);
     expect(screen.getByText(/^Saved$/i)).toBeTruthy();
   });
@@ -875,7 +898,7 @@ describe('SHISO live owner acceptance correction', () => {
     fireEvent.click(screen.getByText('open create'));
     await sendCreation('Create a recipe with image: Chicken and dumplings');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Homestyle Chicken and Drop Dumplings')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Homestyle Chicken and Drop Dumplings');
     expect(screen.getByTestId('shiso-created-task').textContent).toContain('Chicken and dumplings');
     expect(counters.recipeCalls).toBe(1);
   });
@@ -913,7 +936,7 @@ describe('SHISO live owner acceptance correction', () => {
 
     await sendCreation('Create a recipe for Lemon-Garlic Chickpeas.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Lemon-Garlic Chickpeas with Spinach and Feta')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Lemon-Garlic Chickpeas with Spinach and Feta');
     expect(counters.recipeCalls).toBe(callsAfterSave + 1);
   });
 });

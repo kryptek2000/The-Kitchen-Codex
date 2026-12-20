@@ -189,19 +189,22 @@ export function answerCreationQuestion(message: string, context: CreationQuestio
   const text = normalized(message).toLowerCase();
   const asksAboutImage = /\b(?:image|photo|picture|photograph)\b/.test(text);
   if (asksAboutImage) {
-    if (context.imageRequested && !context.draftSaved) {
-      return `You did ask for an image, and I kept that request with this ${context.title} draft. The recipe has not been saved yet, so the image step has not started and no image was generated. Your draft is unchanged. When you save it, I will open the existing image quote/confirmation step for this exact recipe.`;
-    }
     if (context.imageSaved) {
-      return `The image for ${context.title} was generated and saved through the image approval panel. The recipe and its image are both in the Vault.`;
+      return `The image for ${context.title} was generated and saved through the image approval workflow. The recipe and its image are both in the Vault.`;
     }
-    if (context.imagePreviewReady || context.imagePendingConfirmation) {
-      return `The requested image for ${context.title} is waiting in the image panel. Nothing has been saved automatically; review the panel and either approve the image or cancel it.`;
+    if (context.imagePreviewReady) {
+      return `The requested image for ${context.title} is staged as a preview in the working recipe. Nothing has been saved automatically; choose Save to Vault to commit the recipe and image together, or try the image again.`;
+    }
+    if (context.imagePendingConfirmation) {
+      return `The requested image for ${context.title} is awaiting your explicit provider confirmation in the working recipe. No provider call has been made yet; confirm there or ask me to try the image again.`;
+    }
+    if (context.imageRequested && !context.draftSaved) {
+      return `You did ask for an image, and I kept that request with this ${context.title} working recipe. No image has been generated or saved yet. Ask me to try the image again and I will prepare the image quote/confirmation before anything is saved.`;
     }
     if (context.draftSaved) {
-      return `The recipe ${context.title} was saved without an image. I have not generated or saved one. You can ask me to start the image step separately, and paid/variable providers will require your explicit confirmation first.`;
+      return `The recipe ${context.title} was saved without an image. I have not generated or saved one. You can ask me to try the image again for this exact saved recipe, and paid/variable providers will require your explicit confirmation first.`;
     }
-    return `The current ${context.title} draft did not include a confirmed image request, so no image was generated. Your draft is unchanged. If you want an image, ask for one and I will keep that request with the draft through saving.`;
+    return `The current ${context.title} working recipe did not include a confirmed image request, so no image was generated. Your recipe is unchanged. If you want an image, ask for one and I will stage it in the working recipe before saving.`;
   }
 
   if (/\bhow many\b/.test(text) && /\b(?:servings?|people|portions?)\b/.test(text) && context.servings !== undefined) {
@@ -238,9 +241,9 @@ export function answerCreationConversation(message: string, context: CreationQue
   const savedImage = context.imageSaved
     ? ' Its image is saved in the Vault.'
     : context.imagePendingConfirmation
-      ? ' Its image is waiting for your confirmation in the image panel.'
+      ? ' Its image is waiting for your confirmation in the working recipe.'
       : context.imagePreviewReady
-        ? ' Its image preview is waiting in the image panel.'
+        ? ' Its image preview is staged in the working recipe and is not saved yet.'
         : '';
   if (ACKNOWLEDGMENT.test(text)) {
     if (context.draftSaved) return `You're welcome. ${title} is saved in the Vault.${savedImage}`;
@@ -270,4 +273,19 @@ export function answerCreationConversation(message: string, context: CreationQue
     return `I kept your ${title} draft unchanged. Tell me what you'd like to refine, or ask a question about the draft.`;
   }
   return "I'm here. Tell me what you'd like to cook, and I'll only generate a recipe when you explicitly ask.";
+}
+
+
+/**
+ * UI-04: a natural-language retry of the CURRENT working recipe's image step.
+ * Bounded to an explicit image/photo/picture object so "try again" for an
+ * unrelated failed provider turn is never hijacked. The caller still binds the
+ * retry to the live working recipe identity/revision and existing authorization
+ * boundaries (fresh quote; one explicit confirmation per provider call).
+ */
+export function isImageRetryRequest(message: string): boolean {
+  const text = normalized(message).toLowerCase();
+  if (text.length === 0 || text.length > 120) return false;
+  return /^(?:please\s+|can you\s+|could you\s+)?(?:try|retry|attempt|generate|make|create|produce|render)\s+(?:the\s+|that\s+|this\s+|an?\s+)?(?:recipe\s+)?(?:image|photo|picture|photograph)(?:\s+again)?[.!?]?$/.test(text)
+    || /^(?:please\s+)?(?:try|retry)\s+(?:it|that)\s+again[.!]?$/.test(text);
 }
