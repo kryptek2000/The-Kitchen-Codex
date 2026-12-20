@@ -1302,6 +1302,9 @@ function boundContext(context: ShisoConversationContext): ShisoConversationConte
     recipe: context.recipe,
     nutrition: context.nutrition,
     ...(context.draft !== undefined ? { draft: context.draft } : {}),
+    ...(context.measurementPreference !== undefined
+      ? { measurementPreference: context.measurementPreference }
+      : {}),
     recipeKey: context.recipeKey,
     sessionIdentity: context.sessionIdentity,
   };

@@ -124,6 +124,14 @@ import {
   writeKitchenAuthoritySessionDenials,
 } from './application/kitchenAuthoritySessionDenials';
 import { hydrateAiSelections } from './application/aiSelection';
+import {
+  MEASUREMENT_PREFERENCE_SETTINGS_KEY,
+  saveMeasurementPreference,
+} from './application/measurementPreference';
+import {
+  normalizeMeasurementPreference,
+  type MeasurementPreference,
+} from './core/measurementPreference';
 import type { SettingsAdapter } from './application/adapters/SettingsAdapter';
 import {
   resolveUnresolvedRowsWithAi,
@@ -1333,6 +1341,10 @@ export default function App({
 
   // Theme State (persisted via SettingsAdapter; hydrated on mount)
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME_ID);
+  // UI-04-F1: persistent measurement preference for newly generated recipes.
+  const [measurementPreference, setMeasurementPreference] = useState<MeasurementPreference>('none');
+  const measurementPreferenceRef = useRef<MeasurementPreference>('none');
+  measurementPreferenceRef.current = measurementPreference;
   const [nutritionAuthorityRecord, setNutritionAuthorityRecord] = useState<ShisoNutritionAuthorityRecord | null>(null);
   const [kitchenAuthorityRecord, setKitchenAuthorityRecord] = useState<ShisoKitchenAuthorityRecord | null>(null);
   const [kitchenAuthorityEffective, setKitchenAuthorityEffective] = useState<{
@@ -2728,13 +2740,14 @@ export default function App({
     let cancelled = false;
     (async () => {
       try {
-        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory, savedKitchenAuthority] = await Promise.all([
+        const [savedTheme, savedTab, savedTimers, savedNutritionAuthority, savedNutritionHistory, savedKitchenAuthority, savedMeasurementPreference] = await Promise.all([
           settingsAdapter.get<ThemeId>('obsidian_vault_theme'),
           settingsAdapter.get<'grid' | 'dataview' | 'mealplan' | 'shopping' | 'themes' | 'providers'>('obsidian_active_tab'),
           settingsAdapter.get<ActiveTimer[]>('obsidian_active_cooking_timers'),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_AUTHORITY_SETTING),
           settingsAdapter.get<unknown>(SHISO_NUTRITION_HISTORY_SETTING),
           settingsAdapter.get<unknown>(SHISO_KITCHEN_AUTHORITY_SETTING),
+          settingsAdapter.get<unknown>(MEASUREMENT_PREFERENCE_SETTINGS_KEY),
         ]);
         if (cancelled) return;
         setTheme((cur) =>
@@ -2767,6 +2780,19 @@ export default function App({
         setNutritionAuthorityRecord(parseNutritionAuthorityRecord(savedNutritionAuthority));
         setNutritionChangeHistory(parseNutritionChangeHistory(savedNutritionHistory));
         setKitchenAuthorityRecord(parseKitchenAuthorityRecord(savedKitchenAuthority));
+        setMeasurementPreference((cur) =>
+          mergeHydratedSetting(
+            cur,
+            savedMeasurementPreference === 'us_customary'
+              || savedMeasurementPreference === 'metric'
+              || savedMeasurementPreference === 'none'
+              ? savedMeasurementPreference
+              : undefined,
+            (value) => value === 'none',
+            (value): value is MeasurementPreference =>
+              value === 'us_customary' || value === 'metric' || value === 'none'
+          )
+        );
       } catch (err) {
         console.warn('Failed to hydrate persisted settings:', err);
       } finally {
@@ -2796,6 +2822,20 @@ export default function App({
     return () => {
       cancelled = true;
     };
+  }, [settingsAdapter]);
+
+  const handleMeasurementPreferenceChange = useCallback(async (next: MeasurementPreference) => {
+    const normalized = normalizeMeasurementPreference(next);
+    const previous = measurementPreferenceRef.current;
+    measurementPreferenceRef.current = normalized;
+    setMeasurementPreference(normalized);
+    try {
+      await saveMeasurementPreference(settingsAdapter, normalized);
+    } catch (err) {
+      measurementPreferenceRef.current = previous;
+      setMeasurementPreference(previous);
+      throw err;
+    }
   }, [settingsAdapter]);
 
   // 3. UI Preferences to the SettingsAdapter (localStorage-backed)
@@ -7756,6 +7796,8 @@ export default function App({
         }
         onOpenWebGrabber={() => openRecipeGrabber()}
         onDirectVaultConnected={handleDirectVaultConnected}
+        measurementPreference={measurementPreference}
+        onMeasurementPreferenceChange={handleMeasurementPreferenceChange}
       />
 
       {/* About & Updates Modal */}
@@ -7839,6 +7881,7 @@ export default function App({
         nutritionSummary={shiso.snapshot?.summary ?? null}
         nutritionUnsaved={shiso.snapshot?.unsaved ?? false}
         settings={settingsAdapter}
+        measurementPreference={measurementPreference}
         onSaveCreatedDraft={async (draft: GeneratedRecipeDraft, provenance: GeneratedRecipeProvenance, preparedRecipe?: ObsidianRecipe) => {
           const recipeToSave = preparedRecipe ?? generatedDraftToObsidianRecipe({ draft, provenance });
           await handleSaveGeneratedRecipe(recipeToSave);

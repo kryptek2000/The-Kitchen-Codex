@@ -50,6 +50,13 @@ import {
   classifySaveIntent,
 } from "../../src/core/shiso/saveAuthorization.js";
 import { findLatestConversationalRecipeProposalEntry } from "../../src/application/shisoConversationalProposal.js";
+import {
+  isAppliedMeasurementPreference,
+  measurementPreferencePromptBlock,
+  normalizeMeasurementPreference,
+  parseExplicitMeasurementPreference,
+  type AppliedMeasurementPreference,
+} from "../../src/core/measurementPreference.js";
 
 import {
   SHISO_DECISION_SCHEMA,
@@ -480,11 +487,26 @@ function objectiveCore(core: string): string {
     .join('\n\n');
 }
 
+function shisoTurnMeasurementPreference(body: ShisoTurnRequestBody): AppliedMeasurementPreference | null {
+  const explicit = parseExplicitMeasurementPreference(body.user_message);
+  if (explicit !== null) return explicit;
+  // Never silently convert an already-existing working draft/recipe or a
+  // conversation bound to an existing Vault recipe. The owner must explicitly
+  // request a different system for this recipe.
+  if (body.context.draft || body.context.recipe) return null;
+  const stored = normalizeMeasurementPreference(body.context.measurementPreference);
+  return isAppliedMeasurementPreference(stored) ? stored : null;
+}
+
 export function buildShisoSystemPrompt(
   body: ShisoTurnRequestBody,
   variant: ShisoPromptVariant = 'craft',
 ): string {
-  if (variant === 'legacy') return SYSTEM_PROMPT;
+  const measurement = shisoTurnMeasurementPreference(body);
+  const measurementSection = measurement !== null
+    ? `\n\n${measurementPreferencePromptBlock(measurement)}`
+    : '';
+  if (variant === 'legacy') return `${SYSTEM_PROMPT}${measurementSection}`;
   const core = objectiveCore(variant === 'compact' ? SHISO_CORE_PROMPT : SHISO_CRAFT_CORE_PROMPT);
   const modules: string[] = [];
   if (shisoNeedsNutritionModule(body)) modules.push(SHISO_NUTRITION_MODULE);
@@ -492,7 +514,9 @@ export function buildShisoSystemPrompt(
   if (shisoNeedsKitchenModule(body)) modules.push(SHISO_KITCHEN_MODULE);
   if (shisoNeedsVaultModule(body)) modules.push(SHISO_VAULT_MODULE);
   const contracts = `${SHISO_OBJECTIVE_COMPLETION}\n\n${SHISO_CAPABILITY_CONTRACTS}\n\n${capabilityAvailabilitySection(body.available_tools)}`;
-  return modules.length > 0 ? `${core}\n\n${contracts}\n\n${modules.join('\n\n')}` : `${core}\n\n${contracts}`;
+  return modules.length > 0
+    ? `${core}\n\n${contracts}\n\n${modules.join('\n\n')}${measurementSection}`
+    : `${core}\n\n${contracts}${measurementSection}`;
 }
 
 /** The host's current IANA timezone, or UTC when the runtime cannot report one. */

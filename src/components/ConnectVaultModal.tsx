@@ -12,6 +12,7 @@ import {
   FileCode,
   HardDrive,
   Globe,
+  Ruler,
 } from 'lucide-react';
 import { ObsidianRecipe, VaultNote, VaultSyncStatus, MealPlanDay, ShoppingCategoryGroup } from '../types';
 import {
@@ -29,6 +30,11 @@ import type { VaultCollectionIntent } from '../core/vaultSession';
 import type { VaultCollectionImportStart } from '../utils/vaultAssets';
 import type { SignatureImportSummary } from '../application/starterCollection';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
+import {
+  MEASUREMENT_PREFERENCE_CHOICES,
+  measurementPreferenceLabel,
+  type MeasurementPreference,
+} from '../core/measurementPreference';
 
 interface ConnectVaultModalProps {
   isOpen: boolean;
@@ -77,6 +83,9 @@ interface ConnectVaultModalProps {
   /** Rejects additive results whose originating session is no longer active. */
   isCollectionOperationCurrent?: (token: unknown) => boolean;
   onOpenWebGrabber?: () => void;
+  /** UI-04-F1: persistent Measurement Preferences setting (existing SettingsAdapter-backed). */
+  measurementPreference?: MeasurementPreference;
+  onMeasurementPreferenceChange?: (preference: MeasurementPreference) => void | Promise<void>;
   /**
    * Receives the authoritative handle from the picker and performs the
    * adapter-backed Markdown load + separate asset pass (owned by App.tsx,
@@ -114,15 +123,18 @@ export function ConnectVaultModal({
   isCollectionOperationCurrent,
   onOpenWebGrabber,
   onDirectVaultConnected,
+  measurementPreference = 'none',
+  onMeasurementPreferenceChange,
 }: ConnectVaultModalProps) {
   const activeAssetScope = useVaultAssetScope();
-  const [activeTab, setActiveTab] = useState<'upload' | 'direct' | 'paste' | 'manage'>('upload');
+  const [activeTab, setActiveTab] = useState<'upload' | 'direct' | 'paste' | 'manage' | 'preferences'>('upload');
   const [dragOver, setDragOver] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [pasteContent, setPasteContent] = useState('');
   const [pasteTitle, setPasteTitle] = useState('');
   const [customVaultPath, setCustomVaultPath] = useState(vaultStatus.vaultPath || DEFAULT_VAULT_PATH);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [measurementSaving, setMeasurementSaving] = useState(false);
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
@@ -674,7 +686,28 @@ export function ConnectVaultModal({
     { id: 'direct' as const, label: 'Live Directory Sync', icon: FolderOpen },
     { id: 'paste' as const, label: 'Paste Markdown', icon: FileCode },
     { id: 'manage' as const, label: `Vault Stats (${recipes.length})`, icon: FolderTree },
+    { id: 'preferences' as const, label: 'Preferences', icon: Ruler },
   ];
+
+  const chooseMeasurementPreference = async (value: MeasurementPreference) => {
+    if (measurementSaving || value === measurementPreference || onMeasurementPreferenceChange === undefined) return;
+    setMeasurementSaving(true);
+    setStatusMessage(null);
+    try {
+      await onMeasurementPreferenceChange(value);
+      setStatusMessage({
+        type: 'success',
+        text: `Measurement preference saved: ${measurementPreferenceLabel(value)}. Newly generated recipes will use it automatically; existing, imported and already-approved recipes are unchanged.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'The measurement preference could not be saved. The previous preference remains active.',
+      });
+    } finally {
+      setMeasurementSaving(false);
+    }
+  };
 
   return (
     <div
@@ -1073,6 +1106,60 @@ export function ConnectVaultModal({
                   <span>Export Markdown</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {activeTab === 'preferences' && (
+            <div id="vault-panel-preferences" role="tabpanel" aria-labelledby="vault-tab-preferences" className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--text-primary,#F3F4F6)]">
+                  <Ruler className="h-4 w-4 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />
+                  <h3>Measurement Preferences</h3>
+                </div>
+                <p className="text-[12px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                  Choose how measurements are written in newly generated recipes in SHISO and AI Studio.
+                  Existing Vault recipes, imported recipes and already-approved working recipes are never rewritten.
+                  An explicit request for a different measurement system overrides this setting for that recipe.
+                </p>
+              </div>
+
+              <div role="radiogroup" aria-label="Measurement Preferences" className="grid gap-2.5 md:grid-cols-3">
+                {MEASUREMENT_PREFERENCE_CHOICES.map((option) => {
+                  const selected = measurementPreference === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={`${option.label} — ${option.description}`}
+                      data-testid={`measurement-preference-${option.value}`}
+                      disabled={measurementSaving}
+                      onClick={() => { void chooseMeasurementPreference(option.value); }}
+                      className={`flex min-h-[44px] flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors disabled:cursor-wait disabled:opacity-60 ${
+                        selected
+                          ? 'border-[var(--accent-text,#F59E0B)] bg-[var(--accent-subtle,rgba(245,158,11,0.12))]'
+                          : 'border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] hover:border-[var(--border-focus,rgba(245,158,11,0.4))]'
+                      }`}
+                    >
+                      <span className="flex w-full items-center justify-between gap-2">
+                        <span className="font-serif text-[15px] font-semibold text-[var(--text-primary,#F3F4F6)]">{option.label}</span>
+                        {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--accent-text,#F59E0B)]" aria-hidden="true" />}
+                      </span>
+                      <span className="text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">{option.description}</span>
+                      <ul className="space-y-1 text-[11px] leading-snug text-[var(--text-secondary,#9CA3AF)]">
+                        {option.details.map((detail) => (
+                          <li key={detail}>· {detail}</li>
+                        ))}
+                      </ul>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="rounded-xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-root,#0C0C0C)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                No preference keeps measurements as authored or generated, matching the existing behavior. Saved choices stay on this device through Vault Settings.
+              </p>
             </div>
           )}
         </div>

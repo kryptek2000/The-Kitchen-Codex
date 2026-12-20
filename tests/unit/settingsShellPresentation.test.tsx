@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { ThemesView } from '../../src/components/ThemesView';
 import { ConnectVaultModal } from '../../src/components/ConnectVaultModal';
@@ -117,6 +117,76 @@ describe('UD-2D.4 — Vault connection presentation', () => {
     uploadTab.focus();
     fireEvent.keyDown(uploadTab, { key: 'ArrowRight' });
     expect(screen.getByRole('tab', { name: /Live Directory Sync/i }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('persists Measurement Preferences through the existing Vault Settings modal with truthful status', async () => {
+    const onMeasurementPreferenceChange = vi.fn(async () => {});
+    const { unmount } = render(
+      <ConnectVaultModal
+        isOpen
+        onClose={vi.fn()}
+        vaultStatus={vaultStatus()}
+        setVaultStatus={vi.fn()}
+        recipes={[recipe('Roast Chicken')]}
+        setRecipes={vi.fn()}
+        setMealPlan={vi.fn()}
+        setShoppingCategories={vi.fn()}
+        setNotes={vi.fn()}
+        measurementPreference="metric"
+        onMeasurementPreferenceChange={onMeasurementPreferenceChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Preferences/i }));
+    const panel = document.getElementById('vault-panel-preferences')!;
+    expect(panel).toBeTruthy();
+    expect(within(panel).getByRole('heading', { name: 'Measurement Preferences' })).toBeTruthy();
+    expect(within(panel).getByRole('radio', { name: /US Customary/i }).getAttribute('aria-checked')).toBe('false');
+    expect(within(panel).getByRole('radio', { name: /Metric/i }).getAttribute('aria-checked')).toBe('true');
+    expect(within(panel).getByRole('radio', { name: /No preference/i }).getAttribute('aria-checked')).toBe('false');
+    expect(panel.textContent).toMatch(/pounds and ounces/i);
+    expect(panel.textContent).toMatch(/cups, teaspoons, tablespoons, fluid ounces/i);
+    expect(panel.textContent).toMatch(/kilograms and grams/i);
+    expect(panel.textContent).toMatch(/milliliters and liters/i);
+    expect(panel.textContent).toMatch(/Fahrenheit temperatures/i);
+    expect(panel.textContent).toMatch(/Celsius temperatures/i);
+    expect(panel.textContent).toMatch(/never rewritten/i);
+    expect(panel.textContent).toMatch(/explicit request/i);
+    expect(panel.textContent).toMatch(/stay on this device through Vault Settings/i);
+
+    // Selecting the active option is a no-op; selecting a different option
+    // saves through the App settings authority and reports the result.
+    fireEvent.click(within(panel).getByRole('radio', { name: /Metric/i }));
+    expect(onMeasurementPreferenceChange).not.toHaveBeenCalled();
+    fireEvent.click(within(panel).getByRole('radio', { name: /US Customary/i }));
+    expect(onMeasurementPreferenceChange).toHaveBeenCalledWith('us_customary');
+    await waitFor(() => expect(screen.getByText(/Measurement preference saved: US Customary/i)).toBeTruthy());
+    expect(screen.getByText(/existing, imported and already-approved recipes are unchanged/i)).toBeTruthy();
+    unmount();
+
+    // A rejected save keeps the previous controlled preference and reports
+    // honestly that it remains active.
+    const failingChange = vi.fn(async () => { throw new Error('quota'); });
+    render(
+      <ConnectVaultModal
+        isOpen
+        onClose={vi.fn()}
+        vaultStatus={vaultStatus()}
+        setVaultStatus={vi.fn()}
+        recipes={[]}
+        setRecipes={vi.fn()}
+        setMealPlan={vi.fn()}
+        setShoppingCategories={vi.fn()}
+        setNotes={vi.fn()}
+        measurementPreference="metric"
+        onMeasurementPreferenceChange={failingChange}
+      />
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /Preferences/i }));
+    fireEvent.click(screen.getByTestId('measurement-preference-us_customary'));
+    await waitFor(() => expect(screen.getByText(/measurement preference could not be saved/i)).toBeTruthy());
+    expect(screen.getByTestId('measurement-preference-metric').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('measurement-preference-us_customary').getAttribute('aria-checked')).toBe('false');
   });
 
   it('switches panels without losing the connection truth or the manage actions', () => {

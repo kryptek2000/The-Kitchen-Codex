@@ -240,6 +240,13 @@ import {
 } from '../application/shisoConversationalProposal';
 import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import { requestGeneratedRecipe, parseEditedDraftLines, CreateRecipeClientError } from '../utils/createForMe';
+import {
+  normalizeMeasurementPreference,
+  parseExplicitMeasurementPreference,
+  resolveGenerationMeasurementPreference,
+  type MeasurementPreference,
+} from '../core/measurementPreference';
+import { loadMeasurementPreference } from '../application/measurementPreference';
 import { normalizeGeneratedRecipeDraft, type GeneratedRecipeDraft, type GeneratedRecipeProvenance } from '../schema/generatedRecipe';
 import { GeneratedRecipePathCollisionError, GENERATED_RECIPE_COLLISION_MESSAGE, generatedDraftToObsidianRecipe } from '../application/createForMe';
 import { ShisoHistoryRail, type ShisoHistoryRailProps } from './ShisoHistoryRail';
@@ -451,6 +458,8 @@ export interface ShisoModalProps {
   readonly nutritionUnsaved: boolean;
   /** Local, device-scoped conversation persistence. Optional for isolated tests. */
   readonly settings?: SettingsAdapter;
+  /** UI-04-F1: persisted Measurement Preferences setting for newly generated recipes. */
+  readonly measurementPreference?: MeasurementPreference;
   /** Save adapter for a newly generated draft; the application owns persistence. */
   readonly onSaveCreatedDraft?: (
     draft: GeneratedRecipeDraft,
@@ -1327,6 +1336,7 @@ export function ShisoModal({
   nutritionSummary,
   nutritionUnsaved,
   settings,
+  measurementPreference,
   onSaveCreatedDraft,
   onSaveWorkingRecipe,
   presentation = 'modal',
@@ -4475,6 +4485,20 @@ export function ShisoModal({
       && workingAtTurnStart.savedRecipe === null
       && workingAtTurnStart.saveStatus !== 'saved';
     const hasSavedWorking = workingAtTurnStart?.savedRecipe !== null && workingAtTurnStart?.savedRecipe !== undefined;
+    const storedMeasurementPreference = measurementPreference !== undefined
+      ? normalizeMeasurementPreference(measurementPreference)
+      : settings !== undefined
+        ? await loadMeasurementPreference(settings)
+        : 'none';
+    const explicitTurnMeasurementPreference = parseExplicitMeasurementPreference(message);
+    // Stored preferences apply to newly generated recipes. An existing unsaved
+    // or already-approved working recipe, or a conversation bound to an
+    // existing Vault recipe, is never silently rewritten; an explicit request
+    // wins.
+    const contextMeasurementPreference = explicitTurnMeasurementPreference
+      ?? (!hasUnsavedWorking && !hasSavedWorking && recipeContext === null && storedMeasurementPreference !== 'none'
+        ? storedMeasurementPreference
+        : undefined);
     const imageRetryRequest = isImageRetryRequest(message);
     const hasCreationContext =
       createdDraft !== null ||
@@ -5001,7 +5025,15 @@ export function ShisoModal({
         const refiningExistingDraft = createdDraft !== null && creationClassification.kind !== 'create';
         const previous = refiningExistingDraft && createdDraft ? editableCreatedDraft() : undefined;
         const requestedServings = explicitServingCount(message);
-        const constraints = requestedServings === undefined ? {} : { servings: requestedServings };
+        const effectiveMeasurement = resolveGenerationMeasurementPreference({
+          stored: storedMeasurementPreference,
+          requestText: message,
+          isRefinement: refiningExistingDraft,
+        });
+        const constraints = {
+          ...(requestedServings !== undefined ? { servings: requestedServings } : {}),
+          ...(effectiveMeasurement !== null ? { measurementPreference: effectiveMeasurement } : {}),
+        };
         const result = await requestGeneratedRecipe(network, message, constraints, previous, controller.signal);
         const taskMatch = classifyDraftAgainstTask(creationTaskRef.current, result.draft);
         if (taskMatch.decision === 'reject') {
@@ -5338,6 +5370,7 @@ export function ShisoModal({
                 },
               }
             : {}),
+          ...(contextMeasurementPreference !== undefined ? { measurementPreference: contextMeasurementPreference } : {}),
           recipeKey,
           sessionIdentity,
         },
@@ -5487,6 +5520,7 @@ export function ShisoModal({
     ensureImageSessionForTarget, currentImageRefFor, readCurrentImageRevision, saveActiveImagePreview, imageState.phase,
     nutritionAuthority.enabled, nutritionAuthority.vaultScope, liveVaultLifecycle,
     requestKitchenApproval, cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval,
+    measurementPreference, settings,
   ]);
 
   /**
@@ -5889,12 +5923,12 @@ export function ShisoModal({
             </div>
           </header>
         ) : (
-        <header className="flex items-center justify-between px-5 py-3 border-b border-white/10">
-          <div className="flex items-center gap-2">
-            <ShisoAvatar form="compact" state={avatarState} className="kc-shiso-compact-avatar" />
-            <div>
-              <h2 className="text-sm font-bold text-gray-100">Chat with Shiso</h2>
-              <p className="text-[11px] text-gray-500">
+        <header className="kc-shiso-compact-head flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <ShisoAvatar form="compact" state={avatarState} className="kc-shiso-compact-avatar shrink-0" />
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-bold text-gray-100">Chat with Shiso</h2>
+              <p className="truncate text-[11px] text-gray-500">
                 {recipeContext === null
                   ? 'Advice · recipes · drafts · nutrition'
                   : `Context: ${recipeContext.title}`}
@@ -5902,7 +5936,7 @@ export function ShisoModal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <ShisoKitchenAutonomyPanel authority={kitchenAuthority} compact />
             {onExpandToWorkspace !== undefined && (
               <button
