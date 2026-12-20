@@ -19,6 +19,13 @@ import type { ObsidianRecipe } from '../types';
 import type { RecipeImageRecoveryState } from './recipeImageRecovery';
 import type { GeneratedImageSaveResult } from './recipeImageSave';
 import type { CreationTaskIdentity } from '../core/shiso/creationTaskIdentity';
+import type { ProposalDraftDifference } from './shisoConversationalProposal';
+
+/** Transparent review notice when a provider draft differed from the agreed proposal. */
+export interface ShisoConversionReview {
+  readonly summary: string;
+  readonly differences: readonly ProposalDraftDifference[];
+}
 
 /** Staged preview metadata captured from the server generation response. */
 export interface ShisoStagedRecipeImageSavePayload {
@@ -83,6 +90,8 @@ export interface ShisoWorkingRecipeRecord {
   readonly saveError: string | null;
   /** Truthful carried-over image failure note after saving a recipe without image. */
   readonly savedImageNote: string | null;
+  /** Provider drift kept out of the working recipe, awaiting transparent review. */
+  readonly conversionReview: ShisoConversionReview | null;
   readonly prior: ShisoWorkingRecipePrior | null;
   readonly stagedImage: ShisoWorkingRecipeImageState | null;
 }
@@ -158,6 +167,7 @@ export interface NewWorkingRecipeInput {
   readonly taskRequestedDish: string | null;
   readonly imageRequested: boolean;
   readonly prior?: ShisoWorkingRecipePrior | null;
+  readonly conversionReview?: ShisoConversionReview | null;
 }
 
 export function createWorkingRecipeRecord(input: NewWorkingRecipeInput): ShisoWorkingRecipeRecord {
@@ -176,6 +186,7 @@ export function createWorkingRecipeRecord(input: NewWorkingRecipeInput): ShisoWo
     saveMessage: null,
     saveError: null,
     savedImageNote: null,
+    conversionReview: input.conversionReview ?? null,
     prior: input.prior ?? null,
     stagedImage: null,
   });
@@ -188,6 +199,8 @@ export interface ReviseWorkingRecipeInput {
   readonly taskRequestedDish?: string | null;
   readonly imageRequested?: boolean;
   readonly prior?: ShisoWorkingRecipePrior | null;
+  /** Omit to clear any prior conversion-review notice on a user/refined revision. */
+  readonly conversionReview?: ShisoConversionReview | null;
 }
 
 /**
@@ -213,6 +226,7 @@ export function reviseWorkingRecipeRecord(
     saveStatus: 'unsaved',
     saveMessage: null,
     saveError: null,
+    conversionReview: input.conversionReview !== undefined ? input.conversionReview : null,
     prior: input.prior !== undefined ? input.prior : previous.prior,
     stagedImage: changed ? null : previous.stagedImage,
   };
@@ -235,6 +249,7 @@ export function withWorkingRecipeSaved(
     saveMessage: message,
     saveError: null,
     savedImageNote,
+    conversionReview: null,
     prior: null,
     stagedImage: record.stagedImage ? null : record.stagedImage,
   });
@@ -290,6 +305,7 @@ export function undoWorkingRecipeRefinement(
     saveStatus: 'unsaved' as const,
     saveMessage: null,
     saveError: null,
+    conversionReview: null,
     prior: null,
     stagedImage: null,
   });

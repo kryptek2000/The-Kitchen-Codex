@@ -234,6 +234,8 @@ import {
 import {
   draftMatchesProposal,
   findLatestConversationalRecipeProposal,
+  reconcileProviderDraftWithProposal,
+  summarizeConversationalConversionReview,
   type ConversationalRecipeProposal,
 } from '../application/shisoConversationalProposal';
 import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
@@ -272,6 +274,7 @@ import {
   withWorkingRecipeSaving,
   workingDraftFingerprint,
   type ReviseWorkingRecipeInput,
+  type ShisoConversionReview,
   type ShisoStagedRecipeImageSavePayload,
   type ShisoWorkingRecipeImageState,
   type ShisoWorkingRecipeRecord,
@@ -657,6 +660,20 @@ export function explicitServingCount(message: string): number | undefined {
   if (!raw) return undefined;
   const count = /^\d+$/.test(raw) ? Number(raw) : SERVING_WORDS[raw];
   return Number.isInteger(count) && count >= 1 && count <= 100 ? count : undefined;
+}
+
+function latestUserMessageText(
+  entries: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[],
+): string {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.role === 'user' && entry.text.trim().length > 0) return entry.text.trim();
+  }
+  return '';
+}
+
+function sameTaskRequestedDish(left: CreationTaskIdentity, right: CreationTaskIdentity): boolean {
+  return left.requestedDish.trim().toLowerCase() === right.requestedDish.trim().toLowerCase();
 }
 
 /** A compact, inspectable grant surface. It never grants anything by itself. */
@@ -4188,11 +4205,28 @@ export function ShisoModal({
     const previousTask = existing?.task ?? null;
     const previousProvenance = existing?.provenance ?? null;
     const updated = existing !== null;
+    const proposal = findLatestConversationalRecipeProposal(entriesRef.current);
+    const latestUserMessage = latestUserMessageText(entriesRef.current);
+    const authorizedServings = explicitServingCount(latestUserMessage) ?? null;
     // SCR-01-F1: trusted identity comes from the owner's explicit task or the
     // actual recipe proposal in this conversation — never from the provider's
     // draft title. If identity cannot be established reliably, fail closed
-    // before mutating any draft state or writing the Vault.
+    // before mutating any draft state or writing the Vault. When a matching
+    // proposal exists, the approved proposal (not the provider draft) is
+    // materialized into the working recipe; provider differences are kept as a
+    // transparent review finding.
     let trustedTask = previousTask;
+    let effectiveDraft = draft;
+    let conversionReview: ShisoConversionReview | null = null;
+    const reviewFromDifferences = (
+      proposalTitle: string,
+      differences: ReturnType<typeof reconcileProviderDraftWithProposal>['differences'],
+    ): ShisoConversionReview | null => differences.length === 0
+      ? null
+      : Object.freeze({
+          summary: summarizeConversationalConversionReview(proposalTitle, differences),
+          differences,
+        });
     if (trustedTask !== null) {
       const match = classifyDraftAgainstTask(trustedTask, draft);
       if (match.decision === 'reject') {
@@ -4201,8 +4235,29 @@ export function ShisoModal({
           `This draft conflicts with the active ${trustedTask.requestedDish} creation task. The existing draft was kept unchanged; explicitly name a new recipe to start a separate task.`,
         );
       }
+      const matchingProposal = proposal !== null && sameTaskRequestedDish(proposal.task, trustedTask)
+        ? proposal
+        : null;
+      // An explicit owner refinement on an existing unsaved draft is an
+      // intentional culinary change. Normal proposal conversion, approval or
+      // save turns keep the agreed proposal as the source of truth.
+      const intentionalRefinement = existing !== null
+        && classifyCreationMessage(latestUserMessage, true).kind === 'refine';
+      if (matchingProposal !== null && !intentionalRefinement) {
+        const reconciled = reconcileProviderDraftWithProposal(matchingProposal, draft, {
+          targetServings: authorizedServings,
+        });
+        if (reconciled.match.ok !== true) {
+          const failed = reconciled.match as Extract<typeof reconciled.match, { readonly ok: false }>;
+          return emptyFailure(failed.reason, failed.message);
+        }
+        if (reconciled.draft === null) {
+          return emptyFailure('content_conflict', `This draft does not preserve the ${matchingProposal.title} recipe agreed in this conversation. The conversation and any existing draft were kept unchanged; nothing was created or saved.`);
+        }
+        effectiveDraft = reconciled.draft;
+        conversionReview = reviewFromDifferences(matchingProposal.title, reconciled.differences);
+      }
     } else {
-      const proposal = findLatestConversationalRecipeProposal(entriesRef.current);
       if (proposal === null) {
         return emptyFailure(
           'identity_unverified',
@@ -4211,14 +4266,22 @@ export function ShisoModal({
             : 'I could not bind this draft to a complete recipe proposed in this conversation. The conversation was kept unchanged; nothing was created or saved.',
         );
       }
-      const proposalMatch = draftMatchesProposal(proposal, draft);
-      if (proposalMatch.ok !== true) {
-        const failed = proposalMatch as Extract<typeof proposalMatch, { readonly ok: false }>;
+      const reconciled = reconcileProviderDraftWithProposal(proposal, draft, {
+        targetServings: authorizedServings,
+      });
+      if (reconciled.match.ok !== true) {
+        const failed = reconciled.match as Extract<typeof reconciled.match, { readonly ok: false }>;
         return emptyFailure(failed.reason, failed.message);
       }
+      if (reconciled.draft === null) {
+        return emptyFailure('content_conflict', `This draft does not preserve the ${proposal.title} recipe agreed in this conversation. The conversation and any existing draft were kept unchanged; nothing was created or saved.`);
+      }
+      effectiveDraft = reconciled.draft;
+      conversionReview = reviewFromDifferences(proposal.title, reconciled.differences);
       trustedTask = proposal.task;
     }
     const task = trustedTask;
+    const materializedDraft = effectiveDraft;
     creationTaskRef.current = task;
     const provenance: GeneratedRecipeProvenance = input.provider !== null
       ? { generated: true, providerId: input.provider.providerId, model: input.provider.model }
@@ -4235,12 +4298,13 @@ export function ShisoModal({
         id: `wr-${++workingRecipeSequenceRef.current}`,
         conversationKey,
         vaultScope: scopeAtStart,
-        draft,
+        draft: materializedDraft,
         provenance,
         task,
         taskRequestedDish: task.requestedDish,
         imageRequested,
         prior: null,
+        conversionReview,
       });
       setWorkingRecipeState(record);
     } else {
@@ -4252,12 +4316,13 @@ export function ShisoModal({
         imageRequested: existing.imageRequested,
       };
       reviseWorkingRecipe({
-        draft,
+        draft: materializedDraft,
         provenance,
         task,
         taskRequestedDish: task.requestedDish,
         imageRequested,
         prior,
+        conversionReview,
       });
     }
 
@@ -4276,7 +4341,12 @@ export function ShisoModal({
     // paid providers need explicit confirmation and the owner explicitly saves
     // the verified recipe/image pair through the working-recipe Save action.
     if (input.saveAuthorized && !imageRequested && !input.signal?.aborted && stillCurrent()) {
-      const outcome = await saveCreatedDraftNow(stillCurrent, { draft, provenance, task, imageRequested });
+      const outcome = await saveCreatedDraftNow(stillCurrent, {
+        draft: materializedDraft,
+        provenance,
+        task,
+        imageRequested,
+      });
       saved = outcome.saved;
       savedRecipe = outcome.recipe;
       report = outcome.report;
@@ -4284,24 +4354,25 @@ export function ShisoModal({
     } else if (input.saveAuthorized && input.signal?.aborted) {
       saveError = 'The request was cancelled before saving; the validated draft was kept unsaved.';
     }
-    const countLabel = `${draft.ingredients.length} ingredient${draft.ingredients.length === 1 ? '' : 's'}, ${draft.steps.length} step${draft.steps.length === 1 ? '' : 's'}${draft.servings !== undefined ? `, serves ${draft.servings}` : ''}`;
+    const countLabel = `${materializedDraft.ingredients.length} ingredient${materializedDraft.ingredients.length === 1 ? '' : 's'}, ${materializedDraft.steps.length} step${materializedDraft.steps.length === 1 ? '' : 's'}${materializedDraft.servings !== undefined ? `, serves ${materializedDraft.servings}` : ''}`;
     const imageNote = imageWorkflowMessage !== null
       ? ` ${imageWorkflowMessage}`
       : imageRequested && !saved
         ? ' No image has been generated or saved yet.'
         : '';
-    const message = saved
-      ? `${updated ? 'Updated' : 'Created'} the validated "${draft.title}" recipe draft and saved it to the Vault.${report ? ` ${report}` : ''}`
-      : `${updated ? 'Updated' : 'Created'} the validated editable "${draft.title}" recipe draft (${countLabel}). It is UNSAVED.${imageNote}${saveError ? ` The save did not complete: ${saveError}` : ' Review or edit it, then save when ready.'}`;
+    const outcomeMessage = saved
+      ? `${updated ? 'Updated' : 'Created'} the validated "${materializedDraft.title}" recipe draft and saved it to the Vault.${report ? ` ${report}` : ''}`
+      : `${updated ? 'Updated' : 'Created'} the validated editable "${materializedDraft.title}" recipe draft (${countLabel}). It is UNSAVED.${imageNote}${saveError ? ` The save did not complete: ${saveError}` : ' Review or edit it, then save when ready.'}`;
+    const message = conversionReview !== null ? `${conversionReview.summary} ${outcomeMessage}` : outcomeMessage;
     return {
       ok: true,
       created: !updated,
       updated,
       saved,
-      title: draft.title,
-      servings: draft.servings ?? null,
-      ingredient_count: draft.ingredients.length,
-      step_count: draft.steps.length,
+      title: materializedDraft.title,
+      servings: materializedDraft.servings ?? null,
+      ingredient_count: materializedDraft.ingredients.length,
+      step_count: materializedDraft.steps.length,
       image_requested: imageRequested,
       ...(savedRecipe !== null ? { saved_recipe_id: savedRecipe.id } : {}),
       ...(imageWorkflowMessage !== null ? { image_workflow_message: imageWorkflowMessage } : {}),
@@ -5345,9 +5416,15 @@ export function ShisoModal({
         : undefined;
       // Do not let a provider's free-form reply claim that nutrition ran when
       // the application has no successful analysis observation to confirm it.
-      const confirmedMessage = launchedNutritionAnalysis && nutritionFinding?.ok !== true
+      const providerMessage = launchedNutritionAnalysis && nutritionFinding?.ok !== true
         ? `I could not confirm a completed nutrition analysis. ${nutritionFinding?.summary ?? 'SHISO did not run the recipe nutrition tool.'} No new nutrition totals are confirmed. You can retry or use the local source pass in Advanced Nutrition.`
         : outcome.message;
+      const turnReview = workingRecipeRef.current?.conversionReview ?? null;
+      const confirmedMessage = turnReview !== null
+        && outcome.toolsUsed.includes('create_recipe_draft')
+        && !providerMessage.includes(turnReview.summary)
+        ? `${providerMessage}\n\nConversion review: ${turnReview.summary}`
+        : providerMessage;
       const assistantEntryKey = `a${seq}`;
       setEntries((prev) => [
         ...prev,
@@ -5365,7 +5442,7 @@ export function ShisoModal({
       const draftForOffer = offerRecord !== null && offerRecord.savedRecipe === null && offerRecord.saveStatus !== 'saved'
         ? offerRecord.draft
         : null;
-      const offerIntent = classifyCreationSaveOffer(confirmedMessage);
+      const offerIntent = classifyCreationSaveOffer(providerMessage);
       if (
         offerIntent.offered
         && draftForOffer !== null

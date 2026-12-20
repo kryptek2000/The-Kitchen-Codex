@@ -1350,6 +1350,93 @@ describe('SCR-01-F1 — conversational recipe authority & identity repair', () =
     expect(String(failureObservation?.['message'] ?? '')).toMatch(/conflicts with the Cooked Shrimp/i);
   }, 160000);
 
+  it('materializes the approved proposal and discloses provider drift in quantities, units, optionality, yield and instructions', async () => {
+    const vault = await createVault('Disposable SCR-01 Conversion Review Vault');
+    const driftedSushi: GeneratedRecipeDraft = {
+      ...SUSHI_DRAFT,
+      description: 'Makes 4 rolls (about 32 pieces); serves 8.',
+      servings: 8,
+      ingredients: SUSHI_DRAFT.ingredients.map((ingredient) => {
+        if (ingredient.name === 'water') return { ...ingredient, amount: 2 };
+        if (ingredient.name === 'rice vinegar') return { ...ingredient, unit: 'cup' };
+        if (ingredient.name === 'cooked large shrimp') return { ...ingredient, amount: 4 };
+        if (ingredient.name === 'toasted sesame seeds') return { ...ingredient, optional: false };
+        return { ...ingredient };
+      }),
+      steps: SUSHI_DRAFT.steps.map((step, index) => index === 1
+        ? { ...step, text: 'Bake the rice in a hot oven for 45 minutes.' }
+        : { ...step }),
+    };
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: driftedSushi },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated editable draft.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /validated editable draft/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+
+    expect(harness.state.recipeGenerateCalls).toBe(0);
+    expect(vault.logs).toHaveLength(0);
+    expect(draftPanelText()).toContain('Serves 4');
+    expect(draftPanelText()).not.toContain('Serves 8');
+    const review = screen.getByTestId('shiso-conversion-review');
+    expect(review.textContent).toMatch(/yield\/servings/i);
+    expect(review.textContent).toMatch(/quantities/i);
+    expect(review.textContent).toMatch(/units/i);
+    expect(review.textContent).toMatch(/optionality/i);
+    expect(review.textContent).toMatch(/instructions/i);
+    expect(review.textContent).toMatch(/water: quantity 2 instead of agreed 1\.25/i);
+    expect(review.textContent).toMatch(/rice vinegar: unit cup instead of agreed tbsp/i);
+    expect(review.textContent).toMatch(/toasted sesame seeds: optionality required instead of agreed optional/i);
+    expect(review.textContent).toMatch(/yield\/servings: draft gave 8 servings; agreed proposal has serves 4/i);
+
+    const assistantBubbles = [...document.querySelectorAll('[data-shiso-bubble="assistant"]')]
+      .map((node) => node.textContent ?? '');
+    expect(assistantBubbles.some((text) => /Conversion review for "Cooked Shrimp, Avocado & Cucumber Sushi Rolls"/i.test(text))).toBe(true);
+    const createObservation = harness.turns[2]?.['observation'] as Record<string, unknown> | undefined;
+    expect(createObservation).toMatchObject({ tool: 'create_recipe_draft', ok: true });
+    expect(String(createObservation?.['summary'] ?? '')).toMatch(/Conversion review for "Cooked Shrimp/i);
+
+    await openDraftEditor();
+    const ingredientsText = (await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value;
+    const stepsText = (screen.getByLabelText(/Instructions · one step per line/) as HTMLTextAreaElement).value;
+    expect(ingredientsText).toContain('1.25 cup water');
+    expect(ingredientsText).toContain('1 tbsp rice vinegar');
+    expect(ingredientsText).toContain('8 cooked large shrimp, tails removed and sliced lengthwise');
+    expect(ingredientsText).toContain('1 tsp toasted sesame seeds (optional)');
+    expect(ingredientsText).not.toContain('2 cup water');
+    expect(ingredientsText).not.toContain('4 cooked large shrimp');
+    expect(stepsText).toContain('Combine rice and water in a saucepan, bring to a boil, cover, and cook over low heat for 15 minutes. Rest covered for 10 minutes.');
+    expect(stepsText).toContain('Roll firmly with the mat, then cut into 8 pieces.');
+    expect(stepsText).not.toContain('Bake the rice in a hot oven');
+    fireEvent.click(screen.getByTestId('shiso-recipe-edit-done'));
+
+    await app.send('and save to vault', /saved successfully to the Vault/i, 20000);
+    expect(vault.logs.filter((entry) => entry.path.endsWith(`${SUSHI_DRAFT.title}.md`))).toHaveLength(1);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    const saved = persisted.recipes.find((recipe) => recipe.title === SUSHI_DRAFT.title);
+    expect(saved?.servings).toBe(4);
+    expect(saved?.ingredients).toHaveLength(10);
+    expect(saved?.ingredients.map((ingredient) => ingredient.original)).toEqual(expect.arrayContaining([
+      '1.25 cup water',
+      '1 tbsp rice vinegar',
+      '8 cooked large shrimp tails removed and sliced lengthwise',
+      '1 tsp toasted sesame seeds (optional)',
+    ]));
+    expect(saved?.ingredients.some((ingredient) => ingredient.original.includes('4 cooked large shrimp'))).toBe(false);
+    expect(saved?.instructions).toHaveLength(6);
+    expect(saved?.instructions[1]?.text).toContain('Rest covered for 10 minutes');
+    expect(saved?.instructions.some((step) => step.text.includes('Bake the rice in a hot oven'))).toBe(false);
+  }, 160000);
+
   it('fails closed without a draft when no complete conversational proposal exists to establish identity', async () => {
     const vault = await createVault('Disposable SCR-01-F1 No Proposal Vault');
     const script = [
@@ -1413,7 +1500,14 @@ describe('SCR-01-F1 — conversational recipe authority & identity repair', () =
     expect(secondObservation).toMatchObject({ tool: 'create_recipe_draft', ok: true });
     expect((secondObservation?.['data'] as Record<string, unknown> | undefined)?.['saved']).toBe(false);
     expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
-    expect(draftPanelText()).toContain('Serves 8');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    // The second provider draft scaled the recipe without a user serving request.
+    // The approved proposal stays the source of truth and reports the drift.
+    expect(draftPanelText()).toContain('Serves 4');
+    expect(screen.getByTestId('shiso-created-recipe-draft').textContent).not.toContain('Serves 8');
+    const review = screen.getByTestId('shiso-conversion-review');
+    expect(review.textContent).toMatch(/yield\/servings/i);
+    expect(review.textContent).toMatch(/quantity/i);
   }, 160000);
 
   it('invalidates a pending save confirmation across conversation and Vault switches', async () => {
@@ -1701,11 +1795,15 @@ describe('SCR-01-F3 — provider-bound complete recipe context and end-to-end cr
 
     await screen.findByTestId('shiso-created-recipe-draft');
     expect(draftPanelText()).toContain(LONG_SUSHI_DRAFT.title);
-    expect(draftPanelText()).toContain('Serves 6');
+    // The agreed yield is a range (serves 4 to 6); the provider's invented
+    // single serving count was not applied, and the difference is disclosed.
+    expect(draftPanelText()).toContain('serves 4 to 6');
+    expect(draftPanelText()).not.toContain('Serves 6');
+    expect(screen.getByTestId('shiso-conversion-review').textContent).toMatch(/yield\/servings/i);
     await openDraftEditor();
     const ingredientsText = (await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value;
     const stepsText = (screen.getByLabelText(/Instructions · one step per line/) as HTMLTextAreaElement).value;
-    expect(ingredientsText).toContain('1 pound cooked lump crab meat, picked over for shells and flaked');
+    expect(ingredientsText).toContain('1 lb cooked lump crab meat, picked over for shells and flaked');
     expect(ingredientsText).toContain('1 tsp toasted sesame seeds');
     expect(stepsText).toContain('Roll firmly: lift the near edge of the mat and fold it over the filling');
     expect(stepsText).toContain('Cut each roll in half crosswise');

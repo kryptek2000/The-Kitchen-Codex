@@ -83,6 +83,50 @@ describe('UI-04 authoritative working recipe state', () => {
     expect(refined.record.saveStatus).toBe('unsaved');
   });
 
+  it('carries a conversion-review notice on creation and clears it on refinement, undo or save', () => {
+    const review = {
+      summary: 'Conversion review for "Roast Chicken": provider drift was kept out of the working recipe.',
+      differences: [{ kind: 'ingredient_quantity' as const, summary: 'lemon: quantity 2 instead of agreed 1.' }],
+    };
+    const initial = createWorkingRecipeRecord({
+      id: 'wr-review',
+      conversationKey: 'global:main',
+      vaultScope: 'vault:a',
+      draft: DRAFT,
+      provenance: { generated: true, providerId: 'fixture', model: 'fixture' },
+      task: null,
+      taskRequestedDish: 'Roast Chicken',
+      imageRequested: false,
+      conversionReview: review,
+    });
+    expect(initial.conversionReview).toEqual(review);
+    const refined = reviseWorkingRecipeRecord(initial, {
+      draft: { ...DRAFT, servings: 6 },
+      prior: { draft: DRAFT, provenance: initial.provenance, task: null, taskRequestedDish: 'Roast Chicken', imageRequested: false },
+    }).record;
+    expect(refined.conversionReview).toBeNull();
+    const restored = undoWorkingRecipeRefinement(refined);
+    expect(restored?.record.conversionReview).toBeNull();
+
+    const savedReview = createWorkingRecipeRecord({
+      id: 'wr-review-saved',
+      conversationKey: 'global:main',
+      vaultScope: 'vault:a',
+      draft: DRAFT,
+      provenance: { generated: true, providerId: 'fixture', model: 'fixture' },
+      task: null,
+      taskRequestedDish: 'Roast Chicken',
+      imageRequested: false,
+      conversionReview: review,
+    });
+    const saved = withWorkingRecipeSaved(
+      savedReview,
+      { id: 'roast.md', title: DRAFT.title } as unknown as ObsidianRecipe,
+      'Recipe saved successfully to the Vault.',
+    );
+    expect(saved.conversionReview).toBeNull();
+  });
+
   it('does not advance revision for identical content while preserving a valid staged preview', () => {
     const staged = withStagedImage(record(), previewState(1));
     const same = reviseWorkingRecipeRecord(staged, { draft: DRAFT });

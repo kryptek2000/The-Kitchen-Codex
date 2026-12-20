@@ -286,6 +286,25 @@ export function ShisoWorkingRecipeWorkspace({
             <div className="kc-studio-body">
               {draft.description && <p className="kc-studio-description">{draft.description}</p>}
 
+              {!isSaved && record.conversionReview !== null && (
+                <section
+                  data-testid="shiso-conversion-review"
+                  className="kc-studio-note kc-studio-note-warn"
+                  aria-label="Recipe conversion review"
+                  role="status"
+                >
+                  <strong>Recipe conversion review</strong>
+                  <p>{record.conversionReview.summary}</p>
+                  {record.conversionReview.differences.length > 0 && (
+                    <ul className="kc-studio-conversion-differences">
+                      {record.conversionReview.differences.map((difference, index) => (
+                        <li key={`${difference.kind}-${index}`}>{difference.summary}</li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+
               <div className="kc-studio-meta">
                 {draft.servings !== undefined && (
                   <span><Users className="h-3.5 w-3.5" aria-hidden="true" /> Serves {draft.servings}</span>

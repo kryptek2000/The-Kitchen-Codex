@@ -16,9 +16,14 @@ import {
 } from '../../src/core/shiso/creationIntent';
 import { classifyImageOperationRequest } from '../../src/core/shiso/imageGenerationAuthorization';
 import { createTaskIdentityFromDish } from '../../src/core/shiso/creationTaskIdentity';
+import type { GeneratedRecipeDraft } from '../../src/schema/generatedRecipe';
 import {
+  diffDraftAgainstProposal,
   draftMatchesProposal,
   extractConversationalRecipeProposal,
+  materializeConversationalRecipeProposal,
+  reconcileProviderDraftWithProposal,
+  summarizeConversationalConversionReview,
 } from '../../src/application/shisoConversationalProposal';
 
 const SUSHI_PROPOSAL = `Here is a complete Cooked Shrimp, Avocado & Cucumber Sushi Rolls recipe.
@@ -397,6 +402,126 @@ describe('SCR-01 — conversational creation contract', () => {
       }
       expect(draftMatchesProposal(proposal, REALISTIC_SUSHI_DRAFT)).toEqual({ ok: true });
     }
+  });
+
+  it('extracts a structured proposal and materializes it as the source of truth over provider drift', () => {
+    const proposal = extractConversationalRecipeProposal(REALISTIC_SUSHI_PROPOSAL);
+    expect(proposal).not.toBeNull();
+    if (proposal === null) return;
+    expect(proposal.yieldText).toBe('2 rolls (about 16 pieces), serves 4');
+    expect(proposal.servings).toBe(4);
+    expect(proposal.ingredients).toHaveLength(10);
+    expect(proposal.ingredients[0]).toMatchObject({
+      amount: 1,
+      unit: 'cup',
+      name: 'short-grain sushi rice',
+      optional: false,
+    });
+    expect(proposal.ingredients[1]).toMatchObject({
+      amount: 1.25,
+      unit: 'cup',
+      name: 'water',
+    });
+    expect(proposal.ingredients[9]).toMatchObject({
+      amount: 1,
+      unit: 'tsp',
+      name: 'toasted sesame seeds',
+      optional: true,
+    });
+    expect(proposal.instructions).toHaveLength(6);
+    expect(proposal.instructions[0]).toBe('Rinse the rice until the water runs mostly clear. Drain well.');
+
+    const drifted: GeneratedRecipeDraft = {
+      ...REALISTIC_SUSHI_DRAFT,
+      description: 'Makes 3 rolls; serves 8.',
+      servings: 8,
+      ingredients: REALISTIC_SUSHI_DRAFT.ingredients.map((ingredient) => {
+        if (ingredient.name === 'water') return { ...ingredient, amount: 2 };
+        if (ingredient.name === 'rice vinegar') return { ...ingredient, unit: 'cup' };
+        if (ingredient.name === 'toasted sesame seeds') return { ...ingredient, optional: false };
+        return { ...ingredient };
+      }),
+      steps: REALISTIC_SUSHI_DRAFT.steps.map((step, index) => index === 0
+        ? { text: 'Boil the rice in a large pot for 30 minutes.' }
+        : { ...step }),
+    };
+    const reconciled = reconcileProviderDraftWithProposal(proposal, drifted);
+    expect(reconciled.match).toEqual({ ok: true });
+    expect(reconciled.draft).not.toBeNull();
+    expect(reconciled.draft).toMatchObject({
+      title: REALISTIC_SUSHI_DRAFT.title,
+      description: '2 rolls (about 16 pieces), serves 4.',
+      servings: 4,
+    });
+    expect(reconciled.draft?.ingredients).toHaveLength(10);
+    expect(reconciled.draft?.ingredients).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'water', amount: 1.25, unit: 'cup' }),
+      expect.objectContaining({ name: 'rice vinegar', amount: 1, unit: 'tbsp' }),
+      expect.objectContaining({ name: 'toasted sesame seeds', amount: 1, unit: 'tsp', optional: true }),
+    ]));
+    expect(reconciled.draft?.steps[0]?.text).toBe('Rinse the rice until the water runs mostly clear. Drain well.');
+
+    const kinds = reconciled.differences.map((difference) => difference.kind);
+    expect(kinds).toEqual(expect.arrayContaining([
+      'yield',
+      'ingredient_quantity',
+      'ingredient_unit',
+      'ingredient_optionality',
+      'instructions',
+    ]));
+    const summaries = reconciled.differences.map((difference) => difference.summary).join(' ');
+    expect(summaries).toMatch(/water: quantity 2 instead of agreed 1\.25/);
+    expect(summaries).toMatch(/rice vinegar: unit cup instead of agreed tbsp/);
+    expect(summaries).toMatch(/toasted sesame seeds: optionality required instead of agreed optional/);
+    expect(summaries).toMatch(/Instruction 1: draft text "Boil the rice/);
+    expect(diffDraftAgainstProposal(proposal, drifted, reconciled.draft ?? undefined)).toEqual(reconciled.differences);
+    expect(summarizeConversationalConversionReview(proposal.title, reconciled.differences))
+      .toMatch(/conversion review.*quantities, units, optionality and instructions/i);
+  });
+
+  it('materializes unauthorized scaling as drift but applies an explicit owner serving change deterministically', () => {
+    const proposal = extractConversationalRecipeProposal(SUSHI_PROPOSAL);
+    expect(proposal).not.toBeNull();
+    if (proposal === null) return;
+    const scaledDraft: GeneratedRecipeDraft = {
+      ...DRAFT,
+      description: 'Makes 3 rolls; serves 6.',
+      servings: 6,
+      ingredients: DRAFT.ingredients.map((ingredient) => (
+        ingredient.amount !== undefined ? { ...ingredient, amount: ingredient.amount * 1.5 } : { ...ingredient }
+      )),
+    };
+
+    const unauthorized = reconcileProviderDraftWithProposal(proposal, scaledDraft);
+    expect(unauthorized.match).toEqual({ ok: true });
+    expect(unauthorized.draft?.servings).toBe(4);
+    expect(unauthorized.draft?.description).toBe('2 rolls, about 16 pieces (serves 4).');
+    expect(unauthorized.draft?.ingredients.find((ingredient) => ingredient.name === 'short-grain sushi rice')?.amount).toBe(1);
+    expect(unauthorized.draft?.ingredients.find((ingredient) => ingredient.name === 'cooked large shrimp')?.amount).toBe(8);
+    expect(unauthorized.differences.map((difference) => difference.kind)).toEqual(
+      expect.arrayContaining(['yield', 'ingredient_quantity']),
+    );
+
+    const authorized = reconcileProviderDraftWithProposal(proposal, scaledDraft, { targetServings: 6 });
+    expect(authorized.match).toEqual({ ok: true });
+    expect(authorized.differences).toEqual([]);
+    expect(authorized.draft?.servings).toBe(6);
+    expect(authorized.draft?.description).toContain('2 rolls, about 16 pieces (serves 4).');
+    expect(authorized.draft?.description).toContain('Scaled from 4 to 6 servings.');
+    expect(authorized.draft?.ingredients.find((ingredient) => ingredient.name === 'short-grain sushi rice')?.amount).toBe(1.5);
+    expect(authorized.draft?.ingredients.find((ingredient) => ingredient.name === 'cooked large shrimp')?.amount).toBe(12);
+    expect(authorized.draft?.ingredients.find((ingredient) => ingredient.name === 'toasted sesame seeds')).toMatchObject({
+      amount: 1.5,
+      optional: true,
+    });
+
+    // Direct materialization without a provider draft still canonicalizes units
+    // while preserving count units and unrepresentable range quantities.
+    const materialized = materializeConversationalRecipeProposal({
+      ...proposal,
+      ingredients: proposal.ingredients.map((ingredient) => ({ ...ingredient })),
+    });
+    expect(materialized.ingredients[0]).toMatchObject({ amount: 1, unit: 'cup', name: 'short-grain sushi rice' });
   });
 
   it('does not misclassify recipe creation or serving changes as image requests', () => {

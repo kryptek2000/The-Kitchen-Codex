@@ -8450,6 +8450,9 @@ summary:focus-visible,
 .kc-studio-timer { display: inline-block; margin-left: 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent-text, #F59E0B); }
 .kc-studio-note { margin: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08)); background: var(--bg-elevated, #1E1E1E); font-size: 11px; line-height: 1.5; color: var(--text-secondary, #9CA3AF); }
 .kc-studio-note-warn { border-color: var(--border-focus, rgba(245, 158, 11, 0.4)); background: var(--accent-subtle, rgba(245, 158, 11, 0.12)); color: var(--text-primary, #F3F4F6); }
+.kc-studio-note-warn strong { display: block; margin-bottom: 3px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text, #F59E0B); }
+.kc-studio-note-warn p { margin: 0; }
+.kc-studio-conversion-differences { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; color: var(--text-secondary, #9CA3AF); }
 .kc-studio-note-quiet strong { display: block; margin-bottom: 3px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text, #F59E0B); }
 .kc-studio-note-quiet p { margin: 0; }
 .kc-studio-image-panel { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; border: 1px solid var(--border-focus, rgba(245, 158, 11, 0.4)); background: color-mix(in srgb, var(--bg-elevated, #1E1E1E) 86%, var(--accent-subtle, rgba(245, 158, 11, 0.12))); }
