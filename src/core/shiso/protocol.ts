@@ -775,7 +775,7 @@ export interface ShisoRecipeDraftOutcome {
   readonly saved_recipe_id?: string;
   readonly image_workflow_message?: string;
   readonly message: string;
-  readonly code?: 'invalid_draft' | 'no_owner' | 'stale_context' | 'identity_conflict';
+  readonly code?: 'invalid_draft' | 'no_owner' | 'stale_context' | 'identity_conflict' | 'identity_unverified' | 'content_conflict';
 }
 
 // ---------------------------------------------------------------------------

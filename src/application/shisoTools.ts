@@ -417,7 +417,17 @@ export interface ShisoToolContext {
   }) => Promise<ShisoRecipeDraftOutcome>) | undefined;
   /** Trusted current-turn image intent captured from the raw user message. */
   readonly turnImageRequested?: boolean | undefined;
-  /** Trusted current-turn creation save authorization; never model-supplied. */
+  /**
+   * SCR-01-F1. Application-owned, single-use creation-save authorization bound
+   * to the exact normalized draft being handed over (and behind it to the
+   * current conversation, Vault and draft revision/proposal). The application
+   * claims and consumes it once; the model never supplies it.
+   */
+  readonly consumeCreationSaveAuthorization?: ((draft: GeneratedRecipeDraft) => boolean) | undefined;
+  /**
+   * Legacy boolean form kept for isolated executor probes. It is consumed at
+   * most once per context object; mounted surfaces use the bound callback.
+   */
   readonly turnSaveAuthorized?: boolean | undefined;
   /** Actual provider/model selected for this conversational decision. */
   readonly turnProvider?: { readonly providerId: string; readonly model: string } | undefined;
@@ -4395,6 +4405,9 @@ async function applyNutritionReview(ctx: ShisoToolContext): Promise<ShisoObserva
   });
 }
 
+/** Legacy unbound boolean contexts are also single-use at the executor boundary. */
+const LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS = new WeakSet<ShisoToolContext>();
+
 async function createRecipeDraft(
   ctx: ShisoToolContext,
   rawDraft: unknown,
@@ -4425,13 +4438,28 @@ async function createRecipeDraft(
       `${detail} Nothing was created or saved; the existing draft or conversation recipe was kept.`,
     );
   }
+  const restrictionsAllow = ctx.turnRestrictions?.prohibitSave !== true;
+  let saveAuthorized = false;
+  if (restrictionsAllow && !LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.has(ctx)) {
+    if (ctx.consumeCreationSaveAuthorization !== undefined) {
+      LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.add(ctx);
+      try {
+        saveAuthorized = ctx.consumeCreationSaveAuthorization(draft) === true;
+      } catch {
+        saveAuthorized = false;
+      }
+    } else if (ctx.turnSaveAuthorized === true) {
+      LEGACY_CONSUMED_CREATION_SAVE_CONTEXTS.add(ctx);
+      saveAuthorized = true;
+    }
+  }
   let outcome: ShisoRecipeDraftOutcome;
   try {
     outcome = await ctx.createRecipeDraft({
       draft,
       provider: ctx.turnProvider ?? null,
       imageRequested: ctx.turnImageRequested === true,
-      saveAuthorized: ctx.turnSaveAuthorized === true && ctx.turnRestrictions?.prohibitSave !== true,
+      saveAuthorized,
       ...(signal !== undefined ? { signal } : {}),
     });
   } catch {
@@ -4447,7 +4475,7 @@ async function createRecipeDraft(
         ? 'invalid_arguments'
         : outcome.code === 'stale_context'
           ? 'vault_changed'
-          : outcome.code === 'identity_conflict'
+          : outcome.code === 'identity_conflict' || outcome.code === 'identity_unverified' || outcome.code === 'content_conflict'
             ? 'edit_rejected'
             : 'no_edit_owner';
     return fail('create_recipe_draft', code, outcome.message);

@@ -693,7 +693,7 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     const app3 = await mountApp(harness3.network, vault3.title);
     await app3.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
     await app3.send('What can you do with that?', /Would you like me to proceed\?/i);
-    await app3.send('Get it done.', /Done — the sushi rolls recipe is saved\./i, 20000);
+    await app3.send('Get it done and save it.', /Done — the sushi rolls recipe is saved\./i, 20000);
     expect(vault3.logs).toHaveLength(1);
     expect(vault3.logs[0]?.path).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls.md');
     const obs3 = harness3.turns[3]?.['observation'] as Record<string, unknown> | undefined;
@@ -1009,6 +1009,7 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     }
 
     const harness = scriptedNetwork([
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
       providerReply({
         kind: 'tool_request',
         tool: 'create_recipe_draft',
@@ -1025,6 +1026,10 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     );
     fireEvent.click(screen.getByText('open scoped shiso'));
     const composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Tell me about sushi rolls.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText(/Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     fireEvent.change(composer, { target: { value: 'That looks good. Make it a recipe.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByTestId('shiso-created-recipe-draft', {}, { timeout: 15000 });
@@ -1061,8 +1066,8 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     resetShisoConversationIndexForTests();
     await hydrateAiSelections(settings);
     const pending = deferred<{ status: number; ok: boolean; data: unknown }>();
-    const staleHarness = scriptedNetwork([], {
-      turnOverride: (_body, index) => index === 0 ? pending.promise : undefined,
+    const staleHarness = scriptedNetwork([providerReply({ kind: 'reply', text: SUSHI_PROSE })], {
+      turnOverride: (_body, index) => index === 1 ? pending.promise : undefined,
     });
     render(
       <ShisoEntryProvider>
@@ -1071,9 +1076,13 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     );
     fireEvent.click(screen.getByText('open scoped shiso'));
     const staleComposer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    fireEvent.change(staleComposer, { target: { value: 'Tell me about sushi rolls.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText(/Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     fireEvent.change(staleComposer, { target: { value: 'That looks good. Make it a recipe.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(staleHarness.turns).toHaveLength(1));
+    await waitFor(() => expect(staleHarness.turns).toHaveLength(2));
     fireEvent.click(screen.getByLabelText('Close Shiso'));
     fireEvent.click(screen.getByText('switch conversation b'));
     fireEvent.click(screen.getByText('open scoped shiso'));
@@ -1090,6 +1099,333 @@ describe('SCR-01 conversational recipe reliability — real App + disposable Vau
     });
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
-    expect(staleHarness.turns).toHaveLength(1);
+    expect(staleHarness.turns).toHaveLength(2);
   }, 160000);
+});
+
+describe('SCR-01-F1 — conversational recipe authority & identity repair', () => {
+  it('never authorizes a save from an affirmative reply to unrelated, negated or conditional assistant prose', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 Prose Offer Vault');
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'You can save this later. Would you like me to make it spicier?' }),
+      providerReply({ kind: 'reply', text: 'I will not save this unless you ask. Would you like me to make it spicier?' }),
+      providerReply({ kind: 'reply', text: 'If you approve, I can save this later. Would you like me to make it spicier?' }),
+      providerReply({ kind: 'reply', text: 'I kept the recipe unsaved.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /Would you like me to make it spicier\?/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    await app.send('Yes.', /I will not save this unless you ask/i, 20000);
+    await app.send('Yes.', /If you approve, I can save this later/i, 20000);
+    await app.send('Yes.', /I kept the recipe unsaved/i, 20000);
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.recipeGenerateCalls).toBe(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
+  }, 160000);
+
+  it('rejects stale and context-changed save offers after a new turn or a draft edit', async () => {
+    // Stale offer after an unrelated intervening turn.
+    const vault = await createVault('Disposable SCR-01-F1 Stale Offer Vault');
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated draft. Would you like me to save it to your Vault?' }),
+      providerReply({ kind: 'reply', text: 'It serves four.' }),
+      providerReply({ kind: 'reply', text: 'Nothing was saved.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /Would you like me to save it to your Vault\?/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    await app.send('How many servings is it?', /It serves four/i, 20000);
+    await app.send('Go ahead.', /Nothing was saved/i, 20000);
+    expect(vault.logs).toHaveLength(0);
+    expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
+    cleanup();
+
+    // A draft edit changes the bound revision and invalidates the pending offer.
+    settings = memorySettings();
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
+    await hydrateAiSelections(settings);
+    const vault2 = await createVault('Disposable SCR-01-F1 Edited Draft Vault');
+    const script2 = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated draft. Would you like me to save it to your Vault?' }),
+      providerReply({ kind: 'reply', text: 'The edited draft is still unsaved.' }),
+    ];
+    const harness2 = scriptedNetwork(script2);
+    const app2 = await mountApp(harness2.network, vault2.title);
+    await app2.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app2.send('That looks good. Make it a recipe.', /Would you like me to save it to your Vault\?/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    const titleInput = screen.getByDisplayValue(SUSHI_DRAFT.title);
+    fireEvent.change(titleInput, { target: { value: 'My Edited Sushi' } });
+    await app2.send('Go ahead.', /The edited draft is still unsaved/i, 20000);
+    expect(vault2.logs).toHaveLength(0);
+    expect(screen.getByDisplayValue('My Edited Sushi')).toBeTruthy();
+  }, 180000);
+
+  it('rejects conditional or ambiguous direct save commands and keeps explicit compound commands working', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 Conditional Save Vault');
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated draft; nothing has been saved.' }),
+      providerReply({ kind: 'reply', text: 'I did not save the conditional draft.' }),
+      providerReply({ kind: 'reply', text: 'I did not save the withdrawn draft.' }),
+      providerReply({ kind: 'reply', text: 'I did not save the ambiguous draft.' }),
+      providerReply({ kind: 'reply', text: 'I did not save the alternative draft.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /nothing has been saved/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    const rejectedCommands: ReadonlyArray<readonly [string, RegExp]> = [
+      ['If it looks good, save it.', /I did not save the conditional draft/i],
+      ['Save it, unless I change my mind.', /I did not save the withdrawn draft/i],
+      ['Maybe save it?', /I did not save the ambiguous draft/i],
+      ['Save it or not.', /I did not save the alternative draft/i],
+    ];
+    for (const [command, expected] of rejectedCommands) {
+      await app.send(command, expected, 20000);
+    }
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
+    // An explicit owner command still saves immediately without another confirmation.
+    await app.send('and save to vault', /Recipe saved successfully to the Vault/i, 20000);
+    expect(vault.logs).toHaveLength(1);
+    expect(vault.logs[0]?.path).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls.md');
+  }, 180000);
+
+  it('rejects an incorrect provider recipe for the agreed sushi proposal with zero draft or Vault writes', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 Wrong Recipe Vault');
+    const chocolateCake = {
+      title: 'Chocolate Cake',
+      description: 'A rich chocolate layer cake.',
+      servings: 8,
+      ingredients: [
+        { amount: 2, unit: 'cup', name: 'all-purpose flour' },
+        { amount: 1, unit: 'cup', name: 'sugar' },
+        { amount: 0.75, unit: 'cup', name: 'cocoa powder' },
+      ],
+      steps: [{ text: 'Bake the chocolate cake until a tester comes out clean.' }],
+    };
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: chocolateCake },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I could not create that draft; nothing was saved.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('Make it a recipe and save it.', /conflicts with the Cooked Shrimp/i, 20000);
+    expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
+    expect(screen.queryByDisplayValue('Chocolate Cake')).toBeNull();
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    expect(document.body.textContent).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    expect(persisted.recipes.map((recipe) => recipe.title)).toEqual(['Placeholder']);
+    const failureObservation = harness.turns[2]?.['observation'] as Record<string, unknown> | undefined;
+    expect(failureObservation).toMatchObject({ tool: 'create_recipe_draft', ok: false });
+    expect(String(failureObservation?.['message'] ?? '')).toMatch(/conflicts with the Cooked Shrimp/i);
+  }, 160000);
+
+  it('fails closed without a draft when no complete conversational proposal exists to establish identity', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 No Proposal Vault');
+    const script = [
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'This reply is not allowed to replace the failure report.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('That looks good. Make it a recipe.', /could not bind this draft to a complete recipe proposed/i, 20000);
+    expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
+    expect(screen.queryByDisplayValue(SUSHI_DRAFT.title)).toBeNull();
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    expect(persisted.recipes.map((recipe) => recipe.title)).toEqual(['Placeholder']);
+  }, 120000);
+
+  it('consumes one creation-save grant on the first distinct tool draft and writes no second recipe', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 Single Use Grant Vault');
+    const scaledSushi = {
+      ...SUSHI_DRAFT,
+      description: 'Makes 4 rolls (about 32 pieces); serves 8.',
+      servings: 8,
+      ingredients: SUSHI_DRAFT.ingredients.map((ingredient) => (
+        ingredient.amount !== undefined ? { ...ingredient, amount: ingredient.amount * 2 } : { ...ingredient }
+      )),
+    };
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: scaledSushi },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'The recipe request was handled.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('Make it a recipe and save it.', /The recipe request was handled/i, 30000);
+    expect(vault.logs).toHaveLength(1);
+    expect(vault.logs[0]?.path).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls.md');
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    const saved = persisted.recipes.find((recipe) => recipe.title === SUSHI_DRAFT.title);
+    expect(saved?.servings).toBe(4);
+    expect(saved?.ingredients).toHaveLength(10);
+    expect(harness.state.recipeGenerateCalls).toBe(0);
+    const secondObservation = harness.turns[3]?.['observation'] as Record<string, unknown> | undefined;
+    expect(secondObservation).toMatchObject({ tool: 'create_recipe_draft', ok: true });
+    expect((secondObservation?.['data'] as Record<string, unknown> | undefined)?.['saved']).toBe(false);
+    expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
+    expect(screen.getByDisplayValue('8')).toBeTruthy();
+  }, 160000);
+
+  it('invalidates a pending save confirmation across conversation and Vault switches', async () => {
+    const vault = await createVault('Disposable SCR-01-F1 Pending Scope Vault');
+    const saveSpy = vi.fn(async () => undefined);
+    function PendingScopeHost({
+      network,
+      settings: hostSettings,
+    }: {
+      readonly network: NetworkAdapter;
+      readonly settings: SettingsAdapter;
+    }) {
+      const shiso = useShiso();
+      const [scope, setScope] = useState('vault:a');
+      const [conversation, setConversation] = useState('global:main');
+      return (
+        <>
+          <button type="button" onClick={() => shiso.open('global')}>open scoped shiso</button>
+          <button type="button" onClick={() => setScope('vault:b')}>switch vault b</button>
+          <button type="button" onClick={() => setScope('vault:a')}>switch vault a</button>
+          <button type="button" onClick={() => setConversation('global:other')}>switch conversation b</button>
+          <button type="button" onClick={() => setConversation('global:main')}>switch conversation a</button>
+          <ShisoModal
+            isOpen={shiso.isOpen}
+            onClose={shiso.close}
+            network={network}
+            recipe={null}
+            activeConversationKeyOverride={conversation}
+            vaultScope={scope}
+            settings={hostSettings}
+            nutritionSession={null}
+            nutritionRows={[]}
+            nutritionReviewRows={[]}
+            nutritionSummary={null}
+            nutritionUnsaved={false}
+            onSaveCreatedDraft={saveSpy}
+          />
+        </>
+      );
+    }
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'Would you like me to save this draft to your Vault?' }),
+      providerReply({ kind: 'reply', text: 'This draft remains unsaved after the conversation changed.' }),
+      providerReply({ kind: 'reply', text: 'Would you like me to save this draft to your Vault?' }),
+      providerReply({ kind: 'reply', text: 'This draft remains unsaved after the Vault changed.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    render(
+      <ShisoEntryProvider>
+        <PendingScopeHost network={harness.network} settings={settings} />
+      </ShisoEntryProvider>,
+    );
+    fireEvent.click(screen.getByText('open scoped shiso'));
+    let composer = await screen.findByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    const send = async (text: string, expected: RegExp) => {
+      fireEvent.change(composer, { target: { value: text } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await screen.findByText(expected, {}, { timeout: 20000 });
+      await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), { timeout: 20000 });
+    };
+    await send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await send('That looks good. Make it a recipe.', /Would you like me to save this draft to your Vault\?/i);
+    await screen.findByTestId('shiso-created-recipe-draft');
+
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    fireEvent.click(screen.getByText('switch conversation b'));
+    fireEvent.click(screen.getByText('open scoped shiso'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    fireEvent.click(screen.getByText('switch conversation a'));
+    fireEvent.click(screen.getByText('open scoped shiso'));
+    await screen.findByTestId('shiso-created-recipe-draft', {}, { timeout: 10000 });
+    composer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    await send('Go ahead.', /remains unsaved after the conversation changed/i);
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(vault.logs).toHaveLength(0);
+
+    await send('Can you save this?', /Would you like me to save this draft to your Vault\?/i);
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    fireEvent.click(screen.getByText('switch vault b'));
+    fireEvent.click(screen.getByText('open scoped shiso'));
+    await waitFor(() => expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull());
+    fireEvent.click(screen.getByLabelText('Close Shiso'));
+    fireEvent.click(screen.getByText('switch vault a'));
+    fireEvent.click(screen.getByText('open scoped shiso'));
+    await screen.findByTestId('shiso-created-recipe-draft', {}, { timeout: 10000 });
+    composer = screen.getByPlaceholderText('Ask Shiso…') as HTMLTextAreaElement;
+    await send('Go ahead.', /remains unsaved after the Vault changed/i);
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(vault.logs).toHaveLength(0);
+  }, 180000);
 });

@@ -257,23 +257,48 @@ function explicitRequirements(message: string): { ingredients: string[]; methods
   return { ingredients, methods, exclusions };
 }
 
-export function createTaskIdentity(message: string): CreationTaskIdentity | null {
-  const requestedDish = extractRequestedDish(message);
+function buildTaskIdentity(
+  requestedDish: string,
+  request: string,
+  requirements: { ingredients: string[]; methods: string[]; exclusions: string[] },
+): CreationTaskIdentity | null {
   if (!requestedDish) return null;
   const tokens = dishTokens(requestedDish);
   if (tokens.length === 0) return null;
-  const requirements = explicitRequirements(message);
   return Object.freeze({
-    request: normalized(message),
+    request: normalized(request),
     requestedDish,
     tokens: Object.freeze(tokens),
     principalGroups: Object.freeze(groupsFor(requestedDish)),
     primaryGroups: Object.freeze(primaryGroupsFor(requestedDish)),
     forms: Object.freeze(formsFor(requestedDish)),
-    dietary: Object.freeze(dietaryFor(message)),
+    dietary: Object.freeze(dietaryFor(request)),
     explicitIngredients: Object.freeze(requirements.ingredients),
     methods: Object.freeze(requirements.methods),
     exclusions: Object.freeze(requirements.exclusions),
+  });
+}
+
+export function createTaskIdentity(message: string): CreationTaskIdentity | null {
+  const requestedDish = extractRequestedDish(message);
+  if (!requestedDish) return null;
+  const requirements = explicitRequirements(message);
+  return buildTaskIdentity(requestedDish, message, requirements);
+}
+
+/**
+ * Builds the authoritative task identity for an already-extracted dish name
+ * (for example the title of a recipe proposed in conversation). Unlike
+ * `createTaskIdentity(message)`, this preserves commas and full title wording
+ * instead of applying request-clause trimming to an owner request.
+ */
+export function createTaskIdentityFromDish(dish: string): CreationTaskIdentity | null {
+  const requestedDish = normalized(dish).slice(0, 120);
+  if (!requestedDish || /\?/.test(requestedDish) || isNutritionOperationRequest(requestedDish)) return null;
+  return buildTaskIdentity(requestedDish, `Create a recipe for ${requestedDish}`, {
+    ingredients: [],
+    methods: [],
+    exclusions: [],
   });
 }
 

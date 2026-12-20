@@ -7,13 +7,32 @@ import {
 import { parseShisoDecision } from '../../server/shiso/conversationTurn';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
 import {
-  classifyContextualCreationSaveIntent,
+  classifyCreationSaveConfirmation,
+  classifyCreationSaveOffer,
   classifySaveIntent,
 } from '../../src/core/shiso/saveAuthorization';
 import {
   classifyCreationMessage,
 } from '../../src/core/shiso/creationIntent';
 import { classifyImageOperationRequest } from '../../src/core/shiso/imageGenerationAuthorization';
+import { createTaskIdentityFromDish } from '../../src/core/shiso/creationTaskIdentity';
+import {
+  draftMatchesProposal,
+  extractConversationalRecipeProposal,
+} from '../../src/application/shisoConversationalProposal';
+
+const SUSHI_PROPOSAL = `Here is a complete Cooked Shrimp, Avocado & Cucumber Sushi Rolls recipe.
+
+Yield: 2 rolls, about 16 pieces (serves 4)
+
+Ingredients
+- 1 cup short-grain sushi rice
+- 8 cooked large shrimp, tails removed and sliced lengthwise
+- 1 tsp toasted sesame seeds (optional)
+
+Instructions
+1. Rinse the rice until the water runs mostly clear.
+2. Cook the rice, season with vinegar, and roll with the fillings.`;
 
 const DRAFT = {
   title: 'Cooked Shrimp, Avocado & Cucumber Sushi Rolls',
@@ -147,7 +166,43 @@ describe('SCR-01 — conversational creation contract', () => {
     expect(prohibited).toMatchObject({ ok: false, code: 'operation_prohibited' });
   });
 
-  it('recognizes explicit compound save requests while keeping bare affirmations unauthorized', () => {
+  it('makes executor-bound creation save authority single-use for repeated or distinct calls', async () => {
+    const outcome: ShisoRecipeDraftOutcome = {
+      ok: true,
+      created: true,
+      updated: false,
+      saved: true,
+      title: DRAFT.title,
+      servings: 4,
+      ingredient_count: 3,
+      step_count: 2,
+      image_requested: false,
+      message: 'Saved.',
+    };
+    const createRecipeDraft = vi.fn(async () => outcome);
+    const consumeCreationSaveAuthorization = vi.fn(() => true);
+    const ctx = baseContext({ createRecipeDraft, consumeCreationSaveAuthorization });
+    const first = await executeShisoTool({ tool: 'create_recipe_draft', draft: DRAFT }, ctx);
+    const second = await executeShisoTool({
+      tool: 'create_recipe_draft',
+      draft: { ...DRAFT, title: 'Another Draft' },
+    }, ctx);
+    expect(first).toMatchObject({ ok: true, tool: 'create_recipe_draft' });
+    expect(second).toMatchObject({ ok: true, tool: 'create_recipe_draft' });
+    expect(consumeCreationSaveAuthorization).toHaveBeenCalledTimes(1);
+    expect(createRecipeDraft).toHaveBeenNthCalledWith(1, expect.objectContaining({ saveAuthorized: true }));
+    expect(createRecipeDraft).toHaveBeenNthCalledWith(2, expect.objectContaining({ saveAuthorized: false }));
+
+    // Legacy unbound boolean contexts are consumed at most once per object.
+    const legacyCreate = vi.fn(async () => outcome);
+    const legacyCtx = baseContext({ createRecipeDraft: legacyCreate, turnSaveAuthorized: true });
+    await executeShisoTool({ tool: 'create_recipe_draft', draft: DRAFT }, legacyCtx);
+    await executeShisoTool({ tool: 'create_recipe_draft', draft: DRAFT }, legacyCtx);
+    expect(legacyCreate).toHaveBeenNthCalledWith(1, expect.objectContaining({ saveAuthorized: true }));
+    expect(legacyCreate).toHaveBeenNthCalledWith(2, expect.objectContaining({ saveAuthorized: false }));
+  });
+
+  it('recognizes explicit compound save requests while rejecting conditional or ambiguous commands', () => {
     for (const phrase of [
       'Save that one to my Vault.',
       'Add a picture and save it.',
@@ -157,36 +212,101 @@ describe('SCR-01 — conversational creation contract', () => {
     ]) {
       expect(classifySaveIntent(phrase).authorized, phrase).toBe(true);
     }
-    for (const phrase of ['yes', 'ok', 'sure', 'go ahead', 'do it', 'get it done', "don't save it", 'Add a picture but do not save it.']) {
+    for (const phrase of [
+      'yes', 'ok', 'sure', 'go ahead', 'do it', 'get it done',
+      "don't save it", 'Add a picture but do not save it.',
+      'If it looks good, save it.', 'Save it if it looks good.',
+      'Save it, unless I change my mind.', 'Save it or not.',
+      'Maybe save it.', 'Could you save it?', 'Are you going to save it?',
+    ]) {
       expect(classifySaveIntent(phrase).authorized, phrase).toBe(false);
     }
   });
 
-  it('authorizes a contextual confirmation only for an explicit immediately preceding draft/save offer', () => {
-    expect(classifyContextualCreationSaveIntent('Go ahead.', {
-      hasActiveDraft: true,
-      previousAssistantText: 'The draft is ready. Would you like me to save it to your Vault?',
-    }).authorized).toBe(true);
-    expect(classifyContextualCreationSaveIntent('Get it done.', {
-      hasActiveDraft: false,
-      previousAssistantText: 'I can turn that into a validated draft and save it to your Vault. Would you like me to proceed?',
-    }).authorized).toBe(true);
-    expect(classifyContextualCreationSaveIntent('Go ahead.', {
-      hasActiveDraft: true,
-      previousAssistantText: 'Here is the recipe.',
-    }).authorized).toBe(false);
-    expect(classifyContextualCreationSaveIntent('Go ahead.', {
-      hasActiveDraft: false,
-      previousAssistantText: 'I can turn that into a recipe draft. Would you like me to proceed?',
-    }).authorized).toBe(false);
-    expect(classifyContextualCreationSaveIntent('Go ahead.', {
-      hasActiveDraft: true,
-      previousAssistantText: 'Would you like me to save it?',
-    }).authorized).toBe(true);
-    expect(classifyContextualCreationSaveIntent('Do not save it.', {
-      hasActiveDraft: true,
-      previousAssistantText: 'Would you like me to save it?',
-    }).authorized).toBe(false);
+  it('accepts only an unambiguous save-specific question as a pending offer basis', () => {
+    for (const reply of [
+      'I created the validated draft. Would you like me to save it to your Vault?',
+      'Would you like me to save this draft?',
+      'Should I save the recipe?',
+      'Do you want me to save it?',
+    ]) {
+      expect(classifyCreationSaveOffer(reply).offered, reply).toBe(true);
+    }
+    for (const reply of [
+      'You can save this later. Would you like me to make it spicier?',
+      'I will not save this unless you ask. Would you like me to make it spicier?',
+      'If you approve, I can save this later. Would you like me to make it spicier?',
+      'I will not save this. Would you like me to save it?',
+      'Would you like me to save it, or keep editing?',
+      'Would you like me to save it later?',
+      'Would you like me to make it spicier?',
+      'Here is the recipe. Would you like me to save it? Anything else?',
+    ]) {
+      expect(classifyCreationSaveOffer(reply).offered, reply).toBe(false);
+    }
+  });
+
+  it('accepts only a pure affirmative confirmation and rejects negation, conditions, ambiguity and extra instructions', () => {
+    for (const reply of ['Go ahead.', 'yes', 'Yes please', 'Get it done.', 'Proceed.']) {
+      expect(classifyCreationSaveConfirmation(reply).authorized, reply).toBe(true);
+    }
+    for (const reply of [
+      'No.', 'Do not save it.', 'Maybe.', 'If you think so.', 'Yes, and make it spicier.',
+      'Go ahead, but save it later.', 'Yes?', 'Go ahead and edit it.', 'Could you save it?',
+      "I don't want to save it.", 'Yes, unless I change my mind.',
+    ]) {
+      expect(classifyCreationSaveConfirmation(reply).authorized, reply).toBe(false);
+    }
+  });
+
+  it('binds the structured draft to the actual conversational proposal and fails closed on a mismatch', () => {
+    const proposal = extractConversationalRecipeProposal(SUSHI_PROPOSAL);
+    expect(proposal?.title).toBe('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    expect(proposal?.task.requestedDish).toBe('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    expect(proposal).not.toBeNull();
+    if (proposal === null) return;
+
+    const boundDraft = {
+      ...DRAFT,
+      // This unit fixture uses a shorter proposal; align its ingredient lines.
+      ingredients: [
+        { amount: 1, unit: 'cup', name: 'short-grain sushi rice' },
+        { amount: 8, name: 'cooked large shrimp', preparation: 'tails removed and sliced lengthwise' },
+        { amount: 1, unit: 'tsp', name: 'toasted sesame seeds', optional: true },
+      ],
+      steps: [
+        { text: 'Rinse the rice until the water runs mostly clear.' },
+        { text: 'Cook the rice, season with vinegar, and roll with the fillings.' },
+      ],
+    };
+    expect(draftMatchesProposal(proposal, boundDraft)).toEqual({ ok: true });
+
+    const cake = {
+      title: 'Chocolate Cake',
+      servings: 8,
+      ingredients: [{ amount: 2, unit: 'cup', name: 'flour' }, { amount: 1, unit: 'cup', name: 'sugar' }],
+      steps: [{ text: 'Bake the chocolate cake.' }],
+    };
+    expect(draftMatchesProposal(proposal, cake)).toMatchObject({ ok: false, reason: 'identity_conflict' });
+
+    const missingIngredient = {
+      ...boundDraft,
+      ingredients: boundDraft.ingredients.slice(0, 2),
+    };
+    expect(draftMatchesProposal(proposal, missingIngredient)).toMatchObject({ ok: false, reason: 'content_conflict' });
+
+    const scaled = {
+      ...boundDraft,
+      servings: 6,
+      ingredients: boundDraft.ingredients.map((ingredient) => (
+        ingredient.amount !== undefined ? { ...ingredient, amount: ingredient.amount * 1.5 } : ingredient
+      )),
+    };
+    expect(draftMatchesProposal(proposal, scaled)).toEqual({ ok: true });
+
+    expect(createTaskIdentityFromDish('Cooked Shrimp, Avocado & Cucumber Sushi Rolls')?.requestedDish)
+      .toBe('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    expect(extractConversationalRecipeProposal('Would you like me to save it to your Vault?')).toBeNull();
   });
 
   it('does not misclassify recipe creation or serving changes as image requests', () => {

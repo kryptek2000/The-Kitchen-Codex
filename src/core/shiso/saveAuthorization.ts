@@ -66,6 +66,16 @@ const QUOTED_SAVE_COMMAND = /["“][^"”]{0,300}\bsave\b[^"”]{0,300}["”]|[�
 const SAVE_AMBIGUITY = /\b(?:maybe|perhaps|possibly|might|may|not\s+sure|uncertain|if\s+you\s+think|if\s+it\s+makes\s+sense)\b[\s\S]{0,80}\b(?:save|saving)\b|\b(?:want|would\s+like|wish|need)\s+to\s+save\b/i;
 
 /**
+ * Conditional, withdrawal and alternative wording never grants an immediate
+ * save. Examples that must remain unauthorized:
+ *   "If it looks good, save it."
+ *   "Save it, unless I change my mind."
+ *   "Save it now or not."
+ *   "Save it when you have time."
+ */
+const SAVE_CONDITIONAL_OR_WITHDRAWAL = /\b(?:if|unless|only\s+if|provided|assuming|in\s+case|whether|when|whenever|as\s+long\s+as|after|before|once|until|as\s+soon\s+as|or|or\s+not|either|except|otherwise|maybe|perhaps|possibly|probably|might|not\s+sure|uncertain|i\s+guess|i\s+suppose|whatever)\b|\bor\s+(?:don['’]t|do\s+not|not)\b/i;
+
+/**
  * The closed, conservative command vocabulary. Every pattern requires an
  * explicit imperative save directed at the application, e.g.:
  *   "Save my changes."       "Save it."          "Save the recipe."
@@ -137,6 +147,9 @@ export function classifySaveIntent(message: string): ShisoSaveIntent {
   if (SAVE_AMBIGUITY.test(text)) {
     return Object.freeze({ authorized: false, reason: 'ambiguous_save_intent' });
   }
+  if (SAVE_CONDITIONAL_OR_WITHDRAWAL.test(text)) {
+    return Object.freeze({ authorized: false, reason: 'conditional_or_withdrawn_save' });
+  }
   if (INJECTION_SHAPE.test(text)) {
     return Object.freeze({ authorized: false, reason: 'injection_shaped_content' });
   }
@@ -147,29 +160,16 @@ export function classifySaveIntent(message: string): ShisoSaveIntent {
 }
 
 /**
- * SCR-01: context-bound affirmative confirmation for a conversational recipe
- * draft or a create-and-save offer.
- *
- * The base `classifySaveIntent` deliberately keeps bare "yes"/"go ahead"
- * unauthorized. This separate, narrower boundary applies ONLY when the
- * application owns a current creation draft OR the immediately previous
- * assistant turn explicitly asked whether to create/save the discussed recipe.
- * It never authorizes saving an open Vault working recipe and never acts on
- * quoted/negated/injected text.
+ * SCR-01-F1: pure affirmative confirmation for an application-owned, current,
+ * save-specific offer. This is NOT a prose-context classifier: the caller must
+ * already hold a bound, unconsumed offer record for the current conversation,
+ * Vault and draft revision. This helper only validates that the owner's reply
+ * is a plain affirmative without negation, conditions, questions, ambiguity,
+ * quoted commands or additional instructions.
  */
-export interface ShisoCreationSaveContext {
-  readonly hasActiveDraft: boolean;
-  readonly previousAssistantText?: string | null;
-}
-
 const CREATION_CONFIRMATION = /^(?:please\s+)?(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|go for it|do it|please do|get it done|make it happen|proceed)(?:[\s,.!]+(?:please|thanks|thank you))?[.!]*$/i;
 
-export function classifyContextualCreationSaveIntent(
-  message: string,
-  context: ShisoCreationSaveContext,
-): ShisoSaveIntent {
-  const direct = classifySaveIntent(message);
-  if (direct.authorized) return direct;
+export function classifyCreationSaveConfirmation(message: string): ShisoSaveIntent {
   const text = typeof message === 'string'
     ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
     : '';
@@ -177,36 +177,73 @@ export function classifyContextualCreationSaveIntent(
     return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
   }
   if (SAVE_QUESTION.test(text) || SAVE_NEGATION.test(text) || SAVE_INFORMATION_REQUEST.test(text)
-    || QUOTED_SAVE_COMMAND.test(text) || SAVE_AMBIGUITY.test(text) || INJECTION_SHAPE.test(text)) {
+    || QUOTED_SAVE_COMMAND.test(text) || SAVE_AMBIGUITY.test(text)
+    || SAVE_CONDITIONAL_OR_WITHDRAWAL.test(text) || INJECTION_SHAPE.test(text)) {
     return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
   }
   if (!CREATION_CONFIRMATION.test(text)) {
     return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
   }
-  const previous = typeof context.previousAssistantText === 'string'
-    ? context.previousAssistantText.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+  return Object.freeze({ authorized: true, reason: 'affirmative_creation_save_confirmation' });
+}
+
+export interface ShisoCreationSaveOfferIntent {
+  readonly offered: boolean;
+  readonly reason: string;
+}
+
+/**
+ * SCR-01-F1: recognises only an unambiguous, save-specific question in an
+ * assistant reply. The application then stores an application-owned, one-shot
+ * offer bound to the exact conversation, Vault and draft revision. A mention of
+ * saving beside an unrelated question, a negated/conditional mention or an
+ * ambiguous alternative never arms an offer.
+ */
+export function classifyCreationSaveOffer(assistantText: string): ShisoCreationSaveOfferIntent {
+  const text = typeof assistantText === 'string'
+    ? assistantText.normalize('NFKC').replace(/\r\n/g, '\n').trim()
     : '';
-  if (previous.length === 0) {
-    return Object.freeze({ authorized: false, reason: 'no_creation_offer' });
+  if (text.length === 0 || text.length > 8000) {
+    return Object.freeze({ offered: false, reason: 'no_save_offer' });
   }
-  const asks = /\?/.test(previous)
-    || /\b(?:say|reply|tell me|let me know)\b/.test(previous)
-    || /\b(?:shall i|should i|would you like me to|want me to|may i)\b/.test(previous);
-  if (!asks) {
-    return Object.freeze({ authorized: false, reason: 'no_creation_offer' });
+  // Split into sentence-like segments while keeping recipe steps on separate
+  // lines. Only a direct question can be an offer.
+  const segments = text
+    .split(/\n+/)
+    .flatMap((line) => line.split(/(?<=[.!?])\s+/))
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  const questionSegments = segments.filter((segment) =>
+    /\?$/.test(segment)
+    || /^(?:would|do|should|shall|may|can|could|will)\b/i.test(segment)
+  );
+  if (questionSegments.length !== 1) {
+    return Object.freeze({ offered: false, reason: questionSegments.length === 0 ? 'no_question' : 'multiple_or_ambiguous_questions' });
   }
-  const mentionsSave = /\b(?:save|saving|write (?:it|this|that|the recipe)|persist|to (?:your|the) vault)\b/.test(previous);
-  const mentionsCreation = /\b(?:recipe|draft|make it|create|turn (?:it|this|that))\b/.test(previous);
-  if (context.hasActiveDraft) {
-    if (mentionsSave) {
-      return Object.freeze({ authorized: true, reason: 'confirmed_creation_save_offer' });
+  const question = questionSegments[0];
+  const normalizedQuestion = question.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (SAVE_NEGATION.test(question)
+    || /\b(?:maybe|perhaps|possibly|might|not\s+sure|uncertain)\b/i.test(question)) {
+    return Object.freeze({ offered: false, reason: 'conditional_or_ambiguous_offer' });
+  }
+  const directSaveQuestion = /^(?:would\s+you\s+like(?:\s+me)?\s+to|do\s+you\s+want(?:\s+me)?\s+to|should\s+i|shall\s+i|may\s+i)\s+(?:go\s+ahead\s+and\s+)?(?:save|write|persist)\b([^?]*)\??$/i;
+  const match = directSaveQuestion.exec(normalizedQuestion);
+  if (match === null) {
+    return Object.freeze({ offered: false, reason: 'question_is_not_save_specific' });
+  }
+  const tail = String(match[1] ?? '');
+  if (/\b(?:not|never|later|eventually|if|unless|maybe|perhaps|only|when|whether|or)\b/i.test(tail)) {
+    return Object.freeze({ offered: false, reason: 'conditional_or_ambiguous_offer' });
+  }
+  // A negated or conditional save mention elsewhere in the same reply makes
+  // the offer contradictory rather than explicit.
+  for (const segment of segments) {
+    if (segment === question || !/\bsav(?:e|ing)\b/i.test(segment)) continue;
+    if (SAVE_NEGATION.test(segment) || SAVE_CONDITIONAL_OR_WITHDRAWAL.test(segment)) {
+      return Object.freeze({ offered: false, reason: 'contradictory_save_mention' });
     }
-    return Object.freeze({ authorized: false, reason: 'no_save_offer' });
   }
-  if (mentionsSave && mentionsCreation) {
-    return Object.freeze({ authorized: true, reason: 'confirmed_create_save_offer' });
-  }
-  return Object.freeze({ authorized: false, reason: 'no_save_offer' });
+  return Object.freeze({ offered: true, reason: 'explicit_save_question' });
 }
 
 /**
