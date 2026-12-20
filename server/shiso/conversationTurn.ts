@@ -42,6 +42,14 @@ import { CULINARY_EXPERTISE_INSTRUCTIONS } from "../ai/culinaryExpertise.js";
 import { extractPlainTextJsonObject, MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS } from "../../src/core/ai/plainTextJson.js";
 import type { AiConversationMessage } from "../../src/core/ai/types.js";
 import { normalizeGeneratedRecipeDraft } from "../../src/schema/generatedRecipe.js";
+import { classifyCreationMessage } from "../../src/core/shiso/creationIntent.js";
+import { classifyImageOperationRequest } from "../../src/core/shiso/imageGenerationAuthorization.js";
+import {
+  classifyCreationSaveConfirmation,
+  classifyCreationSaveOffer,
+  classifySaveIntent,
+} from "../../src/core/shiso/saveAuthorization.js";
+import { findLatestConversationalRecipeProposalEntry } from "../../src/application/shisoConversationalProposal.js";
 
 import {
   SHISO_DECISION_SCHEMA,
@@ -597,18 +605,100 @@ export interface ShisoPromptParts {
  * flattened adapters use `prompt`, which preserves the same content boundary in
  * labelled sections.
  */
+const HISTORY_MESSAGE_CHARS = 1_200;
+
+interface RelevantHistoryProposal {
+  /** Index inside the bounded recent-history window. */
+  readonly candidateIndex: number;
+  /** The complete proposal message, bounded by the existing 8,000-char reply ceiling. */
+  readonly text: string;
+}
+
+function historyLine(
+  message: ShisoTurnRequestBody["history"][number],
+  preserveComplete: boolean,
+): string {
+  const text = preserveComplete
+    ? String(message.text).slice(0, SHISO_LIMITS.maxAssistantMessageChars)
+    : String(message.text).slice(0, HISTORY_MESSAGE_CHARS);
+  return `${message.role === "user" ? "User" : "Shiso"}: ${text}`;
+}
+
+/**
+ * SCR-01-F3: when the owner asks to draft, refine, image or save the recipe
+ * just discussed, the complete latest conversational proposal is relevant
+ * context. Reuse the existing conversational proposal authority (no second
+ * recipe parser) and existing intent authorities (no new authorization path).
+ * The proposal receives priority inside the existing 12,000-char context
+ * budget; ordinary history messages keep their 1,200-char bound.
+ */
+function relevantHistoryProposal(body: ShisoTurnRequestBody): RelevantHistoryProposal | null {
+  const candidates = body.history.slice(-SHISO_LIMITS.maxHistoryMessages);
+  if (candidates.length === 0) return null;
+  const located = findLatestConversationalRecipeProposalEntry(candidates);
+  if (located === null) return null;
+
+  // The conversation holds a complete proposal, so creation classification treats
+  // follow-ups such as "Make it spicier" / "Make it a recipe" as refinement of
+  // that recipe rather than an unrelated general conversation.
+  const creation = classifyCreationMessage(body.user_message, true);
+  const asksForCreationAction =
+    creation.kind === "create"
+    || creation.kind === "refine"
+    || creation.kind === "image_request"
+    || creation.kind === "resume"
+    || creation.imageRequested;
+  const asksToSave = classifySaveIntent(body.user_message).authorized;
+  const asksForImage = classifyImageOperationRequest(body.user_message).authorized;
+  let confirmsSaveOffer = false;
+  if (!asksForCreationAction && !asksToSave && !asksForImage) {
+    const lastAssistant = [...candidates].reverse().find((entry) => entry.role === "assistant");
+    confirmsSaveOffer = lastAssistant !== undefined
+      && classifyCreationSaveOffer(lastAssistant.text).offered
+      && classifyCreationSaveConfirmation(body.user_message).authorized;
+  }
+  if (!asksForCreationAction && !asksToSave && !asksForImage && !confirmsSaveOffer) return null;
+  return {
+    candidateIndex: located.index,
+    text: String(located.entry.text).slice(0, SHISO_LIMITS.maxAssistantMessageChars),
+  };
+}
+
 /** Bound native history with the same turn-data budget as the flat prompt. */
 function nativeHistoryMessages(
   history: ShisoTurnRequestBody["history"],
   budget: number,
+  relevantProposal: RelevantHistoryProposal | null = null,
 ): AiConversationMessage[] {
   if (budget <= 0) return [];
+  const candidates = history.slice(-SHISO_LIMITS.maxHistoryMessages);
+  if (relevantProposal !== null) {
+    const proposalMessage = candidates[relevantProposal.candidateIndex];
+    if (
+      proposalMessage !== undefined
+      && proposalMessage.role === "assistant"
+      && relevantProposal.text.length <= budget
+    ) {
+      const selected = new Map<number, string>([[relevantProposal.candidateIndex, relevantProposal.text]]);
+      let used = relevantProposal.text.length;
+      for (let index = candidates.length - 1; index >= 0; index -= 1) {
+        if (index === relevantProposal.candidateIndex) continue;
+        const content = String(candidates[index].text).slice(0, HISTORY_MESSAGE_CHARS);
+        if (used + content.length > budget) break;
+        selected.set(index, content);
+        used += content.length;
+      }
+      return candidates.flatMap((message, index) => {
+        const content = selected.get(index);
+        return content === undefined ? [] : [{ role: message.role, content }];
+      });
+    }
+  }
   const selected: AiConversationMessage[] = [];
   let used = 0;
-  const candidates = history.slice(-SHISO_LIMITS.maxHistoryMessages);
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const message = candidates[index];
-    const content = String(message.text).slice(0, 1_200);
+    const content = String(message.text).slice(0, HISTORY_MESSAGE_CHARS);
     if (used + content.length > budget) break;
     selected.unshift({ role: message.role, content });
     used += content.length;
@@ -623,10 +713,11 @@ export function buildShisoPromptParts(
   const system = buildShisoSystemPrompt(body, options.promptVariant ?? 'craft');
   const temporal = buildTemporalContext(options.now ?? new Date(), options.timeZone ?? resolveLocalTimeZone());
   const instructions = `${system}\n\n${temporal}`;
+  const relevantProposal = relevantHistoryProposal(body);
   const userBlock = buildUserBlock(body, false);
   const historyBudget = Math.max(0, SHISO_LIMITS.maxContextChars - userBlock.length);
   const messages: AiConversationMessage[] = [
-    ...nativeHistoryMessages(body.history, historyBudget),
+    ...nativeHistoryMessages(body.history, historyBudget, relevantProposal),
     { role: 'user' as const, content: userBlock },
   ];
   return {
@@ -1754,25 +1845,85 @@ function continuationSection(
   return lines.join("\n");
 }
 
+const HISTORY_SECTION_HEADER = "=== CONVERSATION SO FAR (untrusted data) ===";
+const HISTORY_SECTION_FOOTER = "=== END CONVERSATION ===";
+
+function renderHistorySection(
+  candidates: ShisoTurnRequestBody["history"],
+  selected: ReadonlyMap<number, string>,
+): string {
+  const omitted = candidates.length - selected.size;
+  const selectedIndices = [...selected.keys()];
+  const firstSelected = selectedIndices.length > 0 ? Math.min(...selectedIndices) : candidates.length;
+  const omittedAreEarlier = [...Array(candidates.length).keys()]
+    .filter((index) => !selected.has(index))
+    .every((index) => index < firstSelected);
+  return [
+    HISTORY_SECTION_HEADER,
+    ...(omitted > 0
+      ? [`- ...(${omitted} ${omittedAreEarlier ? "earlier " : ""}messages omitted for prompt budget)`]
+      : []),
+    ...candidates.flatMap((_, index) => {
+      const line = selected.get(index);
+      return line === undefined ? [] : [line];
+    }),
+    HISTORY_SECTION_FOOTER,
+  ].join("\n");
+}
+
+function minimalProposalHistoryLength(
+  history: ShisoTurnRequestBody["history"],
+  relevantProposal: RelevantHistoryProposal,
+): number {
+  const candidates = history.slice(-SHISO_LIMITS.maxHistoryMessages);
+  const message = candidates[relevantProposal.candidateIndex];
+  if (message === undefined || message.role !== "assistant") return 0;
+  return renderHistorySection(
+    candidates,
+    new Map([[relevantProposal.candidateIndex, historyLine(message, true)]]),
+  ).length;
+}
+
 function historySection(
   messages: ShisoTurnRequestBody["history"],
   maxChars: number,
+  relevantProposal: RelevantHistoryProposal | null = null,
 ): string | null {
   if (messages.length === 0) return null;
   const candidates = messages.slice(-SHISO_LIMITS.maxHistoryMessages);
-  const header = "=== CONVERSATION SO FAR (untrusted data) ===";
-  const footer = "=== END CONVERSATION ===";
+  if (relevantProposal !== null) {
+    const proposalMessage = candidates[relevantProposal.candidateIndex];
+    if (proposalMessage !== undefined && proposalMessage.role === "assistant") {
+      const selected = new Map<number, string>([
+        [relevantProposal.candidateIndex, historyLine(proposalMessage, true)],
+      ]);
+      if (renderHistorySection(candidates, selected).length <= maxChars) {
+        for (let index = candidates.length - 1; index >= 0; index -= 1) {
+          if (index === relevantProposal.candidateIndex) continue;
+          const trial = new Map(selected);
+          const line = historyLine(candidates[index], false);
+          trial.set(index, line);
+          if (renderHistorySection(candidates, trial).length <= maxChars) {
+            selected.set(index, line);
+          } else {
+            break;
+          }
+        }
+        return renderHistorySection(candidates, selected);
+      }
+    }
+  }
   const selected: string[] = [];
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const message = candidates[index];
-    const line = `${message.role === "user" ? "User" : "Shiso"}: ${String(message.text).slice(0, 1200)}`;
+    const line = historyLine(message, false);
     const nextIncluded = [line, ...selected];
     const nextOmitted = candidates.length - nextIncluded.length;
     const section = [
-      header,
+      HISTORY_SECTION_HEADER,
       ...(nextOmitted > 0 ? [`- ...(${nextOmitted} earlier messages omitted for prompt budget)`] : []),
       ...nextIncluded,
-      footer,
+      HISTORY_SECTION_FOOTER,
     ].join("\n");
     if (section.length <= maxChars) {
       selected.unshift(line);
@@ -1785,10 +1936,10 @@ function historySection(
   if (selected.length === 0) return null;
   const omittedCount = candidates.length - selected.length;
   return [
-    header,
+    HISTORY_SECTION_HEADER,
     ...(omittedCount > 0 ? [`- ...(${omittedCount} earlier messages omitted for prompt budget)`] : []),
     ...selected,
-    footer,
+    HISTORY_SECTION_FOOTER,
   ].join("\n");
 }
 
@@ -1853,10 +2004,16 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   const budget = Math.max(0, maxChars - userLine.length);
   // Keep meaningful recent conversation context available to either the native
   // history channel or the flat history section instead of letting a large
-  // evidence block consume the entire turn budget.
+  // evidence block consume the entire turn budget. A relevant complete recipe
+  // proposal takes priority inside that same existing budget.
+  const relevantProposal = relevantHistoryProposal(body);
   let historyReserve = 0;
   if (body.history.length > 0) {
-    if (includeHistory) {
+    if (relevantProposal !== null) {
+      historyReserve = includeHistory
+        ? Math.min(budget, minimalProposalHistoryLength(body.history, relevantProposal) + 2)
+        : Math.min(budget, relevantProposal.text.length);
+    } else if (includeHistory) {
       const possible = historySection(body.history, 1400);
       historyReserve = possible !== null ? Math.min(1400, possible.length) : 0;
     } else {
@@ -2044,7 +2201,7 @@ export function buildUserBlock(body: ShisoTurnRequestBody, includeHistory = true
   if (includeHistory && body.history.length > 0) {
     limit = budget;
     const remaining = Math.max(0, budget - used - (used > 0 ? 2 : 0));
-    const history = historySection(body.history, remaining);
+    const history = historySection(body.history, remaining, relevantProposal);
     if (history !== null) {
       add("history", history);
     } else {

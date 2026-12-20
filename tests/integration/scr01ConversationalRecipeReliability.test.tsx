@@ -21,6 +21,14 @@ import { resetShisoConversationPersistenceForTests } from '../../src/application
 import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import { NUTRITION_PRODUCT_ACCESS_VERSION } from '../../src/core/nutritionV2/nutritionProductAccess';
 import type { GeneratedRecipeDraft } from '../../src/schema/generatedRecipe';
+import type { AiProvider } from '../../src/core/ai/types';
+import { runShisoTurn } from '../../server/shiso/conversationTurn';
+import { readShisoTurnRequest } from '../../server/shiso/turnRequest';
+import {
+  LONG_SUSHI_DRAFT,
+  LONG_SUSHI_RECIPE,
+  LONG_SUSHI_SENTINELS,
+} from '../fixtures/scr01f3LongSushiRecipe';
 
 const SUSHI_DRAFT: GeneratedRecipeDraft = {
   title: 'Cooked Shrimp, Avocado & Cucumber Sushi Rolls',
@@ -375,6 +383,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   delete (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker;
   while (roots.length > 0) await rm(roots.pop()!, { recursive: true, force: true });
 });
@@ -1549,4 +1558,146 @@ describe('SCR-01-F2 — save-offer relevance and conversational Markdown compati
       'Placeholder',
     ]);
   }, 160000);
+});
+
+describe('SCR-01-F3 — provider-bound complete recipe context and end-to-end creation, save and image confirmation', () => {
+  it('inspects the actual provider-bound prompt before returning a draft, then saves explicitly and completes image confirmation', async () => {
+    vi.stubEnv('KITCHEN_CODEX_TEXT_PROVIDER', '');
+    vi.stubEnv('KITCHEN_CODEX_TEXT_MODEL', '');
+    const vault = await createVault('Disposable SCR-01-F3 Context Vault');
+    const providerPrompts: string[] = [];
+    const providerInspections: Array<{ completeRecipe: boolean; activeUserRequest: boolean }> = [];
+    let turnNumber = 0;
+
+    const onPrompt = (prompt: string): Record<string, unknown> => {
+      providerPrompts.push(prompt);
+      if (turnNumber === 0) {
+        turnNumber = 1;
+        return { kind: 'reply', text: LONG_SUSHI_RECIPE };
+      }
+      if (prompt.includes('=== TOOL RESULT')) {
+        turnNumber += 1;
+        return {
+          kind: 'reply',
+          text: 'I created the validated editable California-Style Sushi Rolls draft. It remains unsaved until you ask me to save it.',
+        };
+      }
+      turnNumber += 1;
+      const completeRecipe = [
+        LONG_SUSHI_RECIPE,
+        ...LONG_SUSHI_SENTINELS,
+      ].every((part) => prompt.includes(part));
+      const activeUserRequest = prompt.includes('User: Looks good, generate the recipe with an image.');
+      providerInspections.push({ completeRecipe, activeUserRequest });
+      if (!completeRecipe || !activeUserRequest) {
+        return {
+          kind: 'reply',
+          text: 'The recipe above was cut off before the rolling and serving steps, so I cannot generate a complete recipe from it as-is.',
+        };
+      }
+      return {
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: LONG_SUSHI_DRAFT },
+      };
+    };
+
+    const provider: AiProvider = {
+      id: 'gemini',
+      name: 'SCR-01-F3 provider-boundary fixture',
+      capabilities: {
+        reasoning: true,
+        structuredOutput: true,
+        recipeGeneration: false,
+        webSearch: false,
+      },
+      isAvailable: () => true,
+      testConnection: async () => true,
+      generate: async () => {
+        throw new Error('Unexpected flattened generate() call in structured fixture');
+      },
+      generateStructured: async <T,>(prompt: string): Promise<T> => onPrompt(prompt) as T,
+    };
+    const registry = [{
+      provider,
+      defaultCapabilities: { ...provider.capabilities },
+      enabled: true,
+      defaultFallback: true,
+    }];
+
+    const harness = scriptedNetwork([], {
+      turnOverride: async (body) => {
+        const parsed = readShisoTurnRequest(body);
+        if (!parsed) {
+          return { status: 400, ok: false, data: { ok: false, message: 'Invalid Shiso turn request.' } };
+        }
+        const result = await runShisoTurn(parsed, {
+          registry,
+          userSelection: undefined,
+          now: new Date('2026-12-20T12:00:00Z'),
+          timeZone: 'UTC',
+        });
+        return { status: 200, ok: true, data: result };
+      },
+    });
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about California-Style Sushi Rolls.', new RegExp(LONG_SUSHI_DRAFT.title), 20000);
+    expect(providerPrompts).toHaveLength(1);
+    expect(vault.logs).toHaveLength(0);
+
+    await app.send('Looks good, generate the recipe with an image.', /validated editable California-Style Sushi Rolls draft/i, 30000);
+    expect(providerInspections).toEqual([{ completeRecipe: true, activeUserRequest: true }]);
+    expect(providerPrompts).toHaveLength(3);
+    const approvalPrompt = providerPrompts[1]!;
+    expect(approvalPrompt).toContain(`Shiso: ${LONG_SUSHI_RECIPE}`);
+    for (const part of [LONG_SUSHI_RECIPE, ...LONG_SUSHI_SENTINELS]) {
+      expect(approvalPrompt).toContain(part);
+    }
+    expect(approvalPrompt).toContain('User: Looks good, generate the recipe with an image.');
+
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue(LONG_SUSHI_DRAFT.title)).toBeTruthy();
+    expect(screen.getByDisplayValue('6')).toBeTruthy();
+    const ingredientsText = (screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value;
+    const stepsText = (screen.getByLabelText(/Instructions · one step per line/) as HTMLTextAreaElement).value;
+    expect(ingredientsText).toContain('1 pound cooked lump crab meat, picked over for shells and flaked');
+    expect(ingredientsText).toContain('1 tsp toasted sesame seeds');
+    expect(stepsText).toContain('Roll firmly: lift the near edge of the mat and fold it over the filling');
+    expect(stepsText).toContain('Cut each roll in half crosswise');
+    expect(stepsText).toContain('Arrange the 32 pieces cut-side up on a chilled platter.');
+    expect(stepsText).toContain('serve immediately with soy sauce, wasabi and pickled ginger');
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.recipeGenerateCalls).toBe(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+
+    const turnsBeforeSave = harness.turns.length;
+    await app.send('and save to vault', /requested image is awaiting your provider confirmation/i, 30000);
+    expect(harness.turns.length).toBe(turnsBeforeSave);
+    expect(harness.state.recipeGenerateCalls).toBe(0);
+    expect(harness.state.imageQuoteCalls).toBe(1);
+    expect(harness.state.imageGenerateCalls).toBe(0);
+    expect(vault.logs.filter((entry) => entry.path.endsWith(`${LONG_SUSHI_DRAFT.title}.md`))).toHaveLength(1);
+    const savedMarkdown = await readFile(join(vault.rootPath, `${LONG_SUSHI_DRAFT.title}.md`), 'utf8');
+    expect(savedMarkdown).toContain('Roll firmly: lift the near edge of the mat and fold it over the filling');
+    expect(savedMarkdown).toContain('Arrange the 32 pieces cut-side up on a chilled platter.');
+    expect(savedMarkdown).toContain('serve immediately with soy sauce, wasabi and pickled ginger');
+
+    await screen.findByTestId('shiso-image-panel');
+    expect(screen.getByTestId('shiso-image-panel').textContent).toContain(LONG_SUSHI_DRAFT.title);
+    expect(screen.getByTestId('shiso-image-confirm')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('shiso-image-confirm'));
+    await waitFor(() => expect(harness.state.imageGenerateCalls).toBe(1), { timeout: 15000 });
+    expect(harness.generateBodies[0]?.['title']).toBe(LONG_SUSHI_DRAFT.title);
+    await screen.findByTestId('shiso-image-save', {}, { timeout: 15000 });
+    fireEvent.click(screen.getByTestId('shiso-image-save'));
+    await screen.findByText(/Image saved to Assets\//i, {}, { timeout: 20000 });
+    expect(harness.state.imageGenerateCalls).toBe(1);
+    const finalContent = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    const finalRecipe = finalContent.recipes.find((entry) => entry.title === LONG_SUSHI_DRAFT.title);
+    expect(finalRecipe?.image).toBe(`Assets/${LONG_SUSHI_DRAFT.title}.png`);
+    expect((await readFile(join(vault.rootPath, `Assets/${LONG_SUSHI_DRAFT.title}.png`))).length).toBeGreaterThan(0);
+    const finalMarkdown = await readFile(join(vault.rootPath, `${LONG_SUSHI_DRAFT.title}.md`), 'utf8');
+    expect(finalMarkdown).toContain(`image: Assets/${LONG_SUSHI_DRAFT.title}.png`);
+    expect(finalMarkdown).toContain('codex_generated_image');
+  }, 180000);
 });
