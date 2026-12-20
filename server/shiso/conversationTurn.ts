@@ -41,6 +41,7 @@ import { extractProviderError, logModelAttempt } from "../providerDiagnostics.js
 import { CULINARY_EXPERTISE_INSTRUCTIONS } from "../ai/culinaryExpertise.js";
 import { extractPlainTextJsonObject, MAX_PLAIN_TEXT_JSON_RESPONSE_CHARS } from "../../src/core/ai/plainTextJson.js";
 import type { AiConversationMessage } from "../../src/core/ai/types.js";
+import { normalizeGeneratedRecipeDraft } from "../../src/schema/generatedRecipe.js";
 
 import {
   SHISO_DECISION_SCHEMA,
@@ -102,6 +103,7 @@ export const SHISO_CORE_PROMPT = [
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- get_kitchen_context, propose_kitchen_task (read-only task proposal; the application executes it under an explicit Vault grant or asks for one exact approval, then returns receipts)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, set_cooking_adjustment, apply_nutrition_review, save_working_recipe",
+  "- create_recipe_draft (validated editable draft from the exact recipe agreed in conversation)",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
   "EDITING AND PERSISTENCE",
@@ -110,6 +112,7 @@ export const SHISO_CORE_PROMPT = [
   "- Scaling is proportional cooking, not a blind text multiplier: consider pan size, batch count, evaporation, cooking time and seasoning.",
   "- Working-copy edits and nutrition Apply are UNSAVED. Saving needs explicit authorization for the current recipe. Report saved state only after canonical write and readback.",
   "- Formatting-only changes must preserve authored quantities, units, meaning-bearing punctuation, alternatives, optionality, preparation and grouping. Use field-scoped edits for substantive changes.",
+  "- On approval or request, call create_recipe_draft with the exact complete recipe agreed in conversation; never substitute or re-ask it. Discussion alone creates nothing; the app owns validation, save and image workflow.",
   "",
   "KITCHEN COORDINATION",
   "- For a multi-step kitchen objective (plan meals, prepare shopping, cook now), first inspect get_kitchen_context and use the actual planner, shopping, cooking and timer state. Never invent Vault recipes, pantry inventory, planned meals or timers.",
@@ -201,6 +204,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- research_culinary (read-only bounded investigation with claim-level evidence)",
   "- get_kitchen_context, propose_kitchen_task (read-only task proposal; the application executes it under an explicit Vault grant or asks for one exact approval, then returns receipts)",
   "- apply_ingredient_edits, scale_recipe, correct_nutrition_ingredient, apply_nutrition_corrections, select_usda_nutrition_source, set_cooking_adjustment, apply_nutrition_review, save_working_recipe",
+  "- create_recipe_draft (validated editable draft from the exact recipe agreed in conversation)",
   "When nutrition work is requested but no review is open, inspect capability status or run the existing analysis capability; the application will report the real prerequisite. Detailed operational instructions are loaded with nutrition context.",
   "",
   "EDITING AND PERSISTENCE",
@@ -209,6 +213,7 @@ export const SHISO_CRAFT_CORE_PROMPT = [
   "- Scaling is proportional cooking, not a blind multiplier: consider pan size, batch count, evaporation, time and seasoning.",
   "- Working edits and nutrition Apply are UNSAVED. Saving needs explicit authorization for the current recipe; report saved state only after canonical write and readback.",
   "- Formatting-only changes preserve authored quantities, units, meaning-bearing punctuation, alternatives, optionality, preparation and grouping. Use field-scoped edits for substantive changes.",
+  "- On approval or request, call create_recipe_draft with the exact complete recipe agreed in conversation; never substitute or re-ask it. Discussion alone creates nothing; the app owns validation, save and image workflow.",
   "",
   "KITCHEN COORDINATION",
   "- For a multi-step kitchen objective (plan meals, prepare shopping, cook now), first inspect get_kitchen_context and use the actual planner, shopping, cooking and timer state. Never invent Vault recipes, pantry inventory, planned meals or timers.",
@@ -385,29 +390,29 @@ function shisoNeedsKitchenModule(body: ShisoTurnRequestBody): boolean {
  * first use. The browser still re-validates every argument and authority.
  */
 const SHISO_CAPABILITY_CONTRACTS = [
-  'CAPABILITY CONTRACTS (closed vocabulary; application executes)',
-  'Read-only unless marked MUTATING. Arguments are exact; omit optional ones.',
-  '- get_current_recipe {instruction_offset?, instruction_limit?}: current recipe + bounded instructions.',
-  '- get_vault_status {}; get_vault_index {offset?, limit?}: counts; full index for coverage, not a sample.',
-  '- search_vault_recipes {query, field?, limit?}: bounded lookup (max 20, no pagination); not coverage.',
-  '- get_vault_recipe {recipe_id, instruction_offset?, instruction_limit?}: read-only paged; select explicit only.',
-  '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: read-only compare/similar/shared; honor coverage, termination, omissions, missing ids; partial≠complete.',
-  '- inventory_vault_images: image status/counts/coverage.',
+  'CAPABILITY CONTRACTS (closed; app executes; read-only unless MUTATING; exact args)',
+  '- get_current_recipe {instruction_offset?, instruction_limit?}: recipe + paged instructions.',
+  '- get_vault_status {}; get_vault_index {offset?, limit?}: counts; full index = coverage.',
+  '- search_vault_recipes {query, field?, limit?}: bounded lookup (max 20).',
+  '- get_vault_recipe {recipe_id, instruction_offset?, instruction_limit?}: select explicitly.',
+  '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: compare/similar/shared; verify coverage; partial≠complete.',
+  '- inventory_vault_images: image status/counts.',
   '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
-  '- load_usda_catalog {}; get_nutrition_review {include_ingredients?}; get_branded_evidence {}: catalogue/review/branded.',
-  '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search / record + portions.',
+  '- load_usda_catalog; get_nutrition_review {include_ingredients?}; get_branded_evidence: nutrition evidence.',
+  '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search/portions.',
   '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING review; never invent grams.',
-  '- set_cooking_adjustment {line_ref,decision,retention_percent?,rationale}: MUTATING retention only.',
-  '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: bounded diagnosis.',
-  '- run_nutrition_analysis {} / complete_nutrition {}: MUTATING review; Apply/Save separate.',
-  '- get_capability_status {}: missing nutrition prerequisite.',
-  '- research_culinary {question, aspects?, context?}: read-only bounded evidence; never authority.',
-  '- get_kitchen_context {}: live planner/shopping/Cooking Mode/timers/saved recipes.',
-  '- propose_kitchen_task {expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers?}: validate task; app owns approval/grant/execution.',
-  '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: existing owners; material changes use propose_kitchen_task.',
+  '- set_cooking_adjustment {line_ref,decision,retention_percent?,rationale}: MUTATING retention.',
+  '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: diagnosis.',
+  '- run_nutrition_analysis / complete_nutrition: MUTATING review; Apply/Save separate.',
+  '- get_capability_status: missing nutrition prerequisite.',
+  '- research_culinary {question, aspects?, context?}: bounded evidence, no authority.',
+  '- get_kitchen_context: planner, shopping, cooking, timers, recipes.',
+  '- propose_kitchen_task {expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers?}: app owns approval.',
+  '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: material changes use propose_kitchen_task.',
   '- apply_ingredient_edits {edits} / scale_recipe {target_servings, adjustments?, instruction_edits?}: MUTATING unsaved working copy.',
-  '- correct_nutrition_ingredient {line_ref, corrected_text} / apply_nutrition_corrections {line_refs?}: MUTATING unsaved review; current correction authorization required.',
-  '- apply_nutrition_review {} / save_working_recipe {}: MUTATING; Apply is not Save; Save needs current authorization or standing grant.',
+  '- correct_nutrition_ingredient {line_ref, corrected_text} / apply_nutrition_corrections {line_refs?}: MUTATING review; authorization required.',
+  '- apply_nutrition_review / save_working_recipe: MUTATING; Apply≠Save; Save needs authorization or standing grant.',
+  '- create_recipe_draft {draft}: MUTATING unsaved draft from the exact agreed recipe; app owns save.',
 ].join('\n');
 
 function capabilityAvailabilitySection(available: readonly ShisoToolName[] | undefined): string {
@@ -420,12 +425,15 @@ function capabilityAvailabilitySection(available: readonly ShisoToolName[] | und
   const availableSet = new Set<string>(available);
   const availableNames = [...availableSet];
   const unavailable = SHISO_TOOL_NAMES.filter((tool) => !availableSet.has(tool));
+  const unavailableLine = available.length === 0
+    ? 'Not mounted now: all capabilities. Do not call any; explain the limitation or use an available capability.'
+    : unavailable.length > 0
+      ? `Not mounted now: ${unavailable.join(', ')}. Do not call these; explain the limitation or use an available capability.`
+      : 'All capabilities mounted.';
   return [
     'CAPABILITY AVAILABILITY',
     `Available now: ${availableNames.join(', ') || 'none'}.`,
-    unavailable.length > 0
-      ? `Not mounted now: ${unavailable.join(', ')}. Do not call these; explain the limitation or use an available capability.`
-      : 'All capabilities mounted.',
+    unavailableLine,
   ].join('\n');
 }
 
@@ -695,7 +703,8 @@ const SYSTEM_PROMPT = [
   "  contacting hosts through the SSRF-safe proxy. Never substitute generation when",
   "  localization is unavailable, declined or fails; keep the original external reference.",
   "",
-  "ACT WHEN THE USER ASKS — DO NOT ASK PERMISSION FOR WORK THEY ALREADY REQUESTED",
+  "- When the user approves a recipe developed in this conversation or explicitly asks to make/save it, that approval is the instruction. Call create_recipe_draft with the exact complete recipe from the conversation; do not reply that you cannot create recipes and do not make the user repeat the title, ingredients or steps. Ordinary discussion alone does not create a draft.",
+  "- ACT WHEN THE USER ASKS — DO NOT ASK PERMISSION FOR WORK THEY ALREADY REQUESTED",
   "- If the user asks you to investigate, check, analyse, search, show, explain, compare",
   "  or find something, REQUEST THAT TOOL IMMEDIATELY. Do not reply with a question like",
   "  \"would you like me to start?\" — they have already asked. Asking again wastes the",
@@ -908,9 +917,8 @@ const SYSTEM_PROMPT = [
   "WHAT YOU CANNOT DO",
   "- You can inspect image presence and start the EXISTING image-generation flow;",
   "  you cannot save an image yourself. The user must approve and press Save Image.",
-  "- You cannot create new recipes, import recipes, delete recipes, or write to the vault",
-  "  directly. You can edit an OPEN recipe's working copy and save it through the normal",
-  "  save path with save_working_recipe, and only when the user asks you to save.",
+  "- You can turn a recipe developed in this conversation into a validated, editable draft through create_recipe_draft, preserving its identity, ingredients, quantities, steps, yield and agreed corrections. Saving uses the normal Vault path and is authorized by the user's explicit request. You cannot write arbitrary files, delete recipes or bypass that authority.",
+  "- You can edit an OPEN recipe's working copy and save it through the normal save path with save_working_recipe, and only when the user asks you to save.",
   "- Estimated weights are allowed through complete_nutrition and run_nutrition_analysis.",
   "  Label them estimates, never authenticated USDA portions. Recipe text remains unchanged.",
   "- An AI suggestion is not a validated correction. Preparing accepted nutrition in",
@@ -925,7 +933,7 @@ const SYSTEM_PROMPT = [
   "- Never state a gram weight, nutrient value, or food identity as fact unless a tool",
   "  result you were shown states it.",
   "- You edit ONLY through the edit capabilities: apply_ingredient_edits,",
-  "  correct_nutrition_ingredient, apply_nutrition_corrections, apply_nutrition_review and save_working_recipe. You cannot write to the vault",
+  "  correct_nutrition_ingredient, apply_nutrition_corrections, apply_nutrition_review and save_working_recipe; create_recipe_draft creates or refines only an UNSAVED conversational draft. You cannot write to the vault",
   "  yourself; the application performs every change and every save.",
   "- If the authenticated data cannot answer the question, say exactly what is missing",
   "  and what the user could do instead. That is a good answer, not a failure.",
@@ -958,6 +966,7 @@ const SYSTEM_PROMPT = [
     "apply_nutrition_corrections   FIX the nutrition review in one deterministic pass (authenticated matches/portions only) and recalculate",
     "apply_nutrition_review    APPLY the complete validated nutrition review to the UNSAVED working recipe (never saves)",
     "save_working_recipe       SAVE the working recipe through the normal save path — only after the user explicitly asks to save; a successful result includes the newly saved canonical nutrition totals when available",
+    "create_recipe_draft       hand the exact complete recipe agreed in this conversation to the existing validated editable draft; never invents a substitute, never saves directly",
   ].map((line) => `- ${line}`),
   "",
   "CANONICAL NUTRITION TOTALS",
@@ -980,6 +989,7 @@ const SYSTEM_PROMPT = [
   "- No arguments: get_nutrition_review, get_branded_evidence, investigate_unresolved_ingredients,",
   "  get_vault_status, load_usda_catalog, run_nutrition_analysis, complete_nutrition, get_capability_status, apply_nutrition_review, save_working_recipe, generate_recipe_image, localize_recipe_images.",
   "- {\"tool\":\"get_current_recipe\",\"instruction_offset\":0,\"instruction_limit\":20} (use next_instruction_offset until complete)",
+  "- {\"tool\":\"create_recipe_draft\",\"draft\":{\"title\":\"...\",\"servings\":4,\"ingredients\":[{\"amount\":1,\"unit\":\"cup\",\"name\":\"...\"}],\"steps\":[{\"text\":\"...\"}]}} (complete exact discussed recipe; never a substitute)",
   "- {\"tool\":\"investigate_ingredient_amount\",\"line_ref\":\"<from get_current_recipe>\"}",
   "- {\"tool\":\"search_usda_foods\",\"query\":\"...\"}",
   "- {\"tool\":\"inspect_usda_food\",\"fdc_id\":123}",
@@ -2155,6 +2165,10 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       return { tool };
     case 'save_working_recipe':
       return { tool };
+    case 'create_recipe_draft':
+      // An unusable draft is refused honestly by the browser capability; it
+      // is never replaced with a fabricated recipe or widened authority.
+      return { tool };
     default:
       return { tool: 'get_capability_status' };
   }
@@ -3067,6 +3081,19 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
       return { tool };
     case 'save_working_recipe':
       return { tool };
+    case 'create_recipe_draft': {
+      // SCR-01: the model hands over the exact recipe agreed in conversation.
+      // Validate with the ONE existing GeneratedRecipeDraft normalizer; never
+      // accept unknown fields or synthesized substitutes.
+      const rawDraft = rec['draft'];
+      if (rawDraft === undefined || rawDraft === null) return null;
+      try {
+        const draft = normalizeGeneratedRecipeDraft(rawDraft);
+        return { tool, draft };
+      } catch {
+        return null;
+      }
+    }
     default:
       return null;
   }
@@ -4182,6 +4209,8 @@ export async function runShisoTurn(
         // Reserve the general tool-call budget too. The browser does not
         // double-count this reservation for research.
         tool_calls_used: used.tool_calls_used + 1,
+        provider_id: candidate.provider.id,
+        model: candidate.model,
       };
     }
     return {
@@ -4190,6 +4219,8 @@ export async function runShisoTurn(
       tool: decision.tool,
       args: decision.args,
       ...used,
+      provider_id: candidate.provider.id,
+      model: candidate.model,
     };
   }
 
@@ -4202,6 +4233,8 @@ export async function runShisoTurn(
     text: decision.text,
     proposals,
     ...used,
+    provider_id: candidate.provider.id,
+    model: candidate.model,
   };
 }
 

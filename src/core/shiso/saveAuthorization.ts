@@ -74,15 +74,39 @@ const SAVE_AMBIGUITY = /\b(?:maybe|perhaps|possibly|might|may|not\s+sure|uncerta
  * A statement that merely MENTIONS saving ("the recipe saves well", "save time")
  * does not match an imperative form.
  */
-const SAVE_OBJECT = '(?:my\\s+|the\\s+|these\\s+|those\\s+|all\\s+|your\\s+)?(?:changes?|edits?|corrections?|recipe|version|copy|work|it|this|them|everything|all)';
-const SAVE_DESTINATION = '(?:\\s+(?:now|to\\s+(?:the|my)\\s+vault))?';
+const SAVE_OBJECT = '(?:my\\s+|the\\s+|these\\s+|those\\s+|all\\s+|your\\s+)?(?:changes?|edits?|corrections?|recipe|version|copy|work|it|this|them|that(?:\\s+(?:one|recipe))?|this(?:\\s+(?:one|recipe))?|everything|all)';
+const SAVE_DESTINATION = '(?:\\s+(?:now|to\\s+(?:(?:the|my|your)\\s+)?vault))?';
 /** Each form is anchored: a save-looking substring inside another message grants nothing. */
 const SAVE_COMMANDS: ReadonlyArray<RegExp> = [
   new RegExp(`^\\s*(?:please\\s+)?save\\s+${SAVE_OBJECT}${SAVE_DESTINATION}[.!]?\\s*$`, 'i'),
   /^\s*please\s+save[.!]?\s*$/i,
-  /^\s*save\s+(?:now|to\s+(?:the|my)\s+vault)[.!]?\s*$/i,
-  /^\s*(?:go\s+ahead(?:\s+and)?|yes|yep|yeah|ok|okay|sure)[,.\s]+(?:please\s+)?save(?:\s+(?:my\s+|the\s+|these\s+|those\s+|all\s+|your\s+)?(?:changes?|edits?|corrections?|recipe|version|copy|work|it|this|them|everything|all))?(?:\s+(?:now|to\s+(?:the|my)\s+vault))?[.!]?\s*$/i,
+  new RegExp(`^\\s*save(?:\\s+now|\\s+to\\s+(?:(?:the|my|your)\\s+)?vault)[.!]?\\s*$`, 'i'),
+  /^\s*(?:go\s+ahead(?:\s+and)?|yes|yep|yeah|ok|okay|sure)[,.\s]+(?:please\s+)?save(?:\s+(?:my\s+|the\s+|these\s+|those\s+|all\s+|your\s+)?(?:changes?|edits?|corrections?|recipe|version|copy|work|it|this|them|that(?:\s+(?:one|recipe))?|everything|all))?(?:\s+(?:now|to\s+(?:(?:the|my|your)\s+)?vault))?[.!]?\s*$/i,
 ];
+
+function explicitSaveCommand(text: string): boolean {
+  // A message may carry a save instruction as its own clause after a leading
+  // conjunction or another imperative ("Add a picture and save it."). Check
+  // anchored clauses only; ordinary mentions inside a sentence grant nothing.
+  const candidates = new Set<string>();
+  const push = (value: string): void => {
+    const cleaned = value
+      .replace(/^(?:and|then|also|so|plus)\b[\s,]*/i, '')
+      .replace(/[.!]+$/g, '')
+      .trim();
+    if (cleaned.length > 0) candidates.add(cleaned);
+  };
+  push(text);
+  for (const segment of text.split(/[.!?;]+(?:\s+|$)|,\s*|\s+(?=(?:and|then|also|so|plus)\s+)/i)) {
+    push(segment);
+  }
+  for (const candidate of candidates) {
+    for (const pattern of SAVE_COMMANDS) {
+      if (pattern.test(candidate)) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Classifies ONE raw user message. Fails CLOSED: anything ambiguous (negation,
@@ -116,10 +140,73 @@ export function classifySaveIntent(message: string): ShisoSaveIntent {
   if (INJECTION_SHAPE.test(text)) {
     return Object.freeze({ authorized: false, reason: 'injection_shaped_content' });
   }
-  for (const pattern of SAVE_COMMANDS) {
-    if (pattern.test(text)) return Object.freeze({ authorized: true, reason: 'explicit_save_command' });
+  if (explicitSaveCommand(text)) {
+    return Object.freeze({ authorized: true, reason: 'explicit_save_command' });
   }
   return Object.freeze({ authorized: false, reason: 'no_save_command' });
+}
+
+/**
+ * SCR-01: context-bound affirmative confirmation for a conversational recipe
+ * draft or a create-and-save offer.
+ *
+ * The base `classifySaveIntent` deliberately keeps bare "yes"/"go ahead"
+ * unauthorized. This separate, narrower boundary applies ONLY when the
+ * application owns a current creation draft OR the immediately previous
+ * assistant turn explicitly asked whether to create/save the discussed recipe.
+ * It never authorizes saving an open Vault working recipe and never acts on
+ * quoted/negated/injected text.
+ */
+export interface ShisoCreationSaveContext {
+  readonly hasActiveDraft: boolean;
+  readonly previousAssistantText?: string | null;
+}
+
+const CREATION_CONFIRMATION = /^(?:please\s+)?(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|go for it|do it|please do|get it done|make it happen|proceed)(?:[\s,.!]+(?:please|thanks|thank you))?[.!]*$/i;
+
+export function classifyContextualCreationSaveIntent(
+  message: string,
+  context: ShisoCreationSaveContext,
+): ShisoSaveIntent {
+  const direct = classifySaveIntent(message);
+  if (direct.authorized) return direct;
+  const text = typeof message === 'string'
+    ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
+    : '';
+  if (text.length === 0 || text.length > 160) {
+    return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
+  }
+  if (SAVE_QUESTION.test(text) || SAVE_NEGATION.test(text) || SAVE_INFORMATION_REQUEST.test(text)
+    || QUOTED_SAVE_COMMAND.test(text) || SAVE_AMBIGUITY.test(text) || INJECTION_SHAPE.test(text)) {
+    return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
+  }
+  if (!CREATION_CONFIRMATION.test(text)) {
+    return Object.freeze({ authorized: false, reason: 'not_creation_confirmation' });
+  }
+  const previous = typeof context.previousAssistantText === 'string'
+    ? context.previousAssistantText.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+    : '';
+  if (previous.length === 0) {
+    return Object.freeze({ authorized: false, reason: 'no_creation_offer' });
+  }
+  const asks = /\?/.test(previous)
+    || /\b(?:say|reply|tell me|let me know)\b/.test(previous)
+    || /\b(?:shall i|should i|would you like me to|want me to|may i)\b/.test(previous);
+  if (!asks) {
+    return Object.freeze({ authorized: false, reason: 'no_creation_offer' });
+  }
+  const mentionsSave = /\b(?:save|saving|write (?:it|this|that|the recipe)|persist|to (?:your|the) vault)\b/.test(previous);
+  const mentionsCreation = /\b(?:recipe|draft|make it|create|turn (?:it|this|that))\b/.test(previous);
+  if (context.hasActiveDraft) {
+    if (mentionsSave) {
+      return Object.freeze({ authorized: true, reason: 'confirmed_creation_save_offer' });
+    }
+    return Object.freeze({ authorized: false, reason: 'no_save_offer' });
+  }
+  if (mentionsSave && mentionsCreation) {
+    return Object.freeze({ authorized: true, reason: 'confirmed_create_save_offer' });
+  }
+  return Object.freeze({ authorized: false, reason: 'no_save_offer' });
 }
 
 /**

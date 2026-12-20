@@ -21,7 +21,7 @@ import { sanitizeGeneratedNotes, type GeneratedRecipeDraft, type GeneratedRecipe
 import { normalizeCanonicalRecipe } from '../schema/recipeValidator';
 import { canonicalToObsidianRecipe } from '../schema/legacyAdapter';
 import { resolveNewRecipeVaultPath, resolveRecipeVaultPath, toVaultRelativePath } from '../core/vaultPath';
-import { extractTimerMinutes, serializeRecipeToObsidianMarkdown } from '../utils/markdownParser';
+import { extractTimerMinutes, serializeRecipePreservingContent, serializeRecipeToObsidianMarkdown } from '../utils/markdownParser';
 import { saveRecipeWithVaultAdapter } from './vaultRecipe';
 
 export interface GeneratedRecipeSaveInput {
@@ -248,5 +248,15 @@ export async function saveGeneratedRecipeToVault(
       throw new GeneratedRecipePathCollisionError(path);
     }
     await saveRecipeWithVaultAdapter(vault, recipe);
+    // SCR-01: report success only after canonical readback confirms persistence.
+    let readback: string;
+    try {
+      readback = await vault.readText(path);
+    } catch {
+      throw new Error('The saved recipe could not be read back from the Vault, so persistence was not verified.');
+    }
+    if (readback !== serializeRecipePreservingContent(recipe)) {
+      throw new Error('The saved recipe did not match the verified Vault contents, so persistence was not confirmed.');
+    }
   });
 }

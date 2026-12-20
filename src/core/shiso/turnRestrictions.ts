@@ -146,6 +146,7 @@ const RECIPE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'correct_nutrition_ingredient',
   'apply_nutrition_corrections',
   'apply_nutrition_review',
+  'create_recipe_draft',
 ]);
 
 const VAULT_READ_TOOLS: ReadonlySet<string> = new Set([
