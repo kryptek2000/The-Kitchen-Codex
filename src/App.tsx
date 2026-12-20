@@ -98,6 +98,7 @@ import {
 import {
   createVaultSessionId,
   fetchGeneratedPreviewBytes,
+  recipeImagePreviewPath,
   type RecipeImageRecoverySupport,
 } from './application/recipeImageRecovery';
 import {
@@ -113,6 +114,8 @@ import {
   setDesktopActiveVault,
 } from './platform/desktop';
 import { saveGeneratedRecipeImageToVault, hashCanonicalMarkdown, type GeneratedImageSaveResult } from './application/recipeImageSave';
+import { saveWorkingRecipeWithStagedImageToVault } from './application/shisoWorkingRecipeSave';
+import type { ShisoWorkingRecipeSaveRequest, ShisoWorkingRecipeSaveResult } from './application/shisoWorkingRecipe';
 import { localizeRecipeImageToVault } from './application/recipeImageLocalization';
 import { AUTHORITATIVE_IMAGE_PERSISTENCE_REQUIREMENT_MESSAGE, hasConditionalMarkdownWrite } from './application/recipeImagePersistence';
 import { shisoDraftVaultScopeFor } from './application/shisoDraftVaultScope';
@@ -4431,6 +4434,100 @@ export default function App({
     setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, recipe));
   };
 
+  // UI-04: explicit save of the authoritative SHISO working recipe, optionally
+  // committing its staged (pre-save) image in the SAME canonical transaction.
+  const handleSaveWorkingRecipe = async (
+    input: ShisoWorkingRecipeSaveRequest,
+  ): Promise<ShisoWorkingRecipeSaveResult> => {
+    const staged = input.stagedImage;
+    if (staged === undefined) {
+      const recipeToSave = input.preparedRecipe
+        ?? generatedDraftToObsidianRecipe({ draft: input.draft, provenance: input.provenance });
+      await handleSaveGeneratedRecipe(recipeToSave);
+      // Return the canonical readback projection (exact Markdown) so later
+      // image operations bind to the stored content hash, never a pre-save copy.
+      const active = activeVaultRef.current;
+      if (active.adapter) {
+        try {
+          const path = recipeToSave.filePath || recipeToSave.fileName || recipeToSave.id;
+          const markdown = await active.adapter.readText(path);
+          const fileName = path.split('/').pop() || path;
+          const parsed = parseObsidianRecipeMarkdown(markdown, fileName, path);
+          if (parsed.image === recipeToSave.image) {
+            const canonical: ObsidianRecipe = { ...parsed, id: recipeToSave.id, rawMarkdown: markdown };
+            recipesRef.current = upsertCanonicalRecipe(recipesRef.current, canonical);
+            setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, canonical));
+            return { recipe: canonical };
+          }
+        } catch {
+          // The save already verified its own readback; fall back to the same record.
+        }
+      }
+      return { recipe: recipeToSave };
+    }
+    await ensureDesktopVaultForSave();
+    const active = activeVaultRef.current;
+    const session = active.session;
+    if (vaultAuthority.writesBlocked() || !vaultAuthority.isCurrent(session)) {
+      throw vaultSessionSupersededError();
+    }
+    if (!active.adapter || !active.handle) {
+      throw new Error('Saving a recipe image requires the connected writable Vault.');
+    }
+    const lease = vaultAuthority.beginWrite(session);
+    if (!lease) throw vaultSessionSupersededError();
+    try {
+      const asset = createBrowserAssetAdapter(active.handle);
+      const previewSource = {
+        resolvePreview: async (resolvedToken: string) => {
+          if (resolvedToken !== staged.token) return undefined;
+          const viaAdapter = await fetchGeneratedPreviewBytes(networkAdapter, staged.token);
+          if (!viaAdapter) return undefined;
+          return {
+            token: staged.token,
+            bytes: viaAdapter.bytes,
+            contentType: staged.contentType || viaAdapter.contentType,
+            provider: staged.provider,
+            model: staged.model,
+            recipeContentHash: staged.recipeContentHash,
+            vaultSessionId: staged.vaultSessionId ?? '',
+          };
+        },
+        invalidatePreview: async (token: string) => {
+          try {
+            await networkAdapter.request({ method: 'DELETE', path: recipeImagePreviewPath(token) });
+          } catch {
+            // Best effort; the preview token expires by TTL.
+          }
+        },
+      };
+      const activeVaultSessionId = vaultSessionId || `session-${String(session.id).slice(0, 48)}`;
+      const result = await saveWorkingRecipeWithStagedImageToVault(
+        {
+          vault: active.adapter,
+          asset,
+          assetScope: active.assetScope,
+          previewSource,
+        },
+        {
+          draft: input.draft,
+          provenance: input.provenance,
+          expectedRevisionHash: input.revisionHash,
+          token: staged.token,
+          activeVaultSessionId,
+          approved: true,
+        },
+      );
+      if (vaultAuthority.isCurrent(session)) vaultAuthority.markCollectionChanged(session);
+      recipesRef.current = upsertCanonicalRecipe(recipesRef.current, result.recipe);
+      setPersonalRecipes((prev) => upsertCanonicalRecipe(prev, result.recipe));
+      markImageMutation();
+      return { recipe: result.recipe, image: result.image };
+    } finally {
+      lease.release();
+    }
+  };
+
   // Update Nutrition on a recipe and save to Obsidian Markdown frontmatter
   const handleUpdateNutrition = async (recipe: ObsidianRecipe, nutrition: RecipeNutrition) => {
     if (isBuiltInRecipe(recipe)) return;
@@ -7750,6 +7847,12 @@ export default function App({
           shisoSelectedRecipeForReviewRef.current = recipeToSave;
           shisoNutritionReviewRef.current = null;
           return recipeToSave;
+        }}
+        onSaveWorkingRecipe={async (input) => {
+          const result = await handleSaveWorkingRecipe(input);
+          shisoSelectedRecipeForReviewRef.current = result.recipe;
+          shisoNutritionReviewRef.current = null;
+          return result;
         }}
       />
 

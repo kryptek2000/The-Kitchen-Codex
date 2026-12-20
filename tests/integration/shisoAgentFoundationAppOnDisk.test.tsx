@@ -1773,6 +1773,11 @@ describe('SHISO agent foundation real App save closure', () => {
 });
 
 describe('ACI-01-F2 — Chicken & Black Bean Soup targeted correction through the real App', () => {
+  beforeEach(() => {
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
+    settingsValues.clear();
+  });
   it('corrects 2 tsp lime juice with a compatible volume portion, preserves the review, saves and reopens', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci-f2-soup-'));
@@ -1891,6 +1896,11 @@ describe('ACI-01-F2 — Chicken & Black Bean Soup targeted correction through th
 
 
 describe('ACI-01-F2 — ten-line saved-review continuity', () => {
+  beforeEach(() => {
+    resetShisoConversationPersistenceForTests();
+    resetShisoConversationIndexForTests();
+    settingsValues.clear();
+  });
   it('corrects lime from a saved ten-line review while retaining nine unaffected lines and two AI contributions', async () => {
     await hydrateAiSelections(settings);
     const rootPath = await mkdtemp(join('/tmp', 'tkc-aci-f2-ten-'));
@@ -2140,11 +2150,12 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
 
     await send('Create a pork and cabbage mandu recipe for four people.');
     await screen.findByTestId('shiso-created-recipe-draft');
-    expect(screen.getByDisplayValue('Pork and Cabbage Mandu')).toBeTruthy();
+    const draftText = () => screen.getByTestId('shiso-created-recipe-draft').textContent ?? '';
+    expect(draftText()).toContain('Pork and Cabbage Mandu');
 
     await send('Make it for six people and noticeably spicier, keeping the filling juicy.');
-    await waitFor(() => expect(screen.getByDisplayValue('6')).toBeTruthy());
-    expect((screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value).toMatch(/gochujang|gochugaru/i);
+    await waitFor(() => expect(draftText()).toContain('Serves 6'));
+    expect(draftText()).toMatch(/gochujang|gochugaru/i);
 
     await send('How does this fit nutritionally?');
     await screen.findByText(/protein-forward dumpling/i);
@@ -2605,6 +2616,7 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     // Improve the draft after the first review. The content change invalidates
     // the old calculated/applied review; the next turn must re-analyze the new
     // revision and apply it rather than carry stale nutrition into the save.
+    fireEvent.click(screen.getByTestId('shiso-recipe-edit'));
     const ingredientEditor = await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement;
     fireEvent.change(ingredientEditor, { target: { value: '3 cups chicken broth\n1 cup white rice, cooked' } });
     await send('Analyze the nutrition again and apply it.');
@@ -2704,6 +2716,7 @@ describe('ACI-01-F2 — ten-line saved-review continuity', () => {
     await send('Analyze and apply the nutrition for this draft.');
     await screen.findByText(/draft nutrition is applied and unsaved/i, {}, { timeout: 30000 });
 
+    fireEvent.click(screen.getByTestId('shiso-recipe-edit'));
     const ingredientEditor = await screen.findByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement;
     fireEvent.change(ingredientEditor, { target: { value: '3 cups chicken broth\n1 cup white rice, cooked' } });
     fireEvent.click(screen.getByTestId('shiso-created-save'));

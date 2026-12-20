@@ -307,6 +307,8 @@ describe('ARC-1B-F2 context reproduction', () => {
 
     fireEvent.click(screen.getByTestId('shiso-created-save'));
     await saveStarted.promise;
+    fireEvent.click(screen.getByTestId('shiso-recipe-edit'));
+    await screen.findByTestId('shiso-recipe-editor');
 
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Newer Title' } });
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Newer description' } });

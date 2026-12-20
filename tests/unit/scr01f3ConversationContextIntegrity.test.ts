@@ -30,9 +30,11 @@ import {
   type ShisoTurnRequestBody,
 } from '../../src/core/shiso/protocol';
 import {
+  diffDraftAgainstProposal,
   draftMatchesProposal,
   extractConversationalRecipeProposal,
   findLatestConversationalRecipeProposal,
+  materializeConversationalRecipeProposal,
 } from '../../src/application/shisoConversationalProposal';
 import {
   LONG_SUSHI_DRAFT,
@@ -232,6 +234,37 @@ describe('SCR-01-F3 — long realistic recipe fixture', () => {
     expect(proposal.stepTokens.length).toBe(9);
     expect(findLatestConversationalRecipeProposal(HISTORY)?.fingerprint).toBe(proposal.fingerprint);
     expect(draftMatchesProposal(proposal, LONG_SUSHI_DRAFT)).toEqual({ ok: true });
+
+    // Yield is an authored range, so conversion keeps it visible without
+    // inventing a single numeric serving count from the provider draft.
+    expect(proposal.yieldText).toBe('Makes 4 rolls (about 32 pieces), serves 4 to 6');
+    expect(proposal.servings).toBeNull();
+    const materialized = materializeConversationalRecipeProposal(proposal, {
+      supplemental: LONG_SUSHI_DRAFT,
+    });
+    expect(materialized.title).toBe(LONG_SUSHI_DRAFT.title);
+    expect(materialized.servings).toBeUndefined();
+    expect(materialized.description).toContain('serves 4 to 6');
+    expect(materialized.description).not.toMatch(/\bserves 6\b/i);
+    expect(materialized.ingredients).toHaveLength(12);
+    expect(materialized.ingredients.find((ingredient) => ingredient.name === 'cooked lump crab meat')).toMatchObject({
+      amount: 1,
+      unit: 'lb',
+      preparation: 'picked over for shells and flaked',
+    });
+    expect(materialized.ingredients.find((ingredient) => ingredient.name === 'toasted sesame seeds')).toMatchObject({
+      amount: 1,
+      unit: 'tsp',
+      optional: true,
+    });
+    expect(materialized.steps).toHaveLength(9);
+    expect(materialized.steps[7]?.text).toContain('Cut each roll in half crosswise');
+    expect(materializeConversationalRecipeProposal(proposal).steps).toHaveLength(9);
+
+    const differences = diffDraftAgainstProposal(proposal, LONG_SUSHI_DRAFT, materialized);
+    expect(differences).toHaveLength(1);
+    expect(differences[0]?.kind).toBe('yield');
+    expect(differences[0]?.summary).toMatch(/draft gave 6 servings.*serves 4 to 6.*no single serving count/i);
   });
 });
 
