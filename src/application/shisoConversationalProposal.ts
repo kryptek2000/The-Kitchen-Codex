@@ -330,16 +330,33 @@ export function extractConversationalRecipeProposal(text: string): Conversationa
   });
 }
 
-export function findLatestConversationalRecipeProposal(
-  entries: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[],
-): ConversationalRecipeProposal | null {
+export interface ConversationalRecipeProposalEntry<T extends { readonly role: 'user' | 'assistant'; readonly text: string }> {
+  readonly index: number;
+  readonly entry: T;
+  readonly proposal: ConversationalRecipeProposal;
+}
+
+/**
+ * SCR-01-F3: the same proposal authority, with the source entry retained so
+ * the server can preserve the complete relevant proposal in its bounded
+ * history/context when the owner asks to draft, refine, image or save it.
+ */
+export function findLatestConversationalRecipeProposalEntry<T extends { readonly role: 'user' | 'assistant'; readonly text: string }>(
+  entries: readonly T[],
+): ConversationalRecipeProposalEntry<T> | null {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry.role !== 'assistant') continue;
     const proposal = extractConversationalRecipeProposal(entry.text);
-    if (proposal !== null) return proposal;
+    if (proposal !== null) return { index, entry, proposal };
   }
   return null;
+}
+
+export function findLatestConversationalRecipeProposal(
+  entries: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[],
+): ConversationalRecipeProposal | null {
+  return findLatestConversationalRecipeProposalEntry(entries)?.proposal ?? null;
 }
 
 export function draftMatchesProposal(
