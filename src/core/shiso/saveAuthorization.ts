@@ -226,14 +226,23 @@ export function classifyCreationSaveOffer(assistantText: string): ShisoCreationS
     || /\b(?:maybe|perhaps|possibly|might|not\s+sure|uncertain)\b/i.test(question)) {
     return Object.freeze({ offered: false, reason: 'conditional_or_ambiguous_offer' });
   }
-  const directSaveQuestion = /^(?:would\s+you\s+like(?:\s+me)?\s+to|do\s+you\s+want(?:\s+me)?\s+to|should\s+i|shall\s+i|may\s+i)\s+(?:go\s+ahead\s+and\s+)?(?:save|write|persist)\b([^?]*)\??$/i;
-  const match = directSaveQuestion.exec(normalizedQuestion);
+  const directSavePrefix = /^(?:would\s+you\s+like(?:\s+me)?\s+to|do\s+you\s+want(?:\s+me)?\s+to|should\s+i|shall\s+i|may\s+i)\s+(?:go\s+ahead\s+and\s+)?(?:save|write|persist)\b([\s\S]*)$/i;
+  const match = directSavePrefix.exec(normalizedQuestion);
   if (match === null) {
     return Object.freeze({ offered: false, reason: 'question_is_not_save_specific' });
   }
-  const tail = String(match[1] ?? '');
+  const tail = String(match[1] ?? '').replace(/\?+\s*$/, '').trim();
   if (/\b(?:not|never|later|eventually|if|unless|maybe|perhaps|only|when|whether|or)\b/i.test(tail)) {
     return Object.freeze({ offered: false, reason: 'conditional_or_ambiguous_offer' });
+  }
+  // SCR-01-F2: require an explicit recipe/draft referent (or an unambiguous
+  // draft pronoun in the active creation context). Unrelated objects such as
+  // "Should I save time?" / "Do you want me to save money?" are never offers.
+  const vaultSuffix = '(?:\\s+(?:to|into)\\s+(?:your|the|my)\\s+(?:recipe\\s+)?vault)?(?:\\s+now)?';
+  const saveObject = '(?:(?:(?:the|this|that|your|our|my|a|an)\\s+)?(?:(?:validated|editable|new|complete|discussed|agreed)\\s+)*(?:recipe(?:\\s+draft)?|draft)|it|this|that)';
+  const recipeSaveQuestion = new RegExp(`^${saveObject}${vaultSuffix}$`, 'i');
+  if (!recipeSaveQuestion.test(tail)) {
+    return Object.freeze({ offered: false, reason: 'question_is_not_recipe_save_offer' });
   }
   // A negated or conditional save mention elsewhere in the same reply makes
   // the offer contradictory rather than explicit.

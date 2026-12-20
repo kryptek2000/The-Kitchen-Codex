@@ -41,6 +41,7 @@ function normalizeLine(value: string): string {
 function stripMarkdownDecoration(value: string): string {
   return value
     .replace(/^#{1,6}\s*/, '')
+    .replace(/\s+#+\s*$/, '')
     .replace(/^[*_`]+/, '')
     .replace(/[*_`]+$/, '')
     .replace(/\s+/g, ' ')
@@ -128,6 +129,60 @@ function stripStepMarker(line: string): string {
   return line.replace(/^(?:[-*+•]|\d+[.)])\s+/, '').trim();
 }
 
+interface DecoratedLabel {
+  readonly label: string;
+  readonly rest: string;
+  readonly markdownHeading: boolean;
+}
+
+function cleanLabel(value: string): string {
+  return stripMarkdownDecoration(value).replace(/[:：]\s*$/, '').trim().toLowerCase();
+}
+
+function isNoteLikeLabel(label: string): boolean {
+  return /^(?:equipment|tools?|gear|notes?|tips?|variations?|storage|make\s+ahead|yield|serves?|makes?|prep(?:\s*time)?|preparation|cook(?:\s*time)?|total(?:\s*time)?|nutrition|why\s+it\s+works|serving|to\s+serve)\b/i.test(label);
+}
+
+function isGroupLikeLabel(label: string): boolean {
+  return /^(?:for\s+(?:the\s+|a\s+|an\s+)?|optional(?:\s+garnish|\s+ingredients?)?$|garnish$|toppings?|sauce|dressing|assembly|serving$|base$|filling|rice$|rolls?$)/i.test(label);
+}
+
+function decoratedLabel(raw: string): DecoratedLabel | null {
+  const line = raw.trim();
+  const markdown = /^#{1,6}\s+(.*)$/.exec(line);
+  if (markdown) {
+    const content = markdown[1].trim();
+    const boldInside = /^(?:\*\*|__)(.+?)(?:\*\*|__)\s*(.*)$/.exec(content);
+    if (boldInside) {
+      const rest = boldInside[2].trim();
+      return {
+        label: cleanLabel(boldInside[1]),
+        rest: rest.replace(/^[:：]\s*/, ''),
+        markdownHeading: true,
+      };
+    }
+    return { label: cleanLabel(content), rest: '', markdownHeading: true };
+  }
+  const bold = /^(?:\*\*|__)(.+?)(?:\*\*|__)\s*(.*)$/.exec(line);
+  if (bold) {
+    const label = cleanLabel(bold[1]);
+    const rest = bold[2].trim().replace(/^[:：]\s*/, '');
+    if (label.length > 0 && label.length <= 80 && !/^\d/.test(label)
+      && (isNoteLikeLabel(label) || isGroupLikeLabel(label)
+        || /^(?:ingredients?|instructions?|directions?|method|steps?)$/.test(label)
+        || /[:：]\s*$/.test(bold[1].trim())
+        || rest.length === 0)) {
+      return { label, rest, markdownHeading: false };
+    }
+  }
+  return null;
+}
+
+function isPlainGroupLabel(cleanLine: string): boolean {
+  return cleanLine.length <= 80
+    && /^(?:for\s+the\s+|for\s+\w+|optional(?:\s+garnish|\s+ingredients?)?|garnish|toppings?|to\s+serve|serving|sauce|dressing|assembly)\b/i.test(cleanLine);
+}
+
 function parseProposalStructure(text: string): {
   readonly title: string;
   readonly ingredientLines: readonly string[];
@@ -144,9 +199,50 @@ function parseProposalStructure(text: string): {
   if (!title) return null;
 
   const ingredientLines: string[] = [];
+  let skipIngredientGroup = false;
   for (const raw of lines.slice(ingredientHeading + 1, instructionHeading)) {
     if (!raw) continue;
-    if (sectionKind(raw) !== null) break;
+
+    // Standard Markdown headings and bold subsection labels are structural.
+    // Never treat "For the sushi rice", "Optional garnish" or equipment notes
+    // as ingredient identities.
+    const decorated = decoratedLabel(raw);
+    if (decorated !== null) {
+      if (decorated.rest.length > 0 && /^optional(?:\s+(?:ingredients?|garnish))?$/i.test(decorated.label)) {
+        const optionalLine = stripIngredientMarker(decorated.rest);
+        if (optionalLine.length > 0 && optionalLine.length <= 300 && /\p{L}/u.test(optionalLine)) {
+          ingredientLines.push(optionalLine);
+        }
+        continue;
+      }
+      if (isNoteLikeLabel(decorated.label)) {
+        skipIngredientGroup = decorated.rest.length === 0
+          && /^(?:equipment|tools?|gear|notes?|tips?|storage|variations?)\b/i.test(decorated.label);
+      } else if (/^(?:ingredients?|instructions?|directions?|method|steps?)\b/i.test(decorated.label)) {
+        skipIngredientGroup = false;
+      } else {
+        skipIngredientGroup = false;
+      }
+      continue;
+    }
+
+    const listed = /^(?:[-*+•]\s+|\d+[.)]\s+)/.test(raw);
+    const plain = stripMarkdownDecoration(raw).trim();
+    const plainLower = plain.toLowerCase();
+    const metadata = /^(?:equipment|tools?|gear|notes?|tips?|storage|yield|serves?|makes?|prep(?:\s*time)?|cook(?:\s*time)?|total(?:\s*time)?|nutrition|serving|to\s+serve)\b/i.exec(plainLower);
+    if (!listed && metadata !== null) {
+      const rest = plainLower.slice(metadata[0].length).replace(/^[\s:：–—-]+/, '').trim();
+      if (/^(?:equipment|tools?|gear|notes?|tips?|storage)\b/i.test(metadata[0]) && rest.length === 0) {
+        skipIngredientGroup = true;
+      }
+      continue;
+    }
+    if (!listed && isPlainGroupLabel(plainLower)) {
+      skipIngredientGroup = false;
+      continue;
+    }
+    if (skipIngredientGroup) continue;
+
     const stripped = stripIngredientMarker(raw);
     if (!stripped || stripped.length > 300) continue;
     if (/^(?:for the|to serve|optional|garnish|yield|serves?|makes?)\b.*:$/i.test(stripped)) continue;
@@ -197,7 +293,8 @@ function parseProposalStructure(text: string): {
 function ingredientIdentityTokens(line: string): string[] {
   const parsed = parseIngredientLine(line).name
     .replace(OPTIONAL_OR_PARENTHETICAL, ' ')
-    .replace(/\boptional\b/gi, ' ');
+    .replace(/^\s*optional\s*[:：]\s*/i, ' ')
+    .replace(/\b(?:optional|for\s+garnish|for\s+serving|to\s+taste|plus\s+more(?:\s+for\s+serving)?|divided|as\s+needed)\b/gi, ' ');
   return dishTokens(parsed);
 }
 

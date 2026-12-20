@@ -79,6 +79,38 @@ Instructions
 5. Arrange half the shrimp, avocado and cucumber across the lower third. Roll firmly with the mat, then cut into 8 pieces. Repeat with the remaining nori and filling.
 6. Scatter with sesame seeds if using and serve.`;
 
+const REALISTIC_SUSHI_PROPOSAL = `Here is a complete Cooked Shrimp, Avocado & Cucumber Sushi Rolls recipe.
+
+Yield: 2 rolls (about 16 pieces), serves 4
+
+## Ingredients
+
+#### For the sushi rice
+- 1 cup short-grain sushi rice
+- 1 1/4 cups water
+- 1 tbsp rice vinegar
+- 1 tsp sugar
+- 1/2 tsp fine salt
+
+#### For the rolls
+- 2 nori sheets
+- 8 cooked large shrimp, tails removed and sliced lengthwise
+- 1/2 ripe avocado, thinly sliced
+- 1/2 English cucumber, cut into long thin strips
+
+#### Optional garnish
+- 1 tsp toasted sesame seeds (optional)
+
+Equipment: bamboo mat and sharp knife
+
+## Method
+1. Rinse the rice until the water runs mostly clear. Drain well.
+2. Combine rice and water in a saucepan, bring to a boil, cover, and cook over low heat for 15 minutes. Rest covered for 10 minutes.
+3. Warm the vinegar, sugar and salt until dissolved, then fold through the rice and cool to room temperature.
+4. Lay a nori sheet on a bamboo mat and spread half the rice evenly, leaving a 2 cm border at the far edge.
+5. Arrange half the shrimp, avocado and cucumber across the lower third. Roll firmly with the mat, then cut into 8 pieces. Repeat with the remaining nori and filling.
+6. Scatter with sesame seeds if using and serve.`;
+
 const VALID_PNG = Uint8Array.from(Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
@@ -1428,4 +1460,93 @@ describe('SCR-01-F1 — conversational recipe authority & identity repair', () =
     expect(saveSpy).not.toHaveBeenCalled();
     expect(vault.logs).toHaveLength(0);
   }, 180000);
+});
+
+describe('SCR-01-F2 — save-offer relevance and conversational Markdown compatibility', () => {
+  it('never arms recipe-save authority from an unrelated save-time question and writes nothing on Yes', async () => {
+    const vault = await createVault('Disposable SCR-01-F2 Save Time Vault');
+    const script = [
+      providerReply({ kind: 'reply', text: SUSHI_PROSE }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated draft. Should I save time?' }),
+      providerReply({ kind: 'reply', text: 'Nothing was saved.' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /Should I save time\?/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    await app.send('Yes.', /Nothing was saved/i, 20000);
+    expect(vault.logs).toHaveLength(0);
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    expect(screen.getByTestId('shiso-created-recipe-draft')).toBeTruthy();
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    expect(persisted.recipes.map((recipe) => recipe.title)).toEqual(['Placeholder']);
+  }, 120000);
+
+  it('converts the realistic Markdown sushi proposal and persists the exact recipe after explicit consent', async () => {
+    const vault = await createVault('Disposable SCR-01-F2 Realistic Markdown Vault');
+    const script = [
+      providerReply({ kind: 'reply', text: REALISTIC_SUSHI_PROPOSAL }),
+      providerReply({
+        kind: 'tool_request',
+        tool: 'create_recipe_draft',
+        args: { tool: 'create_recipe_draft', draft: SUSHI_DRAFT },
+        tool_calls_used: 1,
+      }),
+      providerReply({ kind: 'reply', text: 'I created the validated draft. Would you like me to save it to your Vault?' }),
+    ];
+    const harness = scriptedNetwork(script);
+    const app = await mountApp(harness.network, vault.title);
+    await app.send('Tell me about sushi rolls.', /Cooked Shrimp, Avocado & Cucumber Sushi Rolls/);
+    await app.send('That looks good. Make it a recipe.', /Would you like me to save it to your Vault\?/i, 20000);
+    await screen.findByTestId('shiso-created-recipe-draft');
+    expect(screen.getByDisplayValue(SUSHI_DRAFT.title)).toBeTruthy();
+    expect(screen.getByDisplayValue('4')).toBeTruthy();
+    expect(screen.getByTestId('shiso-created-task').textContent).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+    const ingredientsText = (screen.getByLabelText(/Ingredients · one per line/) as HTMLTextAreaElement).value;
+    const stepsText = (screen.getByLabelText(/Instructions · one step per line/) as HTMLTextAreaElement).value;
+    expect(ingredientsText).toContain('1 cup short-grain sushi rice');
+    expect(ingredientsText).toContain('1.25 cup water');
+    expect(ingredientsText).toContain('2  nori sheets');
+    expect(ingredientsText).toMatch(/8\s+cooked large shrimp, tails removed and sliced lengthwise/);
+    expect(ingredientsText).toMatch(/0\.5\s+ripe avocado, thinly sliced/);
+    expect(ingredientsText).toContain('1 tsp toasted sesame seeds');
+    expect(stepsText).toContain('Combine rice and water in a saucepan, bring to a boil, cover, and cook over low heat for 15 minutes. Rest covered for 10 minutes.');
+    expect(stepsText).toContain('Roll firmly with the mat, then cut into 8 pieces.');
+    expect(vault.logs).toHaveLength(0);
+
+    const turnsBeforeSave = harness.turns.length;
+    await app.send('and save to vault', /Recipe saved successfully to the Vault/i, 20000);
+    expect(harness.turns.length).toBe(turnsBeforeSave);
+    expect(vault.logs).toHaveLength(1);
+    expect(vault.logs[0]?.path).toContain('Cooked Shrimp, Avocado & Cucumber Sushi Rolls.md');
+    expect(harness.state.imageQuoteCalls).toBe(0);
+    const persisted = await loadVaultContent(createBrowserVaultAdapter(vault.root));
+    const saved = persisted.recipes.find((recipe) => recipe.title === SUSHI_DRAFT.title);
+    expect(saved).toBeDefined();
+    expect(saved?.servings).toBe(4);
+    expect(saved?.ingredients).toHaveLength(10);
+    expect(saved?.ingredients.map((ingredient) => ingredient.original)).toEqual(expect.arrayContaining([
+      '1 cup short-grain sushi rice',
+      '2 nori sheets',
+      '8 cooked large shrimp, tails removed and sliced lengthwise',
+      '0.5 ripe avocado, thinly sliced',
+      '1 tsp toasted sesame seeds',
+    ]));
+    expect(saved?.instructions).toHaveLength(6);
+    expect(saved?.instructions[1].text).toContain('Rest covered for 10 minutes');
+    expect(saved?.instructions[4].text).toContain('Roll firmly with the mat');
+    expect(saved?.frontmatter?.codex_generated_provider).toBe('chatgpt-plan');
+    expect(saved?.frontmatter?.codex_generated_model).toBe('gpt-plan-scripted-fixture');
+    expect(persisted.recipes.map((recipe) => recipe.title).sort()).toEqual([
+      'Cooked Shrimp, Avocado & Cucumber Sushi Rolls',
+      'Placeholder',
+    ]);
+  }, 160000);
 });

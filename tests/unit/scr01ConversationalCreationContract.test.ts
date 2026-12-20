@@ -34,6 +34,64 @@ Instructions
 1. Rinse the rice until the water runs mostly clear.
 2. Cook the rice, season with vinegar, and roll with the fillings.`;
 
+const REALISTIC_SUSHI_PROPOSAL = `Here is a complete Cooked Shrimp, Avocado & Cucumber Sushi Rolls recipe.
+
+Yield: 2 rolls (about 16 pieces), serves 4
+
+## Ingredients
+
+#### For the sushi rice
+- 1 cup short-grain sushi rice
+- 1 1/4 cups water
+- 1 tbsp rice vinegar
+- 1 tsp sugar
+- 1/2 tsp fine salt
+
+#### For the rolls
+- 2 nori sheets
+- 8 cooked large shrimp, tails removed and sliced lengthwise
+- 1/2 ripe avocado, thinly sliced
+- 1/2 English cucumber, cut into long thin strips
+
+#### Optional garnish
+- 1 tsp toasted sesame seeds (optional)
+
+Equipment: bamboo mat and sharp knife
+
+## Method
+1. Rinse the rice until the water runs mostly clear. Drain well.
+2. Combine rice and water in a saucepan, bring to a boil, cover, and cook over low heat for 15 minutes. Rest covered for 10 minutes.
+3. Warm the vinegar, sugar and salt until dissolved, then fold through the rice and cool to room temperature.
+4. Lay a nori sheet on a bamboo mat and spread half the rice evenly, leaving a 2 cm border at the far edge.
+5. Arrange half the shrimp, avocado and cucumber across the lower third. Roll firmly with the mat, then cut into 8 pieces. Repeat with the remaining nori and filling.
+6. Scatter with sesame seeds if using and serve.`;
+
+const REALISTIC_SUSHI_DRAFT = {
+  title: 'Cooked Shrimp, Avocado & Cucumber Sushi Rolls',
+  description: 'Makes 2 rolls (about 16 pieces); serves 4.',
+  servings: 4,
+  ingredients: [
+    { amount: 1, unit: 'cup', name: 'short-grain sushi rice' },
+    { amount: 1.25, unit: 'cup', name: 'water' },
+    { amount: 1, unit: 'tbsp', name: 'rice vinegar' },
+    { amount: 1, unit: 'tsp', name: 'sugar' },
+    { amount: 0.5, unit: 'tsp', name: 'fine salt' },
+    { amount: 2, name: 'nori sheets' },
+    { amount: 8, name: 'cooked large shrimp', preparation: 'tails removed and sliced lengthwise' },
+    { amount: 0.5, name: 'ripe avocado', preparation: 'thinly sliced' },
+    { amount: 0.5, name: 'English cucumber', preparation: 'cut into long thin strips' },
+    { amount: 1, unit: 'tsp', name: 'toasted sesame seeds', optional: true },
+  ],
+  steps: [
+    { text: 'Rinse the rice until the water runs mostly clear. Drain well.' },
+    { text: 'Combine rice and water in a saucepan, bring to a boil, cover, and cook over low heat for 15 minutes. Rest covered for 10 minutes.' },
+    { text: 'Warm the vinegar, sugar and salt until dissolved, then fold through the rice and cool to room temperature.' },
+    { text: 'Lay a nori sheet on a bamboo mat and spread half the rice evenly, leaving a 2 cm border at the far edge.' },
+    { text: 'Arrange half the shrimp, avocado and cucumber across the lower third. Roll firmly with the mat, then cut into 8 pieces. Repeat with the remaining nori and filling.' },
+    { text: 'Scatter with sesame seeds if using and serve.' },
+  ],
+};
+
 const DRAFT = {
   title: 'Cooked Shrimp, Avocado & Cucumber Sushi Rolls',
   description: 'Makes 2 rolls; serves 4.',
@@ -229,10 +287,18 @@ describe('SCR-01 — conversational creation contract', () => {
       'Would you like me to save this draft?',
       'Should I save the recipe?',
       'Do you want me to save it?',
+      'Should I save this recipe to your Vault?',
+      'Would you like me to save the recipe to your Vault?',
     ]) {
       expect(classifyCreationSaveOffer(reply).offered, reply).toBe(true);
     }
     for (const reply of [
+      'Should I save time?',
+      'Do you want me to save time?',
+      'Should I save money?',
+      'Would you like me to save my progress?',
+      'Should I save space?',
+      'Should I save the date?',
       'You can save this later. Would you like me to make it spicier?',
       'I will not save this unless you ask. Would you like me to make it spicier?',
       'If you approve, I can save this later. Would you like me to make it spicier?',
@@ -307,6 +373,30 @@ describe('SCR-01 — conversational creation contract', () => {
     expect(createTaskIdentityFromDish('Cooked Shrimp, Avocado & Cucumber Sushi Rolls')?.requestedDish)
       .toBe('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
     expect(extractConversationalRecipeProposal('Would you like me to save it to your Vault?')).toBeNull();
+  });
+
+  it('parses realistic Markdown and bold subsection labels without treating headings or equipment as ingredients', () => {
+    const boldVariant = REALISTIC_SUSHI_PROPOSAL
+      .replace(/^## Ingredients$/m, '**Ingredients**')
+      .replace(/^#### For the sushi rice$/m, '**For the sushi rice**')
+      .replace(/^#### For the rolls$/m, '**For the rolls**')
+      .replace(/^#### Optional garnish$/m, '**Optional garnish**')
+      .replace(/^Equipment: /m, '**Equipment:** ')
+      .replace(/^## Method$/m, '**Method**');
+    for (const proposalText of [REALISTIC_SUSHI_PROPOSAL, boldVariant]) {
+      const proposal = extractConversationalRecipeProposal(proposalText);
+      expect(proposal).not.toBeNull();
+      if (proposal === null) continue;
+      expect(proposal.title).toBe('Cooked Shrimp, Avocado & Cucumber Sushi Rolls');
+      expect(proposal.ingredientTokens).toHaveLength(10);
+      expect(proposal.stepTokens).toHaveLength(6);
+      const ingredientTokens = proposal.ingredientTokens.flat();
+      for (const headingOrEquipmentToken of ['roll', 'garnish', 'equipment', 'bamboo', 'sharp', 'knife', 'method', 'optional']) {
+        expect(ingredientTokens, `${proposalText.includes('**Method**') ? 'bold' : 'markdown'}:${headingOrEquipmentToken}`)
+          .not.toContain(headingOrEquipmentToken);
+      }
+      expect(draftMatchesProposal(proposal, REALISTIC_SUSHI_DRAFT)).toEqual({ ok: true });
+    }
   });
 
   it('does not misclassify recipe creation or serving changes as image requests', () => {
