@@ -10,6 +10,8 @@ interface RecipeFilterBarProps {
   availableCategories: string[];
   totalResults: number;
   onResetFilters: () => void;
+  /** Recipe Index owns its own column/mobile sorting authority. */
+  showSortBy?: boolean;
 }
 
 export function RecipeFilterBar({
@@ -20,6 +22,7 @@ export function RecipeFilterBar({
   availableCategories,
   totalResults,
   onResetFilters,
+  showSortBy = true,
 }: RecipeFilterBarProps) {
   return (
     <div
@@ -81,7 +84,13 @@ export function RecipeFilterBar({
         </div>
 
         {/* Filter Dropdowns Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+        <div
+          className={`grid gap-3 ${
+            showSortBy
+              ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6'
+              : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+          }`}
+        >
           {/* Cuisine Filter */}
           <div>
             <label className="block text-[11px] font-medium text-gray-400 mb-1">
@@ -179,29 +188,31 @@ export function RecipeFilterBar({
             </select>
           </div>
 
-          {/* Sort By */}
-          <div>
-            <label className="block text-[11px] font-medium text-gray-400 mb-1">
-              Sort By
-            </label>
-            <select
-              id="filter-sort-select"
-              value={filters.sortBy}
-              onChange={(e) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  sortBy: e.target.value as any,
-                }))
-              }
-              className="w-full min-h-[44px] text-xs bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-gray-200 focus:border-amber-500/60 focus:outline-none"
-            >
-              <option value="title" className="bg-[#141414] text-gray-300">Title (A - Z)</option>
-              <option value="rating" className="bg-[#141414] text-gray-300">Rating (Highest)</option>
-              <option value="cookTime" className="bg-[#141414] text-gray-300">Cook Time (Fastest)</option>
-              <option value="recent" className="bg-[#141414] text-gray-300">Recently Added</option>
-              <option value="servings" className="bg-[#141414] text-gray-300">Servings</option>
-            </select>
-          </div>
+          {/* Sort By — Vault views only; Recipe Index owns column/mobile sorting. */}
+          {showSortBy && (
+            <div>
+              <label className="block text-[11px] font-medium text-gray-400 mb-1">
+                Sort By
+              </label>
+              <select
+                id="filter-sort-select"
+                value={filters.sortBy}
+                onChange={(e) =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    sortBy: e.target.value as any,
+                  }))
+                }
+                className="w-full min-h-[44px] text-xs bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-gray-200 focus:border-amber-500/60 focus:outline-none"
+              >
+                <option value="title" className="bg-[#141414] text-gray-300">Title (A - Z)</option>
+                <option value="rating" className="bg-[#141414] text-gray-300">Rating (Highest)</option>
+                <option value="cookTime" className="bg-[#141414] text-gray-300">Cook Time (Fastest)</option>
+                <option value="recent" className="bg-[#141414] text-gray-300">Recently Added</option>
+                <option value="servings" className="bg-[#141414] text-gray-300">Servings</option>
+              </select>
+            </div>
+          )}
 
           {/* Favorites Toggle */}
           <div className="flex items-end">
