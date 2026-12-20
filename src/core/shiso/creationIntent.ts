@@ -199,7 +199,7 @@ export function answerCreationQuestion(message: string, context: CreationQuestio
       return `The requested image for ${context.title} is awaiting your explicit provider confirmation in the working recipe. No provider call has been made yet; confirm there or ask me to try the image again.`;
     }
     if (context.imageRequested && !context.draftSaved) {
-      return `You did ask for an image, and I kept that request with this ${context.title} working recipe. No image has been generated or saved yet. Ask me to try the image again and I will prepare the image quote/confirmation before anything is saved.`;
+      return `You did ask for an image, and I kept that request with this ${context.title} working recipe. This working recipe has not been saved yet, and no image has been generated or saved yet. Ask me to try the image again and I will prepare the image quote/confirmation before anything is saved.`;
     }
     if (context.draftSaved) {
       return `The recipe ${context.title} was saved without an image. I have not generated or saved one. You can ask me to try the image again for this exact saved recipe, and paid/variable providers will require your explicit confirmation first.`;
