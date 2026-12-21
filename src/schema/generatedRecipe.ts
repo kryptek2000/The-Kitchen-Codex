@@ -23,6 +23,7 @@
  */
 
 import type { AiJsonSchema } from '../core/ai/types';
+import type { MeasurementPreference } from '../core/measurementPreference';
 
 /** Max ingredient count a generated recipe may carry (bounded, prevents drift). */
 export const MAX_GENERATED_INGREDIENTS = 60;
@@ -99,6 +100,11 @@ export interface CreateRecipeConstraints {
 export interface CreateRecipeRequest {
   prompt: string;
   constraints?: CreateRecipeConstraints;
+  /**
+   * Effective measurement preference for this newly generated recipe
+   * (`us_customary` | `metric`); omitted/none preserves as-authored behavior.
+   */
+  measurementPreference?: MeasurementPreference;
   /** Validated prior draft supplied only when conversationally refining it. */
   currentDraft?: GeneratedRecipeDraft;
 }

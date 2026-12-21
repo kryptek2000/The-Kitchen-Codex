@@ -106,6 +106,13 @@ function readContext(raw: unknown): ShisoConversationContext {
       unsavedWorkingReview: nutrition["unsavedWorkingReview"] === true,
     },
     ...(draft !== null ? { draft } : {}),
+    ...(
+      c["measurementPreference"] === "us_customary"
+      || c["measurementPreference"] === "metric"
+      || c["measurementPreference"] === "none"
+        ? { measurementPreference: c["measurementPreference"] }
+        : {}
+    ),
     recipeKey: typeof c["recipeKey"] === "string" ? String(c["recipeKey"]).slice(0, 200) : null,
     sessionIdentity: typeof c["sessionIdentity"] === "string" ? String(c["sessionIdentity"]).slice(0, 200) : null,
   };

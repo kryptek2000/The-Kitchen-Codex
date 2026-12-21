@@ -22,6 +22,11 @@ import {
 } from '../schema/generatedRecipe';
 import { parseIngredientLine } from './markdownParser';
 import { buildAiSelectionRequestOptions } from '../application/aiSelection';
+import {
+  normalizeMeasurementPreference,
+  resolveGenerationMeasurementPreference,
+  type MeasurementPreference,
+} from '../core/measurementPreference';
 
 /** The application-backed generation path (read/write app transport). */
 export const CREATE_RECIPE_PATH = '/api/recipes/generate';
@@ -34,6 +39,8 @@ export interface CreateForMeConstraintsInput {
   course?: string;
   dietary?: string;
   excludeIngredients?: string;
+  /** Stored Measurement Preferences setting for newly generated recipes. */
+  measurementPreference?: MeasurementPreference;
 }
 
 /** The client-facing generation result. */
@@ -76,9 +83,15 @@ export function buildCreateRecipeRequest(
   if (exclude.length) c!.excludeIngredients = exclude;
   if (constraints.cuisine) c!.cuisine = constraints.cuisine.trim();
   if (constraints.course) c!.course = constraints.course.trim();
+  const measurementPreference = resolveGenerationMeasurementPreference({
+    stored: normalizeMeasurementPreference(constraints.measurementPreference),
+    requestText: prompt,
+    isRefinement: currentDraft !== undefined,
+  });
   return {
     prompt: prompt.trim(),
     ...(Object.keys(c ?? {}).length ? { constraints: c } : {}),
+    ...(measurementPreference !== null ? { measurementPreference } : {}),
     ...(currentDraft ? { currentDraft } : {}),
   };
 }

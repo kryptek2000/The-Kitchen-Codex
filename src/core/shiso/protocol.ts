@@ -29,6 +29,7 @@
  */
 
 import type { GeneratedRecipeDraft } from '../../schema/generatedRecipe';
+import type { MeasurementPreference } from '../measurementPreference';
 
 export const SHISO_CONVERSATION_VERSION = 'shiso_conversation_v1' as const;
 export const SHISO_TURN_CONTRACT_VERSION = 'shiso_turn_request_v1' as const;
@@ -257,6 +258,11 @@ export interface ShisoConversationContext {
   readonly nutrition: ShisoNutritionContext;
   /** ACI-02C: the current unsaved generated draft, when one exists. */
   readonly draft?: ShisoDraftContext | null;
+  /**
+   * UI-04-F1: trusted application Measurement Preferences setting for newly
+   * generated recipes. Existing working recipes are not silently rewritten.
+   */
+  readonly measurementPreference?: MeasurementPreference;
   /**
    * The identity the working state is currently bound to. A proposal raised
    * against a different identity is refused downstream.

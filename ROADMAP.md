@@ -21,10 +21,11 @@ For current implementation facts, use the [documentation index](docs/README.md).
 - **SHISO** — unified conversational experience: recipe creation, editable draft
   handoff, images, nutrition, bounded conversation storage, explicit Save
   authorization and native ChatGPT-plan support in one continuous conversation.
-  SCR-01 and SCR-01-F3 are merged on `main`; the UI-04 Culinary Studio candidate
-  extends the same conversation with an application-owned visual working recipe,
-  pre-save staged image generation and one explicit Save transaction for recipe
-  plus image.
+  SCR-01, SCR-01-F3 and UI-04 (PR #125) merged the Culinary Studio baseline on
+  `main`: an application-owned visual working recipe, pre-save staged image
+  generation and one explicit Save transaction for recipe plus image. The
+  UI-04-F1 candidate polishes that surface for owner acceptance (measurement
+  preferences, image-control placement and responsive/editorial fixes).
 - **AI Studio and Image Atelier** — engineering exists for non-secret
   provider/model selection, capability visibility, connection diagnostics and
   the image workflow (quote, explicit confirmation, preview and canonical
@@ -47,8 +48,9 @@ remains with the Product Owner.
 ## Current development priorities — Project Culinary Genius
 
 Updated December 20, 2026. The current merged baseline is
-`3b1ab7de1fdc4013c7b38731275143589c73d246` (PR #124, SCR-01-F3 — Preserve
-complete conversational recipe context), built on SCR-01
+`b01fb52125ee8e7c4853f4d5984efd2e386f7f53` (PR #125, UI-04 — SHISO Culinary
+Studio), built on SCR-01-F3
+(`3b1ab7de1fdc4013c7b38731275143589c73d246`, PR #124), SCR-01
 (`acce07a…`, PR #123), UI-03-F1 (`712fd361b3ed363d62e1ef70209198eb4b486cb1`,
 PR #122), UI-03 (`4a4c0f67eeb54043eaff66d20d145111aa00418c`, PR #121), UI-02
 (`e5a3a21cd57d4f8f400ccc653a18f53a14fcc7b3`, PR #120), RGI-01
@@ -57,24 +59,28 @@ PR #122), UI-03 (`4a4c0f67eeb54043eaff66d20d145111aa00418c`, PR #121), UI-02
 Intelligence / CKI-02 (`af912fd8b776d453e672c5546cacdcf7cbfc41c2`, PR #117),
 and the earlier merged engineering baseline.
 
-**SCR-01 — Conversational Recipe Reliability** and **SCR-01-F3 — Preserve
-complete conversational recipe context** are merged; SCR-01-F3 is
-controlled-installed and verified at `3b1ab7de…`. The sole active
-implementation milestone is now:
+**SCR-01 — Conversational Recipe Reliability**, **SCR-01-F3 — Preserve
+complete conversational recipe context** and **UI-04 — SHISO Culinary Studio**
+are merged; UI-04 is controlled-installed and verified at `b01fb521…` for its
+baseline scope. The sole active implementation milestone is now:
 
-1. **UI-04 — SHISO Culinary Studio: Unified Conversational Recipe and Image
-   Architecture** — candidate branch `feat/ui04-shiso-culinary-studio`.
-   Replaces the fragmented creation/image state and form-like draft view with
-   one application-owned working recipe per conversation + Vault: the
-   conversation on the left and a dedicated editorial working-recipe workspace
-   on the right. Structured proposals and older prose conversations stay bound
-   to the exact approved recipe; refinement preserves quantities, optional
-   ingredients, yield, method and identity; image quote/confirmation/preview
-   are staged before any Vault write; and one explicit Save commits the complete
-   recipe plus staged image (or recipe alone) through existing canonical
-   persistence with readback verification, collision/stale-state protection and
-   truthful partial-failure handling. Candidate branch only; no merge,
-   installation, deployment or release.
+1. **UI-04-F1 — Culinary Studio Owner Acceptance Polish** — candidate branch
+   `fix/ui04-f1-studio-polish-measurements` on the `b01fb521…` baseline. Keeps
+   the accepted UI-04 architecture and polishing its owner-facing presentation:
+   contextual image controls (confirmation, progress, pricing/quote, errors,
+   retry/cancel) sit directly below the photograph instead of after the recipe
+   content; the empty-photo hero separates its placeholder from the working
+   recipe title while the generated-image title overlay remains; compact mobile
+   header spacing is repaired; and persistent Measurement Preferences (US
+   Customary, Metric, No preference) live under Vault Settings through the
+   existing SettingsAdapter authority. The stored preference applies
+   automatically only to newly generated recipes through the real provider-bound
+   generation contracts (SHISO and the AI Studio/Create for Me path), with
+   explicit user system requests overriding it and refinements preserving the
+   existing working recipe's units. Existing Vault recipes, imported recipes and
+   already-approved working recipes are never silently rewritten; authored
+   measurements remain unchanged until a preference is selected. Candidate
+   branch only; no merge, installation, deployment or release.
 
 ### Architect-verified engineering status
 
@@ -102,9 +108,13 @@ validation remains deferred.
   PR #124 at `3b1ab7de1fdc4013c7b38731275143589c73d246`;
   controlled-installed and verified. Owner acceptance remains separate from
   automated verification.
-- **UI-04 — SHISO Culinary Studio** — implemented on candidate branch
-  `feat/ui04-shiso-culinary-studio`; independent Luna audit pending. Not merged,
-  installed, deployed or released.
+- **UI-04 — SHISO Culinary Studio** — merged via PR #125 at
+  `b01fb52125ee8e7c4853f4d5984efd2e386f7f53`; controlled-installed and verified
+  for its baseline scope. Owner acceptance of the studio polish remains separate
+  from automated verification.
+- **UI-04-F1 — Culinary Studio Owner Acceptance Polish** — implemented on
+  candidate branch `fix/ui04-f1-studio-polish-measurements`; independent audit
+  pending. Not merged, installed, deployed or released.
 - **AI Studio and Image Atelier engineering** — Premium AI Studio PR #110 and
   Image Atelier PR #109 capability exists on `main`, with the provider and image
   program work listed above.
@@ -128,11 +138,12 @@ new live-provider completion claim is made here.
 | UI-03-F1 — Recipe Index owner acceptance polish | **Owner-accepted** — merged via PR #122 at `712fd361b3ed363d62e1ef70209198eb4b486cb1`; installed and owner-accepted at the supplied baseline | Repaired owner acceptance findings in the Recipe Index: one clean theme-aware search focus outline, constrained table tracks with readable wrapping and no clipped actions, and one index sorting authority with the redundant drawer Sort By hidden only on Recipe Index. |
 | SCR-01 — Conversational Recipe Reliability | **Merged** — PR #123 at `acce07a…` | Unified SHISO recipe creation in one continuous conversation with model-led `create_recipe_draft` handoff, preserved identity/corrections/yield/image intent, explicit save authorization, canonical Vault save/readback and Image Atelier boundaries. Automated/scripted verification only; no live-provider acceptance claim. |
 | SCR-01-F3 — Preserve complete conversational recipe context | **Merged and controlled-installed** — PR #124 at `3b1ab7de1fdc4013c7b38731275143589c73d246` | Preserves the complete relevant proposal in provider-bounded history/context through conversion and save, with provider-bound prompt inspection and long-recipe fidelity. Owner acceptance remains separate. |
-| UI-04 — SHISO Culinary Studio (Unified Conversational Recipe and Image Architecture) | **Active implementation candidate** on `feat/ui04-shiso-culinary-studio`; independent audit pending | One authoritative application-owned working recipe per active conversation + Vault; conversational proposal → visual editable working recipe → pre-save image quote/confirmation/preview → explicit Save → canonical readback. Reuses existing proposal identity, save authorization, pricing/security boundaries and canonical persistence; adds atomic recipe + staged-image save with collision/orphan/stale-Vault protection, truthful partial-failure reporting, stable identity across refinement/retry/save, conversation/Vault isolation, responsive desktop/tablet/mobile Culinary Studio across all four Signature themes, and preservation of existing SHISO/nutrition/kitchen features. Automated/scripted verification only; no merge, installation, deployment or release. |
+| UI-04 — SHISO Culinary Studio (Unified Conversational Recipe and Image Architecture) | **Merged and controlled-installed** — PR #125 at `b01fb52125ee8e7c4853f4d5984efd2e386f7f53`; owner acceptance of F1 polish separate | One authoritative application-owned working recipe per active conversation + Vault; conversational proposal → visual editable working recipe → pre-save image quote/confirmation/preview → explicit Save → canonical readback. Reuses existing proposal identity, save authorization, pricing/security boundaries and canonical persistence; adds atomic recipe + staged-image save with collision/orphan/stale-Vault protection, truthful partial-failure reporting, stable identity across refinement/retry/save, conversation/Vault isolation, responsive desktop/tablet/mobile Culinary Studio across all four Signature themes, and preservation of existing SHISO/nutrition/kitchen features. Automated/scripted verification only; no live-provider acceptance claim. |
+| UI-04-F1 — Culinary Studio Owner Acceptance Polish | **Active implementation candidate** on `fix/ui04-f1-studio-polish-measurements`; independent audit pending | Owner acceptance polish on top of UI-04: image-confirmation, progress, quote/pricing, error and retry/cancel controls placed directly below the photograph (one control set, no duplicate provider calls); empty-photo placeholder separated from the working-recipe title while preserving the generated-image title overlay; compact mobile header spacing fixed; persistent Measurement Preferences (US Customary, Metric, No preference) under Vault Settings via the existing SettingsAdapter. Stored preference applies automatically to newly generated recipes in SHISO and the AI Studio/Create for Me generation contract, propagates through provider prompts (ingredients, instructions and temperatures) with practical culinary quantities, supports explicit per-recipe overrides, preserves refinement units, and never rewrites imported, existing Vault or already-approved working recipes. Automated/scripted verification and desktop/mobile screenshots across all four themes; no merge, installation, deployment or release. |
 
 The think tank synthesis remains approved as forward direction. ACI nutrition,
 Nutrition refinement and SHISO live-provider work below are retained for
-program context and remain deferred outside the current UI-04 assignment.
+program context and remain deferred outside the current UI-04-F1 assignment.
 
 **Owner mandate: take the gloves off SHISO. Guard the data, not the intelligence.**
 SHISO is the culinary intelligence connecting TKC's features. Give it maximum
@@ -146,15 +157,16 @@ consolidates Claude, Astra, Dot and Muse's research into the target architecture
 culinary excellence standard, prompt experiments and acceptance benchmark.
 **One chef, one trusted executor. Optimize for time at the table, not time in the app.**
 
-**One active milestone at a time.** UI-04 — SHISO Culinary Studio is the sole
-active implementation milestone on `feat/ui04-shiso-culinary-studio`. ACI
-nutrition work, CKI-01 live-provider acceptance, Nutrition refinement, SHISO
-live-provider refinement and unrelated SHISO changes remain deferred and are
-not in current implementation scope.
+**One active milestone at a time.** UI-04-F1 — Culinary Studio Owner Acceptance
+Polish is the sole active implementation milestone on
+`fix/ui04-f1-studio-polish-measurements`. ACI nutrition work, CKI-01
+live-provider acceptance, Nutrition refinement, SHISO live-provider refinement
+and unrelated SHISO changes remain deferred and are not in current
+implementation scope.
 
 | Milestone | Status | Outcome |
 |---|---|---|
-| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in UI-04) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
+| ACI-01 — Live Nutrition Intelligence / Trusted Execution | Deferred (not active in UI-04-F1) | Close F2's receipt, formatting and rename integrity defects, reconcile candidate fingerprints, prove native-provider nutrition and authorized save/reopen. |
 | ACI-02 — Unified SHISO Intelligence Foundation | Merged engineering via PR #98; live-provider acceptance not claimed | Establish the culinary core early, modular instructions, knowledge authorities, one continuous conversation and provider-neutral capability execution. Live-provider acceptance remains deferred. |
 | ACI-03 — Master Culinary Expertise | Merged engineering via PR #99; live-provider acceptance not claimed | Advance an already intelligent companion: professional judgment, creative composition, food science, troubleshooting, teaching and controlled local personalization. |
 | ACI-04 — Autonomous Research | Merged engineering via PR #100; live-provider acceptance not claimed | Independently investigate unfamiliar ingredients and techniques with authoritative evidence, bounded fallback and transparent uncertainty. |

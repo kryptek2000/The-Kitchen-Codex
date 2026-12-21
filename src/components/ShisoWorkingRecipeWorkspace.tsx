@@ -189,6 +189,9 @@ export function ShisoWorkingRecipeWorkspace({
   const hasFinalImage = isSaved && Boolean(record.savedRecipe?.image);
   const imageRequestedPending = record.imageRequested && !pendingImage && !isSaved;
   const canEdit = !isSaved;
+  const showSavedImageDock = isSaved && !hasFinalImage
+    && (record.savedImageNote !== null || onGenerateSavedImage !== undefined);
+  const showImageDock = !isSaved || showSavedImageDock;
 
   const ingredientCount = draft.ingredients.length;
   const stepCount = draft.steps.length;
@@ -261,7 +264,7 @@ export function ShisoWorkingRecipeWorkspace({
             data-recipe-revision={record.revision}
             className="kc-studio-recipe"
           >
-            <div className="kc-studio-hero">
+            <div className={`kc-studio-hero${heroUrl ? '' : ' is-empty'}`}>
               {heroUrl ? (
                 <img
                   className="kc-studio-hero-img"
@@ -282,6 +285,146 @@ export function ShisoWorkingRecipeWorkspace({
                 <h2 className="kc-studio-title font-serif">{draft.title}</h2>
               </div>
             </div>
+
+            {showImageDock && (
+              <div className="kc-studio-image-dock" data-testid="shiso-image-dock">
+                {!isSaved && showImagePanel && pendingImage && (
+                  <section
+                    data-testid="shiso-image-panel"
+                    className="kc-studio-image-panel"
+                    aria-label="Working recipe image"
+                  >
+                    <div className="kc-studio-image-head">
+                      <p className="kc-studio-image-title">
+                        <ImageIcon className="h-4 w-4" aria-hidden="true" /> Recipe image
+                      </p>
+                      <span className="kc-studio-image-state">{imageStatusLabel(pendingImage.phase)}</span>
+                    </div>
+                    <p className="kc-studio-image-copy">
+                      {draft.title} · {pendingImage.phase === 'preview'
+                        ? 'Nothing is written to the Vault until you choose Save to Vault.'
+                        : pendingImage.phase === 'confirming'
+                          ? 'Review the provider and cost, then confirm to generate one image. Nothing is saved yet.'
+                          : pendingImage.phase === 'quoting' || pendingImage.phase === 'generating'
+                            ? 'Preparing your image. Your working recipe is unchanged.'
+                            : 'The image request did not complete. Your recipe is intact.'}
+                    </p>
+                    {pendingImage.phase === 'confirming' && pendingImage.quote && (
+                      <div className="kc-studio-quote">
+                        <p><span>Provider:</span> {pendingImage.quote.provider.name} · {pendingImage.quote.model}</p>
+                        <p><span>Cost:</span> {pendingImage.quote.costLabel}</p>
+                        <p className="kc-studio-quote-warn">This paid/variable generation needs your explicit confirmation. One confirmation permits one provider call.</p>
+                      </div>
+                    )}
+                    {pendingImage.phase === 'preview' && previewUrl === null && (
+                      <p className="kc-studio-image-copy">Loading the authenticated preview…</p>
+                    )}
+                    <div className="kc-studio-row">
+                      {pendingImage.phase === 'confirming' && (
+                        <button
+                          type="button"
+                          data-testid="shiso-image-confirm"
+                          disabled={imageBusy}
+                          onClick={onConfirmImage}
+                          className="kc-studio-btn kc-studio-btn-primary"
+                        >
+                          Confirm generation
+                        </button>
+                      )}
+                      {pendingImage.phase === 'preview' && (
+                        <button
+                          type="button"
+                          data-testid="shiso-image-regenerate"
+                          disabled={imageBusy}
+                          onClick={onRetryImage}
+                          className="kc-studio-btn"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Regenerate
+                        </button>
+                      )}
+                      {pendingImage.phase === 'idle' && (
+                        <button
+                          type="button"
+                          data-testid="shiso-image-retry"
+                          disabled={imageBusy}
+                          onClick={onGenerateImage}
+                          className="kc-studio-btn"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Try image again
+                        </button>
+                      )}
+                      {pendingImage.phase !== 'saved' && pendingImage.phase !== 'saving' && (
+                        <button
+                          type="button"
+                          data-testid="shiso-image-cancel"
+                          disabled={pendingImage.phase === 'quoting' || pendingImage.phase === 'generating'}
+                          onClick={onCancelImage}
+                          className="kc-studio-btn kc-studio-btn-quiet"
+                        >
+                          Cancel image
+                        </button>
+                      )}
+                    </div>
+                    {pendingImage.message && (
+                      <p
+                        role="status"
+                        className={`kc-studio-image-message${pendingImage.messageKind === 'error' ? ' is-error' : pendingImage.messageKind === 'success' ? ' is-success' : ''}`}
+                      >
+                        {pendingImage.message}
+                      </p>
+                    )}
+                  </section>
+                )}
+
+                {!isSaved && record.imageRequested && !pendingImage && (
+                  <p data-testid="shiso-created-image-pending" className="kc-studio-note">
+                    Image requested. No image has been generated or saved yet — it will be staged here before you save the recipe.
+                  </p>
+                )}
+
+                {!isSaved && record.imageRequested && !pendingImage && imageUnavailableReason && (
+                  <p className="kc-studio-note kc-studio-note-warn">
+                    {imageUnavailableReason} You can still save the complete recipe without an image.
+                  </p>
+                )}
+
+                {!isSaved && !pendingImage && imageUnavailableReason === undefined && record.imageRequested && (
+                  <div className="kc-studio-row">
+                    <button type="button" className="kc-studio-btn" disabled={imageBusy} onClick={onGenerateImage} data-testid="shiso-recipe-generate-image">
+                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Generate image
+                    </button>
+                  </div>
+                )}
+
+                {!isSaved && pendingImage === null && !record.imageRequested && !imageUnavailableReason && (
+                  <div className="kc-studio-row kc-studio-row-subtle">
+                    <button type="button" className="kc-studio-btn kc-studio-btn-quiet" disabled={imageBusy} onClick={onGenerateImage}>
+                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Add a recipe image
+                    </button>
+                  </div>
+                )}
+
+                {isSaved && record.savedImageNote && !hasFinalImage && (
+                  <p data-testid="shiso-saved-image-note" className="kc-studio-note kc-studio-note-warn">
+                    {record.savedImageNote} Saving kept the complete recipe without an image; use the retry control to target this saved recipe.
+                  </p>
+                )}
+                {isSaved && !hasFinalImage && onGenerateSavedImage && (
+                  <div className="kc-studio-row">
+                    <button
+                      type="button"
+                      className="kc-studio-btn"
+                      data-testid="shiso-saved-generate-image"
+                      onClick={onGenerateSavedImage}
+                      disabled={Boolean(savedImageUnavailableReason)}
+                      title={savedImageUnavailableReason}
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Generate image for this saved recipe
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="kc-studio-body">
               {draft.description && <p className="kc-studio-description">{draft.description}</p>}
@@ -324,18 +467,6 @@ export function ShisoWorkingRecipeWorkspace({
                   </span>
                 )}
               </div>
-
-              {record.imageRequested && !pendingImage && !isSaved && (
-                <p data-testid="shiso-created-image-pending" className="kc-studio-note">
-                  Image requested. No image has been generated or saved yet — it will be staged here before you save the recipe.
-                </p>
-              )}
-
-              {record.imageRequested && !pendingImage && !isSaved && imageUnavailableReason && (
-                <p className="kc-studio-note kc-studio-note-warn">
-                  {imageUnavailableReason} You can still save the complete recipe without an image.
-                </p>
-              )}
 
               {editing ? (
                 <div className="kc-studio-editor" data-testid="shiso-recipe-editor">
@@ -446,110 +577,6 @@ export function ShisoWorkingRecipeWorkspace({
                 </div>
               )}
 
-              {showImagePanel && pendingImage && (
-                <section
-                  data-testid="shiso-image-panel"
-                  className="kc-studio-image-panel"
-                  aria-label="Working recipe image"
-                >
-                  <div className="kc-studio-image-head">
-                    <p className="kc-studio-image-title">
-                      <ImageIcon className="h-4 w-4" aria-hidden="true" /> Recipe image
-                    </p>
-                    <span className="kc-studio-image-state">{imageStatusLabel(pendingImage.phase)}</span>
-                  </div>
-                  <p className="kc-studio-image-copy">
-                    {draft.title} · {pendingImage.phase === 'preview'
-                      ? 'Nothing is written to the Vault until you choose Save to Vault.'
-                      : pendingImage.phase === 'confirming'
-                        ? 'Review the provider and cost, then confirm to generate one image. Nothing is saved yet.'
-                        : pendingImage.phase === 'quoting' || pendingImage.phase === 'generating'
-                          ? 'Preparing your image. Your working recipe is unchanged.'
-                          : 'The image request did not complete. Your recipe is intact.'}
-                  </p>
-                  {pendingImage.phase === 'confirming' && pendingImage.quote && (
-                    <div className="kc-studio-quote">
-                      <p><span>Provider:</span> {pendingImage.quote.provider.name} · {pendingImage.quote.model}</p>
-                      <p><span>Cost:</span> {pendingImage.quote.costLabel}</p>
-                      <p className="kc-studio-quote-warn">This paid/variable generation needs your explicit confirmation. One confirmation permits one provider call.</p>
-                    </div>
-                  )}
-                  {pendingImage.phase === 'preview' && previewUrl === null && (
-                    <p className="kc-studio-image-copy">Loading the authenticated preview…</p>
-                  )}
-                  {pendingImage.message && (
-                    <p
-                      role="status"
-                      className={`kc-studio-image-message${pendingImage.messageKind === 'error' ? ' is-error' : pendingImage.messageKind === 'success' ? ' is-success' : ''}`}
-                    >
-                      {pendingImage.message}
-                    </p>
-                  )}
-                  <div className="kc-studio-row">
-                    {pendingImage.phase === 'confirming' && (
-                      <button
-                        type="button"
-                        data-testid="shiso-image-confirm"
-                        disabled={imageBusy}
-                        onClick={onConfirmImage}
-                        className="kc-studio-btn kc-studio-btn-primary"
-                      >
-                        Confirm generation
-                      </button>
-                    )}
-                    {pendingImage.phase === 'preview' && (
-                      <button
-                        type="button"
-                        data-testid="shiso-image-regenerate"
-                        disabled={imageBusy}
-                        onClick={onRetryImage}
-                        className="kc-studio-btn"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Regenerate
-                      </button>
-                    )}
-                    {pendingImage.phase === 'idle' && (
-                      <button
-                        type="button"
-                        data-testid="shiso-image-retry"
-                        disabled={imageBusy}
-                        onClick={onGenerateImage}
-                        className="kc-studio-btn"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Try image again
-                      </button>
-                    )}
-                    {pendingImage.phase !== 'saved' && pendingImage.phase !== 'saving' && (
-                      <button
-                        type="button"
-                        data-testid="shiso-image-cancel"
-                        disabled={pendingImage.phase === 'quoting' || pendingImage.phase === 'generating'}
-                        onClick={onCancelImage}
-                        className="kc-studio-btn kc-studio-btn-quiet"
-                      >
-                        Cancel image
-                      </button>
-                    )}
-                  </div>
-                </section>
-              )}
-
-              {!isSaved && !pendingImage && imageUnavailableReason === undefined && record.imageRequested && (
-                <div className="kc-studio-row">
-                  <button type="button" className="kc-studio-btn" disabled={imageBusy} onClick={onGenerateImage} data-testid="shiso-recipe-generate-image">
-                    <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Generate image
-                  </button>
-                </div>
-              )}
-
-              {!isSaved && pendingImage === null && !record.imageRequested && !imageUnavailableReason && (
-                <div className="kc-studio-row kc-studio-row-subtle">
-                  <button type="button" className="kc-studio-btn kc-studio-btn-quiet" disabled={imageBusy} onClick={onGenerateImage}>
-                    <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Add a recipe image
-                  </button>
-                </div>
-              )}
-
               {isSaved && (
                 <div className="kc-studio-saved-state">
                   {record.saveMessage && (
@@ -559,25 +586,6 @@ export function ShisoWorkingRecipeWorkspace({
                   )}
                   {record.savedRecipe?.image && (
                     <p className="kc-studio-save-path">Image saved to {record.savedRecipe.image}</p>
-                  )}
-                  {record.savedImageNote && !hasFinalImage && (
-                    <p data-testid="shiso-saved-image-note" className="kc-studio-note kc-studio-note-warn">
-                      {record.savedImageNote} Saving kept the complete recipe without an image; use the retry control to target this saved recipe.
-                    </p>
-                  )}
-                  {!hasFinalImage && onGenerateSavedImage && (
-                    <div className="kc-studio-row">
-                      <button
-                        type="button"
-                        className="kc-studio-btn"
-                        data-testid="shiso-saved-generate-image"
-                        onClick={onGenerateSavedImage}
-                        disabled={Boolean(savedImageUnavailableReason)}
-                        title={savedImageUnavailableReason}
-                      >
-                        <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> Generate image for this saved recipe
-                      </button>
-                    </div>
                   )}
                 </div>
               )}

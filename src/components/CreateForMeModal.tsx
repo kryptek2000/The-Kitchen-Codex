@@ -19,6 +19,7 @@ import {
   type GeneratedIngredient,
   type GeneratedStep,
 } from '../schema/generatedRecipe';
+import type { MeasurementPreference } from '../core/measurementPreference';
 import {
   requestGeneratedRecipe,
   CreateForMeConstraintsInput,
@@ -44,6 +45,8 @@ interface CreateForMeModalProps {
   onClose: () => void;
   network: NetworkAdapter;
   onSaveRecipe: (recipe: ObsidianRecipe) => void | Promise<void>;
+  /** UI-04-F1: persisted Measurement Preferences setting for newly generated recipes. */
+  measurementPreference?: MeasurementPreference;
 }
 
 /** Presentational error state (exported for rendering tests). */
@@ -388,7 +391,7 @@ export function formatElapsedSeconds(ms: number): string {
   return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
 }
 
-export function CreateForMeModal({ isOpen, onClose, network, onSaveRecipe }: CreateForMeModalProps) {
+export function CreateForMeModal({ isOpen, onClose, network, onSaveRecipe, measurementPreference = 'none' }: CreateForMeModalProps) {
   const [state, dispatch] = useReducer(createForMeReducer, initialCreateForMeState);
   const status = state.status;
   const error = state.error;
@@ -450,6 +453,7 @@ export function CreateForMeModal({ isOpen, onClose, network, onSaveRecipe }: Cre
   if (course) constraints.course = course;
   if (dietary) constraints.dietary = dietary;
   if (exclude) constraints.excludeIngredients = exclude;
+  if (measurementPreference !== 'none') constraints.measurementPreference = measurementPreference;
 
   const generate = async () => {
     if (!prompt.trim()) return;
