@@ -63,28 +63,57 @@ export function measurementPreferenceLabel(value: MeasurementPreference): string
   return MEASUREMENT_PREFERENCE_CHOICES.find((choice) => choice.value === value)?.label ?? 'No preference';
 }
 
-const METRIC_CONTEXT = /\b(?:use|using|with|in|prefer|prefers|want|need|give(?:\s+me)?|provide|show|write|express|list|convert(?:\s+it)?\s+(?:to|into)|switch(?:\s+it)?\s+(?:to|into)|make(?:\s+it)?\s+(?:in|with))\b[^.!?\n]{0,60}\b(?:metric|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|°\s*c|degrees?\s+c(?:elsius)?)\b|\bmetric\s+(?:measurements?|units?|system)\b|\b(?:measurements?|units?|system)\s+(?:in\s+)?metric\b|\b(?:degrees?\s+celsius|celsius|°\s*c)\b/i;
-const US_CONTEXT = /\b(?:use|using|with|in|prefer|prefers|want|need|give(?:\s+me)?|provide|show|write|express|list|convert(?:\s+it)?\s+(?:to|into)|switch(?:\s+it)?\s+(?:to|into)|make(?:\s+it)?\s+(?:in|with))\b[^.!?\n]{0,60}\b(?:us customary|u\.?s\.? customary|imperial|cup|cups|teaspoons?|tablespoons?|tbsp|fluid ounces?|fl\.?\s*oz|pounds?|lbs?|ounces?|oz|fahrenheit|°\s*f|degrees?\s+f(?:ahrenheit)?)\b|\b(?:us customary|u\.?s\.? customary|imperial)\s+(?:measurements?|units?|system)\b|\b(?:measurements?|units?|system)\s+(?:in\s+)?(?:us customary|u\.?s\.? customary|imperial)\b|\b(?:degrees?\s+fahrenheit|fahrenheit|°\s*f)\b/i;
-const METRIC_WORD = /\bmetric\b/i;
-const US_WORD = /\b(?:us customary|u\.?s\.? customary|imperial)\b/i;
+const METRIC_UNIT_MARKER = /\b(?:metric|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|degrees?\s+c(?:elsius)?)\b|°\s*c/i;
+const US_UNIT_MARKER = /\b(?:us\s+customary|u\.?s\.?\s+customary|imperial|cups?|teaspoons?|tablespoons?|tbsp|fluid\s+ounces?|fl\.?\s*oz|pounds?|lbs?|ounces?|oz|fahrenheit|degrees?\s+f(?:ahrenheit)?)\b|°\s*f/i;
+
+// A complete unit list is only an override when a measurement-system request
+// introduces it. Ordinary ingredient quantities ("with 2 cups flour") stay
+// plain recipe content and never become an implicit conversion request.
+const UNIT_WORD = String.raw`(?:(?<![A-Za-z])(?:metric|us\s+customary|u\.?s\.?\s+customary|imperial|cups?|teaspoons?|tablespoons?|tbsp|fluid\s+ounces?|fl\.?\s*oz|pounds?|lbs?|ounces?|oz|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|fahrenheit|°\s*[cf]|degrees?\s+[cf](?:elsius|ahrenheit)?)(?![A-Za-z])(?:\s+(?:measurements?|units?|system|temperatures?))?)`;
+const UNIT_LIST = `(${UNIT_WORD}(?:\\s*(?:,|/|&|\\band\\b|\\bor\\b|\\bwith\\b)\\s*${UNIT_WORD})*)`;
+const REQUEST_OBJECT = String.raw`(?:it|this|that|these|them|me|us|to\s+(?:me|us)|(?:the\s+)?(?:recipe|output|result|measurements?|units?|system)|(?:this|that)\s+(?:recipe|output|result))`;
+const REQUEST_OBJECTS = `(?:\\s+${REQUEST_OBJECT}){0,4}`;
+const UNIT_END = String.raw`(?!\s+of\b)`;
+const EXPLICIT_UNIT_REQUEST_PATTERNS: readonly string[] = [
+  String.raw`\b(?:use|using)\s+${UNIT_LIST}${UNIT_END}`,
+  String.raw`\b(?:prefer|want|need|choose|select)\s+${UNIT_LIST}${UNIT_END}`,
+  String.raw`\b(?:convert|switch|change)${REQUEST_OBJECTS}\s+(?:to|into|in|as|using)\s+${UNIT_LIST}${UNIT_END}`,
+  String.raw`\b(?:write|express|list|format|give|show|provide|output|render)${REQUEST_OBJECTS}\s+(?:(?:to|into|in|as|using|with)\s+)?${UNIT_LIST}${UNIT_END}`,
+  String.raw`\b(?:make|create|generate)${REQUEST_OBJECTS}\s+(?:in|with|as|using|to)\s+${UNIT_LIST}${UNIT_END}`,
+  String.raw`\b(?:make|create|generate)\b(?:(?!\bwith\b)[^.!?\n]){0,60}?\b(?:in|using|as)\s+${UNIT_LIST}${UNIT_END}`,
+];
 
 /**
  * Recognizes an explicit request for a measurement system in the owner's
- * message. Returns null for ordinary prompts (including incidental recipe unit
- * mentions without a system request) and for ambiguous requests naming both.
+ * message. Returns null for ordinary prompts, including recipe requests that
+ * merely contain incidental ingredient units or temperatures, and for
+ * ambiguous requests naming both systems.
  */
 export function parseExplicitMeasurementPreference(message: string): AppliedMeasurementPreference | null {
   const raw = String(message ?? '').replace(/\s+/g, ' ').trim();
   if (!raw) return null;
-  const text = raw.replace(
-    /\b(?:not|no|without|instead\s+of|rather\s+than)\s+(?:the\s+|any\s+)?(?:metric|us\s+customary|u\.?s\.?\s+customary|imperial|cups?|teaspoons?|tablespoons?|tbsp|fluid\s+ounces?|pounds?|lbs?|ounces?|oz|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|fahrenheit|°\s*[cf]|degrees?\s+[cf](?:elsius|ahrenheit)?)\b[^.!?;\n]{0,32}/gi,
-    ' ',
-  );
-  const metric = METRIC_WORD.test(text) || METRIC_CONTEXT.test(text);
-  const us = US_WORD.test(text) || US_CONTEXT.test(text);
-  if (metric && !us) return 'metric';
-  if (us && !metric) return 'us_customary';
-  return null;
+  const text = raw
+    .replace(
+      /\b(?:not|no|without|instead\s+of|rather\s+than)\s+(?:the\s+|any\s+)?(?:metric|us\s+customary|u\.?s\.?\s+customary|imperial|cups?|teaspoons?|tablespoons?|tbsp|fluid\s+ounces?|pounds?|lbs?|ounces?|oz|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|fahrenheit|°\s*[cf]|degrees?\s+[cf](?:elsius|ahrenheit)?)\b[^.!?;\n]{0,32}/gi,
+      ' ',
+    )
+    .replace(
+      /\b(?:do\s+not|don't|does\s+not|doesn't|never)\s+(?:use|prefer|select|choose|convert\s+(?:it\s+)?to)\s+(?:the\s+|any\s+)?(?:metric|us\s+customary|u\.?s\.?\s+customary|imperial|cups?|teaspoons?|tablespoons?|tbsp|fluid\s+ounces?|pounds?|lbs?|ounces?|oz|kilograms?|kg|grams?|milliliters?|millilitres?|ml|liters?|litres?|celsius|fahrenheit|°\s*[cf]|degrees?\s+[cf](?:elsius|ahrenheit)?)(?:\s+(?:measurements?|units?|system|temperatures?))?\b/gi,
+      ' ',
+    );
+  const requested = new Set<AppliedMeasurementPreference>();
+  for (const pattern of EXPLICIT_UNIT_REQUEST_PATTERNS) {
+    for (const match of text.matchAll(new RegExp(pattern, 'gi'))) {
+      const units = match[1] ?? '';
+      const metric = METRIC_UNIT_MARKER.test(units);
+      const us = US_UNIT_MARKER.test(units);
+      if (metric && us) return null;
+      if (metric) requested.add('metric');
+      if (us) requested.add('us_customary');
+    }
+  }
+  if (requested.size !== 1) return null;
+  return requested.values().next().value ?? null;
 }
 
 export interface GenerationMeasurementPreferenceInput {

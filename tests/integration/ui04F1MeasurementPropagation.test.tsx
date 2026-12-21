@@ -27,6 +27,9 @@ import {
 import { resetShisoConversationPersistenceForTests } from '../../src/application/shisoConversationPersistence';
 import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import type { GeneratedRecipeDraft } from '../../src/schema/generatedRecipe';
+import { buildCreateRecipePrompt, validateCreateRecipeRequest } from '../../server/createRecipe';
+import { buildShisoPromptParts } from '../../server/shiso/conversationTurn';
+import { readShisoTurnRequest } from '../../server/shiso/turnRequest';
 
 const VALID_PNG = Uint8Array.from(Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -598,5 +601,65 @@ describe('UI-04-F1 Measurement Preferences — real App and provider contracts',
     expect(harness.generateBodies[0]?.['prompt']).toBe('Create a recipe for Lemon Pasta.');
     expect(draftPanelText()).toContain('200 g spaghetti');
     expect(await settings.get(MEASUREMENT_PREFERENCE_SETTINGS_KEY)).toBeUndefined();
+  }, 120000);
+
+  it('keeps stored Metric through a real structured generation request containing US customary ingredient quantities', async () => {
+    const vault = await createVault('UI-04-F1 Incidental Structured Vault');
+    await saveMeasurementPreference(settings, 'metric');
+    const metricCake: GeneratedRecipeDraft = {
+      title: 'Vanilla Cake',
+      description: 'A simple metric vanilla cake.',
+      servings: 8,
+      ingredients: [
+        { amount: 250, unit: 'g', name: 'all-purpose flour' },
+        { amount: 240, unit: 'ml', name: 'milk' },
+        { amount: 2, name: 'eggs' },
+      ],
+      steps: [{ text: 'Bake at 175°C until golden.' }],
+    };
+    const harness = scriptedNetwork([], { recipeDrafts: [metricCake] });
+    const app = await mountApp(harness.network, vault.title);
+
+    await app.send(
+      'Create a recipe for Vanilla Cake with 2 cups flour and 1 cup milk.',
+      /created a structured Vanilla Cake draft/i,
+      20000,
+    );
+
+    expect(harness.state.recipeGenerateCalls).toBe(1);
+    expect(harness.generateBodies[0]).toMatchObject({
+      prompt: 'Create a recipe for Vanilla Cake with 2 cups flour and 1 cup milk.',
+      measurementPreference: 'metric',
+    });
+    const validated = validateCreateRecipeRequest(harness.generateBodies[0]);
+    expect(validated.ok).toBe(true);
+    const prompt = buildCreateRecipePrompt(validated.value!);
+    expect(prompt).toContain('MEASUREMENT PREFERENCE — METRIC');
+    expect(prompt).not.toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(draftPanelText()).toContain('250 g all-purpose flour');
+  }, 120000);
+
+  it('keeps stored US Customary through an actual SHISO turn containing metric ingredient quantities', async () => {
+    const vault = await createVault('UI-04-F1 Incidental SHISO Vault');
+    await saveMeasurementPreference(settings, 'us_customary');
+    const harness = scriptedNetwork([
+      providerReply({ kind: 'reply', text: 'Try a simple cake with those ingredients.' }),
+    ]);
+    const app = await mountApp(harness.network, vault.title);
+
+    await app.send(
+      'What can I make with 200 g flour and 250 ml milk?',
+      /Try a simple cake with those ingredients/i,
+      20000,
+    );
+
+    expect(harness.turns).toHaveLength(1);
+    expect(harness.turns[0]?.['context']).toMatchObject({ measurementPreference: 'us_customary' });
+    const parsed = readShisoTurnRequest(harness.turns[0]);
+    expect(parsed).not.toBeNull();
+    const instructions = buildShisoPromptParts(parsed!).instructions;
+    expect(instructions).toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(instructions).not.toContain('MEASUREMENT PREFERENCE — METRIC');
+    expect(harness.state.recipeGenerateCalls).toBe(0);
   }, 120000);
 });

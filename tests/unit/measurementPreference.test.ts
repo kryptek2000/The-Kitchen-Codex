@@ -66,12 +66,37 @@ describe('UI-04-F1 measurement preference resolution', () => {
   it('recognizes explicit system requests while ignoring ordinary recipe prose', () => {
     expect(parseExplicitMeasurementPreference('Create a lemon pasta recipe')).toBeNull();
     expect(parseExplicitMeasurementPreference('Use metric measurements for this recipe')).toBe('metric');
+    expect(parseExplicitMeasurementPreference('Use US customary measurements.')).toBe('us_customary');
+    expect(parseExplicitMeasurementPreference('Convert it to metric.')).toBe('metric');
+    expect(parseExplicitMeasurementPreference('Write this recipe in cups and Fahrenheit.')).toBe('us_customary');
     expect(parseExplicitMeasurementPreference('Give it to me in grams and Celsius')).toBe('metric');
-    expect(parseExplicitMeasurementPreference('Use US customary measurements')).toBe('us_customary');
     expect(parseExplicitMeasurementPreference('Give it to me in cups and ounces with Fahrenheit temperatures')).toBe('us_customary');
     expect(parseExplicitMeasurementPreference('Convert it to metric, not cups')).toBe('metric');
     expect(parseExplicitMeasurementPreference('Make a pound cake recipe')).toBeNull();
     expect(parseExplicitMeasurementPreference('Use grams and cups')).toBeNull();
+    expect(parseExplicitMeasurementPreference("Don't use cups and Fahrenheit")).toBeNull();
+    expect(parseExplicitMeasurementPreference("Don't use metric measurements, use cups.")).toBe('us_customary');
+  });
+
+  it('never treats incidental ingredient quantities or temperatures as an override request', () => {
+    for (const message of [
+      'Make a cake with 2 cups flour and 1 cup milk.',
+      'Make a cake with 200 g flour and 250 ml milk.',
+      'Create a recipe with 2 cups flour and 1 cup milk.',
+      'Make a cake using 2 cups flour and 1 cup milk.',
+      'Use 2 cups of flour in this recipe.',
+      'Give me the recipe with 2 pounds of chicken.',
+      'Make a recipe with 450 g flour.',
+      'Bake at 350°F for 20 minutes.',
+      'Cook at 180°C until golden.',
+      'Write this recipe with 2 cups flour.',
+      'Use cups of flour.',
+      'Make a cake using cups of flour.',
+      'Convert 2 cups flour to grams.',
+      'Make a cake in a cup.',
+    ]) {
+      expect(parseExplicitMeasurementPreference(message), message).toBeNull();
+    }
   });
 
   it('applies stored preference to new recipes only and lets explicit requests override it', () => {
@@ -85,6 +110,21 @@ describe('UI-04-F1 measurement preference resolution', () => {
       requestText: 'Make a lemony pasta using cups and Fahrenheit',
       isRefinement: false,
     })).toBe('us_customary');
+    expect(resolveGenerationMeasurementPreference({
+      stored: 'metric',
+      requestText: 'Make a cake with 2 cups flour and 1 cup milk.',
+      isRefinement: false,
+    })).toBe('metric');
+    expect(resolveGenerationMeasurementPreference({
+      stored: 'us_customary',
+      requestText: 'Make a cake with 200 g flour and 250 ml milk.',
+      isRefinement: false,
+    })).toBe('us_customary');
+    expect(resolveGenerationMeasurementPreference({
+      stored: 'none',
+      requestText: 'Make a cake with 200 g flour and 250 ml milk.',
+      isRefinement: false,
+    })).toBeNull();
     expect(resolveGenerationMeasurementPreference({
       stored: 'metric',
       requestText: 'Make it spicy',
@@ -192,6 +232,107 @@ describe('UI-04-F1 provider-bound generation contracts', () => {
     expect(result.draft.title).toBe('Lemon Garlic Pasta');
   });
 
+  it('keeps the stored system at actual structured and SHISO prompt boundaries when requests contain incidental quantities', async () => {
+    const metricPrompt = buildCreateRecipePrompt({
+      prompt: 'Make a cake with 2 cups flour and 1 cup milk.',
+      measurementPreference: 'metric',
+    });
+    expect(metricPrompt).toContain('MEASUREMENT PREFERENCE — METRIC');
+    expect(metricPrompt).not.toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    const usPrompt = buildCreateRecipePrompt({
+      prompt: 'Make a cake with 200 g flour and 250 ml milk.',
+      measurementPreference: 'us_customary',
+    });
+    expect(usPrompt).toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(usPrompt).not.toContain('MEASUREMENT PREFERENCE — METRIC');
+
+    const capturedPrompts: string[] = [];
+    const provider: AiProvider = {
+      id: 'gemini',
+      name: 'fixture-provider',
+      capabilities: { reasoning: true, structuredOutput: true, recipeGeneration: true, webSearch: false } as AiCapabilities,
+      isAvailable: () => true,
+      testConnection: async () => true,
+      generate: async () => '',
+      generateStructured: async <T,>(prompt: string, _schema: AiJsonSchema, _options: AiStructuredOptions): Promise<T> => {
+        capturedPrompts.push(prompt);
+        return DRAFT as unknown as T;
+      },
+    };
+    const registry: RegisteredProvider[] = [{
+      provider,
+      defaultCapabilities: { ...provider.capabilities },
+      enabled: true,
+    }];
+    await generateRecipeDraftOnServer(
+      { prompt: 'Make a cake with 2 cups flour and 1 cup milk.', measurementPreference: 'metric' },
+      { registry, candidates: [{ provider, model: 'fixture-model' }] },
+    );
+    await generateRecipeDraftOnServer(
+      { prompt: 'Make a cake with 200 g flour and 250 ml milk.', measurementPreference: 'us_customary' },
+      { registry, candidates: [{ provider, model: 'fixture-model' }] },
+    );
+    expect(capturedPrompts[0]).toContain('MEASUREMENT PREFERENCE — METRIC');
+    expect(capturedPrompts[0]).not.toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(capturedPrompts[1]).toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(capturedPrompts[1]).not.toContain('MEASUREMENT PREFERENCE — METRIC');
+
+    const base = {
+      turn_version: SHISO_TURN_CONTRACT_VERSION,
+      history: [],
+      available_tools: ['create_recipe_draft'] as const,
+      model_invocations_used: 0,
+      tool_calls_used: 0,
+    };
+    const shisoMetric = readShisoTurnRequest({
+      ...base,
+      user_message: 'Make a cake with 2 cups flour and 1 cup milk.',
+      context: {
+        recipe: null,
+        nutrition: { available: false },
+        recipeKey: null,
+        sessionIdentity: null,
+        measurementPreference: 'metric',
+      },
+    });
+    expect(shisoMetric).not.toBeNull();
+    const shisoMetricPrompt = buildShisoPromptParts(shisoMetric!).instructions;
+    expect(shisoMetricPrompt).toContain('MEASUREMENT PREFERENCE — METRIC');
+    expect(shisoMetricPrompt).not.toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+
+    const shisoUs = readShisoTurnRequest({
+      ...base,
+      user_message: 'Make a cake with 200 g flour and 250 ml milk.',
+      context: {
+        recipe: null,
+        nutrition: { available: false },
+        recipeKey: null,
+        sessionIdentity: null,
+        measurementPreference: 'us_customary',
+      },
+    });
+    expect(shisoUs).not.toBeNull();
+    const shisoUsPrompt = buildShisoPromptParts(shisoUs!).instructions;
+    expect(shisoUsPrompt).toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(shisoUsPrompt).not.toContain('MEASUREMENT PREFERENCE — METRIC');
+
+    const shisoExplicit = readShisoTurnRequest({
+      ...base,
+      user_message: 'Write this recipe in cups and Fahrenheit.',
+      context: {
+        recipe: null,
+        nutrition: { available: false },
+        recipeKey: null,
+        sessionIdentity: null,
+        measurementPreference: 'metric',
+      },
+    });
+    expect(shisoExplicit).not.toBeNull();
+    const shisoExplicitPrompt = buildShisoPromptParts(shisoExplicit!).instructions;
+    expect(shisoExplicitPrompt).toContain('MEASUREMENT PREFERENCE — US CUSTOMARY');
+    expect(shisoExplicitPrompt).not.toContain('MEASUREMENT PREFERENCE — METRIC');
+  });
+
   it('propagates the preference through the SHISO turn prompt and respects existing working drafts', () => {
     const base = {
       turn_version: SHISO_TURN_CONTRACT_VERSION,
@@ -289,6 +430,12 @@ describe('UI-04-F1 provider-bound generation contracts', () => {
   it('adds the effective preference to the client generation contract, including explicit overrides', async () => {
     expect(buildCreateRecipeRequest('Make pasta', { measurementPreference: 'metric' })).toMatchObject({
       measurementPreference: 'metric',
+    });
+    expect(buildCreateRecipeRequest('Make a cake with 2 cups flour and 1 cup milk.', { measurementPreference: 'metric' })).toMatchObject({
+      measurementPreference: 'metric',
+    });
+    expect(buildCreateRecipeRequest('Make a cake with 200 g flour and 250 ml milk.', { measurementPreference: 'us_customary' })).toMatchObject({
+      measurementPreference: 'us_customary',
     });
     expect(buildCreateRecipeRequest('Make pasta in cups and Fahrenheit', { measurementPreference: 'metric' })).toMatchObject({
       measurementPreference: 'us_customary',
