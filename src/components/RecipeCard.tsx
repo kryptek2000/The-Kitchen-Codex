@@ -119,9 +119,14 @@ export function RecipeCard({
       </div>
 
       <div className="flex flex-1 flex-col pt-4">
-        <p className="kc-eyebrow leading-[1.5] break-words">
-          {recipe.cuisine} · {recipe.category}
-        </p>
+        {(() => {
+          const metaLine = [recipe.cuisine, recipe.category]
+            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+            .join(' · ');
+          return metaLine ? (
+            <p className="kc-eyebrow leading-[1.5] break-words">{metaLine}</p>
+          ) : null;
+        })()}
 
         <h3 className="kc-vault-title mt-2 font-serif font-medium text-[var(--text-primary,#F3F4F6)]">
           <button

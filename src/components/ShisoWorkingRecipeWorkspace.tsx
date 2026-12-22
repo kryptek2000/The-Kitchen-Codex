@@ -31,6 +31,7 @@ import {
   type ShisoWorkingRecipeRecord,
 } from '../application/shisoWorkingRecipe';
 import { useVaultImage } from '../hooks/useVaultImage';
+import { canonicalHttpUrl, resolveSafePreviewImageUrl } from '../utils/recipeImageSafety';
 
 export interface ShisoWorkingRecipeWorkspaceProps {
   readonly record: ShisoWorkingRecipeRecord;
@@ -47,6 +48,10 @@ export interface ShisoWorkingRecipeWorkspaceProps {
   readonly onUndoRefinement: () => void;
   readonly onDiscard: () => void;
   readonly onDraftEdited: (draft: GeneratedRecipeDraft) => void;
+  /** KCI-01: explicit authored ingredient-alternative selection. */
+  readonly onSelectIngredientChoice?: (choiceIndex: number, optionIndex: number) => void;
+  /** KCI-01: explicit owner acknowledgement of a reviewed incomplete import. */
+  readonly onAcknowledgeImportReview?: () => void;
   readonly onGenerateSavedImage?: () => void;
   readonly savedImageUnavailableReason?: string;
   readonly saveAsNewRecipe?: boolean;
@@ -106,6 +111,8 @@ export function ShisoWorkingRecipeWorkspace({
   onUndoRefinement,
   onDiscard,
   onDraftEdited,
+  onSelectIngredientChoice,
+  onAcknowledgeImportReview,
   onGenerateSavedImage,
   savedImageUnavailableReason,
   saveAsNewRecipe = false,
@@ -115,6 +122,7 @@ export function ShisoWorkingRecipeWorkspace({
   onToggleCollapse,
 }: ShisoWorkingRecipeWorkspaceProps) {
   const draft = record.draft;
+  const imported = record.imported ?? null;
   const savedImageUrl = useVaultImage(record.savedRecipe?.image, '');
   const [editing, setEditing] = useState(false);
   const [fullRecipe, setFullRecipe] = useState(false);
@@ -130,9 +138,16 @@ export function ShisoWorkingRecipeWorkspace({
     const fields = draftEditorFields(source);
     setTitle(fields.title);
     setDescription(fields.description);
-    setServings(fields.servings);
-    setIngredients(fields.ingredients);
-    setSteps(fields.steps);
+    setServings(imported ? (source.servings === undefined ? '' : String(source.servings)) : fields.servings);
+    if (record.imported) {
+      // Preserve exact source-authored ingredient lines and instruction text
+      // instead of re-formatting them from parsed fields.
+      setIngredients(record.imported.recipe.ingredients.map((ingredient) => ingredient.original).join('\n'));
+      setSteps(record.imported.recipe.instructions.map((step) => step.text).join('\n'));
+    } else {
+      setIngredients(fields.ingredients);
+      setSteps(fields.steps);
+    }
     setEditError(null);
   };
 
@@ -141,7 +156,7 @@ export function ShisoWorkingRecipeWorkspace({
       loadEditor(draft);
       editRevisionRef.current = record.revision;
     }
-  }, [draft, editing, record.revision]);
+  }, [draft, editing, record.revision, record.imported]);
 
   const beginEditing = () => {
     loadEditor(draft);
@@ -181,11 +196,48 @@ export function ShisoWorkingRecipeWorkspace({
   const pendingImage = stagedImageState;
   const showImagePanel = !isSaved && (pendingImage !== null || imageBusy);
   const hasStagedPreview = pendingImage?.phase === 'preview';
-  const heroUrl = !isSaved && previewUrl
-    ? previewUrl
-    : isSaved && savedImageUrl
-      ? savedImageUrl
-      : null;
+  const importedRecipe = imported?.recipe ?? null;
+  const displayRecipe = record.savedRecipe ?? importedRecipe;
+  const importedImageUrl = !isSaved && importedRecipe
+    ? resolveSafePreviewImageUrl(importedRecipe.image)
+    : null;
+  const heroUrl = !isSaved
+    ? previewUrl ?? importedImageUrl
+    : savedImageUrl || null;
+  const importIncomplete = Boolean(imported && imported.extractionStatus === 'incomplete');
+  const importHasRequiredContent = Boolean(imported && (
+    imported.recipe.instructions.length > 0
+    && (imported.recipe.ingredients.length > 0 || imported.ingredientChoices.length > 0)
+  ));
+  const importReviewPending = importIncomplete && (
+    !imported!.reviewAcknowledged || !importHasRequiredContent
+  );
+  const importChoicesPending = Boolean(imported
+    && imported.ingredientChoices.some((_, index) => imported.selectedChoices[index] === undefined));
+  const authorIdentity = imported?.authorIdentity ?? null;
+  const importAuthorBlocked = Boolean(
+    authorIdentity?.requested_author
+    && authorIdentity.status !== 'verified_match'
+    && authorIdentity.accepted_different !== true
+  );
+  const importBlocksSave = !isSaved && (importReviewPending || importChoicesPending || importAuthorBlocked);
+  const importCanAcknowledge = Boolean(
+    importIncomplete && imported && !imported.reviewAcknowledged && importHasRequiredContent
+  );
+  const importSourceUrl = displayRecipe
+    ? canonicalHttpUrl(
+        typeof displayRecipe.frontmatter?.['source_url'] === 'string'
+          ? displayRecipe.frontmatter['source_url']
+          : displayRecipe.source,
+      )
+    : null;
+  const importSourceAttribution = displayRecipe?.source?.trim()
+    || (typeof displayRecipe?.frontmatter?.['author'] === 'string' ? displayRecipe.frontmatter['author'].trim() : '')
+    || '';
+  const importAuthor = typeof displayRecipe?.frontmatter?.['author'] === 'string'
+    && displayRecipe.frontmatter['author'].trim()
+    ? displayRecipe.frontmatter['author'].trim()
+    : (imported?.author?.trim() ?? imported?.authorEvidence?.[0]?.name?.trim() ?? '');
   const hasFinalImage = isSaved && Boolean(record.savedRecipe?.image);
   const imageRequestedPending = record.imageRequested && !pendingImage && !isSaved;
   const canEdit = !isSaved;
@@ -193,8 +245,8 @@ export function ShisoWorkingRecipeWorkspace({
     && (record.savedImageNote !== null || onGenerateSavedImage !== undefined);
   const showImageDock = !isSaved || showSavedImageDock;
 
-  const ingredientCount = draft.ingredients.length;
-  const stepCount = draft.steps.length;
+  const ingredientCount = importedRecipe ? importedRecipe.ingredients.length : draft.ingredients.length;
+  const stepCount = importedRecipe ? importedRecipe.instructions.length : draft.steps.length;
 
   return (
     <aside
@@ -449,9 +501,11 @@ export function ShisoWorkingRecipeWorkspace({
               )}
 
               <div className="kc-studio-meta">
-                {draft.servings !== undefined && (
+                {displayRecipe?.yieldLabel ? (
+                  <span data-testid="shiso-import-yield"><Users className="h-3.5 w-3.5" aria-hidden="true" /> Yield: {displayRecipe.yieldLabel}</span>
+                ) : draft.servings !== undefined ? (
                   <span><Users className="h-3.5 w-3.5" aria-hidden="true" /> Serves {draft.servings}</span>
-                )}
+                ) : null}
                 {(draft.totalTime || draft.prepTime || draft.cookTime) && (
                   <span>
                     <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -467,6 +521,103 @@ export function ShisoWorkingRecipeWorkspace({
                   </span>
                 )}
               </div>
+
+              {imported !== null && (
+                <section
+                  data-testid="shiso-imported-provenance"
+                  className="kc-studio-note kc-studio-note-quiet"
+                  aria-label="Imported recipe source and review"
+                >
+                  <strong>Imported from the web</strong>
+                  <p>
+                    {importSourceAttribution
+                      ? <>Source attribution: {importSourceAttribution}. </>
+                      : <>Source attribution: not provided by the page. </>}
+                    {importAuthor ? <>Author: {importAuthor}. </> : null}
+                    {importSourceUrl ? (
+                      <a href={importSourceUrl} target="_blank" rel="noreferrer noopener" data-testid="shiso-imported-source-link">
+                        {importSourceUrl}
+                      </a>
+                    ) : null}
+                  </p>
+                  {authorIdentity?.requested_author && (
+                    <p data-testid="shiso-import-author-identity">
+                      {authorIdentity.status === 'verified_match'
+                        ? `Author verified: source authorship (${authorIdentity.extracted_authors.join(', ') || importAuthor || 'extracted author'}) matches the requested author ${authorIdentity.requested_author}.`
+                        : authorIdentity.accepted_different === true || authorIdentity.status === 'accepted_different'
+                          ? `Different author explicitly accepted by owner: source authorship is ${authorIdentity.extracted_authors.join(', ') || 'not established'} (originally requested ${authorIdentity.requested_author}).`
+                          : `Requested author ${authorIdentity.requested_author} is not verified against reliable source authorship. Saving is blocked.`}
+                    </p>
+                  )}
+                  {imported.extractionStatus === 'incomplete' && (
+                    <div data-testid="shiso-import-review" className="kc-studio-note kc-studio-note-warn" role="status">
+                      <p>This import is incomplete and needs review before saving.</p>
+                      {imported.extractionIssues.length > 0 && (
+                        <ul>
+                          {imported.extractionIssues.map((issue, index) => (
+                            <li key={`${index}-${issue.slice(0, 24)}`}>{issue}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <p>
+                        {imported.reviewAcknowledged && importHasRequiredContent
+                          ? 'Missing details marked reviewed. Review the recipe and save when ready.'
+                          : importHasRequiredContent
+                            ? 'Complete any missing details in Edit recipe, then explicitly mark the review complete before saving.'
+                            : 'Complete the missing ingredients and instructions in Edit recipe before saving.'}
+                      </p>
+                      {importCanAcknowledge && !editing && (
+                        <button
+                          type="button"
+                          data-testid="shiso-import-acknowledge-review"
+                          className="kc-studio-btn"
+                          disabled={busy}
+                          onClick={onAcknowledgeImportReview}
+                        >
+                          Mark missing details reviewed
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {imported !== null && imported.ingredientChoices.length > 0 && (
+                <section
+                  data-testid="shiso-imported-ingredient-choices"
+                  className="kc-studio-note kc-studio-note-warn"
+                  aria-label="Imported ingredient alternatives"
+                >
+                  <strong>Ingredient alternatives need your choice</strong>
+                  <p>The source presents mutually exclusive options. Choose one option for each group before saving; nothing is combined automatically.</p>
+                  {imported.ingredientChoices.map((choice, choiceIndex) => (
+                    <fieldset key={`${choiceIndex}-${choice.label}`} data-testid={`shiso-import-choice-group-${choiceIndex}`}>
+                      <legend>{choice.label}</legend>
+                      {choice.options.map((option, optionIndex) => {
+                        const selected = imported.selectedChoices[choiceIndex] === optionIndex;
+                        return (
+                          <label key={`${optionIndex}-${option.label}`} className="kc-studio-row">
+                            <input
+                              type="radio"
+                              name={`shiso-import-choice-${record.id}-${choiceIndex}`}
+                              checked={selected}
+                              disabled={isSaved || busy}
+                              data-testid={`shiso-import-choice-${choiceIndex}-${optionIndex}`}
+                              onChange={() => onSelectIngredientChoice?.(choiceIndex, optionIndex)}
+                            />
+                            <span>
+                              {option.label}
+                              {option.ingredients.length > 0
+                                ? ` — ${option.ingredients.map((ingredient) => ingredient.original).join('; ')}`
+                                : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </fieldset>
+                  ))}
+                </section>
+              )}
 
               {editing ? (
                 <div className="kc-studio-editor" data-testid="shiso-recipe-editor">
@@ -528,6 +679,20 @@ export function ShisoWorkingRecipeWorkspace({
                       <h3>Ingredients</h3>
                       <span>{ingredientCount}</span>
                     </div>
+                    {importedRecipe ? (
+                      importedRecipe.ingredients.length > 0 ? (
+                        <ul className="kc-studio-ingredients" data-testid="shiso-imported-ingredients">
+                          {importedRecipe.ingredients.map((ingredient, index) => (
+                            <li key={`${index}-${ingredient.original.slice(0, 24)}`}>
+                              <span className="kc-studio-dot" aria-hidden="true" />
+                              <span>{ingredient.original}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="kc-studio-note">No base ingredients were extracted; complete them in Edit recipe before saving.</p>
+                      )
+                    ) : (
                     <ul className="kc-studio-ingredients">
                       {draft.ingredients.map((ingredient, index) => {
                         const amount = formatAmount(ingredient.amount);
@@ -547,12 +712,32 @@ export function ShisoWorkingRecipeWorkspace({
                         );
                       })}
                     </ul>
+                    )}
                   </section>
                   <section aria-label="Method" className="kc-studio-section">
                     <div className="kc-studio-section-head">
                       <h3>Method</h3>
                       <span>{stepCount} {stepCount === 1 ? 'step' : 'steps'}</span>
                     </div>
+                    {importedRecipe ? (
+                      importedRecipe.instructions.length > 0 ? (
+                        <ol className="kc-studio-method" data-testid="shiso-imported-method">
+                          {importedRecipe.instructions.map((step, index) => (
+                            <li key={`${index}-${step.text.slice(0, 24)}`}>
+                              <span className="kc-studio-step-n" aria-hidden="true">{index + 1}</span>
+                              <span>
+                                {step.text}
+                                {step.timerMinutes !== undefined && step.timerMinutes !== null && (
+                                  <span className="kc-studio-timer">◷ {step.timerMinutes} MIN</span>
+                                )}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="kc-studio-note">No cooking instructions were extracted; complete them in Edit recipe before saving.</p>
+                      )
+                    ) : (
                     <ol className="kc-studio-method">
                       {draft.steps.map((step, index) => (
                         <li key={`${index}-${step.text.slice(0, 24)}`}>
@@ -566,14 +751,15 @@ export function ShisoWorkingRecipeWorkspace({
                         </li>
                       ))}
                     </ol>
+                    )}
                   </section>
                 </div>
               )}
 
-              {!editing && draft.notes && (
-                <div className="kc-studio-note kc-studio-note-quiet">
+              {!editing && (importedRecipe?.notes || draft.notes) && (
+                <div className="kc-studio-note kc-studio-note-quiet" data-testid="shiso-recipe-notes">
                   <strong>Cook's note</strong>
-                  <p>{draft.notes}</p>
+                  <p>{importedRecipe?.notes || draft.notes}</p>
                 </div>
               )}
 
@@ -605,13 +791,22 @@ export function ShisoWorkingRecipeWorkspace({
 
       {!collapsed && (
         <footer className="kc-studio-footer">
+          {importBlocksSave && (
+            <p data-testid="shiso-import-save-blocked" className="kc-studio-note kc-studio-note-warn" role="note">
+              {importAuthorBlocked
+                ? 'Reliable source authorship does not satisfy the requested author; this recipe cannot be saved as the requested result.'
+                : importChoicesPending
+                  ? 'Choose one option for each imported ingredient alternative before saving.'
+                  : 'This imported recipe is incomplete and needs review before saving. Complete the missing details in Edit recipe.'}
+            </p>
+          )}
           <div className="kc-studio-row kc-studio-row-primary">
             {!isSaved ? (
               <>
                 <button
                   type="button"
                   data-testid="shiso-created-save"
-                  disabled={busy || record.saveStatus === 'saving' || imageBusy}
+                  disabled={busy || record.saveStatus === 'saving' || imageBusy || importBlocksSave}
                   onClick={onSave}
                   className="kc-studio-save-btn"
                 >
@@ -625,7 +820,7 @@ export function ShisoWorkingRecipeWorkspace({
                   <button
                     type="button"
                     data-testid="shiso-created-save-without-image"
-                    disabled={busy || record.saveStatus === 'saving' || imageBusy}
+                    disabled={busy || record.saveStatus === 'saving' || imageBusy || importBlocksSave}
                     onClick={onSaveWithoutImage}
                     className="kc-studio-btn kc-studio-btn-quiet"
                   >
@@ -700,7 +895,9 @@ export function ShisoWorkingRecipeWorkspace({
             <div className="kc-studio-full-body">
               {draft.description && <p className="kc-studio-description">{draft.description}</p>}
               <div className="kc-studio-meta">
-                {draft.servings !== undefined && <span>Serves {draft.servings}</span>}
+                {displayRecipe?.yieldLabel
+                  ? <span>Yield: {displayRecipe.yieldLabel}</span>
+                  : draft.servings !== undefined && <span>Serves {draft.servings}</span>}
                 {draft.prepTime && <span>Prep {draft.prepTime}</span>}
                 {draft.cookTime && <span>Cook {draft.cookTime}</span>}
                 {draft.totalTime && <span>Total {draft.totalTime}</span>}
@@ -711,7 +908,12 @@ export function ShisoWorkingRecipeWorkspace({
               <section>
                 <h3>Ingredients</h3>
                 <ul className="kc-studio-ingredients">
-                  {draft.ingredients.map((ingredient, index) => {
+                  {importedRecipe ? importedRecipe.ingredients.map((ingredient, index) => (
+                    <li key={index}>
+                      <span className="kc-studio-dot" aria-hidden="true" />
+                      <span>{ingredient.original}</span>
+                    </li>
+                  )) : draft.ingredients.map((ingredient, index) => {
                     const amount = formatAmount(ingredient.amount);
                     return (
                       <li key={index}>
@@ -729,7 +931,12 @@ export function ShisoWorkingRecipeWorkspace({
               <section>
                 <h3>Method</h3>
                 <ol className="kc-studio-method">
-                  {draft.steps.map((step, index) => (
+                  {importedRecipe ? importedRecipe.instructions.map((step, index) => (
+                    <li key={index}>
+                      <span className="kc-studio-step-n" aria-hidden="true">{index + 1}</span>
+                      <span>{step.text}</span>
+                    </li>
+                  )) : draft.steps.map((step, index) => (
                     <li key={index}>
                       <span className="kc-studio-step-n" aria-hidden="true">{index + 1}</span>
                       <span>{step.text}</span>
@@ -737,10 +944,10 @@ export function ShisoWorkingRecipeWorkspace({
                   ))}
                 </ol>
               </section>
-              {draft.notes && (
+              {(importedRecipe?.notes || draft.notes) && (
                 <section className="kc-studio-note kc-studio-note-quiet">
                   <strong>Cook's note</strong>
-                  <p>{draft.notes}</p>
+                  <p>{importedRecipe?.notes || draft.notes}</p>
                 </section>
               )}
               {draft.tags && draft.tags.length > 0 && (

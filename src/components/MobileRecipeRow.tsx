@@ -99,7 +99,12 @@ export function MobileRecipeRow({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <p className="kc-eyebrow flex flex-wrap items-center gap-x-2 gap-y-1 leading-[1.5] break-words">
-          <span>{recipe.cuisine} · {recipe.category}</span>
+          {(() => {
+            const metaLine = [recipe.cuisine, recipe.category]
+              .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+              .join(' · ');
+            return metaLine ? <span>{metaLine}</span> : null;
+          })()}
           {recipe.isBuiltIn ? (
             <span data-testid="builtin-row-badge" className="inline-flex items-center gap-1 text-[9px] text-[var(--accent-text,#F59E0B)]">
               <BookMarked className="h-3 w-3" aria-hidden="true" /> Built-in

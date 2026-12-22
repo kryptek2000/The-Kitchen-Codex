@@ -680,10 +680,27 @@ export function parseObsidianRecipeMarkdown(
   const tags = Array.from(new Set(rawTags.map((t) => String(t).replace(/^#/, '').trim()))).filter(Boolean);
 
   // 7. Cuisine & Category (Case-insensitive lookup across frontmatter and dataview inline fields)
-  const cuisine = findFlexibleKey(frontmatter, ['cuisine']) || findFlexibleKey(dataviewFields, ['cuisine']) || 'General';
+  // Imported recipes with a source URL preserve genuine absence of source
+  // metadata rather than materializing display defaults. Other legacy/generated
+  // paths keep their established compatibility defaults.
+  const importedSourceMarker =
+    typeof frontmatter?.source_url === 'string' && frontmatter.source_url.trim().length > 0;
+  const rawCuisineValue =
+    findFlexibleKey(frontmatter, ['cuisine']) ?? findFlexibleKey(dataviewFields, ['cuisine']);
+  const cuisine = rawCuisineValue !== undefined
+    ? rawCuisineValue
+    : importedSourceMarker
+      ? undefined
+      : 'General';
   // Missing metadata is genuinely unknown. Defaulting every recipe to Main
   // Course mislabels generated desserts and baked goods after a save/reopen.
-  const category = findFlexibleKey(frontmatter, ['category', 'course']) || findFlexibleKey(dataviewFields, ['category', 'course']) || 'General';
+  const rawCategoryValue =
+    findFlexibleKey(frontmatter, ['category', 'course']) ?? findFlexibleKey(dataviewFields, ['category', 'course']);
+  const category = rawCategoryValue !== undefined
+    ? rawCategoryValue
+    : importedSourceMarker
+      ? undefined
+      : 'General';
 
   // 8. Timings, Servings & Calories (Strict extraction without fake fallback values)
   const prepTime = extractPrepTime(frontmatter, dataviewFields, content);
@@ -742,8 +759,13 @@ export function parseObsidianRecipeMarkdown(
   }
 
   // 9. Difficulty & Rating & Source & Image (Case-insensitive lookup across frontmatter and dataview inline fields)
-  const rawDifficulty = findFlexibleKey(frontmatter, ['difficulty']) || findFlexibleKey(dataviewFields, ['difficulty']);
-  const difficulty = (rawDifficulty || 'Medium') as 'Easy' | 'Medium' | 'Hard';
+  const rawDifficulty =
+    findFlexibleKey(frontmatter, ['difficulty']) ?? findFlexibleKey(dataviewFields, ['difficulty']);
+  const difficulty = (rawDifficulty !== undefined
+    ? rawDifficulty
+    : importedSourceMarker
+      ? undefined
+      : 'Medium') as 'Easy' | 'Medium' | 'Hard';
   const rawRating = findFlexibleKey(frontmatter, ['rating']) ?? findFlexibleKey(dataviewFields, ['rating']);
   let rating: number;
   if (rawRating === undefined || rawRating === null || rawRating === '') {
@@ -937,6 +959,13 @@ export function parseObsidianRecipeMarkdown(
   // before delivering to the UI as an ObsidianRecipe.
   const canonical = obsidianToCanonicalRecipe(rawParsedRecipe);
   const parsed = canonicalToObsidianRecipe(canonical, fileHandle);
+  if (importedSourceMarker) {
+    // Canonical normalization has display-safe defaults; an imported source that
+    // omitted these fields must remain absent on readback, not fabricated.
+    if (rawCuisineValue === undefined) delete parsed.cuisine;
+    if (rawCategoryValue === undefined) delete parsed.category;
+    if (rawDifficulty === undefined) delete parsed.difficulty;
+  }
   if (
     decodedAdvanced.kind === 'v1' ||
     decodedAdvanced.kind === 'v2' ||

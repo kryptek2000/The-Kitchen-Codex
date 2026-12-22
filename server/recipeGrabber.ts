@@ -6,6 +6,7 @@ import { runWithAiFallback, resolveRoleCandidates } from "./ai/provider.js";
 import type { ProviderDiagnostic } from "./ai/providerErrors.js";
 import type { AiJsonSchema } from "./ai/types.js";
 import type { SelectionInput } from "./ai/effectiveSelection.js";
+import type { ShisoAuthorEvidence } from "../src/core/shiso/recipeAuthorIdentity.js";
 import { logFallbackAttempt, logModelAttempt } from "./providerDiagnostics.js";
 import { culinaryExpertiseBlock } from "./ai/culinaryExpertise.js";
 import {
@@ -51,6 +52,20 @@ export interface GrabbedRecipeResult {
   ratingSource?: 'imported' | 'personal';
   source: string;
   sourceUrl?: string;
+  /** Source-authored author/chef attribution when the page provides it. */
+  author?: string;
+  /**
+   * Reliable source-authored authorship evidence only (structured JSON-LD
+   * author / page meta author). Model prose, page mentions and publisher names
+   * are never evidence. Used by KCI-01-F1 requested-author validation.
+   */
+  authorEvidence?: ShisoAuthorEvidence[];
+  /**
+   * Metadata fields whose values are display fallbacks, not source-authored
+   * facts. The existing Recipe Grabber UI may still show defaults; KCI import
+   * must not persist those defaults as canonical recipe data.
+   */
+  defaultedMetadata?: Array<"category" | "cuisine" | "difficulty">;
   image?: string;
   tags: string[];
   ingredients: Array<{
@@ -531,6 +546,53 @@ function extractAuthorName(author: any): string {
   return "";
 }
 
+/**
+ * KCI-01-F1: structured JSON-LD authors are reliable evidence only when the
+ * source schema actually names an author. Publisher/organization entities are
+ * not personal recipe authorship evidence. Collects EVERY named author so an
+ * inconsistent multi-author source is treated as ambiguous, never collapsed to
+ * a convenient match.
+ */
+function extractJsonLdAuthorNames(author: any): string[] {
+  const names: string[] = [];
+  const orgTypes = new Set([
+    "organization",
+    "newsmediaorganization",
+    "corporation",
+    "localbusiness",
+    "website",
+    "onlinestore",
+    "educationalorganization",
+    "governmentorganization",
+    "ngo",
+    "performinggroup",
+  ]);
+  const collect = (value: any): void => {
+    if (!value) return;
+    if (typeof value === "string") {
+      const name = cleanPlainText(value);
+      if (name && name.length <= 240) names.push(name);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const entry of value) collect(entry);
+      return;
+    }
+    if (typeof value === "object") {
+      const rawType = value["@type"];
+      const types = (Array.isArray(rawType) ? rawType : [rawType])
+        .filter((entry: unknown): entry is string => typeof entry === "string")
+        .map((entry: string) => entry.toLowerCase());
+      if (types.some((entry: string) => orgTypes.has(entry))) return;
+      const rawName = value.name || [value.givenName, value.familyName].filter(Boolean).join(" ");
+      const name = cleanPlainText(rawName);
+      if (name && name.length <= 240) names.push(name);
+    }
+  };
+  collect(author);
+  return Array.from(new Set(names));
+}
+
 function extractJsonLdImage(image: any): string {
   if (!image) return "";
   if (typeof image === "string") return decodeHtmlEntities(image).trim();
@@ -576,12 +638,19 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
 
   const title = cleanPlainText(recipeObj.name) || "Imported Web Recipe";
   const description = cleanPlainText(recipeObj.description);
-  const cuisine = cleanPlainText(
+  const rawCuisine = cleanPlainText(
     Array.isArray(recipeObj.recipeCuisine) ? recipeObj.recipeCuisine[0] : recipeObj.recipeCuisine
-  ) || "General";
-  const category = cleanPlainText(
+  );
+  const rawCategory = cleanPlainText(
     Array.isArray(recipeObj.recipeCategory) ? recipeObj.recipeCategory[0] : recipeObj.recipeCategory
-  ) || "Main Course";
+  );
+  const cuisine = rawCuisine || "General";
+  const category = rawCategory || "Main Course";
+  const defaultedMetadata: Array<"category" | "cuisine" | "difficulty"> = [];
+  if (!rawCuisine) defaultedMetadata.push("cuisine");
+  if (!rawCategory) defaultedMetadata.push("category");
+  // Schema.org Recipe has no reliable difficulty field in this extractor.
+  defaultedMetadata.push("difficulty");
 
   // Zero-fabrication: do NOT default to "15 mins", "30 mins", "45 mins"
   const prepTime = formatDuration(recipeObj.prepTime);
@@ -623,6 +692,7 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
   }));
 
   const authorName = extractAuthorName(recipeObj.author);
+  const jsonLdAuthorNames = extractJsonLdAuthorNames(recipeObj.author);
   let sourceHost = "";
   if (url) {
     try {
@@ -637,8 +707,12 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
     new Set(
       [
         "food/recipes",
-        `cuisine/${cuisine.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-        category.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        ...(rawCuisine
+          ? [`cuisine/${rawCuisine.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`]
+          : []),
+        ...(rawCategory
+          ? [rawCategory.toLowerCase().replace(/[^a-z0-9]+/g, "-")]
+          : []),
       ].filter(Boolean)
     )
   );
@@ -659,6 +733,16 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
     ratingSource,
     source,
     sourceUrl: url,
+    ...(authorName ? { author: authorName } : {}),
+    ...(jsonLdAuthorNames.length > 0
+      ? {
+          authorEvidence: jsonLdAuthorNames.map((name) => ({
+            name,
+            source: "json_ld_author" as const,
+          })),
+        }
+      : {}),
+    defaultedMetadata,
     image,
     tags,
     ingredients,
@@ -778,6 +862,7 @@ function buildResultFromCard(
   if (attribution && attribution.toLowerCase() !== source.toLowerCase()) {
     callouts.push({ type: "note", title: "Source attribution", content: attribution });
   }
+  const metaAuthor = cleanPlainText(metaTags.author);
 
   return finalizeExtractionResult({
     title,
@@ -785,6 +870,7 @@ function buildResultFromCard(
     cuisine: "General",
     category: "Main Course",
     difficulty: "Medium",
+    defaultedMetadata: ["category", "cuisine", "difficulty"],
     prepTime: formatDuration(card.prepTime),
     cookTime: formatDuration(card.cookTime),
     totalTime: formatDuration(card.totalTime),
@@ -794,6 +880,8 @@ function buildResultFromCard(
     rating: 0,
     source,
     sourceUrl: url,
+    ...(metaAuthor ? { author: metaAuthor } : {}),
+    ...(metaAuthor ? { authorEvidence: [{ name: metaAuthor, source: "meta_author" as const }] } : {}),
     image,
     tags: ["food/recipes", "imported"],
     ingredients,
@@ -1071,6 +1159,32 @@ function finalizeExtractionResult(
 
   const title = cleanPlainText(result.title) || cleanPlainText(metaTags.title) || "Imported Recipe";
   const source = cleanPlainText(result.source) || cleanPlainText(metaTags.siteName) || "Imported Recipe";
+  const author = cleanPlainText(result.author) || cleanPlainText(metaTags.author);
+  const authorEvidence: ShisoAuthorEvidence[] = [];
+  const pushAuthorEvidence = (nameRaw: unknown, sourceKind: ShisoAuthorEvidence["source"]) => {
+    const name = cleanPlainText(nameRaw);
+    if (!name || name.length > 240) return;
+    if (authorEvidence.some((entry) => entry.name.toLowerCase() === name.toLowerCase() && entry.source === sourceKind)) return;
+    authorEvidence.push({ name, source: sourceKind });
+  };
+  if (Array.isArray(result.authorEvidence)) {
+    for (const entry of result.authorEvidence) {
+      if (!entry || typeof entry !== "object") continue;
+      if (entry.source !== "json_ld_author" && entry.source !== "meta_author") continue;
+      pushAuthorEvidence(entry.name, entry.source);
+    }
+  }
+  if (cleanPlainText(metaTags.author)) pushAuthorEvidence(metaTags.author, "meta_author");
+  const orderedAuthorEvidence = [
+    ...authorEvidence.filter((entry) => entry.source === "json_ld_author"),
+    ...authorEvidence.filter((entry) => entry.source === "meta_author"),
+  ];
+  const resolvedAuthor = orderedAuthorEvidence[0]?.name ?? (author || undefined);
+  const rawDefaulted = Array.isArray(result.defaultedMetadata) ? result.defaultedMetadata : [];
+  const defaultedMetadata = [...new Set(rawDefaulted.filter(
+    (field): field is "category" | "cuisine" | "difficulty" =>
+      field === "category" || field === "cuisine" || field === "difficulty",
+  ))];
   const image = cleanPlainText(result.image) || cleanPlainText(metaTags.image);
 
   const hasChoiceIngredients = ingredientChoices.some((choice) =>
@@ -1104,6 +1218,9 @@ function finalizeExtractionResult(
     title,
     description,
     source,
+    ...(resolvedAuthor ? { author: resolvedAuthor } : {}),
+    ...(orderedAuthorEvidence.length > 0 ? { authorEvidence: orderedAuthorEvidence } : {}),
+    ...(defaultedMetadata.length > 0 ? { defaultedMetadata } : {}),
     image,
     ingredients,
     instructions,
@@ -1112,6 +1229,9 @@ function finalizeExtractionResult(
     extractionStatus: issues.length > 0 ? "incomplete" : "complete",
     extractionIssues: issues,
   };
+  if (!resolvedAuthor) delete finalized.author;
+  if (orderedAuthorEvidence.length === 0) delete finalized.authorEvidence;
+  if (defaultedMetadata.length === 0) delete finalized.defaultedMetadata;
   if (ingredientChoices.length > 0) finalized.ingredientChoices = ingredientChoices;
   else delete finalized.ingredientChoices;
   finalized.rawMarkdown = generateMarkdown(finalized);
@@ -1246,6 +1366,7 @@ function buildHeuristicRecipe(
     cuisine: "General",
     category: "Main Course",
     difficulty: "Medium",
+    defaultedMetadata: ["category", "cuisine", "difficulty"],
     prepTime: visibleTimings.prepTime,
     cookTime: visibleTimings.cookTime,
     totalTime: visibleTimings.totalTime,
@@ -1386,15 +1507,26 @@ function buildAiRecipeResult(
     }))
     .filter((callout: any) => Boolean(callout.content));
 
+  const aiCuisine = cleanPlainText(parsed.cuisine);
+  const aiCategory = cleanPlainText(parsed.category);
+  const aiDifficulty =
+    parsed.difficulty === "Easy" || parsed.difficulty === "Medium" || parsed.difficulty === "Hard"
+      ? parsed.difficulty as "Easy" | "Medium" | "Hard"
+      : undefined;
+  const defaultedMetadata: Array<"category" | "cuisine" | "difficulty"> = [];
+  if (!aiCuisine) defaultedMetadata.push("cuisine");
+  if (!aiCategory) defaultedMetadata.push("category");
+  if (!aiDifficulty) defaultedMetadata.push("difficulty");
+  // Model-extracted author text is NOT reliable authorship evidence. Only the
+  // source page's own meta author is retained here.
+  const metaAuthor = cleanPlainText(metaTags.author);
   return {
     title: cleanPlainText(parsed.title) || cleanPlainText(metaTags.title) || "Imported Recipe",
     description: cleanPlainText(parsed.description) || cleanPlainText(metaTags.description),
-    cuisine: cleanPlainText(parsed.cuisine) || "General",
-    category: cleanPlainText(parsed.category) || "Main Course",
-    difficulty:
-      parsed.difficulty === "Easy" || parsed.difficulty === "Medium" || parsed.difficulty === "Hard"
-        ? parsed.difficulty
-        : "Medium",
+    cuisine: aiCuisine || "General",
+    category: aiCategory || "Main Course",
+    difficulty: aiDifficulty || "Medium",
+    ...(defaultedMetadata.length > 0 ? { defaultedMetadata } : {}),
     prepTime: cleanPlainText(parsed.prepTime),
     cookTime: cleanPlainText(parsed.cookTime),
     totalTime: cleanPlainText(parsed.totalTime),
@@ -1406,6 +1538,9 @@ function buildAiRecipeResult(
     rating: typeof parsed.rating === "number" && Number.isFinite(parsed.rating) ? parsed.rating : 0,
     source,
     sourceUrl: sourceUrl ?? url,
+    ...(metaAuthor
+      ? { author: metaAuthor, authorEvidence: [{ name: metaAuthor, source: "meta_author" as const }] }
+      : {}),
     image,
     tags: tags.length > 0 ? tags : ["food/recipes"],
     ingredients,
@@ -1451,6 +1586,45 @@ function mergeDeterministicIntoAi(
   }
   if (!merged.source || /^web grabber$/i.test(merged.source)) {
     merged.source = deterministic.source || merged.source;
+  }
+  const defaulted = new Set(merged.defaultedMetadata ?? []);
+  const deterministicDefaulted = new Set(deterministic.defaultedMetadata ?? []);
+  if (defaulted.has("cuisine") && !deterministicDefaulted.has("cuisine") && deterministic.cuisine) {
+    merged.cuisine = deterministic.cuisine;
+    defaulted.delete("cuisine");
+  }
+  if (defaulted.has("category") && !deterministicDefaulted.has("category") && deterministic.category) {
+    merged.category = deterministic.category;
+    defaulted.delete("category");
+  }
+  if (defaulted.has("difficulty") && !deterministicDefaulted.has("difficulty") && deterministic.difficulty) {
+    merged.difficulty = deterministic.difficulty;
+    defaulted.delete("difficulty");
+  }
+  if (defaulted.size > 0) merged.defaultedMetadata = [...defaulted];
+  else delete merged.defaultedMetadata;
+
+  const evidence: ShisoAuthorEvidence[] = [];
+  const pushEvidence = (entry: unknown) => {
+    if (!entry || typeof entry !== "object") return;
+    const row = entry as { name?: unknown; source?: unknown };
+    const name = cleanPlainText(row.name);
+    if (!name || name.length > 240) return;
+    if (row.source !== "json_ld_author" && row.source !== "meta_author") return;
+    if (evidence.some((existing) => existing.name.toLowerCase() === name.toLowerCase() && existing.source === row.source)) return;
+    evidence.push({ name, source: row.source });
+  };
+  for (const entry of merged.authorEvidence ?? []) pushEvidence(entry);
+  for (const entry of deterministic.authorEvidence ?? []) pushEvidence(entry);
+  if (evidence.length > 0) {
+    const ordered = [
+      ...evidence.filter((entry) => entry.source === "json_ld_author"),
+      ...evidence.filter((entry) => entry.source === "meta_author"),
+    ];
+    merged.authorEvidence = ordered;
+    merged.author = ordered[0]!.name;
+  } else {
+    delete merged.authorEvidence;
   }
   return merged;
 }

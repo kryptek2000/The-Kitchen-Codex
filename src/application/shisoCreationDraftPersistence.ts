@@ -20,6 +20,10 @@ import {
   type GeneratedRecipeDraft,
   type GeneratedRecipeProvenance,
 } from '../schema/generatedRecipe';
+import {
+  parseStoredImportedRecipeState,
+  type ShisoImportedRecipeState,
+} from './recipeImport';
 
 export const SHISO_CREATION_DRAFT_STORAGE_VERSION = 1 as const;
 export const SHISO_CREATION_DRAFT_STORAGE_PREFIX = 'tkc_shiso_creation_draft_v1';
@@ -43,6 +47,8 @@ export interface ShisoStoredCreationDraft {
   readonly steps: string;
   readonly saveMessage: string | null;
   readonly updatedAt: string;
+  /** KCI-01 imported working recipe continuity (optional; validated on load). */
+  readonly imported?: ShisoImportedRecipeState;
 }
 
 export type ShisoCreationDraftSaveInput = Omit<
@@ -89,6 +95,12 @@ function readSnapshot(
     return null;
   }
   const taskRequestedDish = bounded(raw['taskRequestedDish'], 160).trim();
+  let imported: ShisoImportedRecipeState | undefined;
+  if (raw['imported'] !== undefined) {
+    const restored = parseStoredImportedRecipeState(raw['imported'], draft);
+    if (restored === null) return null;
+    imported = restored;
+  }
   return {
     version: SHISO_CREATION_DRAFT_STORAGE_VERSION,
     conversationKey,
@@ -105,6 +117,7 @@ function readSnapshot(
     steps: bounded(raw['steps'], 30_000),
     saveMessage: bounded(raw['saveMessage'], 1000) || null,
     updatedAt: bounded(raw['updatedAt'], 40),
+    ...(imported ? { imported } : {}),
   };
 }
 
@@ -186,6 +199,12 @@ export async function saveShisoCreationDraft(
   }
   const provenance = readProvenance(input.provenance);
   if (provenance === null) return false;
+  let imported: ShisoImportedRecipeState | undefined;
+  if (input.imported !== undefined) {
+    const validated = parseStoredImportedRecipeState(input.imported, draft);
+    if (validated === null) return false;
+    imported = validated;
+  }
   const snapshot: ShisoStoredCreationDraft = {
     version: SHISO_CREATION_DRAFT_STORAGE_VERSION,
     conversationKey,
@@ -202,6 +221,7 @@ export async function saveShisoCreationDraft(
     steps: input.steps.slice(0, 30_000),
     saveMessage: input.saveMessage === null ? null : input.saveMessage.slice(0, 1000),
     updatedAt: new Date().toISOString(),
+    ...(imported ? { imported } : {}),
   };
   if (new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_STORED_CREATION_DRAFT_BYTES) return false;
   const key = storageKey(conversationKey, vaultScope);

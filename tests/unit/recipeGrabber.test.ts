@@ -464,6 +464,95 @@ describe("RecipeGrabber - Extraction & Parsing", () => {
   });
 });
 
+describe("KCI-01-F1 author evidence and metadata fidelity", () => {
+  it("marks missing category/cuisine/difficulty as defaulted while keeping authored metadata intact", () => {
+    const sparse = parseRecipeFromJsonLd([{
+      "@type": "Recipe",
+      name: "Sparse Recipe",
+      recipeIngredient: ["1 cup flour"],
+      recipeInstructions: ["Mix."],
+    }]);
+    expect(sparse).not.toBeNull();
+    expect(sparse?.defaultedMetadata).toEqual(expect.arrayContaining(["category", "cuisine", "difficulty"]));
+    expect(sparse?.cuisine).toBe("General");
+    expect(sparse?.category).toBe("Main Course");
+    expect(sparse?.difficulty).toBe("Medium");
+
+    const authored = parseRecipeFromJsonLd([{
+      "@type": "Recipe",
+      name: "Authored Lasagna",
+      recipeCuisine: "Italian",
+      recipeCategory: "Main Course",
+      recipeIngredient: ["1 cup flour"],
+      recipeInstructions: ["Mix."],
+      author: { "@type": "Person", name: "Bobby Flay" },
+    }]);
+    expect(authored).not.toBeNull();
+    expect(authored?.cuisine).toBe("Italian");
+    expect(authored?.category).toBe("Main Course");
+    // Authored values are not flagged as defaults even when text matches a placeholder.
+    expect(authored?.defaultedMetadata).toEqual(["difficulty"]);
+    expect(authored?.authorEvidence).toEqual([{ name: "Bobby Flay", source: "json_ld_author" }]);
+  });
+
+  it("collects every structured JSON-LD author for ambiguity and excludes organization publishers", () => {
+    const multi = parseRecipeFromJsonLd([{
+      "@type": "Recipe",
+      name: "Multi Author",
+      recipeIngredient: ["1 cup flour"],
+      recipeInstructions: ["Mix."],
+      author: [
+        { "@type": "Person", name: "Bobby Flay" },
+        { "@type": "Person", name: "Example Kitchen" },
+      ],
+    }]);
+    expect(multi?.authorEvidence).toEqual([
+      { name: "Bobby Flay", source: "json_ld_author" },
+      { name: "Example Kitchen", source: "json_ld_author" },
+    ]);
+
+    const org = parseRecipeFromJsonLd([{
+      "@type": "Recipe",
+      name: "Publisher Author",
+      recipeIngredient: ["1 cup flour"],
+      recipeInstructions: ["Mix."],
+      author: { "@type": "Organization", name: "Example Kitchen" },
+    }]);
+    expect(org?.authorEvidence).toBeUndefined();
+  });
+
+  it("does not treat page/body mentions or model prose as reliable authorship evidence", async () => {
+    const html = `<html><head>
+      <meta name="description" content="Inspired by Bobby Flay">
+    </head><body>
+      <script type="application/ld+json">
+        {"@context":"https://schema.org","@type":"Recipe","name":"Tomato Soup",
+         "recipeIngredient":["1 cup water"],"recipeInstructions":["Boil."]}
+      </script>
+      <p>Bobby Flay would love this soup.</p>
+    </body></html>`;
+    const result = await grabRecipeFromWeb({ html, url: "https://example.test/soup" });
+    expect(result.title).toBe("Tomato Soup");
+    expect(result.authorEvidence ?? []).toEqual([]);
+    expect(result.defaultedMetadata).toEqual(expect.arrayContaining(["category", "cuisine", "difficulty"]));
+  });
+
+  it("retains a source meta author as reliable meta_author evidence", async () => {
+    const html = `<html><head>
+      <meta name="author" content="Example Kitchen">
+    </head><body>
+      <script type="application/ld+json">
+        {"@context":"https://schema.org","@type":"Recipe","name":"Meta Author Soup",
+         "recipeCuisine":"Italian","recipeCategory":"Dinner",
+         "recipeIngredient":["1 cup water"],"recipeInstructions":["Boil."]}
+      </script>
+    </body></html>`;
+    const result = await grabRecipeFromWeb({ html, url: "https://example.test/soup" });
+    expect(result.authorEvidence).toEqual([{ name: "Example Kitchen", source: "meta_author" }]);
+    expect(result.defaultedMetadata).toEqual(["difficulty"]);
+  });
+});
+
 describe("RecipeGrabber - provider abstraction parity (direct gemini removed)", () => {
   const SAMPLE_TEXT =
     "Creamy Garlic Pasta\n1 cup pasta, 2 cloves garlic, 1 tbsp olive oil\nInstructions:\n1. Cook pasta.\n2. Saute garlic.\n3. Combine.";

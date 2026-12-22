@@ -58,8 +58,8 @@ export interface ObsidianRecipe {
   rawMarkdown: string;
   title: string;
   tags: string[];
-  category: string;
-  cuisine: string;
+  category?: string;
+  cuisine?: string;
   prepTime?: string;
   cookTime?: string;
   totalTime?: string;
@@ -70,7 +70,7 @@ export interface ObsidianRecipe {
    * numeric person-serving count for scaling or nutrition denominators.
    */
   yieldLabel?: string;
-  difficulty: 'Easy' | 'Medium' | 'Hard';
+  difficulty?: 'Easy' | 'Medium' | 'Hard';
   rating: number; // 1-5 (0 = unrated/cleared)
   /**
    * Whether the rating was explicitly provided by the user or imported from

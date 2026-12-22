@@ -64,6 +64,12 @@ export interface SaveWorkingRecipeWithStagedImageInput {
     readonly provider?: string;
     readonly model?: string;
   };
+  /**
+   * Exact application-prepared recipe (for example a verified imported recipe
+   * with source metadata/attribution). When present it is persisted instead of
+   * re-adapting the draft through the generated-recipe path.
+   */
+  readonly preparedRecipe?: ObsidianRecipe;
 }
 
 export interface SaveWorkingRecipeWithStagedImageResult {
@@ -184,7 +190,7 @@ export async function saveWorkingRecipeWithStagedImageToVault(
   }
 
   const now = input.now ?? deps.now ?? (() => new Date());
-  const recipe = generatedDraftToObsidianRecipe({
+  const recipe = input.preparedRecipe ?? generatedDraftToObsidianRecipe({
     draft: input.draft,
     provenance: input.provenance,
     now,

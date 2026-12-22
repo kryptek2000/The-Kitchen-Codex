@@ -4556,6 +4556,7 @@ export default function App({
           token: staged.token,
           activeVaultSessionId,
           approved: true,
+          ...(input.preparedRecipe !== undefined ? { preparedRecipe: input.preparedRecipe } : {}),
         },
       );
       if (vaultAuthority.isCurrent(session)) vaultAuthority.markCollectionChanged(session);

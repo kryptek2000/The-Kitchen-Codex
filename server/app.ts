@@ -26,6 +26,7 @@ import { evaluateAiFirstCandidates } from "./aiFirstCandidateEvaluation.js";
 import { evaluateCookingAdjustments } from "./cookingAdjustmentEvaluation.js";
 import { researchNutritionOnServer } from "./nutritionResearch.js";
 import { researchCulinaryOnServer } from "./culinaryResearch.js";
+import { discoverRecipesOnServer } from "./recipeDiscovery.js";
 import { lookupUsdaBrandedFoods, verifyUsdaBrandedContributions } from "./usdaBrandedFoods.js";
 import {
   readBrandedLookupRequest,
@@ -50,6 +51,7 @@ import {
   nutritionInterpretRateLimiter,
   shisoConversationRateLimiter,
   shisoResearchRateLimiter,
+  shisoRecipeDiscoveryRateLimiter,
   kitchenInterpretRateLimiter,
   nutritionPlanRateLimiter,
   nutritionContextRateLimiter,
@@ -2059,6 +2061,80 @@ export function createApp(opts: CreateAppOptions): express.Express {
           ok: false,
           code: "CULINARY_RESEARCH_INTERNAL_ERROR",
           message: "An unexpected error occurred during culinary research.",
+          aiAttempted: false,
+        });
+      } finally {
+        routeState.cleanup();
+      }
+    },
+  );
+
+  // KCI-01 — bounded provider-backed recipe discovery. This route is the
+  // discovery transport only: it returns provider-cited search CANDIDATES and
+  // never retrieves/extracts a recipe or writes to the Vault. The existing
+  // Recipe Grabber and canonical save owners remain the only retrieval/save
+  // authorities.
+  app.post(
+    "/api/shiso/recipe-discovery",
+    routeCancellationMiddleware,
+    requireAiAccessToken,
+    shisoRecipeDiscoveryRateLimiter,
+    kitchenInterpretRateLimiter,
+    textPricingGuard,
+    async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const routeState = cancellationFor(req);
+      const cancellation = routeState.controller;
+      try {
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        const userSelection = parseTextSelectionHeader(req.headers);
+        const result = await discoverRecipesOnServer(req.body, userSelection, cancellation.signal);
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        if (result.ok === true) return res.status(200).json(result);
+        if (result.code === "invalid_request") {
+          return res.status(400).json({
+            ok: false,
+            code: "INVALID_RECIPE_DISCOVERY_REQUEST",
+            message: "Invalid recipe discovery request.",
+            aiAttempted: false,
+          });
+        }
+        if (result.code === "web_unavailable") {
+          return res.status(200).json({
+            ok: false,
+            code: "WEB_RESEARCH_UNAVAILABLE",
+            message: result.message,
+            aiAttempted: false,
+          });
+        }
+        if (result.code === "no_candidates") {
+          return res.status(200).json({
+            ok: false,
+            code: "NO_RECIPE_CANDIDATES",
+            message: result.message,
+            aiAttempted: result.aiAttempted === true,
+          });
+        }
+        if (result.code === "cancelled") {
+          return res.status(503).json({
+            ok: false,
+            code: "RECIPE_DISCOVERY_CANCELLED",
+            message: result.message,
+            aiAttempted: result.aiAttempted === true,
+          });
+        }
+        return res.status(503).json({
+          ok: false,
+          code: "RECIPE_DISCOVERY_UNAVAILABLE",
+          message: result.message,
+          aiAttempted: result.aiAttempted === true,
+        });
+      } catch {
+        if (cancellation.signal.aborted || res.destroyed || res.writableEnded) return;
+        return res.status(500).json({
+          ok: false,
+          code: "RECIPE_DISCOVERY_INTERNAL_ERROR",
+          message: "An unexpected error occurred during recipe discovery.",
           aiAttempted: false,
         });
       } finally {

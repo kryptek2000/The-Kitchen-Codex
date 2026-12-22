@@ -129,7 +129,7 @@ const baseContext = (overrides: Partial<ShisoToolContext> = {}): ShisoToolContex
 describe('SCR-01 — conversational creation contract', () => {
   it('adds one closed unsaved-draft capability and publishes its GeneratedRecipeDraft schema', () => {
     expect(SHISO_TOOL_NAMES).toContain('create_recipe_draft');
-    expect(SHISO_TOOL_NAMES).toHaveLength(36);
+    expect(SHISO_TOOL_NAMES).toHaveLength(38);
     const schema = JSON.stringify(SHISO_DECISION_SCHEMA);
     for (const field of ['create_recipe_draft', 'draft', 'ingredients', 'steps', 'timerMinutes', 'preparation', 'additionalProperties']) {
       expect(schema).toContain(field);

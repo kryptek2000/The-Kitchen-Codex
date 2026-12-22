@@ -313,6 +313,25 @@ export const shisoResearchRateLimiter = rateLimit({
   message: { error: 'Too many research requests. Please slow down and try again shortly.' },
 });
 
+/**
+ * KCI-01 bounded recipe discovery. A provider web-research turn costs more
+ * than an ordinary response, so discovery uses its own conservative bucket
+ * separate from claim research. The per-turn SHISO cap is enforced separately.
+ */
+const shisoRecipeDiscoveryStore = new MemoryStore();
+export const shisoRecipeDiscoveryRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: () => {
+    const parsed = parseInt(process.env.SHISO_RECIPE_DISCOVERY_RATE_LIMIT || '12', 10);
+    return Number.isNaN(parsed) || parsed <= 0 ? 12 : parsed;
+  },
+  store: shisoRecipeDiscoveryStore,
+  keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
+  standardHeaders: 'draft-6',
+  legacyHeaders: false,
+  message: { error: 'Too many recipe discovery requests. Please slow down and try again shortly.' },
+});
+
 export function nutritionPlanRateLimiter(req: Request, res: Response, next: NextFunction) {
   const parsedLimit = parseInt(process.env.NUTRITION_PLAN_RATE_LIMIT || "12", 10);
   const maxRequestsPerWindow = isNaN(parsedLimit) || parsedLimit <= 0 ? 12 : parsedLimit;

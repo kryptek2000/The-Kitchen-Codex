@@ -202,4 +202,20 @@ describe('SSRF Protection & DNS Rebinding Security Suite', () => {
     expect(lookupCountFor('stable-rebind.test')).toBe(1);
     expect(dialLog.some((d) => d.host === PUB_A && d.port === originServer.port)).toBe(true);
   });
+
+  it('rejects an unsafe redirect from a public source to a loopback/private address before dialing it', async () => {
+    const redirectServer = await startCaptureServer(302, '', `http://127.0.0.1:${originServer.port}/secret`);
+    try {
+      fakeNat.set(PUB_B, redirectServer.port);
+      scriptedAnswers.set('public-redirect.test', () => [{ address: PUB_B, family: 4 }]);
+      const beforeOriginRequests = originServer.requests.length;
+      await expect(safeFetchHtml('http://public-redirect.test/recipes/start')).rejects.toThrow();
+      // The public redirector was contacted once; the private target was never dialed.
+      expect(redirectServer.requests).toHaveLength(1);
+      expect(originServer.requests.length).toBe(beforeOriginRequests);
+    } finally {
+      fakeNat.delete(PUB_B);
+      await redirectServer.close();
+    }
+  });
 });
