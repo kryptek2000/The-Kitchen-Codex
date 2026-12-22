@@ -421,8 +421,8 @@ const SHISO_CAPABILITY_CONTRACTS = [
   '- run_nutrition_analysis / complete_nutrition: MUTATING; Apply/Save separate.',
   '- get_capability_status: missing nutrition prerequisite.',
   '- research_culinary {question,aspects?,context?}: bounded evidence, no authority.',
-  '- discover_recipes {query, max_results?}: provider-cited candidates only; not extracted/imported/saved.',
-  '- import_recipe {candidate_id?|url?}: MUTATING unsaved recipe (Recipe Grabber); URL/candidate only; not saved.',
+  '- discover_recipes {query,max_results?}: provider-cited leads; invoke now, not offer/promise/deny web search; not imported/saved.',
+  '- import_recipe {candidate_id?|url?}: MUTATING unsaved recipe; URL/candidate; not saved.',
   '- get_kitchen_context: planner/shopping/cooking/timers/recipes.',
   '- propose_kitchen_task {expected_plan_revision,expected_shopping_revision,plan_edits?,shopping?,cooking?,timers?}: app owns approval.',
   '- update_meal_plan/prepare_shopping_list/start_cooking_mode/manage_timer: use propose_kitchen_task.',
@@ -774,7 +774,7 @@ export const SHISO_TEXT_DECISION_CONTRACT = [
   '{"kind":"tool_request","tool":"<name>","args":{...}}.',
   'Named capabilities only; invalid requests refused.',
   'Structured proposals: {"kind":"reply","text":"...","proposals":[...]}.',
-  'Otherwise answer in natural prose; no JSON.',
+  'Otherwise answer in natural prose; no JSON. Invoke now; never offer/promise.',
 ].join('\n');
 
 const SYSTEM_PROMPT = [

@@ -160,6 +160,40 @@ const VAULT_READ_TOOLS: ReadonlySet<string> = new Set([
   'inventory_vault_images',
 ]);
 
+/**
+ * Combines restrictions from the current user message with restrictions bound
+ * to an active pending objective (for example an earlier "don't save it yet"
+ * review request confirmed by a later "do it"). Every prohibition is
+ * conservative and monotonic: a continuation cannot widen authority.
+ */
+export function mergeTurnRestrictions(
+  ...items: ReadonlyArray<ShisoTurnRestrictions | null | undefined>
+): ShisoTurnRestrictions {
+  const present = items.filter((item): item is ShisoTurnRestrictions => item !== null && item !== undefined);
+  const readOnly = present.some((item) => item.readOnly);
+  const prohibitWorkingReviewMutation = present.some((item) => item.prohibitWorkingReviewMutation);
+  const prohibitRecipeMutation = present.some((item) => item.prohibitRecipeMutation);
+  const prohibitApply = present.some((item) => item.prohibitApply);
+  const prohibitSave = present.some((item) => item.prohibitSave);
+  const prohibitVaultAccess = present.some((item) => item.prohibitVaultAccess);
+  return Object.freeze({
+    version: 'shiso_turn_restrictions_v1',
+    readOnly,
+    prohibitWorkingReviewMutation,
+    prohibitRecipeMutation,
+    prohibitApply,
+    prohibitSave,
+    prohibitVaultAccess,
+    restricted:
+      readOnly ||
+      prohibitWorkingReviewMutation ||
+      prohibitRecipeMutation ||
+      prohibitApply ||
+      prohibitSave ||
+      prohibitVaultAccess,
+  });
+}
+
 /** Returns the prohibited operation class for one tool, or null when allowed. */
 export function prohibitedTurnOperation(
   tool: string,

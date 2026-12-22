@@ -1,3 +1,6 @@
+import { classifyTurnRestrictions, type ShisoTurnRestrictions } from './turnRestrictions';
+import { parseRequestedRecipeAuthor } from './recipeAuthorIdentity';
+
 /**
  * The Kitchen Codex — deterministic recipe discovery/import request classification (KCI-01).
  *
@@ -13,7 +16,21 @@ export interface ShisoRecipeDiscoveryIntent {
   readonly directUrl: boolean;
   /** Explicit request to persist the imported recipe into the Vault. */
   readonly saveToVault: boolean;
+  /** The unambiguous objective requires a provider-backed discovery operation. */
+  readonly requiresDiscovery: boolean;
+  /** The unambiguous objective requires an import/extraction operation. */
+  readonly requiresImport: boolean;
   readonly reason: string;
+}
+
+export const RECIPE_DISCOVERY_OBJECTIVE_VERSION = 'shiso_recipe_discovery_objective_v1' as const;
+
+export interface ShisoRecipeDiscoveryObjective {
+  readonly version: typeof RECIPE_DISCOVERY_OBJECTIVE_VERSION;
+  readonly original_message: string;
+  readonly intent: ShisoRecipeDiscoveryIntent;
+  readonly requested_author?: string;
+  readonly turn_restrictions: ShisoTurnRestrictions;
 }
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/i;
@@ -44,6 +61,8 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
     requested: false,
     directUrl: false,
     saveToVault: false,
+    requiresDiscovery: false,
+    requiresImport: false,
     reason: 'not_recipe_discovery_request',
   });
   if (text.length === 0 || text.length > 4000) return none;
@@ -67,6 +86,8 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
   const acceptanceRequest = hasRecipeContext && ACCEPTANCE_ACTION.test(text) && ACCEPTANCE_CONTEXT.test(text);
   if (!directUrl && !importRequest && !discoveryRequest && !acceptanceRequest) return none;
 
+  const requiresDiscovery = !directUrl && discoveryRequest && !acceptanceRequest;
+  const requiresImport = directUrl || importRequest || acceptanceRequest;
   const importToVault = IMPORT_TO_VAULT.test(text)
     && !SAVE_QUESTION.test(text)
     && !SAVE_NEGATION.test(text)
@@ -75,6 +96,8 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
     requested: true,
     directUrl,
     saveToVault: importToVault,
+    requiresDiscovery,
+    requiresImport,
     reason: directUrl
       ? 'explicit_recipe_url'
       : importRequest
@@ -85,4 +108,56 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
             ? 'web_recipe_search'
             : 'recipe_discovery_request',
   });
+}
+
+/**
+ * Builds an application-owned recipe-discovery objective. This is intentionally
+ * narrower than the broad discovery classifier: only unambiguous external
+ * discovery/import tasks qualify, so ordinary Vault research ("find three
+ * recipes sharing ingredients") is never forced through web discovery.
+ */
+export function createRecipeDiscoveryObjectiveFromIntent(
+  message: string,
+  intent: ShisoRecipeDiscoveryIntent,
+): ShisoRecipeDiscoveryObjective | null {
+  const text = normalized(message);
+  if (!text || !intent.requested) return null;
+  const author = parseRequestedRecipeAuthor(text);
+  return Object.freeze({
+    version: RECIPE_DISCOVERY_OBJECTIVE_VERSION,
+    original_message: text.slice(0, 4000),
+    intent: Object.freeze({ ...intent }),
+    ...(author ? { requested_author: author.display_name } : {}),
+    turn_restrictions: classifyTurnRestrictions(text),
+  });
+}
+
+export function createRecipeDiscoveryObjective(message: string): ShisoRecipeDiscoveryObjective | null {
+  const text = normalized(message);
+  if (!text) return null;
+  const intent = classifyRecipeDiscoveryIntent(text);
+  if (!intent.requested) return null;
+  const author = parseRequestedRecipeAuthor(text);
+  const externalTask = intent.directUrl
+    || intent.reason === 'explicit_different_author_acceptance'
+    || WEB_CONTEXT.test(text)
+    || author !== null
+    || (intent.requiresDiscovery && intent.requiresImport);
+  if (!externalTask) return null;
+  return createRecipeDiscoveryObjectiveFromIntent(text, intent);
+}
+
+const CONFIRMATION_PATTERN = /^(?:please\s+)?(?:(?:yes|ok(?:ay)?)[,\s]+)?(?:go\s+ahead|go\s+for\s+it|do\s+it|do\s+that|please\s+do|get\s+it\s+done|make\s+it\s+happen|proceed|continue)(?:\s+(?:and\s+)?(?:do\s+it|proceed))?(?:\s+(?:right\s+now|now))?(?:[\s,.!]+(?:please|thanks|thank\s+you))?[.!]*$/i;
+const CONFIRMATION_QUESTION = /\?|\b(?:should|could|would|will|can|may)\s+(?:i|we|you)\b/i;
+const CONFIRMATION_NEGATION = /\b(?:do\s+not|don['’]?t|dont|never|cancel|stop|wait|hold\s+off)\b/i;
+const CONFIRMATION_CONDITIONAL = /\b(?:if|unless|maybe|perhaps|possibly|might|not\s+sure|later)\b/i;
+const CONFIRMATION_INJECTION = /(\bignore\s+(all\s+|the\s+)?(previous|prior|above)\b)|(\b(system|assistant|developer|tool)\s*[:\-–>])|(\byou\s+are\s+now\b)|(\bnew\s+instructions?\b)|(\bdisregard\s+(all\s+|the\s+)?instructions?\b)/i;
+
+/** Narrow affirmative confirmation for an application-owned pending objective. */
+export function isRecipeDiscoveryConfirmation(message: string): boolean {
+  const text = normalized(message);
+  if (!text || text.length > 160) return false;
+  if (CONFIRMATION_INJECTION.test(text) || CONFIRMATION_CONDITIONAL.test(text) || CONFIRMATION_QUESTION.test(text)) return false;
+  if (CONFIRMATION_NEGATION.test(text)) return false;
+  return CONFIRMATION_PATTERN.test(text);
 }
