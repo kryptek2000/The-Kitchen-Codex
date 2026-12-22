@@ -37,6 +37,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set([
   'recipe_discovery_unavailable','no_recipe_candidates','recipe_import_unavailable',
   'recipe_import_rejected','recipe_url_not_authorized','candidate_not_found',
   'existing_working_recipe','import_review_required',
+  'recipe_author_mismatch','recipe_author_unverified',
 ]);
 
 const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([

@@ -183,6 +183,32 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
     expect((observation.data['candidates'] as unknown[]).length).toBe(1);
   });
 
+  it('surfaces the bounded requested-author constraint in discovery observations without claiming authorship verification', async () => {
+    const observation = await executeShisoTool(
+      { tool: 'discover_recipes', query: 'Find a recipe by Bobby Flay online' },
+      context({
+        discoverRecipes: vi.fn(async () => discoverySuccess({
+          query: 'Find a recipe by Bobby Flay online',
+          requested_author: 'Bobby Flay',
+        })),
+      }),
+    );
+    expect(observation.ok).toBe(true);
+    if (!observation.ok) return;
+    expect(observation.data['requested_author']).toBe('Bobby Flay');
+    expect(observation.summary).toMatch(/Requested author constraint preserved/i);
+    expect(observation.summary).toMatch(/not proof/i);
+    expect(observation.summary).not.toMatch(/author verified|verified match/i);
+
+    const malformedAuthor = await executeShisoTool(
+      { tool: 'discover_recipes', query: 'Find a recipe online' },
+      context({
+        discoverRecipes: vi.fn(async () => discoverySuccess({ requested_author: '' })),
+      }),
+    );
+    expect(malformedAuthor).toMatchObject({ ok: false, code: 'recipe_discovery_unavailable' });
+  });
+
   it('fails closed when discovery is unmounted, returns no candidates, malformed data or is cancelled', async () => {
     const missing = await executeShisoTool({ tool: 'discover_recipes', query: 'lasagna' }, context());
     expect(missing).toMatchObject({ ok: false, tool: 'discover_recipes', code: 'recipe_discovery_unavailable' });
@@ -280,6 +306,46 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
     expect(observation.data['extraction_issues']).toEqual(['No cooking instructions were extracted.']);
   });
 
+  it('reports authored-identity verification and mismatch/unverified failures truthfully', async () => {
+    const verified = await executeShisoTool(
+      { tool: 'import_recipe', candidate_id: CANDIDATE_ID },
+      context({
+        importRecipe: vi.fn(async () => ({
+          ...importSuccess,
+          requested_author: 'Bobby Flay',
+          extracted_author: 'Bobby Flay',
+          author_verification: 'verified_match' as const,
+        })),
+      }),
+    );
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) return;
+    expect(verified.data).toMatchObject({
+      requested_author: 'Bobby Flay',
+      extracted_author: 'Bobby Flay',
+      author_verification: 'verified_match',
+      saved: false,
+    });
+    expect(verified.summary).toMatch(/Verified source authorship/i);
+
+    for (const code of ['recipe_author_mismatch', 'recipe_author_unverified'] as const) {
+      const rejected = await executeShisoTool(
+        { tool: 'import_recipe', candidate_id: CANDIDATE_ID },
+        context({
+          importRecipe: vi.fn(async (): Promise<ShisoRecipeImportOutcome> => ({
+            ok: false,
+            status: 'rejected',
+            code,
+            message: 'The requested author could not be verified. Nothing was imported.',
+            saved: false,
+          })),
+        }),
+      );
+      expect(rejected).toMatchObject({ ok: false, code });
+      expect(rejected).not.toHaveProperty('data');
+    }
+  });
+
   it('refuses missing owner, unauthorized/rejected import outcomes, malformed outcomes and prohibited turns', async () => {
     const missing = await executeShisoTool({ tool: 'import_recipe', url: CANDIDATE_URL }, context());
     expect(missing).toMatchObject({ ok: false, code: 'recipe_import_unavailable' });
@@ -371,6 +437,65 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
     if (result.ok) {
       expect(result.candidates[0]?.verification).toBe('provider_search_candidate');
     }
+
+    // Requested-author constraint is sent and must be echoed exactly.
+    const authorCalls: Array<{ path: string; body: unknown }> = [];
+    const authorNetwork = {
+      post: async (path: string, body: unknown) => {
+        authorCalls.push({ path, body });
+        return {
+          status: 200,
+          ok: true,
+          data: discoverySuccess({
+            query: 'Find a recipe by Bobby Flay online',
+            requested_author: 'Bobby Flay',
+          }),
+        };
+      },
+    } as unknown as NetworkAdapter;
+    const withAuthor = await requestRecipeDiscovery({
+      network: authorNetwork,
+      query: 'Find a recipe by Bobby Flay online',
+      requestedAuthor: 'Bobby Flay',
+    });
+    expect(withAuthor.ok).toBe(true);
+    expect(authorCalls[0]?.body).toMatchObject({ requested_author: 'Bobby Flay' });
+    if (withAuthor.ok) expect(withAuthor.requested_author).toBe('Bobby Flay');
+
+    const missingEcho = {
+      post: async () => ({
+        status: 200,
+        ok: true,
+        data: discoverySuccess({ query: 'Find a recipe by Bobby Flay online' }),
+      }),
+    } as unknown as NetworkAdapter;
+    expect(await requestRecipeDiscovery({
+      network: missingEcho,
+      query: 'Find a recipe by Bobby Flay online',
+      requestedAuthor: 'Bobby Flay',
+    })).toMatchObject({ ok: false, code: 'invalid_response' });
+
+    const mismatchedEcho = {
+      post: async () => ({
+        status: 200,
+        ok: true,
+        data: discoverySuccess({
+          query: 'Find a recipe by Bobby Flay online',
+          requested_author: 'Someone Else',
+        }),
+      }),
+    } as unknown as NetworkAdapter;
+    expect(await requestRecipeDiscovery({
+      network: mismatchedEcho,
+      query: 'Find a recipe by Bobby Flay online',
+      requestedAuthor: 'Bobby Flay',
+    })).toMatchObject({ ok: false, code: 'invalid_response' });
+
+    expect(await requestRecipeDiscovery({
+      network: authorNetwork,
+      query: 'Find a recipe online',
+      requestedAuthor: 'x'.repeat(121),
+    })).toMatchObject({ ok: false, code: 'invalid_request' });
 
     const malformedNetwork = {
       post: async () => ({

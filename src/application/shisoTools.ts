@@ -3417,13 +3417,31 @@ async function discoverRecipes(
     urls.add(candidate.url);
     candidates.push(candidate);
   }
+  let requestedAuthor: string | undefined;
+  if (result.requested_author !== undefined) {
+    if (
+      typeof result.requested_author !== 'string'
+      || result.requested_author.trim().length === 0
+      || result.requested_author.trim().length > 120
+    ) {
+      return fail(
+        'discover_recipes',
+        'recipe_discovery_unavailable',
+        'The discovery response carried an invalid requested-author constraint. No candidate was accepted or imported.',
+      );
+    }
+    requestedAuthor = result.requested_author.trim();
+  }
   const count = candidates.length;
   const partialNote = result.partial
     ? ' The result is partial; some proposed URLs were ignored or some sources were limited.'
     : '';
+  const authorNote = requestedAuthor
+    ? ` Requested author constraint preserved: "${requestedAuthor}". Candidate pages are not proof; reliable source authorship must be verified during import.`
+    : '';
   return ok(
     'discover_recipes',
-    `Found ${count} provider-cited recipe page candidate${count === 1 ? '' : 's'} for "${query}". These are search candidates only — no page has been extracted, imported or saved.${partialNote} Choose one candidate_id and call import_recipe with it (or import a direct owner-supplied URL with import_recipe).`,
+    `Found ${count} provider-cited recipe page candidate${count === 1 ? '' : 's'} for "${query}". These are search candidates only — no page has been extracted, imported or saved.${partialNote}${authorNote} Choose one candidate_id and call import_recipe with it (or import a direct owner-supplied URL with import_recipe).`,
     {
       request_version: result.request_version,
       query: result.query,
@@ -3437,6 +3455,7 @@ async function discoverRecipes(
       extracted: false,
       imported: false,
       saved: false,
+      ...(requestedAuthor ? { requested_author: requestedAuthor } : {}),
     },
   );
 }
@@ -3450,6 +3469,8 @@ const IMPORT_TOOL_FAILURE_CODES: ReadonlySet<ShisoObservationFailureCode> = new 
   'candidate_not_found',
   'existing_working_recipe',
   'import_review_required',
+  'recipe_author_mismatch',
+  'recipe_author_unverified',
 ]);
 
 async function importRecipe(
@@ -3550,6 +3571,20 @@ async function importRecipe(
         })),
       }))
     : [];
+  const requestedAuthor = typeof outcome.requested_author === 'string' && outcome.requested_author.trim()
+    ? outcome.requested_author.trim().slice(0, 120)
+    : undefined;
+  const extractedAuthor = typeof outcome.extracted_author === 'string' && outcome.extracted_author.trim()
+    ? outcome.extracted_author.trim().slice(0, 240)
+    : undefined;
+  const authorVerification = outcome.author_verification === 'verified_match'
+    || outcome.author_verification === 'not_constrained'
+    || outcome.author_verification === 'accepted_different'
+    || outcome.author_verification === 'missing'
+    || outcome.author_verification === 'ambiguous'
+    || outcome.author_verification === 'mismatch'
+    ? outcome.author_verification
+    : undefined;
   const requiresReview = outcome.extraction_status === 'incomplete' || outcome.status === 'incomplete';
   const requiresChoices = choices.length > 0 || outcome.requires_choices === true;
   const completeness = requiresReview
@@ -3561,9 +3596,14 @@ async function importRecipe(
   const attributionNote = sourceAttribution
     ? ` Source attribution preserved from the extracted page: ${sourceAttribution}.`
     : '';
+  const authorNote = authorVerification === 'verified_match'
+    ? ` Verified source authorship: ${extractedAuthor ?? 'extracted author'} matches the requested author ${requestedAuthor ?? ''}.`
+    : authorVerification === 'accepted_different'
+      ? ` Source authorship is ${extractedAuthor ?? 'a different author'} (originally requested ${requestedAuthor ?? ''}); the owner explicitly accepted this different recipe in this authorized request.`
+      : '';
   return ok(
     'import_recipe',
-    `Imported "${outcome.title}"${sourceUrl ? ` from ${sourceUrl}` : ''} into an UNSAVED working recipe in Culinary Studio.${completeness}${choiceNote}${attributionNote} Nothing has been saved to the Vault.`,
+    `Imported "${outcome.title}"${sourceUrl ? ` from ${sourceUrl}` : ''} into an UNSAVED working recipe in Culinary Studio.${completeness}${choiceNote}${authorNote}${attributionNote} Nothing has been saved to the Vault.`,
     {
       imported: true,
       saved: false,
@@ -3582,6 +3622,9 @@ async function importRecipe(
       requires_review: requiresReview,
       requires_choices: requiresChoices,
       ...(choices.length > 0 ? { ingredient_choices: choices } : {}),
+      ...(requestedAuthor ? { requested_author: requestedAuthor } : {}),
+      ...(extractedAuthor ? { extracted_author: extractedAuthor } : {}),
+      ...(authorVerification ? { author_verification: authorVerification } : {}),
     },
   );
 }
@@ -4863,11 +4906,13 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
         ? 'save_not_authorized'
         : outcome.reason_code === 'import_review_required' || outcome.reason_code === 'choice_required'
           ? 'import_review_required'
-          : outcome.reason_code === 'mixed_working_copy' || outcome.reason_code === 'stale_nutrition_operation'
-            ? 'mixed_working_copy'
-            : outcome.reason_code === 'correction_requires_apply'
-              ? 'correction_requires_apply'
-              : 'save_unavailable';
+          : outcome.reason_code === 'recipe_author_mismatch' || outcome.reason_code === 'recipe_author_unverified'
+            ? outcome.reason_code
+            : outcome.reason_code === 'mixed_working_copy' || outcome.reason_code === 'stale_nutrition_operation'
+              ? 'mixed_working_copy'
+              : outcome.reason_code === 'correction_requires_apply'
+                ? 'correction_requires_apply'
+                : 'save_unavailable';
     return fail('save_working_recipe', code, outcome.message);
   }
   if (!outcome.saved) {

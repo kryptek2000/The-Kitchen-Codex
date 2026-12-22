@@ -75,9 +75,25 @@ describe('KCI-01 — discovery/import routes preserve network boundaries', () =>
       expect(unknownField.status).toBe(400);
       expect(unknownField.json.code).toBe('INVALID_RECIPE_DISCOVERY_REQUEST');
 
+      for (const badAuthor of [
+        { requested_author: '' },
+        { requested_author: 'x'.repeat(121) },
+        { requested_author: 42 },
+        { requested_author: 'Bobby\u0000Flay' },
+      ]) {
+        const invalidAuthor = await post(baseUrl, '/api/shiso/recipe-discovery', {
+          request_version: 'shiso_recipe_discovery_v1',
+          query: 'Find an authentic Italian lasagna recipe online',
+          ...badAuthor,
+        });
+        expect(invalidAuthor.status).toBe(400);
+        expect(invalidAuthor.json.code).toBe('INVALID_RECIPE_DISCOVERY_REQUEST');
+      }
+
       const unavailable = await post(baseUrl, '/api/shiso/recipe-discovery', {
         request_version: 'shiso_recipe_discovery_v1',
         query: 'Find an authentic Italian lasagna recipe online',
+        requested_author: 'Bobby Flay',
       });
       expect(unavailable.status).toBe(200);
       expect(unavailable.json).toMatchObject({

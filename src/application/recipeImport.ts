@@ -19,6 +19,12 @@ import type { ObsidianCallout, ObsidianRecipe, ParsedIngredient, RecipeStep } fr
 import { canonicalHttpUrl } from '../utils/recipeImageSafety';
 import { resolveNewRecipeVaultPath } from '../core/vaultPath';
 import { parseIngredientLine, serializeRecipeToObsidianMarkdown } from '../utils/markdownParser';
+import {
+  evaluateRequestedAuthorIdentity,
+  type ShisoAuthorEvidence,
+  type ShisoAuthorIdentityStatus,
+  type ShisoImportedAuthorIdentity,
+} from '../core/shiso/recipeAuthorIdentity';
 
 export const RECIPE_IMPORT_ENDPOINT = '/api/grab-recipe';
 
@@ -56,6 +62,10 @@ export interface ShisoImportedRecipeState {
   readonly selectedChoices: Readonly<Record<number, number>>;
   readonly sourceAttribution?: string;
   readonly author?: string;
+  /** Reliable source-authored author evidence retained for provenance. */
+  readonly authorEvidence: readonly ShisoAuthorEvidence[];
+  /** Requested-author verification / explicit owner-accepted difference. */
+  readonly authorIdentity: ShisoImportedAuthorIdentity;
   /** The prepared recipe projection matching the current working draft. */
   readonly recipe: ObsidianRecipe;
 }
@@ -69,6 +79,7 @@ export interface NormalizedImportedRecipe {
   readonly sourceUrl: string;
   readonly sourceAttribution?: string;
   readonly author?: string;
+  readonly authorEvidence: readonly ShisoAuthorEvidence[];
 }
 
 export type RecipeImportFetchResult =
@@ -210,6 +221,32 @@ function readTags(raw: unknown): string[] {
   return out.length > 0 ? out : ['food/recipes'];
 }
 
+function readAuthorEvidence(raw: unknown): ShisoAuthorEvidence[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ShisoAuthorEvidence[] = [];
+  for (const entry of raw.slice(0, 8)) {
+    if (!isRecord(entry)) continue;
+    const name = boundedText(entry['name'], 240);
+    const source = entry['source'];
+    if (!name || (source !== 'json_ld_author' && source !== 'meta_author')) continue;
+    if (out.some((existing) => existing.name.toLowerCase() === name.toLowerCase() && existing.source === source)) continue;
+    out.push({ name, source });
+  }
+  return [
+    ...out.filter((entry) => entry.source === 'json_ld_author'),
+    ...out.filter((entry) => entry.source === 'meta_author'),
+  ];
+}
+
+function readDefaultedMetadata(raw: unknown): Set<'category' | 'cuisine' | 'difficulty'> {
+  const out = new Set<'category' | 'cuisine' | 'difficulty'>();
+  if (!Array.isArray(raw)) return out;
+  for (const entry of raw.slice(0, 6)) {
+    if (entry === 'category' || entry === 'cuisine' || entry === 'difficulty') out.add(entry);
+  }
+  return out;
+}
+
 function buildPreparedRecipeFields(input: {
   readonly title: string;
   readonly description?: string;
@@ -240,6 +277,12 @@ function buildPreparedRecipeFields(input: {
   const frontmatter: Record<string, unknown> = {
     source_url: input.sourceUrl,
     ...(input.author ? { author: input.author } : {}),
+    // Only source-authored/owner-supplied metadata enters canonical frontmatter;
+    // missing category/cuisine/difficulty stay absent (display placeholders are
+    // never persisted).
+    ...(input.category ? { category: input.category } : {}),
+    ...(input.cuisine ? { cuisine: input.cuisine } : {}),
+    ...(input.difficulty ? { difficulty: input.difficulty } : {}),
   };
   const recipe: ObsidianRecipe = {
     id: fileName,
@@ -248,8 +291,8 @@ function buildPreparedRecipeFields(input: {
     rawMarkdown: '',
     title,
     tags: [...input.tags],
-    category: input.category ?? 'Main Course',
-    cuisine: input.cuisine ?? 'General',
+    ...(input.category ? { category: input.category } : {}),
+    ...(input.cuisine ? { cuisine: input.cuisine } : {}),
     ...(input.prepTime ? { prepTime: input.prepTime } : {}),
     ...(input.cookTime ? { cookTime: input.cookTime } : {}),
     ...(input.totalTime ? { totalTime: input.totalTime } : {}),
@@ -258,7 +301,7 @@ function buildPreparedRecipeFields(input: {
       : input.servings !== undefined && Number.isFinite(input.servings) && input.servings > 0
         ? { servings: Math.round(input.servings) }
         : {}),
-    difficulty: input.difficulty ?? 'Medium',
+    ...(input.difficulty ? { difficulty: input.difficulty } : {}),
     rating: typeof input.rating === 'number' && Number.isFinite(input.rating) ? input.rating : 0,
     ...(input.ratingExplicit === true ? { ratingExplicit: true } : {}),
     ...(input.ratingSource ? { ratingSource: input.ratingSource } : {}),
@@ -311,14 +354,17 @@ function normalizeExtractedRecipe(raw: unknown, requestedUrl: string, incomplete
     : 'complete';
   const sourceUrl = cleanSourceUrl(raw['sourceUrl']) ?? cleanSourceUrl(raw['source']) ?? requestedUrl;
   const sourceAttribution = boundedText(raw['source'], 240);
-  const author = boundedText(raw['author'], 240);
+  const authorEvidence = readAuthorEvidence(raw['authorEvidence']);
+  const author = authorEvidence[0]?.name ?? boundedText(raw['author'], 240);
   const description = boundedText(raw['description'], 2000);
-  const cuisine = boundedText(raw['cuisine'], 120);
-  const category = boundedText(raw['category'], 120);
+  const defaulted = readDefaultedMetadata(raw['defaultedMetadata']);
+  const cuisine = defaulted.has('cuisine') ? undefined : boundedText(raw['cuisine'], 120);
+  const category = defaulted.has('category') ? undefined : boundedText(raw['category'], 120);
   const difficultyRaw = raw['difficulty'];
-  const difficulty: 'Easy' | 'Medium' | 'Hard' = difficultyRaw === 'Easy' || difficultyRaw === 'Hard'
-    ? difficultyRaw
-    : 'Medium';
+  const difficulty: 'Easy' | 'Medium' | 'Hard' | undefined =
+    !defaulted.has('difficulty') && (difficultyRaw === 'Easy' || difficultyRaw === 'Medium' || difficultyRaw === 'Hard')
+      ? difficultyRaw
+      : undefined;
   const prepTime = boundedText(raw['prepTime'], 60);
   const cookTime = boundedText(raw['cookTime'], 60);
   const totalTime = boundedText(raw['totalTime'], 60);
@@ -349,7 +395,7 @@ function normalizeExtractedRecipe(raw: unknown, requestedUrl: string, incomplete
     ...(description ? { description } : {}),
     ...(cuisine ? { cuisine } : {}),
     ...(category ? { category } : {}),
-    difficulty,
+    ...(difficulty ? { difficulty } : {}),
     ...(prepTime ? { prepTime } : {}),
     ...(cookTime ? { cookTime } : {}),
     ...(totalTime ? { totalTime } : {}),
@@ -378,6 +424,7 @@ function normalizeExtractedRecipe(raw: unknown, requestedUrl: string, incomplete
     sourceUrl,
     ...(sourceAttribution ? { sourceAttribution } : {}),
     ...(author ? { author } : {}),
+    authorEvidence,
   };
 }
 
@@ -569,7 +616,11 @@ export function draftFromImportedRecipe(recipe: ObsidianRecipe): GeneratedRecipe
 export function createImportedWorkingState(input: {
   readonly imported: NormalizedImportedRecipe;
   readonly origin: ShisoImportedRecipeOrigin;
+  readonly authorIdentity?: ShisoImportedAuthorIdentity;
 }): { readonly imported: ShisoImportedRecipeState; readonly draft: GeneratedRecipeDraft } {
+  const authorEvidence = input.imported.authorEvidence ?? [];
+  const authorIdentity = input.authorIdentity
+    ?? evaluateRequestedAuthorIdentity(null, authorEvidence);
   const state: ShisoImportedRecipeState = {
     origin: input.origin,
     extractionStatus: input.imported.extractionStatus,
@@ -580,6 +631,8 @@ export function createImportedWorkingState(input: {
     selectedChoices: {},
     ...(input.imported.sourceAttribution ? { sourceAttribution: input.imported.sourceAttribution } : {}),
     ...(input.imported.author ? { author: input.imported.author } : {}),
+    authorEvidence,
+    authorIdentity,
     recipe: input.imported.recipe,
   };
   return { imported: state, draft: draftFromImportedRecipe(input.imported.recipe) };
@@ -591,8 +644,8 @@ function refreshPreparedRecipe(
     readonly title: string;
     readonly description?: string;
     readonly cuisine?: string;
-    readonly category: string;
-    readonly difficulty: 'Easy' | 'Medium' | 'Hard';
+    readonly category?: string;
+    readonly difficulty?: 'Easy' | 'Medium' | 'Hard';
     readonly prepTime?: string;
     readonly cookTime?: string;
     readonly totalTime?: string;
@@ -609,8 +662,8 @@ function refreshPreparedRecipe(
     title: next.title,
     ...(next.description ? { description: next.description } : {}),
     ...(next.cuisine ? { cuisine: next.cuisine } : {}),
-    category: next.category,
-    difficulty: next.difficulty,
+    ...(next.category ? { category: next.category } : {}),
+    ...(next.difficulty ? { difficulty: next.difficulty } : {}),
     ...(next.prepTime ? { prepTime: next.prepTime } : {}),
     ...(next.cookTime ? { cookTime: next.cookTime } : {}),
     ...(next.totalTime ? { totalTime: next.totalTime } : {}),
@@ -671,8 +724,8 @@ export function rebuildImportedStateWithDraft(
     title: draft.title,
     ...(draft.description ? { description: draft.description } : {}),
     ...(draft.cuisine ? { cuisine: draft.cuisine } : {}),
-    category: old.category,
-    difficulty: draft.difficulty ?? old.difficulty,
+    ...(old.category ? { category: old.category } : {}),
+    ...((draft.difficulty ?? old.difficulty) ? { difficulty: draft.difficulty ?? old.difficulty } : {}),
     ...(draft.prepTime ? { prepTime: draft.prepTime } : {}),
     ...(draft.cookTime ? { cookTime: draft.cookTime } : {}),
     ...(draft.totalTime ? { totalTime: draft.totalTime } : {}),
@@ -722,10 +775,35 @@ export function importedRecipeChoicesResolved(state: ShisoImportedRecipeState): 
 
 export type ImportedSaveReadiness =
   | { readonly ok: true; readonly recipe: ObsidianRecipe }
-  | { readonly ok: false; readonly reason_code: 'import_review_required' | 'choice_required'; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly reason_code:
+        | 'import_review_required'
+        | 'choice_required'
+        | 'recipe_author_mismatch'
+        | 'recipe_author_unverified';
+      readonly message: string;
+    };
 
-/** Resolves the exact recipe to persist only after review/choice requirements pass. */
+/** Resolves the exact recipe to persist only after review/choice/authority requirements pass. */
 export function resolveImportedRecipeForSave(state: ShisoImportedRecipeState): ImportedSaveReadiness {
+  const identity = state.authorIdentity;
+  if (identity.requested_author) {
+    if (identity.accepted_different !== true && identity.status === 'mismatch') {
+      return {
+        ok: false,
+        reason_code: 'recipe_author_mismatch',
+        message: `This recipe is attributed to ${identity.extracted_authors.join(', ') || 'another author'}, not the requested author ${identity.requested_author}. It cannot be saved as the requested recipe.`,
+      };
+    }
+    if (identity.accepted_different !== true && identity.status !== 'verified_match') {
+      return {
+        ok: false,
+        reason_code: 'recipe_author_unverified',
+        message: `Reliable source authorship could not be verified for the requested author ${identity.requested_author}.`,
+      };
+    }
+  }
   const hasRecoverableContent = state.recipe.ingredients.length > 0 || state.ingredientChoices.length > 0;
   if (state.extractionStatus === 'incomplete') {
     const missingContent = !hasRecoverableContent || state.recipe.instructions.length === 0;
@@ -769,8 +847,8 @@ export function resolveImportedRecipeForSave(state: ShisoImportedRecipeState): I
     title: state.recipe.title,
     ...(state.recipe.description ? { description: state.recipe.description } : {}),
     ...(state.recipe.cuisine ? { cuisine: state.recipe.cuisine } : {}),
-    category: state.recipe.category,
-    difficulty: state.recipe.difficulty,
+    ...(state.recipe.category ? { category: state.recipe.category } : {}),
+    ...(state.recipe.difficulty ? { difficulty: state.recipe.difficulty } : {}),
     ...(state.recipe.prepTime ? { prepTime: state.recipe.prepTime } : {}),
     ...(state.recipe.cookTime ? { cookTime: state.recipe.cookTime } : {}),
     ...(state.recipe.totalTime ? { totalTime: state.recipe.totalTime } : {}),
@@ -858,6 +936,34 @@ export function parseStoredImportedRecipeState(
   }
   const sourceAttribution = boundedText(raw['sourceAttribution'], 240);
   const author = boundedText(raw['author'], 240);
+  const authorEvidence = readAuthorEvidence(raw['authorEvidence']);
+  const identityRaw = raw['authorIdentity'];
+  if (!isRecord(identityRaw)) return null;
+  const storedIdentityStatus = identityRaw['status'];
+  if (
+    storedIdentityStatus !== 'not_constrained'
+    && storedIdentityStatus !== 'verified_match'
+    && storedIdentityStatus !== 'missing'
+    && storedIdentityStatus !== 'ambiguous'
+    && storedIdentityStatus !== 'mismatch'
+    && storedIdentityStatus !== 'accepted_different'
+  ) return null;
+  const storedRequestedAuthor = boundedText(identityRaw['requested_author'], 120);
+  const storedAcceptedDifferent = identityRaw['accepted_different'] === true;
+  if (storedIdentityStatus === 'not_constrained' && storedRequestedAuthor) return null;
+  if (storedIdentityStatus !== 'not_constrained' && !storedRequestedAuthor) return null;
+  if (storedIdentityStatus === 'accepted_different' && (!storedAcceptedDifferent || !storedRequestedAuthor)) return null;
+  // Recompute identity from stored reliable evidence instead of trusting a
+  // serialized status; only an owner-accepted difference is stored as such.
+  const recomputedIdentity = evaluateRequestedAuthorIdentity(storedRequestedAuthor ?? null, authorEvidence);
+  const authorIdentity: ShisoImportedAuthorIdentity = storedAcceptedDifferent && storedRequestedAuthor
+    ? {
+        requested_author: storedRequestedAuthor,
+        extracted_authors: recomputedIdentity.extracted_authors,
+        status: 'accepted_different',
+        accepted_different: true,
+      }
+    : recomputedIdentity;
   const recipeRaw = raw['recipe'];
   if (!isRecord(recipeRaw)) return null;
   const recipeTitle = boundedText(recipeRaw['title'], 240);
@@ -869,9 +975,10 @@ export function parseStoredImportedRecipeState(
   const cuisine = boundedText(recipeRaw['cuisine'], 120);
   const category = boundedText(recipeRaw['category'], 120);
   const difficultyRaw = recipeRaw['difficulty'];
-  const difficulty: 'Easy' | 'Medium' | 'Hard' = difficultyRaw === 'Easy' || difficultyRaw === 'Hard'
-    ? difficultyRaw
-    : 'Medium';
+  const difficulty: 'Easy' | 'Medium' | 'Hard' | undefined =
+    difficultyRaw === 'Easy' || difficultyRaw === 'Medium' || difficultyRaw === 'Hard'
+      ? difficultyRaw
+      : undefined;
   const prepTime = boundedText(recipeRaw['prepTime'], 60);
   const cookTime = boundedText(recipeRaw['cookTime'], 60);
   const totalTime = boundedText(recipeRaw['totalTime'], 60);
@@ -904,7 +1011,7 @@ export function parseStoredImportedRecipeState(
     ...(description ? { description } : {}),
     ...(cuisine ? { cuisine } : {}),
     ...(category ? { category } : {}),
-    difficulty,
+    ...(difficulty ? { difficulty } : {}),
     ...(prepTime ? { prepTime } : {}),
     ...(cookTime ? { cookTime } : {}),
     ...(totalTime ? { totalTime } : {}),
@@ -933,6 +1040,8 @@ export function parseStoredImportedRecipeState(
     selectedChoices,
     ...(sourceAttribution ? { sourceAttribution } : {}),
     ...(author ? { author } : {}),
+    authorEvidence,
+    authorIdentity,
     recipe,
   };
   // Reconcile against the stored current draft without corrupting exact source lines.

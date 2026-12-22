@@ -17,6 +17,8 @@ import {
   saveShisoCreationDraft,
 } from '../../src/application/shisoCreationDraftPersistence';
 import type { SettingsAdapter } from '../../src/application/adapters/SettingsAdapter';
+import { evaluateRequestedAuthorIdentity } from '../../src/core/shiso/recipeAuthorIdentity';
+import { parseObsidianRecipeMarkdown, serializeRecipeToObsidianMarkdown } from '../../src/utils/markdownParser';
 
 beforeAll(async () => {
   await hydrateAiSelections({ get: async () => undefined });
@@ -42,6 +44,7 @@ function grabbedRecipe(overrides: Record<string, unknown> = {}) {
     source: 'Bobby Flay',
     sourceUrl: SOURCE_URL,
     author: 'Bobby Flay',
+    authorEvidence: [{ name: 'Bobby Flay', source: 'meta_author' }],
     image: IMAGE_URL,
     tags: ['italian', 'lasagna'],
     ingredients: [
@@ -304,12 +307,16 @@ describe('KCI-01 — existing Recipe Grabber import into the working recipe', ()
     expect(resolveImportedRecipeForSave(selected!).ok).toBe(true);
   });
 
-  it('preserves the extracted page attribution even when the requested chef differs', async () => {
+  it('preserves accurate attribution for a different author but blocks saving it as the requested chef', async () => {
     const result = await importRecipeFromUrl({
       network: networkReturning({
         success: true,
         status: 'complete',
-        recipe: grabbedRecipe({ source: 'Example Kitchen Test Page', author: 'Test Recipe Author' }),
+        recipe: grabbedRecipe({
+          source: 'Example Kitchen Test Page',
+          author: 'Test Recipe Author',
+          authorEvidence: [{ name: 'Test Recipe Author', source: 'meta_author' }],
+        }),
       }),
       url: SOURCE_URL,
     });
@@ -317,8 +324,178 @@ describe('KCI-01 — existing Recipe Grabber import into the working recipe', ()
     if (!result.ok) return;
     expect(result.imported.sourceAttribution).toBe('Example Kitchen Test Page');
     expect(result.imported.author).toBe('Test Recipe Author');
+    expect(result.imported.authorEvidence).toEqual([{ name: 'Test Recipe Author', source: 'meta_author' }]);
     expect(result.imported.recipe.source).toBe('Example Kitchen Test Page');
     expect(result.imported.recipe.frontmatter?.author).toBe('Test Recipe Author');
+
+    const created = createImportedWorkingState({
+      imported: result.imported,
+      origin: { kind: 'direct_url', requestedUrl: SOURCE_URL, sourceUrl: SOURCE_URL },
+      authorIdentity: evaluateRequestedAuthorIdentity('Bobby Flay', result.imported.authorEvidence),
+    });
+    expect(created.imported.authorIdentity).toMatchObject({
+      requested_author: 'Bobby Flay',
+      extracted_authors: ['Test Recipe Author'],
+      status: 'mismatch',
+    });
+    const selected = selectImportedIngredientChoice(created.imported, 0, 0);
+    expect(selected).not.toBeNull();
+    expect(resolveImportedRecipeForSave(selected!)).toMatchObject({
+      ok: false,
+      reason_code: 'recipe_author_mismatch',
+    });
+  });
+
+  it('omits defaulted category/cuisine/difficulty from canonical import and save while preserving authored metadata', async () => {
+    const defaultedResult = await importRecipeFromUrl({
+      network: networkReturning({
+        success: true,
+        status: 'complete',
+        recipe: grabbedRecipe({
+          title: 'Sparse Metadata Lasagna',
+          yieldLabel: '3 to 6 servings',
+          category: 'Main Course',
+          cuisine: 'General',
+          difficulty: 'Medium',
+          defaultedMetadata: ['category', 'cuisine', 'difficulty'],
+        }),
+      }),
+      url: SOURCE_URL,
+    });
+    expect(defaultedResult.ok).toBe(true);
+    if (!defaultedResult.ok) return;
+    const created = createImportedWorkingState({
+      imported: defaultedResult.imported,
+      origin: { kind: 'direct_url', requestedUrl: SOURCE_URL, sourceUrl: SOURCE_URL },
+    });
+    const selected = selectImportedIngredientChoice(created.imported, 0, 0);
+    expect(selected).not.toBeNull();
+    const readiness = resolveImportedRecipeForSave(selected!);
+    expect(readiness.ok).toBe(true);
+    if (!readiness.ok) return;
+    expect(readiness.recipe.category).toBeUndefined();
+    expect(readiness.recipe.cuisine).toBeUndefined();
+    expect(readiness.recipe.difficulty).toBeUndefined();
+    expect(readiness.recipe.frontmatter).not.toHaveProperty('category');
+    expect(readiness.recipe.frontmatter).not.toHaveProperty('cuisine');
+    expect(readiness.recipe.frontmatter).not.toHaveProperty('difficulty');
+    expect(readiness.recipe.yieldLabel).toBe('3 to 6 servings');
+    expect(readiness.recipe.ingredients.map((ingredient) => ingredient.original)).toContain('250 g all-purpose flour');
+    const markdown = serializeRecipeToObsidianMarkdown(readiness.recipe);
+    expect(markdown).not.toMatch(/^category:/m);
+    expect(markdown).not.toMatch(/^cuisine:/m);
+    expect(markdown).not.toMatch(/^difficulty:/m);
+    const reopened = parseObsidianRecipeMarkdown(markdown, 'Sparse Metadata Lasagna.md', 'Sparse Metadata Lasagna.md');
+    expect(reopened.category).toBeUndefined();
+    expect(reopened.cuisine).toBeUndefined();
+    expect(reopened.difficulty).toBeUndefined();
+    expect(reopened.source).toBe('Bobby Flay');
+    expect(reopened.yieldLabel).toBe('3 to 6 servings');
+    expect(reopened.ingredients.map((ingredient) => ingredient.original)).toContain('250 g all-purpose flour');
+
+    const authoredResult = await importRecipeFromUrl({
+      network: networkReturning({
+        success: true,
+        status: 'complete',
+        recipe: grabbedRecipe({
+          title: 'Authored Metadata Tart',
+          category: 'Dessert',
+          cuisine: 'French',
+          difficulty: 'Hard',
+        }),
+      }),
+      url: SOURCE_URL,
+    });
+    expect(authoredResult.ok).toBe(true);
+    if (!authoredResult.ok) return;
+    const authoredState = createImportedWorkingState({
+      imported: authoredResult.imported,
+      origin: { kind: 'direct_url', requestedUrl: SOURCE_URL, sourceUrl: SOURCE_URL },
+    });
+    const authoredSelected = selectImportedIngredientChoice(authoredState.imported, 0, 0);
+    const authoredReady = resolveImportedRecipeForSave(authoredSelected!);
+    expect(authoredReady.ok).toBe(true);
+    if (!authoredReady.ok) return;
+    const authoredMarkdown = serializeRecipeToObsidianMarkdown(authoredReady.recipe);
+    expect(authoredMarkdown).toMatch(/^category: Dessert$/m);
+    expect(authoredMarkdown).toMatch(/^cuisine: French$/m);
+    expect(authoredMarkdown).toMatch(/^difficulty: Hard$/m);
+    const authoredReopened = parseObsidianRecipeMarkdown(
+      authoredMarkdown,
+      'Authored Metadata Tart.md',
+      'Authored Metadata Tart.md',
+    );
+    expect(authoredReopened.category).toBe('Dessert');
+    expect(authoredReopened.cuisine).toBe('French');
+    expect(authoredReopened.difficulty).toBe('Hard');
+  });
+
+  it('allows verified or explicitly accepted authorship to save and persists the accepted decision', async () => {
+    const matchedResult = await importRecipeFromUrl({
+      network: networkReturning({
+        success: true,
+        status: 'complete',
+        recipe: grabbedRecipe({
+          author: 'Bobby Flay',
+          authorEvidence: [{ name: 'Bobby Flay', source: 'json_ld_author' }],
+        }),
+      }),
+      url: SOURCE_URL,
+    });
+    if (!matchedResult.ok) throw new Error('fixture failed');
+    const matchedIdentity = evaluateRequestedAuthorIdentity('Bobby Flay', matchedResult.imported.authorEvidence);
+    expect(matchedIdentity).toMatchObject({ status: 'verified_match', requested_author: 'Bobby Flay' });
+    const matchedState = createImportedWorkingState({
+      imported: matchedResult.imported,
+      origin: { kind: 'direct_url', requestedUrl: SOURCE_URL, sourceUrl: SOURCE_URL },
+      authorIdentity: matchedIdentity,
+    });
+    const matchedSelected = selectImportedIngredientChoice(matchedState.imported, 0, 0);
+    expect(resolveImportedRecipeForSave(matchedSelected!).ok).toBe(true);
+
+    const mismatchIdentity = evaluateRequestedAuthorIdentity('Bobby Flay', [
+      { name: 'Example Kitchen', source: 'meta_author' },
+    ]);
+    const acceptedIdentity = {
+      ...mismatchIdentity,
+      status: 'accepted_different' as const,
+      accepted_different: true as const,
+    };
+    const acceptedState = createImportedWorkingState({
+      imported: { ...matchedResult.imported, authorEvidence: [{ name: 'Example Kitchen', source: 'meta_author' as const }] },
+      origin: { kind: 'direct_url', requestedUrl: SOURCE_URL, sourceUrl: SOURCE_URL },
+      authorIdentity: acceptedIdentity,
+    });
+    const acceptedSelected = selectImportedIngredientChoice(acceptedState.imported, 0, 0);
+    expect(resolveImportedRecipeForSave(acceptedSelected!).ok).toBe(true);
+    const values = new Map<string, unknown>();
+    const settings = {
+      get: async <T = unknown>(key: string) => values.get(key) as T | undefined,
+      set: async (key: string, value: unknown) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); },
+    } as unknown as SettingsAdapter;
+    expect(await saveShisoCreationDraft(settings, 'conversation-accepted', 'vault:a', {
+      draft: acceptedState.draft,
+      provenance: { generated: true as const, providerId: 'recipe-grabber', model: 'json-ld' },
+      taskRequestedDish: null,
+      imageRequested: false,
+      title: acceptedState.draft.title,
+      description: acceptedState.draft.description ?? '',
+      servings: acceptedState.draft.servings === undefined ? '' : String(acceptedState.draft.servings),
+      ingredients: '',
+      steps: '',
+      saveMessage: null,
+      lifecycleId: 'vault-session:s1:transition:0',
+      imported: acceptedSelected!,
+    })).toBe(true);
+    const loaded = await loadShisoCreationDraft(settings, 'conversation-accepted', 'vault:a');
+    expect(loaded?.imported?.authorIdentity).toMatchObject({
+      requested_author: 'Bobby Flay',
+      status: 'accepted_different',
+      accepted_different: true,
+    });
+    const loadedSelected = selectImportedIngredientChoice(loaded!.imported!, 0, 0) ?? loaded!.imported!;
+    expect(resolveImportedRecipeForSave(loadedSelected).ok).toBe(true);
   });
 
   it('drops unsafe image schemes without fabricating an image or failing the import', async () => {

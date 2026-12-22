@@ -83,10 +83,19 @@ function readCandidate(raw: unknown): ShisoRecipeDiscoveryCandidate | null {
 function readOutcome(
   data: Record<string, unknown>,
   expectedQuery: string,
+  expectedRequestedAuthor?: string,
 ): ShisoRecipeDiscoveryOutcome | null {
   if (data['request_version'] !== RECIPE_DISCOVERY_VERSION) return null;
   const query = bounded(data['query'], 500);
   if (!query || query !== expectedQuery) return null;
+  const echoedAuthor = data['requested_author'] === undefined
+    ? undefined
+    : bounded(data['requested_author'], 120);
+  if (expectedRequestedAuthor !== undefined) {
+    if (echoedAuthor !== expectedRequestedAuthor) return null;
+  } else if (data['requested_author'] !== undefined) {
+    return null;
+  }
   if (!Array.isArray(data['candidates'])) return null;
   if (data['candidates'].length === 0 || data['candidates'].length > MAX_CANDIDATES) return null;
   const candidates: ShisoRecipeDiscoveryCandidate[] = [];
@@ -120,6 +129,7 @@ function readOutcome(
     cancelled: data['cancelled'],
     search_attempted: true,
     ai_attempted: true,
+    ...(echoedAuthor !== undefined ? { requested_author: echoedAuthor } : {}),
     discovery_route: { provider, model },
   };
 }
@@ -142,11 +152,19 @@ export async function requestRecipeDiscovery(args: {
   readonly network: NetworkAdapter;
   readonly query: string;
   readonly maxResults?: number;
+  readonly requestedAuthor?: string;
   readonly signal?: AbortSignal;
 }): Promise<ShisoRecipeDiscoveryResult> {
   const query = bounded(args.query, 500);
   if (!query) {
     return { ok: false, code: 'invalid_request', message: 'A recipe discovery query is required.' };
+  }
+  let requestedAuthor: string | undefined;
+  if (args.requestedAuthor !== undefined) {
+    requestedAuthor = bounded(args.requestedAuthor, 120);
+    if (!requestedAuthor) {
+      return { ok: false, code: 'invalid_request', message: 'The requested author constraint is invalid.' };
+    }
   }
   let maxResults: number | undefined;
   if (args.maxResults !== undefined) {
@@ -169,6 +187,7 @@ export async function requestRecipeDiscovery(args: {
         request_version: RECIPE_DISCOVERY_VERSION,
         query,
         ...(maxResults !== undefined ? { max_results: maxResults } : {}),
+        ...(requestedAuthor !== undefined ? { requested_author: requestedAuthor } : {}),
       },
       options,
     );
@@ -213,7 +232,7 @@ export async function requestRecipeDiscovery(args: {
   if (rawBytes.length > MAX_RESPONSE_BYTES) {
     return { ok: false, code: 'invalid_response', message: 'The recipe discovery response was too large to use.', query };
   }
-  const outcome = readOutcome(response.data, query);
+  const outcome = readOutcome(response.data, query, requestedAuthor);
   if (!outcome) {
     return { ok: false, code: 'invalid_response', message: 'The recipe discovery response did not match the bounded candidate contract.', query };
   }

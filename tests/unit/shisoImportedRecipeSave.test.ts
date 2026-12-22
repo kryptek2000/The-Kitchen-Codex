@@ -59,6 +59,7 @@ function importedRecipe(): ObsidianRecipe {
       sourceUrl: SOURCE_URL,
       sourceAttribution: 'Example Kitchen',
       author: 'Chef Example',
+      authorEvidence: [{ name: 'Chef Example', source: 'meta_author' }],
     },
     origin,
   });

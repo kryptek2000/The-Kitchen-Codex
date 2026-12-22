@@ -41,6 +41,7 @@ function extractedRecipe(overrides: Record<string, unknown> = {}) {
     source: 'Example Kitchen',
     sourceUrl: SOURCE_URL,
     author: 'Chef Example',
+    authorEvidence: [{ name: 'Chef Example', source: 'meta_author' }],
     image: IMAGE_URL,
     tags: ['italian', 'lasagna'],
     ingredients: [
@@ -69,10 +70,31 @@ interface ScriptState {
   generateCalls: number;
 }
 
+interface ScriptedSecondCandidate {
+  readonly candidate_id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly source_name: string;
+  readonly selection_note: string;
+  readonly verification: 'provider_search_candidate';
+}
+
 function scriptedNetwork(options: {
-  readonly mode: 'discovery' | 'direct' | 'direct-incomplete' | 'existing-draft' | 'stale-candidate' | 'unauthorized-url' | 'unauthorized-save';
+  readonly mode:
+    | 'discovery'
+    | 'direct'
+    | 'direct-incomplete'
+    | 'existing-draft'
+    | 'stale-candidate'
+    | 'unauthorized-url'
+    | 'unauthorized-save'
+    | 'recovery'
+    | 'acceptance';
   readonly candidateId?: string;
   readonly directUrl?: string;
+  readonly recipeOverrides?: Record<string, unknown>;
+  readonly recipesByUrl?: Record<string, Record<string, unknown>>;
+  readonly secondCandidate?: ScriptedSecondCandidate;
 }) {
   const state: ScriptState = {
     discoveryCalls: [],
@@ -99,6 +121,9 @@ function scriptedNetwork(options: {
       if (path === '/api/shiso/recipe-discovery') {
         state.discoveryCalls.push(record);
         const query = typeof record['query'] === 'string' ? record['query'] : '';
+        const requestedAuthor = typeof record['requested_author'] === 'string'
+          ? record['requested_author']
+          : undefined;
         return {
           status: 200,
           ok: true,
@@ -106,13 +131,14 @@ function scriptedNetwork(options: {
             ok: true,
             request_version: 'shiso_recipe_discovery_v1',
             query,
-            candidates: [candidate],
+            candidates: [candidate, ...(options.secondCandidate ? [options.secondCandidate] : [])],
             queries: ['authentic italian lasagna recipe'],
             limitations: [],
             partial: false,
             cancelled: false,
             search_attempted: true,
             ai_attempted: true,
+            ...(requestedAuthor !== undefined ? { requested_author: requestedAuthor } : {}),
             discovery_route: { provider: 'chatgpt-plan', model: 'plan-model' },
           },
         };
@@ -145,13 +171,16 @@ function scriptedNetwork(options: {
             },
           };
         }
+        const requestedUrl = typeof record['url'] === 'string' ? record['url'] : '';
+        const recipe = options.recipesByUrl?.[requestedUrl]
+          ?? extractedRecipe(options.recipeOverrides);
         return {
           status: 200,
           ok: true,
           data: {
             success: true,
             status: 'complete',
-            recipe: extractedRecipe(),
+            recipe,
           },
         };
       }
@@ -207,6 +236,24 @@ function scriptedNetwork(options: {
               },
             };
           }
+          if (
+            options.mode === 'acceptance'
+            && /\b(?:example\s+kitchen|chef\s+example|different\s+(?:author|recipe)|import\s+the\s+first\s+recipe)\b/i.test(userMessage)
+          ) {
+            return {
+              status: 200,
+              ok: true,
+              data: {
+                ok: true,
+                kind: 'tool_request',
+                tool: 'import_recipe',
+                args: { tool: 'import_recipe', candidate_id: options.candidateId ?? CANDIDATE_ID },
+                model_invocations_used: 2,
+                tool_calls_used: 1,
+                research_calls_used: 0,
+              },
+            };
+          }
           if (options.mode === 'direct' || options.mode === 'direct-incomplete') {
             const url = options.directUrl ?? SOURCE_URL;
             return {
@@ -250,6 +297,28 @@ function scriptedNetwork(options: {
               tool: 'import_recipe',
               args: { tool: 'import_recipe', candidate_id: candidates[0]?.candidate_id },
               model_invocations_used: 2,
+              tool_calls_used: 2,
+              research_calls_used: 1,
+            },
+          };
+        }
+        if (
+          options.mode === 'recovery'
+          && observation['tool'] === 'import_recipe'
+          && observation['ok'] === false
+          && observation['code'] === 'recipe_author_mismatch'
+          && options.secondCandidate !== undefined
+          && state.grabCalls.length < 2
+        ) {
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: true,
+              kind: 'tool_request',
+              tool: 'import_recipe',
+              args: { tool: 'import_recipe', candidate_id: options.secondCandidate.candidate_id },
+              model_invocations_used: 3,
               tool_calls_used: 2,
               research_calls_used: 1,
             },
@@ -434,6 +503,9 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     expect(savedPath).toBe('Authentic Italian Lasagna.md');
     expect(savedMarkdown).toContain('source_url: https://www.example-kitchen.test/recipes/authentic-lasagna');
     expect(savedMarkdown).toContain('author: Chef Example');
+    expect(savedMarkdown).toMatch(/^category:\s*"?Main Course"?\s*$/m);
+    expect(savedMarkdown).toMatch(/^cuisine:\s*"?Italian"?\s*$/m);
+    expect(savedMarkdown).toMatch(/^difficulty:\s*"?Medium"?\s*$/m);
     expect(savedMarkdown).toContain('yield: 3 to 6 servings');
     expect(savedMarkdown).toContain('250 g all-purpose flour');
     expect(savedMarkdown).toContain('1 1/2 cups (360 ml) whole milk');
@@ -445,24 +517,43 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     ]);
     expect(parsed.yieldLabel).toBe('3 to 6 servings');
     expect(parsed.source).toBe('Example Kitchen');
+    expect(parsed.category).toBe('Main Course');
+    expect(parsed.cuisine).toBe('Italian');
+    expect(parsed.difficulty).toBe('Medium');
     expect(await screen.findByTestId('shiso-saved-recipe')).toBeTruthy();
   });
 
-  it('saves through the canonical path only when the owner explicitly asked to import to Vault', async () => {
-    const { network, state } = scriptedNetwork({ mode: 'discovery' });
+  it('saves a named-author import to Vault only when reliable source authorship matches the request', async () => {
+    const { network, state } = scriptedNetwork({
+      mode: 'discovery',
+      recipeOverrides: {
+        source: 'Bobby Flay',
+        author: 'Bobby Flay',
+        authorEvidence: [{ name: 'Bobby Flay', source: 'json_ld_author' }],
+        callouts: [{ type: 'note', title: 'Source attribution', content: 'Bobby Flay' }],
+      },
+    });
     const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
     render(<Host network={network} mode="create" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
     fireEvent.click(screen.getByText('open create'));
     await send('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
 
     await waitFor(() => expect(savedRequests).toHaveLength(1));
-    expect(state.discoveryCalls).toHaveLength(1);
+    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Bobby Flay' });
     expect(state.grabCalls).toHaveLength(1);
+    const importObservation = state.turnObservations.find((entry) =>
+      entry['tool'] === 'import_recipe' && entry['ok'] === true);
+    expect(importObservation?.['data']).toMatchObject({
+      requested_author: 'Bobby Flay',
+      extracted_author: 'Bobby Flay',
+      author_verification: 'verified_match',
+    });
     expect(savedRequests[0]?.preparedRecipe?.frontmatter).toMatchObject({ source_url: SOURCE_URL });
     expect(files.has('Authentic Italian Lasagna.md')).toBe(true);
     const savedWorkspace = await screen.findByTestId('shiso-saved-recipe');
-    expect(savedWorkspace.textContent).toContain('Example Kitchen');
-    expect(savedWorkspace.textContent).not.toContain('Bobby Flay');
+    expect(savedWorkspace.textContent).toContain('Bobby Flay');
+    expect(savedWorkspace.textContent).not.toContain('Example Kitchen');
+    expect(savedWorkspace.textContent).toMatch(/Author verified: source authorship \(Bobby Flay\) matches the requested author Bobby Flay/);
     const sourceLink = screen.getByTestId('shiso-imported-source-link');
     expect(sourceLink.getAttribute('href')).toBe(SOURCE_URL);
     const parsed = parseObsidianRecipeMarkdown(
@@ -476,6 +567,231 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     ]);
     expect(parsed.servings).toBeUndefined();
     expect(parsed.yieldLabel).toBe('3 to 6 servings');
+  });
+
+  it('refuses a named-author request when extraction attributes the page to a different author and never auto-saves', async () => {
+    const { network, state } = scriptedNetwork({ mode: 'discovery' });
+    const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} mode="create" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open create'));
+    const message = 'Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.';
+    await send(message);
+
+    await waitFor(() => expect(state.turnObservations.some((entry) =>
+      entry['tool'] === 'import_recipe'
+      && entry['ok'] === false
+      && entry['code'] === 'recipe_author_mismatch')).toBe(true));
+    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Bobby Flay' });
+    expect(state.grabCalls).toHaveLength(1);
+    const failed = state.turnObservations.find((entry) =>
+      entry['tool'] === 'import_recipe' && entry['ok'] === false);
+    expect(failed?.['message']).toMatch(/Chef Example/);
+    expect(failed?.['message']).toMatch(/not the requested author Bobby Flay/);
+    expect(failed?.['message']).toMatch(/Nothing was imported or saved/);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
+    expect(screen.queryByTestId('shiso-created-recipe-draft')).toBeNull();
+    expect(savedRequests).toHaveLength(0);
+    expect(files.size).toBe(0);
+    expect(document.body.textContent).toMatch(/Failed or outstanding observations/);
+    expect(document.body.textContent).toMatch(/Chef Example/);
+    expect(document.body.textContent).toMatch(/Bobby Flay/);
+    expect(document.body.textContent).toMatch(/Nothing was imported or saved/);
+    expect(document.body.textContent).not.toMatch(/Imported "Authentic Italian Lasagna"/);
+    expect(document.body.textContent).not.toMatch(/saved successfully/i);
+  });
+
+  it('recovers with another valid discovery candidate after the first candidate fails requested-author verification', async () => {
+    const SECOND_URL = 'https://www.example-kitchen.test/recipes/bobby-flay-burger';
+    const SECOND_ID = 'recipe-candidate-abcdef0123456789abcdef01';
+    const { network, state } = scriptedNetwork({
+      mode: 'recovery',
+      secondCandidate: {
+        candidate_id: SECOND_ID,
+        url: SECOND_URL,
+        title: 'Bobby Flay Burger | Example Kitchen',
+        source_name: 'example-kitchen.test',
+        selection_note: 'Second cited recipe page.',
+        verification: 'provider_search_candidate',
+      },
+      recipesByUrl: {
+        [SOURCE_URL]: extractedRecipe(),
+        [SECOND_URL]: extractedRecipe({
+          title: 'Bobby Flay Burger',
+          source: 'Bobby Flay',
+          sourceUrl: SECOND_URL,
+          author: 'Bobby Flay',
+          authorEvidence: [{ name: 'Bobby Flay', source: 'json_ld_author' }],
+          callouts: [{ type: 'note', title: 'Source attribution', content: 'Bobby Flay' }],
+        }),
+      },
+    });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
+
+    await waitFor(() => expect(savedRequests).toHaveLength(1));
+    expect(state.grabCalls.map((entry) => entry['url'])).toEqual([SOURCE_URL, SECOND_URL]);
+    expect(state.turnObservations.some((entry) =>
+      entry['tool'] === 'import_recipe'
+      && entry['ok'] === false
+      && entry['code'] === 'recipe_author_mismatch')).toBe(true);
+    const verified = state.turnObservations.find((entry) =>
+      entry['tool'] === 'import_recipe'
+      && entry['ok'] === true
+      && (entry['data'] as Record<string, unknown> | undefined)?.['author_verification'] === 'verified_match');
+    expect(verified).toBeDefined();
+    expect(savedRequests[0]?.preparedRecipe?.title).toBe('Bobby Flay Burger');
+    const savedWorkspace = await screen.findByTestId('shiso-saved-recipe');
+    expect(savedWorkspace.textContent).toContain('Bobby Flay Burger');
+    expect(savedWorkspace.textContent).toContain('Bobby Flay');
+  });
+
+  it('requires a separate explicit owner acceptance after a mismatch before importing/saving a different author', async () => {
+    const { network, state } = scriptedNetwork({ mode: 'acceptance' });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
+    await waitFor(() => expect(state.turnObservations.some((entry) =>
+      entry['tool'] === 'import_recipe'
+      && entry['ok'] === false
+      && entry['code'] === 'recipe_author_mismatch')).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    expect(savedRequests).toHaveLength(0);
+    expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
+
+    // A vague follow-up cannot bypass the mismatch.
+    await send('Import the first recipe.');
+    await waitFor(() => expect(state.turnObservations.filter((entry) =>
+      entry['tool'] === 'import_recipe' && entry['ok'] === false).length).toBeGreaterThanOrEqual(2));
+    expect(savedRequests).toHaveLength(0);
+
+    await send('Use the Example Kitchen recipe instead and save it to Vault.');
+    await waitFor(() => expect(savedRequests).toHaveLength(1));
+    const accepted = state.turnObservations.find((entry) =>
+      entry['tool'] === 'import_recipe' && entry['ok'] === true);
+    expect((accepted?.['data'] as Record<string, unknown> | undefined)?.['author_verification'])
+      .toBe('accepted_different');
+    const savedWorkspace = await screen.findByTestId('shiso-saved-recipe');
+    expect(savedWorkspace.textContent).toContain('Authentic Italian Lasagna');
+    expect(savedWorkspace.textContent).toContain('Example Kitchen');
+    expect(savedWorkspace.textContent).toMatch(/Different author explicitly accepted by owner/);
+  });
+
+  it('rejects missing, ambiguous or unrelated authorship on a named-author direct URL import', async () => {
+    const scenarios: Array<{ label: string; overrides: Record<string, unknown>; code: string }> = [
+      {
+        label: 'missing source authorship',
+        overrides: { authorEvidence: [] },
+        code: 'recipe_author_unverified',
+      },
+      {
+        label: 'ambiguous source authorship',
+        overrides: {
+          author: 'Bobby Flay',
+          authorEvidence: [
+            { name: 'Bobby Flay', source: 'json_ld_author' },
+            { name: 'Example Kitchen', source: 'meta_author' },
+          ],
+        },
+        code: 'recipe_author_unverified',
+      },
+      {
+        label: 'unrelated mention of the chef',
+        overrides: {
+          author: 'Chef Example',
+          authorEvidence: [{ name: 'Chef Example', source: 'meta_author' }],
+          description: 'Inspired by Bobby Flay and his favorite comfort food.',
+          notes: 'Bobby Flay would love this lasagna.',
+          callouts: [{ type: 'note', title: 'Source attribution', content: 'Bobby Flay' }],
+        },
+        code: 'recipe_author_mismatch',
+      },
+      {
+        label: 'mentions only with no reliable author evidence',
+        overrides: {
+          authorEvidence: [],
+          description: 'A Bobby Flay style lasagna.',
+          notes: 'Bobby Flay mentions this dish.',
+        },
+        code: 'recipe_author_unverified',
+      },
+    ];
+    for (const scenario of scenarios) {
+      cleanup();
+      const { network, state } = scriptedNetwork({
+        mode: 'direct',
+        directUrl: SOURCE_URL,
+        recipeOverrides: scenario.overrides,
+      });
+      const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+      render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+      fireEvent.click(screen.getByText('open global'));
+      await send('Import this recipe by Bobby Flay: https://www.example-kitchen.test/recipes/authentic-lasagna');
+      await waitFor(() => {
+        const observed = state.turnObservations.some((entry) =>
+          entry['tool'] === 'import_recipe'
+          && entry['ok'] === false
+          && entry['code'] === scenario.code);
+        expect(observed, scenario.label).toBe(true);
+      });
+      expect(state.grabCalls, scenario.label).toEqual([{ url: SOURCE_URL }]);
+      expect(savedRequests, scenario.label).toHaveLength(0);
+      expect(screen.queryByTestId('shiso-working-recipe-workspace'), scenario.label).toBeNull();
+    }
+  });
+
+  it('keeps defaulted category/cuisine/difficulty absent through canonical save/reopen while preserving authored metadata', async () => {
+    const { network, state } = scriptedNetwork({
+      mode: 'direct',
+      directUrl: SOURCE_URL,
+      recipeOverrides: {
+        yieldLabel: '3 to 6 servings',
+        category: 'Main Course',
+        cuisine: 'General',
+        difficulty: 'Medium',
+        defaultedMetadata: ['category', 'cuisine', 'difficulty'],
+      },
+    });
+    const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Import this recipe: https://www.example-kitchen.test/recipes/authentic-lasagna');
+    const workspace = await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(workspace.textContent).toContain('Authentic Italian Lasagna');
+    expect(state.grabCalls).toHaveLength(1);
+    expect(savedRequests).toHaveLength(0);
+
+    fireEvent.click(screen.getByTestId('shiso-created-save'));
+    await waitFor(() => expect(savedRequests).toHaveLength(1));
+    const prepared = savedRequests[0]?.preparedRecipe;
+    expect(prepared?.category).toBeUndefined();
+    expect(prepared?.cuisine).toBeUndefined();
+    expect(prepared?.difficulty).toBeUndefined();
+    expect(prepared?.frontmatter).not.toHaveProperty('category');
+    expect(prepared?.frontmatter).not.toHaveProperty('cuisine');
+    expect(prepared?.frontmatter).not.toHaveProperty('difficulty');
+    expect(prepared?.yieldLabel).toBe('3 to 6 servings');
+    const markdown = Array.from(files.values())[0]!;
+    expect(markdown).not.toMatch(/^category:/m);
+    expect(markdown).not.toMatch(/^cuisine:/m);
+    expect(markdown).not.toMatch(/^difficulty:/m);
+    expect(markdown).toContain(`source_url: ${SOURCE_URL}`);
+    expect(markdown).toContain('author: Chef Example');
+    expect(markdown).toContain('yield: 3 to 6 servings');
+    expect(markdown).toContain('250 g all-purpose flour');
+    const parsed = parseObsidianRecipeMarkdown(markdown, 'Authentic Italian Lasagna.md', 'Authentic Italian Lasagna.md');
+    expect(parsed.category).toBeUndefined();
+    expect(parsed.cuisine).toBeUndefined();
+    expect(parsed.difficulty).toBeUndefined();
+    expect(parsed.yieldLabel).toBe('3 to 6 servings');
+    expect(parsed.source).toBe('Example Kitchen');
+    expect(parsed.ingredients.map((ingredient) => ingredient.original)).toEqual([
+      '250 g all-purpose flour',
+      '1 1/2 cups (360 ml) whole milk',
+    ]);
   });
 
   it('imports a direct URL without web discovery and requires an explicit alternative choice before save', async () => {

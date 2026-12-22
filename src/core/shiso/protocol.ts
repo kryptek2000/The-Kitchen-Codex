@@ -30,6 +30,7 @@
 
 import type { GeneratedRecipeDraft } from '../../schema/generatedRecipe';
 import type { MeasurementPreference } from '../measurementPreference';
+import type { ShisoAuthorIdentityStatus } from './recipeAuthorIdentity';
 
 export const SHISO_CONVERSATION_VERSION = 'shiso_conversation_v1' as const;
 export const SHISO_TURN_CONTRACT_VERSION = 'shiso_turn_request_v1' as const;
@@ -969,6 +970,8 @@ export interface ShisoRecipeSaveOutcome {
     | 'write_failed'
     | 'import_review_required'
     | 'choice_required'
+    | 'recipe_author_mismatch'
+    | 'recipe_author_unverified'
     | 'mixed_working_copy'
   | 'correction_not_authorized'
     | 'correction_requires_apply'
@@ -1210,6 +1213,8 @@ export interface ShisoRecipeDiscoveryOutcome {
   readonly cancelled: boolean;
   readonly search_attempted: true;
   readonly ai_attempted: true;
+  /** Echo of the application-derived owner author constraint, when present. */
+  readonly requested_author?: string;
   readonly discovery_route: { readonly provider: string; readonly model: string };
 }
 
@@ -1255,6 +1260,9 @@ export interface ShisoRecipeImportOutcome {
   readonly ingredient_choices?: readonly ShisoRecipeImportChoiceView[];
   readonly requires_review?: boolean;
   readonly requires_choices?: boolean;
+  readonly requested_author?: string;
+  readonly extracted_author?: string;
+  readonly author_verification?: ShisoAuthorIdentityStatus;
   readonly saved: false;
 }
 
@@ -1514,6 +1522,8 @@ export type ShisoObservationFailureCode =
   | 'candidate_not_found'
   | 'existing_working_recipe'
   | 'import_review_required'
+  | 'recipe_author_mismatch'
+  | 'recipe_author_unverified'
   // ACI-05 kitchen coordination. Each failure is precise so the model can
   // recover without inventing plan/shopping/timer state.
   | 'kitchen_unavailable'

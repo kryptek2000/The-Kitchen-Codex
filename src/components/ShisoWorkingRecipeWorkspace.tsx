@@ -214,7 +214,13 @@ export function ShisoWorkingRecipeWorkspace({
   );
   const importChoicesPending = Boolean(imported
     && imported.ingredientChoices.some((_, index) => imported.selectedChoices[index] === undefined));
-  const importBlocksSave = !isSaved && (importReviewPending || importChoicesPending);
+  const authorIdentity = imported?.authorIdentity ?? null;
+  const importAuthorBlocked = Boolean(
+    authorIdentity?.requested_author
+    && authorIdentity.status !== 'verified_match'
+    && authorIdentity.accepted_different !== true
+  );
+  const importBlocksSave = !isSaved && (importReviewPending || importChoicesPending || importAuthorBlocked);
   const importCanAcknowledge = Boolean(
     importIncomplete && imported && !imported.reviewAcknowledged && importHasRequiredContent
   );
@@ -229,8 +235,9 @@ export function ShisoWorkingRecipeWorkspace({
     || (typeof displayRecipe?.frontmatter?.['author'] === 'string' ? displayRecipe.frontmatter['author'].trim() : '')
     || '';
   const importAuthor = typeof displayRecipe?.frontmatter?.['author'] === 'string'
+    && displayRecipe.frontmatter['author'].trim()
     ? displayRecipe.frontmatter['author'].trim()
-    : (imported?.author?.trim() ?? '');
+    : (imported?.author?.trim() ?? imported?.authorEvidence?.[0]?.name?.trim() ?? '');
   const hasFinalImage = isSaved && Boolean(record.savedRecipe?.image);
   const imageRequestedPending = record.imageRequested && !pendingImage && !isSaved;
   const canEdit = !isSaved;
@@ -533,6 +540,15 @@ export function ShisoWorkingRecipeWorkspace({
                       </a>
                     ) : null}
                   </p>
+                  {authorIdentity?.requested_author && (
+                    <p data-testid="shiso-import-author-identity">
+                      {authorIdentity.status === 'verified_match'
+                        ? `Author verified: source authorship (${authorIdentity.extracted_authors.join(', ') || importAuthor || 'extracted author'}) matches the requested author ${authorIdentity.requested_author}.`
+                        : authorIdentity.accepted_different === true || authorIdentity.status === 'accepted_different'
+                          ? `Different author explicitly accepted by owner: source authorship is ${authorIdentity.extracted_authors.join(', ') || 'not established'} (originally requested ${authorIdentity.requested_author}).`
+                          : `Requested author ${authorIdentity.requested_author} is not verified against reliable source authorship. Saving is blocked.`}
+                    </p>
+                  )}
                   {imported.extractionStatus === 'incomplete' && (
                     <div data-testid="shiso-import-review" className="kc-studio-note kc-studio-note-warn" role="status">
                       <p>This import is incomplete and needs review before saving.</p>
@@ -777,9 +793,11 @@ export function ShisoWorkingRecipeWorkspace({
         <footer className="kc-studio-footer">
           {importBlocksSave && (
             <p data-testid="shiso-import-save-blocked" className="kc-studio-note kc-studio-note-warn" role="note">
-              {importChoicesPending
-                ? 'Choose one option for each imported ingredient alternative before saving.'
-                : 'This imported recipe is incomplete and needs review before saving. Complete the missing details in Edit recipe.'}
+              {importAuthorBlocked
+                ? 'Reliable source authorship does not satisfy the requested author; this recipe cannot be saved as the requested result.'
+                : importChoicesPending
+                  ? 'Choose one option for each imported ingredient alternative before saving.'
+                  : 'This imported recipe is incomplete and needs review before saving. Complete the missing details in Edit recipe.'}
             </p>
           )}
           <div className="kc-studio-row kc-studio-row-primary">

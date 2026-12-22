@@ -347,6 +347,33 @@ describe('KCI-01 — bounded provider-backed recipe discovery contract', () => {
     expect(OPERATION_REQUIRED_CAPABILITIES.recipeGrabber).toEqual(['structuredOutput']);
   });
 
+  it('carries a bounded untrusted requested-author constraint through prompt and echoed outcome without certifying authorship', async () => {
+    const requested = { ...REQUEST, requested_author: 'Bobby Flay' };
+    const result = await discoverRecipesOnServer(requested);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.requested_author).toBe('Bobby Flay');
+    const researchCalls = (mocks.provider.researchWeb as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const prompt = researchCalls.at(-1)?.[0] as string;
+    expect(prompt).toContain('REQUESTED AUTHOR CONSTRAINT');
+    expect(prompt).toContain(JSON.stringify('Bobby Flay'));
+    expect(prompt).toMatch(/search-result membership.*not sufficient/i);
+    expect(prompt).toMatch(/never substitute another author/i);
+    // The echoed author is only a constraint, never candidate authorship proof.
+    expect(result.candidates[0]).not.toHaveProperty('author');
+    expect(result.candidates[0]).not.toHaveProperty('author_verification');
+
+    for (const invalid of [
+      { ...REQUEST, requested_author: '' },
+      { ...REQUEST, requested_author: 'x'.repeat(121) },
+      { ...REQUEST, requested_author: 42 },
+      { ...REQUEST, requested_author: 'Bobby\u0000Flay' },
+    ]) {
+      const rejected = await discoverRecipesOnServer(invalid);
+      expect(rejected).toMatchObject({ ok: false, code: 'invalid_request', aiAttempted: false });
+    }
+  });
+
   it('uses the discovery max_results bound in the prompt and response', async () => {
     mocks.state.providerText = JSON.stringify({
       candidates: [

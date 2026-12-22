@@ -29,6 +29,8 @@ const RECIPE_CONTEXT = /\b(?:recipe|recipes|dish|meal|dinner|lunch|breakfast|des
 const WEB_CONTEXT = /\b(?:web|online|internet|web\s+search|search\s+the\s+web|on\s+the\s+web|from\s+the\s+web|on\s+the\s+internet)\b/i;
 const VAULT_TARGET = /\b(?:my|the|our)\s+(?:recipe\s+)?vault\b|\bsaved\s+recipes?\b|\bvault\s+recipes?\b/i;
 const IMPORT_TO_VAULT = /\b(?:import|add|put|save|store|move|write)\b[^.!?]{0,140}\b(?:to|into|in)\s+(?:(?:the|my|your|our)\s+)?(?:recipe\s+)?vault\b/i;
+const ACCEPTANCE_ACTION = /\b(?:accept|accepted|use|take|go\s+with|choose|keep)\b/i;
+const ACCEPTANCE_CONTEXT = /\b(?:anyway|instead|different\s+(?:author|recipe|one)|other\s+(?:author|recipe)|not\s+by|isn['’]?t\s+by|even\s+though|even\s+if|despite)\b/i;
 
 function normalized(message: string): string {
   return typeof message === 'string'
@@ -62,7 +64,8 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
   if (vaultTarget && !importVerb && !directUrl) return none;
   const explicitWebOrImport = webContext || directUrl || importRequest;
   const discoveryRequest = hasRecipeContext && discoveryVerb && (explicitWebOrImport || !vaultTarget);
-  if (!directUrl && !importRequest && !discoveryRequest) return none;
+  const acceptanceRequest = hasRecipeContext && ACCEPTANCE_ACTION.test(text) && ACCEPTANCE_CONTEXT.test(text);
+  if (!directUrl && !importRequest && !discoveryRequest && !acceptanceRequest) return none;
 
   const importToVault = IMPORT_TO_VAULT.test(text)
     && !SAVE_QUESTION.test(text)
@@ -76,8 +79,10 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
       ? 'explicit_recipe_url'
       : importRequest
         ? 'explicit_recipe_import'
-        : webContext
-          ? 'web_recipe_search'
-          : 'recipe_discovery_request',
+        : acceptanceRequest
+          ? 'explicit_different_author_acceptance'
+          : webContext
+            ? 'web_recipe_search'
+            : 'recipe_discovery_request',
   });
 }

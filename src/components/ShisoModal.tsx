@@ -193,6 +193,13 @@ import {
   type ShisoImportedRecipeState,
 } from '../application/recipeImport';
 import { classifyRecipeDiscoveryIntent } from '../core/shiso/recipeDiscoveryIntent';
+import {
+  classifyAuthorMismatchAcceptance,
+  evaluateRequestedAuthorIdentity,
+  parseRequestedRecipeAuthor,
+  type ShisoAuthorMismatchAcceptance,
+  type ShisoAuthorMismatchOffer,
+} from '../core/shiso/recipeAuthorIdentity';
 import type { ShisoKitchenCapability } from '../application/shisoKitchen';
 
 import { describeImageWorkflowStatus } from '../core/shiso/imageWorkflowStatus';
@@ -607,8 +614,8 @@ interface CreatedSaveOutcome {
 }
 
 class ImportedRecipeSaveBlockedError extends Error {
-  readonly reasonCode: 'import_review_required' | 'choice_required';
-  constructor(reasonCode: 'import_review_required' | 'choice_required', message: string) {
+  readonly reasonCode: 'import_review_required' | 'choice_required' | 'recipe_author_mismatch' | 'recipe_author_unverified';
+  constructor(reasonCode: 'import_review_required' | 'choice_required' | 'recipe_author_mismatch' | 'recipe_author_unverified', message: string) {
     super(message);
     this.name = 'ImportedRecipeSaveBlockedError';
     this.reasonCode = reasonCode;
@@ -693,6 +700,17 @@ interface DiscoveryCandidateRegistryEntry {
   readonly vaultLifecycle: string;
   readonly query: string;
   readonly discoveryRoute: { readonly provider: string; readonly model: string };
+  /** Owner-derived author constraint preserved from the originating request. */
+  readonly requestedAuthor: string | null;
+  /** Last verified mismatch for this candidate, if any (bounded recovery). */
+  authorMismatch?: ShisoAuthorMismatchOffer;
+}
+
+interface PendingAuthorMismatch extends ShisoAuthorMismatchOffer {
+  readonly conversationKey: string;
+  readonly generation: number;
+  readonly vaultScope: string;
+  readonly lifecycle: string;
 }
 
 const SERVING_WORDS: Readonly<Record<string, number>> = Object.freeze({
@@ -1568,6 +1586,8 @@ export function ShisoModal({
   const discoverRecipesPortRef = useRef<ShisoToolContext['discoverRecipes']>(undefined);
   const importRecipePortRef = useRef<ShisoToolContext['importRecipe']>(undefined);
   const discoveryCandidatesRef = useRef<Map<string, DiscoveryCandidateRegistryEntry>>(new Map());
+  const pendingAuthorMismatchRef = useRef<PendingAuthorMismatch | null>(null);
+  const turnAuthorMismatchAcceptanceRef = useRef<ShisoAuthorMismatchAcceptance | null>(null);
   const activeTurnUserMessageRef = useRef('');
   const flushCreationDraftRef = useRef<() => void>(() => {});
   const networkRef = useRef(network);
@@ -2333,6 +2353,8 @@ export function ShisoModal({
     }
     loadedConversationKeyRef.current = null;
     discoveryCandidatesRef.current.clear();
+    pendingAuthorMismatchRef.current = null;
+    turnAuthorMismatchAcceptanceRef.current = null;
     activeTurnUserMessageRef.current = '';
     setConversation(initialShisoConversation());
     setEntries([]);
@@ -2410,6 +2432,8 @@ export function ShisoModal({
     // being left. Flush it under the old stable scope before resetting. This is
     // a deliberate leave-transition write, not a stale live-session write.
     discoveryCandidatesRef.current.clear();
+    pendingAuthorMismatchRef.current = null;
+    turnAuthorMismatchAcceptanceRef.current = null;
     if (settings !== undefined && leaving !== null && leaving.saveStatus !== 'saved') {
       const fields = draftEditorFields(leaving.draft);
       void saveShisoCreationDraft(settings, conversationKey, oldScope, {
@@ -2443,6 +2467,8 @@ export function ShisoModal({
     pendingCreationSaveOfferRef.current = null;
     creationSaveGrantRef.current = null;
     discoveryCandidatesRef.current.clear();
+    pendingAuthorMismatchRef.current = null;
+    turnAuthorMismatchAcceptanceRef.current = null;
   }, [liveVaultLifecycleId, draftVaultScope]);
   useEffect(() => {
     if (!busyRef.current) return;
@@ -2851,10 +2877,14 @@ export function ShisoModal({
       vaultScope: draftVaultScopeRef.current,
       lifecycle: liveVaultLifecycleRef.current(),
     };
+    const requestedAuthor = turnAuthorMismatchAcceptanceRef.current?.accepted
+      ? undefined
+      : parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name;
     const result = await requestRecipeDiscovery({
       network,
       query,
       ...(maxResults !== undefined ? { maxResults } : {}),
+      ...(requestedAuthor ? { requestedAuthor } : {}),
       ...(signal !== undefined ? { signal } : {}),
     });
     if (signal?.aborted) {
@@ -2869,6 +2899,8 @@ export function ShisoModal({
       };
     }
     if (result.ok === true) {
+      pendingAuthorMismatchRef.current = null;
+      turnAuthorMismatchAcceptanceRef.current = null;
       for (const candidate of result.candidates) {
         discoveryCandidatesRef.current.set(candidate.candidate_id, {
           candidate,
@@ -2877,6 +2909,7 @@ export function ShisoModal({
           vaultLifecycle: scope.lifecycle,
           query: result.query,
           discoveryRoute: result.discovery_route,
+          requestedAuthor: result.requested_author ?? requestedAuthor ?? null,
         });
       }
       // Bounded conversation-local registry; evict oldest entries beyond 30.
@@ -2922,8 +2955,24 @@ export function ShisoModal({
         'An unsaved working recipe already exists. Save or discard it before importing another recipe; nothing was overwritten.',
       );
     }
+    const pendingMismatch = pendingAuthorMismatchRef.current;
+    const pendingMismatchCurrent = pendingMismatch !== null
+      && pendingMismatch.conversationKey === scope.conversationKey
+      && pendingMismatch.generation === scope.generation
+      && pendingMismatch.vaultScope === scope.vaultScope
+      && pendingMismatch.lifecycle === scope.lifecycle;
+    const turnAcceptance = pendingMismatchCurrent ? turnAuthorMismatchAcceptanceRef.current : null;
+    const acceptance = pendingMismatchCurrent && turnAcceptance?.accepted ? turnAcceptance : null;
+    // A named author in the CURRENT owner message is also a live constraint
+    // (for example selecting a candidate on a later turn). Explicit mismatch
+    // acceptance is excluded so it cannot rewrite the originating constraint.
+    const turnRequestedAuthor = turnAuthorMismatchAcceptanceRef.current?.accepted
+      ? null
+      : parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name ?? null;
+
     let targetUrl: string | null = null;
     let originCandidate: DiscoveryCandidateRegistryEntry | undefined;
+    let requestedAuthor: string | null = null;
     if (candidateId !== undefined) {
       const entry = discoveryCandidatesRef.current.get(candidateId);
       if (
@@ -2939,6 +2988,7 @@ export function ShisoModal({
       }
       originCandidate = entry;
       targetUrl = entry.candidate.url;
+      requestedAuthor = turnRequestedAuthor ?? entry.requestedAuthor ?? null;
     } else if (url !== undefined) {
       let parsed: URL;
       try {
@@ -2968,6 +3018,7 @@ export function ShisoModal({
       if (matchingCandidate !== undefined) {
         originCandidate = matchingCandidate;
         targetUrl = matchingCandidate.candidate.url;
+        requestedAuthor = turnRequestedAuthor ?? matchingCandidate.requestedAuthor ?? null;
       } else {
         const ownerMessages: string[] = [
           ...entriesRef.current
@@ -2985,11 +3036,21 @@ export function ShisoModal({
           );
         }
         targetUrl = canonical;
+        const pendingDirectMismatch = pendingMismatchCurrent && pendingMismatch.url === targetUrl;
+        requestedAuthor = turnRequestedAuthor
+          ?? (pendingDirectMismatch ? pendingMismatch.requested_author : null);
       }
     }
     if (targetUrl === null) {
       return reject('recipe_import_rejected', 'A candidate or direct recipe URL is required. Nothing was imported.');
     }
+    const matchedCandidateId = originCandidate?.candidate.candidate_id;
+    const acceptanceMatchesTarget = acceptance !== null
+      && pendingMismatchCurrent
+      && (
+        (matchedCandidateId !== undefined && pendingMismatch.candidate_id === matchedCandidateId)
+        || pendingMismatch.url === targetUrl
+      );
     const fetched = await importRecipeFromUrl({
       network,
       url: targetUrl,
@@ -3019,6 +3080,77 @@ export function ShisoModal({
         'An unsaved working recipe already exists. Save or discard it before importing another recipe; nothing was overwritten.',
       );
     }
+
+    // KCI-01-F1: verify requested author against reliable extracted source
+    // authorship evidence BEFORE presenting the recipe or binding any save grant.
+    const evaluatedIdentity = evaluateRequestedAuthorIdentity(
+      requestedAuthor,
+      fetched.imported.authorEvidence,
+    );
+    let finalIdentity = evaluatedIdentity;
+    const needsDifferentAuthorAcceptance = evaluatedIdentity.requested_author !== undefined
+      && (evaluatedIdentity.status === 'missing'
+        || evaluatedIdentity.status === 'ambiguous'
+        || evaluatedIdentity.status === 'mismatch');
+    if (needsDifferentAuthorAcceptance) {
+      if (!acceptanceMatchesTarget) {
+        const offer: ShisoAuthorMismatchOffer = {
+          ...(originCandidate !== undefined
+            ? { candidate_id: originCandidate.candidate.candidate_id }
+            : { url: targetUrl }),
+          requested_author: evaluatedIdentity.requested_author ?? requestedAuthor ?? '',
+          extracted_authors: [...evaluatedIdentity.extracted_authors],
+          ...(originCandidate !== undefined ? { source_name: originCandidate.candidate.source_name } : {}),
+          status: evaluatedIdentity.status as 'missing' | 'ambiguous' | 'mismatch',
+        };
+        if (originCandidate !== undefined && candidateId !== undefined) {
+          discoveryCandidatesRef.current.set(candidateId, { ...originCandidate, authorMismatch: offer });
+        }
+        pendingAuthorMismatchRef.current = {
+          ...offer,
+          conversationKey: scope.conversationKey,
+          generation: scope.generation,
+          vaultScope: scope.vaultScope,
+          lifecycle: scope.lifecycle,
+        };
+        const extractedLabel = evaluatedIdentity.extracted_authors.length > 0
+          ? evaluatedIdentity.extracted_authors.join(', ')
+          : 'no reliable source author';
+        const message = evaluatedIdentity.status === 'mismatch'
+          ? `The extracted page is attributed to ${extractedLabel}, not the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved, and it was not presented as the requested recipe. You may try another candidate from the discovery results, or ask the owner to explicitly accept this different recipe.`
+          : evaluatedIdentity.status === 'ambiguous'
+            ? `Reliable source authorship for ${evaluatedIdentity.requested_author} is ambiguous or inconsistent (source evidence: ${extractedLabel}). Nothing was imported or saved. You may try another candidate, or ask the owner to explicitly accept a different recipe.`
+            : `Reliable source authorship could not be established for the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved. You may try another candidate, or ask the owner to explicitly accept a different recipe.`;
+        return reject(
+          evaluatedIdentity.status === 'mismatch' ? 'recipe_author_mismatch' : 'recipe_author_unverified',
+          message,
+        );
+      }
+      finalIdentity = {
+        ...evaluatedIdentity,
+        status: 'accepted_different',
+        accepted_different: true,
+      };
+      if (originCandidate !== undefined && candidateId !== undefined) {
+        const { authorMismatch: _mismatch, ...rest } = originCandidate;
+        discoveryCandidatesRef.current.set(candidateId, rest);
+      }
+      pendingAuthorMismatchRef.current = null;
+      turnAuthorMismatchAcceptanceRef.current = null;
+    } else if (evaluatedIdentity.status === 'verified_match' || evaluatedIdentity.status === 'not_constrained') {
+      if (originCandidate !== undefined && candidateId !== undefined && originCandidate.authorMismatch !== undefined) {
+        const { authorMismatch: _mismatch, ...rest } = originCandidate;
+        discoveryCandidatesRef.current.set(candidateId, rest);
+      }
+      if (pendingMismatchCurrent && (
+        (matchedCandidateId !== undefined && pendingMismatch.candidate_id === matchedCandidateId)
+        || pendingMismatch.url === targetUrl
+      )) {
+        pendingAuthorMismatchRef.current = null;
+      }
+      if (acceptanceMatchesTarget) turnAuthorMismatchAcceptanceRef.current = null;
+    }
+
     const origin: ShisoImportedRecipeOrigin = {
       kind: originCandidate !== undefined ? 'discovery_candidate' : 'direct_url',
       requestedUrl: targetUrl,
@@ -3038,6 +3170,7 @@ export function ShisoModal({
     const { imported, draft } = createImportedWorkingState({
       imported: fetched.imported,
       origin,
+      authorIdentity: finalIdentity,
     });
     creationTaskRef.current = null;
     pendingCreationSaveOfferRef.current = null;
@@ -3094,6 +3227,9 @@ export function ShisoModal({
       ingredient_choices: choices,
       requires_review: imported.extractionStatus === 'incomplete',
       requires_choices: imported.ingredientChoices.length > 0,
+      ...(finalIdentity.requested_author ? { requested_author: finalIdentity.requested_author } : {}),
+      ...(finalIdentity.extracted_authors[0] ? { extracted_author: finalIdentity.extracted_authors[0] } : {}),
+      author_verification: finalIdentity.status,
       saved: false,
     };
   }, [bindCreationSaveGrantToImportedRecord, conversationKey, discoveryScopeStillCurrent, network, recipe?.id, setWorkingRecipeState]);
@@ -4236,8 +4372,17 @@ export function ShisoModal({
             return {
               ok: false,
               saved: false,
-              ...(outcome.errorCode === 'import_review_required' || outcome.errorCode === 'choice_required'
-                ? { reason_code: outcome.errorCode as 'import_review_required' | 'choice_required' }
+              ...(outcome.errorCode === 'import_review_required'
+                || outcome.errorCode === 'choice_required'
+                || outcome.errorCode === 'recipe_author_mismatch'
+                || outcome.errorCode === 'recipe_author_unverified'
+                ? {
+                    reason_code: outcome.errorCode as
+                      | 'import_review_required'
+                      | 'choice_required'
+                      | 'recipe_author_mismatch'
+                      | 'recipe_author_unverified',
+                  }
                 : {}),
               message: outcome.errorMessage ?? 'The recipe was not saved.',
             };
@@ -4895,8 +5040,23 @@ export function ShisoModal({
     // from reading the selected Vault recipe as a fallback.
     const turnRestrictions = classifyTurnRestrictions(message);
     prohibitVaultAccessRef.current = turnRestrictions.prohibitVaultAccess;
-    const recipeDiscoveryIntent = classifyRecipeDiscoveryIntent(message);
     activeTurnUserMessageRef.current = message;
+    const pendingMismatchAtSend = pendingAuthorMismatchRef.current;
+    const pendingMismatchScoped = pendingMismatchAtSend !== null
+      && pendingMismatchAtSend.conversationKey === conversationKey
+      && pendingMismatchAtSend.generation === conversationGenerationRef.current
+      && pendingMismatchAtSend.vaultScope === draftVaultScopeRef.current
+      && pendingMismatchAtSend.lifecycle === liveVaultLifecycle();
+    const mismatchAcceptanceAtSend = pendingMismatchScoped
+      ? classifyAuthorMismatchAcceptance(message, pendingMismatchAtSend)
+      : null;
+    turnAuthorMismatchAcceptanceRef.current = mismatchAcceptanceAtSend?.accepted
+      ? mismatchAcceptanceAtSend
+      : null;
+    const baseRecipeDiscoveryIntent = classifyRecipeDiscoveryIntent(message);
+    const recipeDiscoveryIntent = mismatchAcceptanceAtSend?.accepted
+      ? { ...baseRecipeDiscoveryIntent, requested: true, reason: 'explicit_different_author_acceptance' }
+      : baseRecipeDiscoveryIntent;
     // Creation-specific image/save intent is derived from the raw user message
     // and any application-owned save-specific offer recorded for the immediately
     // preceding assistant reply. It is trusted application state, never model
