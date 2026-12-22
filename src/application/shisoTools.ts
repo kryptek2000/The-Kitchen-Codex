@@ -42,6 +42,10 @@ import {
   type ShisoToolArgs,
   type ShisoIngredientEditArgs,
   type ShisoCulinaryResearchResult,
+  type ShisoRecipeDiscoveryCandidate,
+  type ShisoRecipeDiscoveryResult,
+  type ShisoRecipeImportChoiceView,
+  type ShisoRecipeImportOutcome,
   type ShisoMealPlanEditArgs,
   type ShisoShoppingExtraItem,
   type ShisoKitchenContextOutcome,
@@ -272,6 +276,26 @@ export interface ShisoToolContext {
     readonly context?: string;
     readonly signal?: AbortSignal;
   }) => Promise<ShisoCulinaryResearchResult>) | undefined;
+  /**
+   * KCI-01 bounded provider-backed recipe discovery port. Registered by the
+   * surface that owns the authenticated network transport. It returns search
+   * candidates ONLY and never extracts, imports or saves.
+   */
+  readonly discoverRecipes?: ((args: {
+    readonly query: string;
+    readonly maxResults?: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<ShisoRecipeDiscoveryResult>) | undefined;
+  /**
+   * KCI-01 application-owned import port. Resolves candidate identity or an
+   * owner-supplied direct URL, runs the existing Recipe Grabber extraction and
+   * installs an UNSAVED imported working recipe. Never persists to the Vault.
+   */
+  readonly importRecipe?: ((args: {
+    readonly candidateId?: string;
+    readonly url?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<ShisoRecipeImportOutcome>) | undefined;
   /** Accepts prepared contributions into the UNSAVED working review. */
   readonly acceptNutritionContributions?:
     | ((contributions: ReadonlyArray<AiNutrientContribution>, supplements?: ReadonlyArray<AiNutrientSupplement>) => boolean)
@@ -3249,6 +3273,319 @@ async function researchCulinary(
   );
 }
 
+function canonicalImportToolUrl(raw: string): string | null {
+  if (raw.length === 0 || raw.length > SHISO_LIMITS.maxRecipeImportUrlChars) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function validDiscoveryCandidate(raw: unknown): ShisoRecipeDiscoveryCandidate | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const candidateId = typeof row['candidate_id'] === 'string' ? row['candidate_id'].trim() : '';
+  const title = typeof row['title'] === 'string' ? row['title'].trim() : '';
+  const sourceName = typeof row['source_name'] === 'string' ? row['source_name'].trim() : '';
+  const urlRaw = typeof row['url'] === 'string' ? row['url'].trim() : '';
+  let url: URL;
+  try {
+    url = new URL(urlRaw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  if (!candidateId || candidateId.length > SHISO_LIMITS.maxRecipeImportCandidateIdChars) return null;
+  if (!title || title.length > 200 || !sourceName || sourceName.length > 160) return null;
+  if (row['verification'] !== 'provider_search_candidate') return null;
+  const selectionNoteRaw = row['selection_note'];
+  const selectionNote = typeof selectionNoteRaw === 'string' ? selectionNoteRaw.trim() : undefined;
+  if (selectionNoteRaw !== undefined && (!selectionNote || selectionNote.length > 240)) return null;
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(`${candidateId}${title}${sourceName}${selectionNote ?? ''}`)) return null;
+  return {
+    candidate_id: candidateId,
+    url: url.href,
+    title,
+    source_name: sourceName,
+    ...(selectionNote ? { selection_note: selectionNote } : {}),
+    verification: 'provider_search_candidate',
+  };
+}
+
+async function discoverRecipes(
+  ctx: ShisoToolContext,
+  queryRaw: string,
+  maxResultsRaw: number | undefined,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  const query = typeof queryRaw === 'string'
+    ? queryRaw.trim().slice(0, SHISO_LIMITS.maxRecipeDiscoveryQueryChars)
+    : '';
+  if (query.length === 0) {
+    return fail('discover_recipes', 'invalid_arguments', 'A recipe discovery query is required.');
+  }
+  let maxResults: number | undefined;
+  if (maxResultsRaw !== undefined) {
+    if (
+      !Number.isInteger(maxResultsRaw)
+      || maxResultsRaw < 1
+      || maxResultsRaw > SHISO_LIMITS.maxRecipeDiscoveryResults
+    ) {
+      return fail(
+        'discover_recipes',
+        'invalid_arguments',
+        `max_results must be an integer between 1 and ${SHISO_LIMITS.maxRecipeDiscoveryResults}.`,
+      );
+    }
+    maxResults = maxResultsRaw;
+  }
+  if (ctx.discoverRecipes === undefined) {
+    return fail(
+      'discover_recipes',
+      'recipe_discovery_unavailable',
+      'Web recipe discovery is not available on this surface. No search or recipe import was performed. You can still import a recipe from a direct URL supplied by the owner.',
+    );
+  }
+  let result: ShisoRecipeDiscoveryResult;
+  try {
+    result = await ctx.discoverRecipes({
+      query,
+      ...(maxResults !== undefined ? { maxResults } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch {
+    return fail(
+      'discover_recipes',
+      'recipe_discovery_unavailable',
+      'Web recipe discovery could not be reached. No candidate was found or imported.',
+    );
+  }
+  if (signal?.aborted) {
+    return fail('discover_recipes', 'recipe_discovery_unavailable', 'Recipe discovery was cancelled. No candidate was imported.');
+  }
+  if (result.ok !== true) {
+    if (result.code === 'no_candidates') {
+      return fail(
+        'discover_recipes',
+        'no_recipe_candidates',
+        result.message || 'No genuine recipe page matching that request was found. No candidate was imported.',
+      );
+    }
+    if (result.code === 'invalid_request') {
+      return fail('discover_recipes', 'invalid_arguments', result.message || 'Invalid recipe discovery request.');
+    }
+    return fail(
+      'discover_recipes',
+      'recipe_discovery_unavailable',
+      result.code === 'cancelled'
+        ? 'Recipe discovery was cancelled. No candidate was imported.'
+        : result.message || 'Web recipe discovery is unavailable. No candidate was imported.',
+    );
+  }
+  if (result.cancelled) {
+    return fail('discover_recipes', 'recipe_discovery_unavailable', 'Recipe discovery was cancelled. No candidate was imported.');
+  }
+  if (
+    result.query.trim() !== query
+    || !Array.isArray(result.candidates)
+    || result.candidates.length === 0
+    || result.candidates.length > (maxResults ?? SHISO_LIMITS.maxRecipeDiscoveryResults)
+  ) {
+    return fail(
+      'discover_recipes',
+      'recipe_discovery_unavailable',
+      'The discovery response did not match the bounded candidate contract. No candidate was accepted or imported.',
+    );
+  }
+  const candidates: ShisoRecipeDiscoveryCandidate[] = [];
+  const ids = new Set<string>();
+  const urls = new Set<string>();
+  for (const raw of result.candidates) {
+    const candidate = validDiscoveryCandidate(raw);
+    if (!candidate || ids.has(candidate.candidate_id) || urls.has(candidate.url)) {
+      return fail(
+        'discover_recipes',
+        'recipe_discovery_unavailable',
+        'The discovery response contained a malformed or duplicate candidate. No candidate was accepted or imported.',
+      );
+    }
+    ids.add(candidate.candidate_id);
+    urls.add(candidate.url);
+    candidates.push(candidate);
+  }
+  const count = candidates.length;
+  const partialNote = result.partial
+    ? ' The result is partial; some proposed URLs were ignored or some sources were limited.'
+    : '';
+  return ok(
+    'discover_recipes',
+    `Found ${count} provider-cited recipe page candidate${count === 1 ? '' : 's'} for "${query}". These are search candidates only — no page has been extracted, imported or saved.${partialNote} Choose one candidate_id and call import_recipe with it (or import a direct owner-supplied URL with import_recipe).`,
+    {
+      request_version: result.request_version,
+      query: result.query,
+      candidates,
+      queries: result.queries.slice(0, 8),
+      limitations: result.limitations.slice(0, 8),
+      partial: result.partial,
+      cancelled: result.cancelled,
+      discovery_route: result.discovery_route,
+      verification: 'provider_search_candidate',
+      extracted: false,
+      imported: false,
+      saved: false,
+    },
+  );
+}
+
+const IMPORT_TOOL_FAILURE_CODES: ReadonlySet<ShisoObservationFailureCode> = new Set([
+  'invalid_arguments',
+  'operation_prohibited',
+  'recipe_import_unavailable',
+  'recipe_import_rejected',
+  'recipe_url_not_authorized',
+  'candidate_not_found',
+  'existing_working_recipe',
+  'import_review_required',
+]);
+
+async function importRecipe(
+  ctx: ShisoToolContext,
+  candidateIdRaw: string | undefined,
+  urlRaw: string | undefined,
+  signal?: AbortSignal,
+): Promise<ShisoObservation> {
+  if (ctx.turnRestrictions?.readOnly || ctx.turnRestrictions?.prohibitRecipeMutation) {
+    return fail(
+      'import_recipe',
+      'operation_prohibited',
+      'The current instruction prohibits changing the working recipe. Nothing was imported.',
+    );
+  }
+  const candidateId = typeof candidateIdRaw === 'string' ? candidateIdRaw.trim() : '';
+  const urlTrimmed = typeof urlRaw === 'string' ? urlRaw.trim() : '';
+  if ((candidateId.length > 0) === (urlTrimmed.length > 0)) {
+    return fail(
+      'import_recipe',
+      'invalid_arguments',
+      'Provide exactly one of candidate_id (from discovery) or a direct owner-supplied recipe url.',
+    );
+  }
+  if (candidateId.length > 0) {
+    if (candidateId.length > SHISO_LIMITS.maxRecipeImportCandidateIdChars || /[\u0000-\u001f\u007f]/.test(candidateId)) {
+      return fail('import_recipe', 'invalid_arguments', 'The candidate_id is invalid.');
+    }
+  }
+  const url = urlTrimmed.length > 0 ? canonicalImportToolUrl(urlTrimmed) : undefined;
+  if (urlTrimmed.length > 0 && url === null) {
+    return fail(
+      'import_recipe',
+      'invalid_arguments',
+      'A valid http(s) recipe URL without credentials is required. Nothing was imported.',
+    );
+  }
+  if (ctx.importRecipe === undefined) {
+    return fail(
+      'import_recipe',
+      'recipe_import_unavailable',
+      'Recipe import is not available on this surface. Nothing was imported.',
+    );
+  }
+  let outcome: ShisoRecipeImportOutcome;
+  try {
+    outcome = await ctx.importRecipe({
+      ...(candidateId.length > 0 ? { candidateId } : {}),
+      ...(url ? { url } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } catch {
+    return fail(
+      'import_recipe',
+      'recipe_import_unavailable',
+      'The recipe import service could not be reached. Nothing was imported.',
+    );
+  }
+  if (signal?.aborted) {
+    return fail('import_recipe', 'recipe_import_unavailable', 'Recipe import was cancelled. Nothing was imported.');
+  }
+  if (outcome.ok !== true) {
+    if (outcome.status === 'cancelled' || outcome.code === 'cancelled') {
+      return fail('import_recipe', 'recipe_import_unavailable', outcome.message || 'Recipe import was cancelled. Nothing was imported.');
+    }
+    const code = typeof outcome.code === 'string' && IMPORT_TOOL_FAILURE_CODES.has(outcome.code as ShisoObservationFailureCode)
+      ? outcome.code as ShisoObservationFailureCode
+      : 'recipe_import_rejected';
+    return fail('import_recipe', code, outcome.message || 'The recipe could not be imported. Nothing was imported.');
+  }
+  if (
+    (outcome.status !== 'imported' && outcome.status !== 'incomplete')
+    || typeof outcome.title !== 'string'
+    || outcome.title.trim().length === 0
+    || typeof outcome.working_recipe_id !== 'string'
+    || outcome.working_recipe_id.trim().length === 0
+    || outcome.saved !== false
+  ) {
+    return fail(
+      'import_recipe',
+      'recipe_import_rejected',
+      'The import result did not match the bounded unsaved-working-recipe contract. Nothing was accepted or saved.',
+    );
+  }
+  const sourceUrl = typeof outcome.source_url === 'string' ? outcome.source_url : '';
+  const sourceAttribution = typeof outcome.source_attribution === 'string' && outcome.source_attribution.trim()
+    ? outcome.source_attribution.trim()
+    : '';
+  const extractionIssues = Array.isArray(outcome.extraction_issues)
+    ? outcome.extraction_issues.filter((issue): issue is string => typeof issue === 'string' && issue.trim().length > 0).slice(0, 12)
+    : [];
+  const choices: ShisoRecipeImportChoiceView[] = Array.isArray(outcome.ingredient_choices)
+    ? outcome.ingredient_choices.slice(0, 12).map((choice) => ({
+        label: choice.label,
+        options: choice.options.slice(0, 8).map((option) => ({
+          label: option.label,
+          ingredient_count: Math.max(0, Math.floor(option.ingredient_count)),
+        })),
+      }))
+    : [];
+  const requiresReview = outcome.extraction_status === 'incomplete' || outcome.status === 'incomplete';
+  const requiresChoices = choices.length > 0 || outcome.requires_choices === true;
+  const completeness = requiresReview
+    ? ` It is flagged INCOMPLETE and requires review before saving${extractionIssues.length > 0 ? `: ${extractionIssues.join('; ')}` : '.'}`
+    : '';
+  const choiceNote = requiresChoices
+    ? ` ${choices.length} ingredient alternative group${choices.length === 1 ? '' : 's'} require${choices.length === 1 ? 's' : ''} an explicit owner choice before saving.`
+    : '';
+  const attributionNote = sourceAttribution
+    ? ` Source attribution preserved from the extracted page: ${sourceAttribution}.`
+    : '';
+  return ok(
+    'import_recipe',
+    `Imported "${outcome.title}"${sourceUrl ? ` from ${sourceUrl}` : ''} into an UNSAVED working recipe in Culinary Studio.${completeness}${choiceNote}${attributionNote} Nothing has been saved to the Vault.`,
+    {
+      imported: true,
+      saved: false,
+      status: requiresReview ? 'incomplete' : 'imported',
+      working_recipe_id: outcome.working_recipe_id,
+      title: outcome.title,
+      ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      ...(sourceAttribution ? { source_attribution: sourceAttribution } : {}),
+      ...(outcome.candidate_id ? { candidate_id: outcome.candidate_id } : {}),
+      ...(outcome.yield_label ? { yield_label: outcome.yield_label } : {}),
+      ...(outcome.servings !== undefined ? { servings: outcome.servings } : {}),
+      ...(typeof outcome.ingredient_count === 'number' ? { ingredient_count: outcome.ingredient_count } : {}),
+      ...(typeof outcome.step_count === 'number' ? { step_count: outcome.step_count } : {}),
+      extraction_status: requiresReview ? 'incomplete' : 'complete',
+      extraction_issues: extractionIssues,
+      requires_review: requiresReview,
+      requires_choices: requiresChoices,
+      ...(choices.length > 0 ? { ingredient_choices: choices } : {}),
+    },
+  );
+}
+
 async function completeNutrition(ctx: ShisoToolContext, signal?: AbortSignal): Promise<ShisoObservation> {
   const recipe = ctx.recipe;
   if (recipe === null) {
@@ -4524,11 +4861,13 @@ async function saveWorkingRecipe(ctx: ShisoToolContext): Promise<ShisoObservatio
     const code: ShisoObservationFailureCode =
       outcome.reason_code === 'not_authorized' || outcome.reason_code === 'stale_recipe' || outcome.reason_code === 'stale_vault'
         ? 'save_not_authorized'
-        : outcome.reason_code === 'mixed_working_copy' || outcome.reason_code === 'stale_nutrition_operation'
-          ? 'mixed_working_copy'
-          : outcome.reason_code === 'correction_requires_apply'
-            ? 'correction_requires_apply'
-            : 'save_unavailable';
+        : outcome.reason_code === 'import_review_required' || outcome.reason_code === 'choice_required'
+          ? 'import_review_required'
+          : outcome.reason_code === 'mixed_working_copy' || outcome.reason_code === 'stale_nutrition_operation'
+            ? 'mixed_working_copy'
+            : outcome.reason_code === 'correction_requires_apply'
+              ? 'correction_requires_apply'
+              : 'save_unavailable';
     return fail('save_working_recipe', code, outcome.message);
   }
   if (!outcome.saved) {
@@ -4915,6 +5254,15 @@ export function executeShisoTool(
         return fail('manage_timer', 'kitchen_approval_required', 'Timer changes require one owner-approved task. Call propose_kitchen_task with the exact intended timer operation; nothing was changed.');
       case 'research_culinary':
         return researchCulinary(ctx, args.question, args.aspects, args.context, signal);
+      case 'discover_recipes':
+        return discoverRecipes(ctx, args.query, args.max_results, signal);
+      case 'import_recipe':
+        return importRecipe(
+          ctx,
+          'candidate_id' in args ? args.candidate_id : undefined,
+          'url' in args ? args.url : undefined,
+          signal,
+        );
       case 'apply_ingredient_edits':
         return applyIngredientEdits(ctx, args.edits);
       case 'scale_recipe':

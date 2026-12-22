@@ -260,7 +260,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
     for (const tool of ['get_kitchen_context', 'update_meal_plan', 'prepare_shopping_list', 'start_cooking_mode', 'manage_timer']) {
       expect(SHISO_TOOL_NAMES).toContain(tool);
     }
-    expect(SHISO_TOOL_NAMES).toHaveLength(36);
+    expect(SHISO_TOOL_NAMES).toHaveLength(38);
     expect(SHISO_TOOL_NAMES).toContain('investigate_vault_recipes');
     expect(SHISO_TOOL_NAMES).toContain('create_recipe_draft');
     expect([...SHISO_TOOL_NAMES].sort()).toEqual([
@@ -270,6 +270,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'complete_nutrition',
       'correct_nutrition_ingredient',
       'create_recipe_draft',
+      'discover_recipes',
       'generate_recipe_image',
       'get_branded_evidence',
       'get_capability_status',
@@ -279,6 +280,7 @@ describe('F-1 — the advertised capability surface is truthful', () => {
       'get_vault_index',
       'get_vault_recipe',
       'get_vault_status',
+      'import_recipe',
       'inspect_usda_food',
       'inventory_vault_images',
       'investigate_ingredient_amount',

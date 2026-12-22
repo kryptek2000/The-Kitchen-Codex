@@ -43,7 +43,7 @@ function capability(overrides: Partial<ShisoKitchenCapability> = {}): ShisoKitch
 
 describe('ACI-05-F2-R2 — kitchen task proposal boundary', () => {
   it('preserves the read-only task proposal boundary in the closed 36-tool vocabulary', () => {
-    expect(SHISO_TOOL_NAMES).toHaveLength(36);
+    expect(SHISO_TOOL_NAMES).toHaveLength(38);
     expect(SHISO_TOOL_NAMES).toContain('investigate_vault_recipes');
     expect(SHISO_TOOL_NAMES).toContain('get_vault_index');
     expect(SHISO_TOOL_NAMES).toContain('localize_recipe_images');

@@ -20,6 +20,7 @@ import type { RecipeImageRecoveryState } from './recipeImageRecovery';
 import type { GeneratedImageSaveResult } from './recipeImageSave';
 import type { CreationTaskIdentity } from '../core/shiso/creationTaskIdentity';
 import type { ProposalDraftDifference } from './shisoConversationalProposal';
+import type { ShisoImportedRecipeState } from './recipeImport';
 
 /** Transparent review notice when a provider draft differed from the agreed proposal. */
 export interface ShisoConversionReview {
@@ -61,6 +62,8 @@ export interface ShisoWorkingRecipePrior {
   readonly task: CreationTaskIdentity | null;
   readonly taskRequestedDish: string | null;
   readonly imageRequested: boolean;
+  /** Prior imported-recipe state when a refinement is undoable. */
+  readonly imported?: ShisoImportedRecipeState | null;
 }
 
 export interface ShisoWorkingRecipeImageState extends RecipeImageRecoveryState {
@@ -94,6 +97,12 @@ export interface ShisoWorkingRecipeRecord {
   readonly conversionReview: ShisoConversionReview | null;
   readonly prior: ShisoWorkingRecipePrior | null;
   readonly stagedImage: ShisoWorkingRecipeImageState | null;
+  /**
+   * KCI-01 imported-recipe provenance + extraction metadata. Present only for a
+   * working recipe extracted through the existing Recipe Grabber; absent for
+   * generated or edited-existing recipes. Immutable application-owned evidence.
+   */
+  readonly imported?: ShisoImportedRecipeState;
 }
 
 /** Deterministic draft JSON used for binding (same field order on every call). */
@@ -168,6 +177,7 @@ export interface NewWorkingRecipeInput {
   readonly imageRequested: boolean;
   readonly prior?: ShisoWorkingRecipePrior | null;
   readonly conversionReview?: ShisoConversionReview | null;
+  readonly imported?: ShisoImportedRecipeState | null;
 }
 
 export function createWorkingRecipeRecord(input: NewWorkingRecipeInput): ShisoWorkingRecipeRecord {
@@ -189,6 +199,7 @@ export function createWorkingRecipeRecord(input: NewWorkingRecipeInput): ShisoWo
     conversionReview: input.conversionReview ?? null,
     prior: input.prior ?? null,
     stagedImage: null,
+    ...(input.imported ? { imported: input.imported } : {}),
   });
 }
 
@@ -201,6 +212,8 @@ export interface ReviseWorkingRecipeInput {
   readonly prior?: ShisoWorkingRecipePrior | null;
   /** Omit to clear any prior conversion-review notice on a user/refined revision. */
   readonly conversionReview?: ShisoConversionReview | null;
+  /** Omit to preserve the current imported metadata. */
+  readonly imported?: ShisoImportedRecipeState | null;
 }
 
 /**
@@ -229,6 +242,13 @@ export function reviseWorkingRecipeRecord(
     conversionReview: input.conversionReview !== undefined ? input.conversionReview : null,
     prior: input.prior !== undefined ? input.prior : previous.prior,
     stagedImage: changed ? null : previous.stagedImage,
+    ...(input.imported !== undefined
+      ? input.imported === null
+        ? {}
+        : { imported: input.imported }
+      : previous.imported
+        ? { imported: previous.imported }
+        : {}),
   };
   return Object.freeze({
     record: Object.freeze(next),
@@ -308,6 +328,11 @@ export function undoWorkingRecipeRefinement(
     conversionReview: null,
     prior: null,
     stagedImage: null,
+    ...(prior.imported
+      ? { imported: prior.imported }
+      : record.imported
+        ? { imported: record.imported }
+        : {}),
   });
   return { record: restored, invalidatedPreviewToken };
 }

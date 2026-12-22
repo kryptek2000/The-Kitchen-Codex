@@ -156,6 +156,14 @@ export const SHISO_LIMITS = Object.freeze({
   maxResearchAspectChars: 200,
   /** Optional culinary context bound for ONE `research_culinary` call. */
   maxResearchContextChars: 600,
+  /** KCI-01 recipe discovery query bound for ONE `discover_recipes` call. */
+  maxRecipeDiscoveryQueryChars: 500,
+  /** Provider-cited recipe candidates accepted from ONE discovery call. */
+  maxRecipeDiscoveryResults: 5,
+  /** Bounded direct recipe URL accepted by ONE `import_recipe` call. */
+  maxRecipeImportUrlChars: 2048,
+  /** Opaque application-issued candidate identity bound. */
+  maxRecipeImportCandidateIdChars: 200,
   /** Ingredient overrides accepted by ONE `scale_recipe` call (ACI-03). */
   maxScaleAdjustments: 24,
   /** Instruction rewrites accepted by ONE `scale_recipe` call (ACI-03). */
@@ -340,6 +348,12 @@ export const SHISO_TOOL_NAMES = Object.freeze([
   // ACI-04 INVESTIGATION. Read-only, bounded provider research with claim-level
   // evidence. It cannot edit, save, spend, or change permissions.
   'research_culinary',
+  // KCI-01 bounded recipe discovery + import. Discovery returns only
+  // provider-cited search candidates; import retrieves/extracts one exact
+  // owner-supplied URL or discovered candidate through the existing Recipe
+  // Grabber into an UNSAVED working recipe. Neither saves to the Vault.
+  'discover_recipes',
+  'import_recipe',
   // ACI-05 AGENTIC KITCHEN. Read and scoped state changes through the existing
   // Meal Planner, Shopping List, Cooking Mode and timer owners. No new
   // subsystem, no background activity, no implicit pantry inventory.
@@ -596,6 +610,27 @@ export type ShisoToolArgs =
       readonly aspects?: readonly string[];
       /** Minimal culinary context; never Vault contents or personal data. */
       readonly context?: string;
+    }
+  | {
+      /**
+       * KCI-01. Bounded provider-backed recipe-page discovery. Returns only
+       * provider-cited search CANDIDATES (`verification: provider_search_candidate`);
+       * nothing is retrieved as a recipe, imported or saved.
+       */
+      readonly tool: 'discover_recipes';
+      readonly query: string;
+      readonly max_results?: number;
+    }
+  | {
+      /**
+       * KCI-01. Imports exactly one owner-supplied recipe URL or one
+       * application-discovered candidate through the existing Recipe Grabber.
+       * Creates/updates only an UNSAVED imported working recipe in the Culinary
+       * Studio; never persists or overwrites another working draft.
+       */
+      readonly tool: 'import_recipe';
+      readonly candidate_id?: string;
+      readonly url?: string;
     }
   | {
       /** ACI-05. Read the actual planner, shopping, cooking and timer state. */
@@ -932,6 +967,8 @@ export interface ShisoRecipeSaveOutcome {
     | 'nothing_unsaved'
     | 'no_owner'
     | 'write_failed'
+    | 'import_review_required'
+    | 'choice_required'
     | 'mixed_working_copy'
   | 'correction_not_authorized'
     | 'correction_requires_apply'
@@ -1151,6 +1188,75 @@ export type ShisoCulinaryResearchResult =
       readonly message: string;
       readonly question?: string;
     };
+
+/** KCI-01. One provider-cited recipe search candidate. Never a verified recipe. */
+export interface ShisoRecipeDiscoveryCandidate {
+  readonly candidate_id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly source_name: string;
+  readonly selection_note?: string;
+  readonly verification: 'provider_search_candidate';
+}
+
+/** Bounded application result of `discover_recipes`. Candidates are leads only. */
+export interface ShisoRecipeDiscoveryOutcome {
+  readonly request_version: string;
+  readonly query: string;
+  readonly candidates: readonly ShisoRecipeDiscoveryCandidate[];
+  readonly queries: readonly string[];
+  readonly limitations: readonly string[];
+  readonly partial: boolean;
+  readonly cancelled: boolean;
+  readonly search_attempted: true;
+  readonly ai_attempted: true;
+  readonly discovery_route: { readonly provider: string; readonly model: string };
+}
+
+/** Client-visible result of one recipe discovery capability call. */
+export type ShisoRecipeDiscoveryResult =
+  | ({ readonly ok: true } & ShisoRecipeDiscoveryOutcome)
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly query?: string;
+    };
+
+/** KCI-01. One bounded alternative-option projection in an import observation. */
+export interface ShisoRecipeImportChoiceOptionView {
+  readonly label: string;
+  readonly ingredient_count: number;
+}
+
+/** KCI-01. One authored ingredient alternative group awaiting an explicit choice. */
+export interface ShisoRecipeImportChoiceView {
+  readonly label: string;
+  readonly options: readonly ShisoRecipeImportChoiceOptionView[];
+}
+
+/** Application-owned outcome of `import_recipe`. Import never implies save. */
+export interface ShisoRecipeImportOutcome {
+  readonly ok: boolean;
+  readonly status: 'imported' | 'incomplete' | 'rejected' | 'cancelled' | 'failed';
+  readonly code?: string;
+  readonly message: string;
+  readonly working_recipe_id?: string;
+  readonly candidate_id?: string;
+  readonly source_url?: string;
+  readonly source_attribution?: string;
+  readonly title?: string;
+  readonly yield_label?: string;
+  readonly servings?: number | null;
+  readonly ingredient_count?: number;
+  readonly step_count?: number;
+  readonly extraction_status?: 'complete' | 'incomplete';
+  readonly extraction_issues?: readonly string[];
+  readonly ingredient_choices?: readonly ShisoRecipeImportChoiceView[];
+  readonly requires_review?: boolean;
+  readonly requires_choices?: boolean;
+  readonly saved: false;
+}
 
 /** ACI-05. One resolved (or unresolved) planner slot. */
 export interface ShisoKitchenSlotView {
@@ -1398,6 +1504,16 @@ export type ShisoObservationFailureCode =
   // must not convert a search lead into evidence.
   | 'research_unavailable'
   | 'research_not_verified'
+  // KCI-01 recipe discovery/import. Unavailable means no provider/surface
+  // capability; no fabricated candidate, fallback provider or Vault save.
+  | 'recipe_discovery_unavailable'
+  | 'no_recipe_candidates'
+  | 'recipe_import_unavailable'
+  | 'recipe_import_rejected'
+  | 'recipe_url_not_authorized'
+  | 'candidate_not_found'
+  | 'existing_working_recipe'
+  | 'import_review_required'
   // ACI-05 kitchen coordination. Each failure is precise so the model can
   // recover without inventing plan/shopping/timer state.
   | 'kitchen_unavailable'
@@ -1551,6 +1667,12 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
         question: { type: 'string', maxLength: 800 },
         aspects: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 200 } },
         context: { type: 'string', maxLength: 600 },
+        // KCI-01 bounded recipe discovery / import. Candidate ids come only
+        // from an application discovery observation; a direct URL must be
+        // owner-supplied. No title/author/save fields are accepted.
+        max_results: { type: 'integer', minimum: 1, maximum: 5 },
+        candidate_id: { type: 'string', maxLength: 200 },
+        url: { type: 'string', maxLength: 2048 },
         // ACI-05 kitchen coordination. Revisions are application-produced
         // digests; the user's scoped request authorizes the batch, not the model.
         expected_revision: { type: 'string', maxLength: 80 },

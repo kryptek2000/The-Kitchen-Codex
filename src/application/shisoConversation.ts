@@ -62,6 +62,7 @@ import {
 } from './shisoTaskEvidence';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
+import { classifyRecipeDiscoveryIntent } from '../core/shiso/recipeDiscoveryIntent';
 import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
   sameCookingEvidenceBinding,
@@ -1730,6 +1731,8 @@ const SHISO_HUMAN_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze(
   complete_nutrition: 'nutrition completion',
   get_capability_status: 'capability check',
   research_culinary: 'culinary research',
+  discover_recipes: 'recipe discovery',
+  import_recipe: 'recipe import',
   apply_ingredient_edits: 'recipe edit',
   scale_recipe: 'recipe scaling',
   correct_nutrition_ingredient: 'ingredient correction',
@@ -1814,6 +1817,8 @@ function availableShisoTools(ctx: ShisoToolContext): readonly ShisoToolName[] {
   if (ctx.runAnalysis !== undefined) tools.add('run_nutrition_analysis');
   if (ctx.runAiNutrition !== undefined && ctx.acceptNutritionContributions !== undefined) tools.add('complete_nutrition');
   if (ctx.researchCulinary !== undefined) tools.add('research_culinary');
+  if (ctx.discoverRecipes !== undefined) tools.add('discover_recipes');
+  if (ctx.importRecipe !== undefined) tools.add('import_recipe');
   if (ctx.applyIngredientEdits !== undefined) tools.add('apply_ingredient_edits');
   if (ctx.scaleRecipe !== undefined) tools.add('scale_recipe');
   if (ctx.correctNutritionIngredient !== undefined) tools.add('correct_nutrition_ingredient');
@@ -1950,6 +1955,7 @@ export async function runShisoConversationTurn(
     'inventory_vault_images',
     'get_capability_status',
     'load_usda_catalog',
+    'discover_recipes',
   ]);
   const STATE_CHANGING_TOOLS: ReadonlySet<string> = new Set([
     'apply_ingredient_edits',
@@ -1960,6 +1966,7 @@ export async function runShisoConversationTurn(
     'apply_nutrition_review',
     'save_working_recipe',
     'create_recipe_draft',
+    'import_recipe',
     'select_vault_recipe',
     'load_usda_catalog',
     'localize_recipe_images',
@@ -1984,6 +1991,7 @@ export async function runShisoConversationTurn(
     'get_vault_recipe',
     'investigate_vault_recipes',
     'get_capability_status',
+    'discover_recipes',
   ]);
   /** H-2S: tool signature -> how many times an EQUIVALENT failure occurred. */
   const failureCounts = new Map<string, number>();
@@ -2670,6 +2678,7 @@ export async function runShisoConversationTurn(
     'apply_nutrition_review',
     'save_working_recipe',
     'create_recipe_draft',
+    'import_recipe',
     'localize_recipe_images',
   ]);
   /**
@@ -3222,9 +3231,10 @@ export async function runShisoConversationTurn(
         observation = cached;
         continue;
       }
-      // The server reserves the tool-call budget for a research request; all
-      // other tools are charged here when they actually execute.
-      if (turn.tool !== 'research_culinary') toolCalls += 1;
+      // The server reserves the tool-call budget for a research-class request
+      // (claim research and recipe discovery); all other tools are charged here
+      // when they actually execute.
+      if (turn.tool !== 'research_culinary' && turn.tool !== 'discover_recipes') toolCalls += 1;
       let executed: ShisoObservation;
       let correctionGrantId: string | undefined;
       if (turn.tool === 'select_vault_recipe' && readOnlyRelationshipSelectionBlocked) {
@@ -3569,7 +3579,11 @@ export async function runShisoConversationTurn(
     // here. This is the same save tool and the same per-turn authorization slot;
     // it is a deterministic completion, not a new write authority.
     let saveFallbackText: string | null = null;
-    const saveRequested = classifySaveIntent(trimmed).authorized
+    const successfulImportThisTurn = attempts.some((entry) =>
+      entry.tool === 'import_recipe' && entry.observation.ok === true);
+    const discoveryImportSaveRequested = classifyRecipeDiscoveryIntent(trimmed).saveToVault
+      && successfulImportThisTurn;
+    const saveRequested = (classifySaveIntent(trimmed).authorized || discoveryImportSaveRequested)
       && deps.toolContext.recipe !== null
       && deps.toolContext.saveWorkingRecipe !== undefined
       && !turnRestrictions.readOnly

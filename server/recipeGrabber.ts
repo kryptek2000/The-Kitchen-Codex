@@ -51,6 +51,8 @@ export interface GrabbedRecipeResult {
   ratingSource?: 'imported' | 'personal';
   source: string;
   sourceUrl?: string;
+  /** Source-authored author/chef attribution when the page provides it. */
+  author?: string;
   image?: string;
   tags: string[];
   ingredients: Array<{
@@ -659,6 +661,7 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
     ratingSource,
     source,
     sourceUrl: url,
+    ...(authorName ? { author: authorName } : {}),
     image,
     tags,
     ingredients,
@@ -794,6 +797,7 @@ function buildResultFromCard(
     rating: 0,
     source,
     sourceUrl: url,
+    ...(cleanPlainText(metaTags.author) ? { author: cleanPlainText(metaTags.author) } : {}),
     image,
     tags: ["food/recipes", "imported"],
     ingredients,
@@ -1071,6 +1075,7 @@ function finalizeExtractionResult(
 
   const title = cleanPlainText(result.title) || cleanPlainText(metaTags.title) || "Imported Recipe";
   const source = cleanPlainText(result.source) || cleanPlainText(metaTags.siteName) || "Imported Recipe";
+  const author = cleanPlainText(result.author) || cleanPlainText(metaTags.author);
   const image = cleanPlainText(result.image) || cleanPlainText(metaTags.image);
 
   const hasChoiceIngredients = ingredientChoices.some((choice) =>
@@ -1104,6 +1109,7 @@ function finalizeExtractionResult(
     title,
     description,
     source,
+    ...(author ? { author } : {}),
     image,
     ingredients,
     instructions,
@@ -1406,6 +1412,9 @@ function buildAiRecipeResult(
     rating: typeof parsed.rating === "number" && Number.isFinite(parsed.rating) ? parsed.rating : 0,
     source,
     sourceUrl: sourceUrl ?? url,
+    ...(cleanPlainText(parsed.author) || cleanPlainText(metaTags.author)
+      ? { author: cleanPlainText(parsed.author) || cleanPlainText(metaTags.author) }
+      : {}),
     image,
     tags: tags.length > 0 ? tags : ["food/recipes"],
     ingredients,
@@ -1452,6 +1461,7 @@ function mergeDeterministicIntoAi(
   if (!merged.source || /^web grabber$/i.test(merged.source)) {
     merged.source = deterministic.source || merged.source;
   }
+  if (!merged.author && deterministic.author) merged.author = deterministic.author;
   return merged;
 }
 

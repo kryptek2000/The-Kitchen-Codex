@@ -406,28 +406,30 @@ function shisoNeedsKitchenModule(body: ShisoTurnRequestBody): boolean {
  */
 const SHISO_CAPABILITY_CONTRACTS = [
   'CAPABILITY CONTRACTS (closed; app executes; read-only unless MUTATING; exact args)',
-  '- get_current_recipe {instruction_offset?, instruction_limit?}: recipe + paged instructions.',
-  '- get_vault_status {}; get_vault_index {offset?, limit?}: counts; full index = coverage.',
-  '- search_vault_recipes {query, field?, limit?}: bounded lookup (max 20).',
-  '- get_vault_recipe {recipe_id, instruction_offset?, instruction_limit?}: select explicitly.',
-  '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: compare/similar/shared; verify coverage; partial≠complete.',
-  '- inventory_vault_images: image status/counts.',
-  '- generate_recipe_image {recipe_ids?, operation?} / localize_recipe_images {recipe_ids?}: approved image work.',
-  '- load_usda_catalog; get_nutrition_review {include_ingredients?}; get_branded_evidence: nutrition evidence.',
-  '- search_usda_foods {query, limit?} / inspect_usda_food {fdc_id}: authenticated search/portions.',
-  '- select_usda_nutrition_source {line_ref, fdc_id, portion_index?, edible_yield_percent?, edible_yield_rationale?}: MUTATING review; never invent grams.',
+  '- get_current_recipe {instruction_offset?,instruction_limit?}: paged.',
+  '- get_vault_status {}; get_vault_index {offset?, limit?}: counts/index.',
+  '- search_vault_recipes {query, field?, limit?}: lookup (max 20).',
+  '- get_vault_recipe {recipe_id,instruction_offset?,instruction_limit?}: detail.',
+  '- investigate_vault_recipes {mode,recipe_ids?,query?,field?,source_recipe_id?,limit?}: compare/shared; partial≠complete.',
+  '- inventory_vault_images: image status.',
+  '- generate_recipe_image/localize_recipe_images {recipe_ids?,operation?}: approved image work.',
+  '- load_usda_catalog;get_nutrition_review {include_ingredients?};get_branded_evidence: nutrition.',
+  '- search_usda_foods {query,limit?}/inspect_usda_food {fdc_id}: search/portions.',
+  '- select_usda_nutrition_source {line_ref,fdc_id,portion_index?,edible_yield_percent?,edible_yield_rationale?}: MUTATING review; no invented grams.',
   '- set_cooking_adjustment {line_ref,decision,retention_percent?,rationale}: MUTATING retention.',
-  '- investigate_ingredient_amount {line_ref} / investigate_unresolved_ingredients {cursor?, statuses?}: diagnosis.',
-  '- run_nutrition_analysis / complete_nutrition: MUTATING review; Apply/Save separate.',
+  '- investigate_ingredient_amount {line_ref}/investigate_unresolved_ingredients {cursor?,statuses?}: diagnosis.',
+  '- run_nutrition_analysis / complete_nutrition: MUTATING; Apply/Save separate.',
   '- get_capability_status: missing nutrition prerequisite.',
-  '- research_culinary {question, aspects?, context?}: bounded evidence, no authority.',
-  '- get_kitchen_context: planner, shopping, cooking, timers, recipes.',
-  '- propose_kitchen_task {expected_plan_revision, expected_shopping_revision, plan_edits?, shopping?, cooking?, timers?}: app owns approval.',
-  '- update_meal_plan / prepare_shopping_list / start_cooking_mode / manage_timer: material changes use propose_kitchen_task.',
-  '- apply_ingredient_edits {edits} / scale_recipe {target_servings, adjustments?, instruction_edits?}: MUTATING unsaved working copy.',
-  '- correct_nutrition_ingredient {line_ref, corrected_text} / apply_nutrition_corrections {line_refs?}: MUTATING review; authorization required.',
-  '- apply_nutrition_review / save_working_recipe: MUTATING; Apply≠Save; Save needs authorization or standing grant.',
-  '- create_recipe_draft {draft}: MUTATING unsaved draft from the exact agreed recipe; app owns save.',
+  '- research_culinary {question,aspects?,context?}: bounded evidence, no authority.',
+  '- discover_recipes {query, max_results?}: provider-cited candidates only; not extracted/imported/saved.',
+  '- import_recipe {candidate_id?|url?}: MUTATING unsaved recipe (Recipe Grabber); URL/candidate only; not saved.',
+  '- get_kitchen_context: planner/shopping/cooking/timers/recipes.',
+  '- propose_kitchen_task {expected_plan_revision,expected_shopping_revision,plan_edits?,shopping?,cooking?,timers?}: app owns approval.',
+  '- update_meal_plan/prepare_shopping_list/start_cooking_mode/manage_timer: use propose_kitchen_task.',
+  '- apply_ingredient_edits {edits}/scale_recipe {target_servings,adjustments?,instruction_edits?}: MUTATING working copy.',
+  '- correct_nutrition_ingredient {line_ref,corrected_text}/apply_nutrition_corrections {line_refs?}: MUTATING review; auth required.',
+  '- apply_nutrition_review / save_working_recipe: MUTATING; Apply≠Save; Save needs grant.',
+  '- create_recipe_draft {draft}: MUTATING unsaved draft; app owns save.',
 ].join('\n');
 
 function capabilityAvailabilitySection(available: readonly ShisoToolName[] | undefined): string {
@@ -1356,6 +1358,32 @@ function compactObservationDataForPrompt(
     const guardian = objectRecord(source["guardian"]);
     if (guardian && Array.isArray(guardian["notes"])) {
       source["guardian"] = { ...guardian, notes: guardian["notes"].slice(0, 4) };
+    }
+  }
+  if (tool === "discover_recipes") {
+    const candidates = Array.isArray(source["candidates"]) ? source["candidates"].slice(0, 5) : [];
+    source["candidates"] = candidates.map((entry) => {
+      const row = objectRecord(entry) ?? {};
+      return {
+        candidate_id: String(row["candidate_id"] ?? "").slice(0, 200),
+        url: String(row["url"] ?? "").slice(0, 2048),
+        title: String(row["title"] ?? "").slice(0, 200),
+        source_name: String(row["source_name"] ?? "").slice(0, 160),
+        verification: row["verification"],
+        ...(typeof row["selection_note"] === "string"
+          ? { selection_note: row["selection_note"].slice(0, 240) }
+          : {}),
+      };
+    });
+    if (Array.isArray(source["queries"])) source["queries"] = source["queries"].slice(0, 6);
+    if (Array.isArray(source["limitations"])) source["limitations"] = source["limitations"].slice(0, 6);
+  }
+  if (tool === "import_recipe") {
+    if (Array.isArray(source["extraction_issues"])) {
+      source["extraction_issues"] = source["extraction_issues"].slice(0, 8).map((entry) => String(entry).slice(0, 500));
+    }
+    if (Array.isArray(source["ingredient_choices"])) {
+      source["ingredient_choices"] = source["ingredient_choices"].slice(0, 12);
     }
   }
   if (tool === "get_kitchen_context") {
@@ -2316,6 +2344,14 @@ function salvageToolArgs(tool: ShisoToolName): ShisoToolArgs {
       // A malformed research request stays a research request with an empty
       // question; the executor refuses it precisely and never widens scope.
       return { tool, question: '' };
+    case 'discover_recipes':
+      // A malformed discovery request stays discovery with an empty query; the
+      // executor refuses it precisely and never invents candidates.
+      return { tool, query: '' };
+    case 'import_recipe':
+      // A malformed import request is refused by the executor; it never widens
+      // to a URL or candidate the owner/app did not provide.
+      return { tool };
     case 'get_kitchen_context':
       return { tool };
     case 'propose_kitchen_task':
@@ -3107,6 +3143,61 @@ function readToolArgs(tool: ShisoToolName, raw: unknown): ShisoToolArgs | null {
         ...(context.length > 0 ? { context } : {}),
       };
     }
+    case 'discover_recipes': {
+      if (rec['tool'] !== undefined && rec['tool'] !== 'discover_recipes') return null;
+      if (Object.keys(rec).some((key) => key !== 'tool' && !['query', 'max_results'].includes(key))) return null;
+      const queryRaw = rec['query'];
+      if (typeof queryRaw !== 'string') return null;
+      const query = queryRaw.trim().slice(0, SHISO_LIMITS.maxRecipeDiscoveryQueryChars);
+      if (query.length === 0) return null;
+      const maxRaw = rec['max_results'];
+      let maxResults: number | undefined;
+      if (maxRaw !== undefined) {
+        if (
+          typeof maxRaw !== 'number'
+          || !Number.isInteger(maxRaw)
+          || maxRaw < 1
+          || maxRaw > SHISO_LIMITS.maxRecipeDiscoveryResults
+        ) return null;
+        maxResults = maxRaw;
+      }
+      return {
+        tool,
+        query,
+        ...(maxResults !== undefined ? { max_results: maxResults } : {}),
+      };
+    }
+    case 'import_recipe': {
+      if (rec['tool'] !== undefined && rec['tool'] !== 'import_recipe') return null;
+      if (Object.keys(rec).some((key) => key !== 'tool' && !['candidate_id', 'url'].includes(key))) return null;
+      const hasCandidate = rec['candidate_id'] !== undefined;
+      const hasUrl = rec['url'] !== undefined;
+      if (hasCandidate === hasUrl) return null;
+      if (hasCandidate) {
+        const candidateRaw = rec['candidate_id'];
+        if (typeof candidateRaw !== 'string') return null;
+        const candidateId = candidateRaw.trim();
+        if (
+          candidateId.length === 0
+          || candidateId.length > SHISO_LIMITS.maxRecipeImportCandidateIdChars
+          || /[\u0000-\u001f\u007f]/.test(candidateId)
+        ) return null;
+        return { tool, candidate_id: candidateId };
+      }
+      const urlRaw = rec['url'];
+      if (typeof urlRaw !== 'string') return null;
+      const url = urlRaw.trim();
+      if (url.length === 0 || url.length > SHISO_LIMITS.maxRecipeImportUrlChars) return null;
+      if (/[\u0000-\u001f\u007f]/.test(url)) return null;
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        return null;
+      }
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.username || parsed.password) return null;
+      return { tool, url: parsed.href };
+    }
     case 'apply_ingredient_edits': {
       // H-2: structured, field-scoped ingredient edits. H-2S: a field is
       // USABLE only when it carries a real value — a `null` (the strict-schema
@@ -3680,7 +3771,7 @@ export async function runShisoTurn(
         : 0,
       // The collected findings are a second witness. A reset client counter
       // cannot make already-executed research disappear from the turn budget.
-      (body.collected ?? []).filter((finding) => finding.tool === 'research_culinary').length,
+      (body.collected ?? []).filter((finding) => finding.tool === 'research_culinary' || finding.tool === 'discover_recipes').length,
     ),
   };
 
@@ -4369,7 +4460,7 @@ export async function runShisoTurn(
         aiAttempted: true,
       };
     }
-    if (decision.tool === 'research_culinary') {
+    if (decision.tool === 'research_culinary' || decision.tool === 'discover_recipes') {
       if (used.research_calls_used >= SHISO_LIMITS.maxResearchCallsPerTurn) {
         return {
           ok: false,

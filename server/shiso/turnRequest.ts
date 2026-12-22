@@ -34,6 +34,9 @@ const KNOWN_CODES: ReadonlySet<string> = new Set([
   'correction_not_authorized','correction_requires_apply','no_save_owner','save_unavailable',
   'save_not_authorized','no_defensible_estimate','provider_error','timeout','unavailable',
   'cancelled','unsupported',
+  'recipe_discovery_unavailable','no_recipe_candidates','recipe_import_unavailable',
+  'recipe_import_rejected','recipe_url_not_authorized','candidate_not_found',
+  'existing_working_recipe','import_review_required',
 ]);
 
 const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
