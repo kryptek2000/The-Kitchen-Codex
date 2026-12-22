@@ -62,8 +62,16 @@ import {
 } from './shisoTaskEvidence';
 import { planDeterministicIngredientEdit } from '../core/shiso/deterministicEdit';
 import { classifySaveIntent } from '../core/shiso/saveAuthorization';
-import { classifyRecipeDiscoveryIntent } from '../core/shiso/recipeDiscoveryIntent';
-import { classifyTurnRestrictions, type ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
+import {
+  classifyRecipeDiscoveryIntent,
+  createRecipeDiscoveryObjective,
+  type ShisoRecipeDiscoveryObjective,
+} from '../core/shiso/recipeDiscoveryIntent';
+import {
+  classifyTurnRestrictions,
+  mergeTurnRestrictions,
+  type ShisoTurnRestrictions,
+} from '../core/shiso/turnRestrictions';
 import {
   sameCookingEvidenceBinding,
   type ShisoCookingEvidenceBinding,
@@ -1202,6 +1210,10 @@ export interface ShisoTurnDeps {
   readonly retry?: boolean;
   /** Application-produced note about unsaved working changes. */
   readonly workingStateNote?: string;
+  /** Trusted application-bound restrictions for the current objective turn. */
+  readonly turnRestrictions?: ShisoTurnRestrictions;
+  /** Trusted pending recipe-discovery objective confirmed by this follow-up. */
+  readonly recipeDiscoveryObjective?: ShisoRecipeDiscoveryObjective;
   /** Trusted UI policy; model prose cannot enable or override it. */
   readonly nutritionAuthority?: {
     readonly enabled: boolean;
@@ -1868,7 +1880,15 @@ export async function runShisoConversationTurn(
    * user message before model execution; the model cannot alter it.
    */
   const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
-  const turnRestrictions = classifyTurnRestrictions(trimmed);
+  const freshRecipeDiscoveryObjective = createRecipeDiscoveryObjective(trimmed);
+  const activeRecipeDiscoveryObjective = freshRecipeDiscoveryObjective
+    ?? deps.recipeDiscoveryObjective
+    ?? null;
+  const turnRestrictions = mergeTurnRestrictions(
+    classifyTurnRestrictions(trimmed),
+    deps.turnRestrictions,
+    activeRecipeDiscoveryObjective?.turn_restrictions,
+  );
   const readOnlyRelationshipSelectionBlocked = requestedVaultRelationshipMode(trimmed) !== null
     && !explicitlyRequestsRecipeSelection(trimmed);
   const restrictedToolContext = contextualToolContext(deps.toolContext, {
@@ -2019,6 +2039,9 @@ export async function runShisoConversationTurn(
    * user-facing failure report.
    */
   let evidenceRecoveryActive = false;
+  let discoveryRecoveryActive = false;
+  let discoveryRecoveryAttempts = 0;
+  const MAX_RECIPE_DISCOVERY_RECOVERY_ATTEMPTS = 2;
   let relationshipInvestigationFailed = false;
   const attemptedRecipeReadIds = new Set<string>();
   // Read only the turn-start context snapshot here. Calling the live Vault
@@ -2046,6 +2069,66 @@ export async function runShisoConversationTurn(
       attemptedRecipeReadIds,
     });
   };
+  type RecipeDiscoveryObjectiveGap =
+    | { readonly kind: 'discover' }
+    | { readonly kind: 'import'; readonly candidate_ids: readonly string[] };
+
+  const candidateIdsFromDiscoveryObservation = (outcome: ShisoObservation): string[] => {
+    if (!outcome.ok || outcome.tool !== 'discover_recipes') return [];
+    const candidates = Array.isArray(outcome.data['candidates']) ? outcome.data['candidates'] : [];
+    const ids: string[] = [];
+    for (const entry of candidates) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const id = (entry as Record<string, unknown>)['candidate_id'];
+      if (typeof id === 'string' && id.length > 0 && !ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  };
+
+  const currentRecipeDiscoveryGap = (): RecipeDiscoveryObjectiveGap | null => {
+    const objective = activeRecipeDiscoveryObjective;
+    if (objective === null) return null;
+    const tools = currentAvailableTools();
+    const discoveryAttempt = [...attempts].reverse().find((entry) => entry.tool === 'discover_recipes');
+    const importAttempt = [...attempts].reverse().find((entry) => entry.tool === 'import_recipe');
+    if (objective.intent.requiresImport) {
+      if (importAttempt !== undefined) return null;
+      if (objective.intent.requiresDiscovery) {
+        if (discoveryAttempt === undefined) {
+          return tools.includes('discover_recipes') ? Object.freeze({ kind: 'discover' }) : null;
+        }
+        if (!discoveryAttempt.observation.ok) return null;
+        const ids = candidateIdsFromDiscoveryObservation(discoveryAttempt.observation);
+        if (ids.length === 0 || !tools.includes('import_recipe')) return null;
+        return Object.freeze({ kind: 'import', candidate_ids: Object.freeze(ids.slice(0, 4)) });
+      }
+      return tools.includes('import_recipe') ? Object.freeze({ kind: 'import', candidate_ids: Object.freeze([]) }) : null;
+    }
+    if (objective.intent.requiresDiscovery) {
+      if (discoveryAttempt !== undefined) return null;
+      return tools.includes('discover_recipes') ? Object.freeze({ kind: 'discover' }) : null;
+    }
+    return null;
+  };
+
+  const formatRecipeDiscoveryGap = (gap: RecipeDiscoveryObjectiveGap): string => {
+    if (gap.kind === 'discover') {
+      return 'Active recipe-discovery objective is not complete: no discover_recipes observation exists yet. Call discover_recipes now with a query matching the owner request; do not offer, plan or promise. If the capability fails, report that observed result.';
+    }
+    const ids = gap.candidate_ids.length > 0 ? ` Candidate ids: ${gap.candidate_ids.join(', ')}.` : '';
+    return `The requested recipe import has not run yet. Choose the appropriate candidate or owner URL and call import_recipe now; do not merely offer or promise.${ids} Import is unsaved unless the current owner instruction explicitly authorizes saving.`;
+  };
+
+  const discoveryTerminalFailureText = (gap: RecipeDiscoveryObjectiveGap): string => {
+    if (gap.kind === 'discover') {
+      return 'I did not run the requested web recipe discovery because the selected model returned no executable discovery capability request. No search, candidate, recipe import or Vault write was performed. You can retry, or choose a model with the mounted recipe discovery capability.';
+    }
+    const discoveryRan = attempts.some((entry) => entry.tool === 'discover_recipes' && entry.observation.ok);
+    return discoveryRan
+      ? 'Recipe discovery returned candidates, but I did not run the requested recipe import because the selected model returned no executable import capability request. No working recipe was created and nothing was saved. You can retry, or choose a model with the mounted recipe import capability.'
+      : 'I did not run the requested recipe import because the selected model returned no executable import capability request. No working recipe was created and nothing was saved. You can retry, or choose a model with the mounted recipe import capability.';
+  };
+
   const noteEvidenceToolOutcome = (args: ShisoToolArgs, outcome: ShisoObservation): void => {
     if (args.tool === 'get_vault_recipe') attemptedRecipeReadIds.add(args.recipe_id);
     if (outcome.ok) return;
@@ -3023,10 +3106,16 @@ export async function runShisoConversationTurn(
 
     const activeEvidenceGap = evidenceRecoveryActive ? currentEvidenceGap() : null;
     if (evidenceRecoveryActive && activeEvidenceGap === null) evidenceRecoveryActive = false;
+    const activeDiscoveryGap = discoveryRecoveryActive ? currentRecipeDiscoveryGap() : null;
+    if (discoveryRecoveryActive && activeDiscoveryGap === null) discoveryRecoveryActive = false;
+    const continuationGap = [
+      activeEvidenceGap !== null ? formatShisoTaskEvidenceGap(activeEvidenceGap) : '',
+      activeDiscoveryGap !== null ? formatRecipeDiscoveryGap(activeDiscoveryGap) : '',
+    ].filter(Boolean).join(' ').slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars);
     const continuation = buildShisoContinuation(
       working,
       deps.workingStateNote,
-      activeEvidenceGap !== null ? formatShisoTaskEvidenceGap(activeEvidenceGap) : undefined,
+      continuationGap.length > 0 ? continuationGap : undefined,
     );
     const taskFacts = serializeShisoTaskEvidence(taskEvidence);
     const body: ShisoTurnRequestBody = {
@@ -3573,6 +3662,31 @@ export async function runShisoConversationTurn(
       : '';
     evidenceRecoveryActive = false;
 
+    // KCI-01-F2: an unambiguous authorized recipe discovery/import objective is
+    // complete only after the applicable capability actually ran (successfully
+    // or with an observed failure). A conversational offer or promise is not an
+    // operation receipt; continue the same bounded turn with an application
+    // requirement, then fail truthfully instead of accepting the promise.
+    const discoveryGap = activeRecipeDiscoveryObjective !== null ? currentRecipeDiscoveryGap() : null;
+    if (discoveryGap === null) {
+      discoveryRecoveryActive = false;
+    } else {
+      const canRecover = !sendFinalize
+        && discoveryRecoveryAttempts < MAX_RECIPE_DISCOVERY_RECOVERY_ATTEMPTS
+        && modelInvocations < SHISO_LIMITS.maxModelInvocationsPerTurn
+        && toolCalls < SHISO_LIMITS.maxToolCallsPerTurn
+        && executionAttemptsRemaining !== 0;
+      if (canRecover) {
+        discoveryRecoveryActive = true;
+        discoveryRecoveryAttempts += 1;
+        continue;
+      }
+      discoveryRecoveryActive = false;
+    }
+    const discoveryTerminalFailure = discoveryGap !== null && !discoveryRecoveryActive
+      ? discoveryTerminalFailureText(discoveryGap)
+      : null;
+
     // A model cannot override the observed correction outcome with a success claim.
     // If the CURRENT user message explicitly authorizes saving but the model
     // replied without calling Save, finish the EXISTING Apply/Save transaction
@@ -3581,7 +3695,9 @@ export async function runShisoConversationTurn(
     let saveFallbackText: string | null = null;
     const successfulImportThisTurn = attempts.some((entry) =>
       entry.tool === 'import_recipe' && entry.observation.ok === true);
-    const discoveryImportSaveRequested = classifyRecipeDiscoveryIntent(trimmed).saveToVault
+    const discoveryIntentForSave = activeRecipeDiscoveryObjective?.intent
+      ?? classifyRecipeDiscoveryIntent(trimmed);
+    const discoveryImportSaveRequested = discoveryIntentForSave.saveToVault
       && successfulImportThisTurn;
     const saveRequested = (classifySaveIntent(trimmed).authorized || discoveryImportSaveRequested)
       && deps.toolContext.recipe !== null
@@ -3683,7 +3799,9 @@ export async function runShisoConversationTurn(
     const objectiveGapText = objectiveGapReport();
     const observedTexts = [observedFailureText, applyWithoutSaveText, objectiveGapText]
       .filter((part): part is string => part !== null);
-    let text = saveFallbackText !== null
+    let text = discoveryTerminalFailure !== null
+      ? [discoveryTerminalFailure, ...observedTexts].join('\n\n')
+      : saveFallbackText !== null
       ? [saveFallbackText, ...observedTexts].join('\n\n')
       : observedTexts.length > 0
         ? observedTexts.join('\n\n')

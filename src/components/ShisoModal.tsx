@@ -192,7 +192,14 @@ import {
   type ShisoImportedRecipeOrigin,
   type ShisoImportedRecipeState,
 } from '../application/recipeImport';
-import { classifyRecipeDiscoveryIntent } from '../core/shiso/recipeDiscoveryIntent';
+import {
+  classifyRecipeDiscoveryIntent,
+  createRecipeDiscoveryObjective,
+  createRecipeDiscoveryObjectiveFromIntent,
+  isRecipeDiscoveryConfirmation,
+  type ShisoRecipeDiscoveryObjective,
+} from '../core/shiso/recipeDiscoveryIntent';
+import { mergeTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
   classifyAuthorMismatchAcceptance,
   evaluateRequestedAuthorIdentity,
@@ -707,6 +714,14 @@ interface DiscoveryCandidateRegistryEntry {
 }
 
 interface PendingAuthorMismatch extends ShisoAuthorMismatchOffer {
+  readonly conversationKey: string;
+  readonly generation: number;
+  readonly vaultScope: string;
+  readonly lifecycle: string;
+}
+
+interface PendingRecipeDiscoveryObjective {
+  readonly objective: ShisoRecipeDiscoveryObjective;
   readonly conversationKey: string;
   readonly generation: number;
   readonly vaultScope: string;
@@ -1588,6 +1603,8 @@ export function ShisoModal({
   const discoveryCandidatesRef = useRef<Map<string, DiscoveryCandidateRegistryEntry>>(new Map());
   const pendingAuthorMismatchRef = useRef<PendingAuthorMismatch | null>(null);
   const turnAuthorMismatchAcceptanceRef = useRef<ShisoAuthorMismatchAcceptance | null>(null);
+  const pendingRecipeDiscoveryObjectiveRef = useRef<PendingRecipeDiscoveryObjective | null>(null);
+  const activeRecipeDiscoveryObjectiveRef = useRef<ShisoRecipeDiscoveryObjective | null>(null);
   const activeTurnUserMessageRef = useRef('');
   const flushCreationDraftRef = useRef<() => void>(() => {});
   const networkRef = useRef(network);
@@ -2355,6 +2372,8 @@ export function ShisoModal({
     discoveryCandidatesRef.current.clear();
     pendingAuthorMismatchRef.current = null;
     turnAuthorMismatchAcceptanceRef.current = null;
+    pendingRecipeDiscoveryObjectiveRef.current = null;
+    activeRecipeDiscoveryObjectiveRef.current = null;
     activeTurnUserMessageRef.current = '';
     setConversation(initialShisoConversation());
     setEntries([]);
@@ -2434,6 +2453,8 @@ export function ShisoModal({
     discoveryCandidatesRef.current.clear();
     pendingAuthorMismatchRef.current = null;
     turnAuthorMismatchAcceptanceRef.current = null;
+    pendingRecipeDiscoveryObjectiveRef.current = null;
+    activeRecipeDiscoveryObjectiveRef.current = null;
     if (settings !== undefined && leaving !== null && leaving.saveStatus !== 'saved') {
       const fields = draftEditorFields(leaving.draft);
       void saveShisoCreationDraft(settings, conversationKey, oldScope, {
@@ -2469,6 +2490,8 @@ export function ShisoModal({
     discoveryCandidatesRef.current.clear();
     pendingAuthorMismatchRef.current = null;
     turnAuthorMismatchAcceptanceRef.current = null;
+    pendingRecipeDiscoveryObjectiveRef.current = null;
+    activeRecipeDiscoveryObjectiveRef.current = null;
   }, [liveVaultLifecycleId, draftVaultScope]);
   useEffect(() => {
     if (!busyRef.current) return;
@@ -2879,7 +2902,8 @@ export function ShisoModal({
     };
     const requestedAuthor = turnAuthorMismatchAcceptanceRef.current?.accepted
       ? undefined
-      : parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name;
+      : activeRecipeDiscoveryObjectiveRef.current?.requested_author
+        ?? parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name;
     const result = await requestRecipeDiscovery({
       network,
       query,
@@ -2968,7 +2992,9 @@ export function ShisoModal({
     // acceptance is excluded so it cannot rewrite the originating constraint.
     const turnRequestedAuthor = turnAuthorMismatchAcceptanceRef.current?.accepted
       ? null
-      : parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name ?? null;
+      : activeRecipeDiscoveryObjectiveRef.current?.requested_author
+        ?? parseRequestedRecipeAuthor(activeTurnUserMessageRef.current)?.display_name
+        ?? null;
 
     let targetUrl: string | null = null;
     let originCandidate: DiscoveryCandidateRegistryEntry | undefined;
@@ -5038,8 +5064,6 @@ export function ShisoModal({
     // Current-turn restrictions are derived from the raw owner message before
     // any model work. A no-Vault instruction also prevents the UI/tool context
     // from reading the selected Vault recipe as a fallback.
-    const turnRestrictions = classifyTurnRestrictions(message);
-    prohibitVaultAccessRef.current = turnRestrictions.prohibitVaultAccess;
     activeTurnUserMessageRef.current = message;
     const pendingMismatchAtSend = pendingAuthorMismatchRef.current;
     const pendingMismatchScoped = pendingMismatchAtSend !== null
@@ -5054,9 +5078,50 @@ export function ShisoModal({
       ? mismatchAcceptanceAtSend
       : null;
     const baseRecipeDiscoveryIntent = classifyRecipeDiscoveryIntent(message);
-    const recipeDiscoveryIntent = mismatchAcceptanceAtSend?.accepted
-      ? { ...baseRecipeDiscoveryIntent, requested: true, reason: 'explicit_different_author_acceptance' }
-      : baseRecipeDiscoveryIntent;
+    const mismatchAcceptanceIntent = mismatchAcceptanceAtSend?.accepted
+      ? {
+          ...baseRecipeDiscoveryIntent,
+          requested: true,
+          requiresDiscovery: false,
+          requiresImport: true,
+          reason: 'explicit_different_author_acceptance',
+        }
+      : null;
+    const freshRecipeDiscoveryObjective = createRecipeDiscoveryObjective(message)
+      ?? (mismatchAcceptanceIntent !== null
+        ? createRecipeDiscoveryObjectiveFromIntent(message, mismatchAcceptanceIntent)
+        : null);
+    const pendingObjectiveAtSend = pendingRecipeDiscoveryObjectiveRef.current;
+    const pendingObjectiveScoped = pendingObjectiveAtSend !== null
+      && pendingObjectiveAtSend.conversationKey === conversationKey
+      && pendingObjectiveAtSend.generation === conversationGenerationRef.current
+      && pendingObjectiveAtSend.vaultScope === draftVaultScopeRef.current
+      && pendingObjectiveAtSend.lifecycle === liveVaultLifecycle();
+    const discoveryConfirmation = pendingObjectiveScoped
+      && freshRecipeDiscoveryObjective === null
+      && isRecipeDiscoveryConfirmation(message);
+    const activeRecipeDiscoveryObjective = freshRecipeDiscoveryObjective
+      ?? (discoveryConfirmation ? pendingObjectiveAtSend.objective : null);
+    const recipeDiscoveryIntent = activeRecipeDiscoveryObjective?.intent
+      ?? mismatchAcceptanceIntent
+      ?? baseRecipeDiscoveryIntent;
+    const turnRestrictions = mergeTurnRestrictions(
+      classifyTurnRestrictions(message),
+      activeRecipeDiscoveryObjective?.turn_restrictions,
+    );
+    prohibitVaultAccessRef.current = turnRestrictions.prohibitVaultAccess;
+    activeRecipeDiscoveryObjectiveRef.current = activeRecipeDiscoveryObjective;
+    if (activeRecipeDiscoveryObjective !== null) {
+      pendingRecipeDiscoveryObjectiveRef.current = {
+        objective: activeRecipeDiscoveryObjective,
+        conversationKey,
+        generation: conversationGenerationRef.current,
+        vaultScope: draftVaultScopeRef.current,
+        lifecycle: liveVaultLifecycle(),
+      };
+    } else if (pendingRecipeDiscoveryObjectiveRef.current !== null) {
+      pendingRecipeDiscoveryObjectiveRef.current = null;
+    }
     // Creation-specific image/save intent is derived from the raw user message
     // and any application-owned save-specific offer recorded for the immediately
     // preceding assistant reply. It is trusted application state, never model
@@ -5858,6 +5923,9 @@ export function ShisoModal({
     });
 
     const turnWorkingStateNote = [
+      activeRecipeDiscoveryObjective !== null && discoveryConfirmation
+        ? `The owner's current message confirms the active recipe discovery objective from: "${activeRecipeDiscoveryObjective.original_message.slice(0, 160)}". Execute the mounted discovery/import capabilities now; do not ask permission, offer or merely promise.${turnRestrictions.prohibitSave ? ' Saving is not authorized; import only into an unsaved working recipe.' : ''}`
+        : '',
       workingStateNote,
       imageGrantTarget !== null
         ? imageGrantAuthorized
@@ -6067,6 +6135,8 @@ export function ShisoModal({
           return requestKitchenApproval(task, turnId);
         },
         ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
+        ...(activeRecipeDiscoveryObjective !== null ? { recipeDiscoveryObjective: activeRecipeDiscoveryObjective } : {}),
+        turnRestrictions,
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
@@ -6090,6 +6160,7 @@ export function ShisoModal({
     if (!isCurrentTurn()) {
       cancelPendingKitchenApproval(turnId);
       cancelPendingImageLocalizationApproval(turnId);
+      activeRecipeDiscoveryObjectiveRef.current = null;
       if (isCurrentConversationTurn() && activeTurnVaultRef.current === turnVaultState) {
         activeTurnVaultRef.current = null;
         setBusy(false);
@@ -6104,6 +6175,7 @@ export function ShisoModal({
     if (outcome.cancelled) {
       cancelPendingKitchenApproval(turnId);
       cancelPendingImageLocalizationApproval(turnId);
+      activeRecipeDiscoveryObjectiveRef.current = null;
       if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
       setBusy(false);
       setCompletionPulse(false);
@@ -6116,6 +6188,20 @@ export function ShisoModal({
     }
     cancelPendingKitchenApproval(turnId);
     cancelPendingImageLocalizationApproval(turnId);
+    if (activeRecipeDiscoveryObjective !== null) {
+      const terminalTool = activeRecipeDiscoveryObjective.intent.requiresImport ? 'import_recipe' : 'discover_recipes';
+      if (outcome.toolsUsed.includes(terminalTool)) {
+        const pendingObjective = pendingRecipeDiscoveryObjectiveRef.current;
+        if (
+          pendingObjective !== null
+          && pendingObjective.objective === activeRecipeDiscoveryObjective
+          && pendingObjective.conversationKey === turnKey
+        ) {
+          pendingRecipeDiscoveryObjectiveRef.current = null;
+        }
+      }
+    }
+    activeRecipeDiscoveryObjectiveRef.current = null;
     setConversation(outcome.state);
     setBusy(false);
     if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
