@@ -1330,8 +1330,11 @@ describe('SHISO — bounded conversational turn against the real route', () => {
       'find me a popular recipe on the web for a mexican type of soup',
     );
     expect(outcome.ok).toBe(true);
-    expect(outcome.message).toContain('External research is not available');
-    expect(outcome.message).toContain('I could not complete the requested step. Nothing was changed.');
+    // KCI-01-F3: an unambiguous web recipe-discovery request executes through
+    // the application-owned discovery workflow and reports the missing mounted
+    // capability accurately instead of accepting a model prose reply.
+    expect(outcome.message).toMatch(/Web recipe discovery is not available|External research is not available/i);
+    expect(outcome.message).toContain('No search or recipe import was performed.');
     // Read-only work must not inherit Apply/Save/write failure language.
     expect(outcome.message).not.toMatch(/write operation/i);
     expect(outcome.message).not.toMatch(/ingredient change/i);

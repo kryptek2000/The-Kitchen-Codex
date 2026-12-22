@@ -25,12 +25,42 @@ export interface ShisoRecipeDiscoveryIntent {
 
 export const RECIPE_DISCOVERY_OBJECTIVE_VERSION = 'shiso_recipe_discovery_objective_v1' as const;
 
+export interface ShisoRecipeDiscoveryImportTarget {
+  readonly candidate_id?: string;
+  readonly url?: string;
+}
+
 export interface ShisoRecipeDiscoveryObjective {
   readonly version: typeof RECIPE_DISCOVERY_OBJECTIVE_VERSION;
   readonly original_message: string;
   readonly intent: ShisoRecipeDiscoveryIntent;
   readonly requested_author?: string;
   readonly turn_restrictions: ShisoTurnRestrictions;
+  /** Application-owned target for an already-recorded author-mismatch acceptance. */
+  readonly import_target?: ShisoRecipeDiscoveryImportTarget;
+}
+
+function boundedImportTarget(raw: ShisoRecipeDiscoveryImportTarget | undefined): ShisoRecipeDiscoveryImportTarget | undefined {
+  if (raw === undefined) return undefined;
+  const candidateId = typeof raw.candidate_id === 'string' ? raw.candidate_id.trim() : '';
+  const urlRaw = typeof raw.url === 'string' ? raw.url.trim() : '';
+  if ((candidateId.length > 0) === (urlRaw.length > 0)) return undefined;
+  if (candidateId.length > 0) {
+    if (
+      candidateId.length > 200
+      || /[\u0000-\u001f\u007f]/.test(candidateId)
+    ) return undefined;
+    return Object.freeze({ candidate_id: candidateId });
+  }
+  if (urlRaw.length === 0 || urlRaw.length > 2048) return undefined;
+  try {
+    const parsed = new URL(urlRaw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.hostname || parsed.username || parsed.password) return undefined;
+    return Object.freeze({ url: parsed.href });
+  } catch {
+    return undefined;
+  }
 }
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/i;
@@ -119,16 +149,20 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
 export function createRecipeDiscoveryObjectiveFromIntent(
   message: string,
   intent: ShisoRecipeDiscoveryIntent,
+  importTarget?: ShisoRecipeDiscoveryImportTarget,
 ): ShisoRecipeDiscoveryObjective | null {
   const text = normalized(message);
   if (!text || !intent.requested) return null;
   const author = parseRequestedRecipeAuthor(text);
+  const target = boundedImportTarget(importTarget);
+  if (importTarget !== undefined && target === undefined) return null;
   return Object.freeze({
     version: RECIPE_DISCOVERY_OBJECTIVE_VERSION,
     original_message: text.slice(0, 4000),
     intent: Object.freeze({ ...intent }),
     ...(author ? { requested_author: author.display_name } : {}),
     turn_restrictions: classifyTurnRestrictions(text),
+    ...(target ? { import_target: target } : {}),
   });
 }
 
@@ -147,7 +181,7 @@ export function createRecipeDiscoveryObjective(message: string): ShisoRecipeDisc
   return createRecipeDiscoveryObjectiveFromIntent(text, intent);
 }
 
-const CONFIRMATION_PATTERN = /^(?:please\s+)?(?:(?:yes|ok(?:ay)?)[,\s]+)?(?:go\s+ahead|go\s+for\s+it|do\s+it|do\s+that|please\s+do|get\s+it\s+done|make\s+it\s+happen|proceed|continue)(?:\s+(?:and\s+)?(?:do\s+it|proceed))?(?:\s+(?:right\s+now|now))?(?:[\s,.!]+(?:please|thanks|thank\s+you))?[.!]*$/i;
+const CONFIRMATION_PATTERN = /^(?:please\s+)?(?:(?:yes|ok(?:ay)?)[,\s]+)?(?:go\s+ahead|go\s+for\s+it|do\s+it|do\s+that|please\s+do|get\s+it\s+done|make\s+it\s+happen|proceed|continue|retry(?:\s+(?:that|it|now|again))?|try\s+(?:that\s+|it\s+)?again)(?:\s+(?:and\s+)?(?:do\s+it|proceed))?(?:\s+(?:right\s+now|now|again))?(?:[\s,.!]+(?:please|thanks|thank\s+you))?[.!]*$/i;
 const CONFIRMATION_QUESTION = /\?|\b(?:should|could|would|will|can|may)\s+(?:i|we|you)\b/i;
 const CONFIRMATION_NEGATION = /\b(?:do\s+not|don['’]?t|dont|never|cancel|stop|wait|hold\s+off)\b/i;
 const CONFIRMATION_CONDITIONAL = /\b(?:if|unless|maybe|perhaps|possibly|might|not\s+sure|later)\b/i;

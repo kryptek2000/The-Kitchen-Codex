@@ -103,7 +103,7 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
     expect(prompt).toContain('import_recipe');
   });
 
-  it('parses bounded discovery/import arguments and refuses unknown or malformed forms', () => {
+  it('parses bounded discovery/import arguments and refuses malformed forms without empty salvage', () => {
     const discover = parseShisoDecision({
       kind: 'tool_request',
       tool: 'discover_recipes',
@@ -138,13 +138,13 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
       { query: 'lasagna', max_results: 6 },
       { query: 'lasagna', rollout: true },
       { query: '' },
+      {},
+      { query: { text: 'lasagna' } },
     ]) {
-      const decision = parseShisoDecision({ kind: 'tool_request', tool: 'discover_recipes', args: malformed });
-      expect(decision?.kind).toBe('tool_request');
-      if (decision?.kind !== 'tool_request') continue;
-      // Invalid args preserve the tool identity for a precise browser refusal.
-      expect(decision.tool).toBe('discover_recipes');
-      expect(decision.args).toEqual({ tool: 'discover_recipes', query: '' });
+      // KCI-01-F3: malformed discovery arguments are NOT salvaged into an
+      // executable empty-query request. The application objective workflow
+      // repairs them using trusted owner intent.
+      expect(parseShisoDecision({ kind: 'tool_request', tool: 'discover_recipes', args: malformed })).toBeNull();
     }
     for (const malformed of [
       {},
@@ -155,11 +155,7 @@ describe('KCI-01 — SHISO recipe discovery and import tools', () => {
       { candidate_id: 'x'.repeat(201) },
       { url: 'https://example.test/recipe', extra: true },
     ]) {
-      const decision = parseShisoDecision({ kind: 'tool_request', tool: 'import_recipe', args: malformed });
-      expect(decision?.kind).toBe('tool_request');
-      if (decision?.kind !== 'tool_request') continue;
-      expect(decision.tool).toBe('import_recipe');
-      expect(decision.args).toEqual({ tool: 'import_recipe' });
+      expect(parseShisoDecision({ kind: 'tool_request', tool: 'import_recipe', args: malformed })).toBeNull();
     }
   });
 

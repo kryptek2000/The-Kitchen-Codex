@@ -65,6 +65,7 @@ function extractedRecipe(overrides: Record<string, unknown> = {}) {
 
 interface ScriptOptions {
   readonly offerCount: number;
+  readonly failDiscoveryCount?: number;
   readonly attemptSaveAfterImport?: boolean;
   readonly recipeOverrides?: Record<string, unknown>;
   readonly discoveryQuery?: string;
@@ -127,6 +128,18 @@ function scriptedNetwork(options: ScriptOptions) {
         const requestedAuthor = typeof record['requested_author'] === 'string'
           ? record['requested_author']
           : undefined;
+        if (state.discoveryCalls.length <= (options.failDiscoveryCount ?? 0)) {
+          return {
+            status: 200,
+            ok: true,
+            data: {
+              ok: false,
+              code: 'WEB_RESEARCH_UNAVAILABLE',
+              message: 'Web recipe discovery is temporarily unavailable. No candidate was imported or saved.',
+              ai_attempted: true,
+            },
+          };
+        }
         return {
           status: 200,
           ok: true,
@@ -301,11 +314,13 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     await waitFor(() => expect(savedRequests).toHaveLength(1));
     expect(state.discoveryCalls).toHaveLength(1);
     expect(state.discoveryCalls[0]).toMatchObject({
-      query: 'Bobby Flay recipe',
+      query: 'recipe by Bobby Flay',
       requested_author: 'Bobby Flay',
     });
     expect(state.grabCalls).toHaveLength(1);
-    expect(state.turnCalls.length).toBeGreaterThanOrEqual(4);
+    // KCI-01-F3: the model's offer is replaced by the deterministic
+    // application-owned workflow; it does not coordinate later tool turns.
+    expect(state.turnCalls).toHaveLength(1);
     expect(files.size).toBe(1);
     const markdown = Array.from(files.values())[0]!;
     expect(markdown).toContain(`source_url: ${SOURCE_URL}`);
@@ -316,9 +331,10 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     expect(saved.textContent).not.toContain('Would you like me to search');
   });
 
-  it('preserves the reproduction 2 review objective across "do it", keeps the recipe unsaved, and blocks a model save attempt', async () => {
+  it('preserves the reproduction 2 review objective across a failed turn and "do it", keeps the recipe unsaved, and blocks a model save attempt', async () => {
     const { network, state } = scriptedNetwork({
       offerCount: 3,
+      failDiscoveryCount: 1,
       attemptSaveAfterImport: true,
       discoveryQuery: 'Gordon Ramsay chicken recipe',
     });
@@ -328,11 +344,12 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
 
     await send('Find a Gordon Ramsay chicken recipe online and import it for review. Don\'t save it yet.');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    expect(state.discoveryCalls).toHaveLength(0);
+    expect(state.discoveryCalls).toHaveLength(1);
     expect(state.grabCalls).toHaveLength(0);
     expect(savedRequests).toHaveLength(0);
     expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
-    expect(document.body.textContent).toMatch(/did not run the requested web recipe discovery/i);
+    expect(document.body.textContent).toMatch(/temporarily unavailable/i);
+    expect(document.body.textContent).toMatch(/No candidate was imported/i);
     expect(document.body.textContent).not.toMatch(/Would you like me to search/i);
 
     await send('do it');
@@ -345,8 +362,8 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     });
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
 
-    expect(state.discoveryCalls).toHaveLength(1);
-    expect(state.discoveryCalls[0]).toMatchObject({
+    expect(state.discoveryCalls).toHaveLength(2);
+    expect(state.discoveryCalls[1]).toMatchObject({
       query: 'Gordon Ramsay chicken recipe',
       requested_author: 'Gordon Ramsay',
     });
@@ -362,6 +379,7 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
   it('continues an authorized import-to-Vault objective across "go ahead" and saves canonically', async () => {
     const { network, state } = scriptedNetwork({
       offerCount: 3,
+      failDiscoveryCount: 1,
       discoveryQuery: 'Bobby Flay recipe',
       recipeOverrides: {
         author: 'Bobby Flay',
@@ -376,11 +394,13 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     await send('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     expect(savedRequests).toHaveLength(0);
-    expect(state.discoveryCalls).toHaveLength(0);
+    expect(state.discoveryCalls).toHaveLength(1);
+    expect(document.body.textContent).toMatch(/temporarily unavailable/i);
 
     await send('go ahead');
     await waitFor(() => expect(savedRequests).toHaveLength(1));
-    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Bobby Flay' });
+    expect(state.discoveryCalls).toHaveLength(2);
+    expect(state.discoveryCalls[1]).toMatchObject({ requested_author: 'Bobby Flay' });
     expect(state.grabCalls).toHaveLength(1);
     expect(files.size).toBe(1);
     const markdown = Array.from(files.values())[0]!;
@@ -393,6 +413,7 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
   it('preserves F1 author verification when the active objective continues on "do it"', async () => {
     const { network, state } = scriptedNetwork({
       offerCount: 3,
+      failDiscoveryCount: 1,
       discoveryQuery: 'Bobby Flay recipe',
       recipeOverrides: {
         author: 'Chef Example',
@@ -405,7 +426,8 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     fireEvent.click(screen.getByText('open global'));
     await send('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
     await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
-    expect(state.discoveryCalls).toHaveLength(0);
+    expect(state.discoveryCalls).toHaveLength(1);
+    expect(document.body.textContent).toMatch(/temporarily unavailable/i);
 
     await send('do it');
     await waitFor(() => {
@@ -415,7 +437,8 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
         && observation['code'] === 'recipe_author_mismatch');
       expect(rejected).toBe(true);
     });
-    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Bobby Flay' });
+    expect(state.discoveryCalls).toHaveLength(2);
+    expect(state.discoveryCalls[1]).toMatchObject({ requested_author: 'Bobby Flay' });
     expect(state.grabCalls).toHaveLength(1);
     expect(savedRequests).toHaveLength(0);
     expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
