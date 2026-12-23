@@ -295,7 +295,15 @@ export interface ShisoToolContext {
     readonly candidateId?: string;
     readonly url?: string;
     readonly signal?: AbortSignal;
+    /** Automated discovery requires a complete extraction; manual imports may preserve incomplete drafts. */
+    readonly requireComplete?: boolean;
   }) => Promise<ShisoRecipeImportOutcome>) | undefined;
+  /**
+   * Application-owned policy flag for automated candidate imports. Never
+   * model-supplied; when true the import port rejects incomplete extractions so
+   * bounded fallback can try the next cited candidate.
+   */
+  readonly requireCompleteRecipeImport?: boolean | undefined;
   /** Accepts prepared contributions into the UNSAVED working review. */
   readonly acceptNutritionContributions?:
     | ((contributions: ReadonlyArray<AiNutrientContribution>, supplements?: ReadonlyArray<AiNutrientSupplement>) => boolean)
@@ -3465,6 +3473,11 @@ const IMPORT_TOOL_FAILURE_CODES: ReadonlySet<ShisoObservationFailureCode> = new 
   'operation_prohibited',
   'recipe_import_unavailable',
   'recipe_import_rejected',
+  'recipe_source_blocked',
+  'recipe_source_unavailable',
+  'recipe_source_unsupported',
+  'recipe_provider_failure',
+  'incomplete_extraction',
   'recipe_url_not_authorized',
   'candidate_not_found',
   'existing_working_recipe',
@@ -3521,6 +3534,7 @@ async function importRecipe(
       ...(candidateId.length > 0 ? { candidateId } : {}),
       ...(url ? { url } : {}),
       ...(signal !== undefined ? { signal } : {}),
+      ...(ctx.requireCompleteRecipeImport === true ? { requireComplete: true } : {}),
     });
   } catch {
     return fail(

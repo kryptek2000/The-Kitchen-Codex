@@ -907,9 +907,22 @@ function mergeCardIntoResult(
     merged.ingredients = cardIngredients.ingredients;
     merged.ingredientChoices = cardIngredients.ingredientChoices;
     merged.extractionMethod = `${result.extractionMethod || "json-ld"}+recipe-card:${card.kind}`;
-  } else if (merged.ingredients.length === 0 && cardIngredients.ingredients.length > 0) {
+  } else if (
+    cardIngredients.ingredients.length > 0
+    && (
+      merged.ingredients.length === 0
+      // A visible semantic recipe section can carry authored quantities,
+      // preparation and section notes that a sparse JSON-LD ingredient list
+      // omits. Prefer those authored lines when no structured alternative
+      // choices were declared.
+      || card.kind === "semantic"
+    )
+  ) {
     merged.ingredients = cardIngredients.ingredients;
-    merged.extractionMethod = `${result.extractionMethod || "json-ld"}+recipe-card:${card.kind}`;
+    merged.ingredientChoices = undefined;
+    if (!String(merged.extractionMethod || "").includes(`recipe-card:${card.kind}`)) {
+      merged.extractionMethod = `${result.extractionMethod || "json-ld"}+recipe-card:${card.kind}`;
+    }
   }
 
   const cardSteps = selectInstructionSteps(
@@ -919,7 +932,9 @@ function mergeCardIntoResult(
   );
   if (merged.instructions.length === 0 && cardSteps.length > 0) {
     merged.instructions = cardSteps.map((text, index) => ({ stepNumber: index + 1, text }));
-    merged.extractionMethod = `${result.extractionMethod || "json-ld"}+recipe-card:${card.kind}`;
+    if (!String(merged.extractionMethod || "").includes(`recipe-card:${card.kind}`)) {
+      merged.extractionMethod = `${result.extractionMethod || "json-ld"}+recipe-card:${card.kind}`;
+    }
   }
 
   if (!merged.description) {

@@ -1,5 +1,5 @@
 /**
- * KCI-01-F3 — authoritative application-owned recipe discovery/import workflow.
+ * KCI-01-F3/F4 — authoritative application-owned recipe discovery/import workflow.
  *
  * The validated objective owns WHAT must happen; the mounted application ports
  * own HOW it executes (real discovery transport, existing Recipe Grabber import,
@@ -7,15 +7,17 @@
  * interpret intent and choose a candidate through valid tool requests, but it
  * is never required to coordinate, complete or truthfully report the workflow.
  *
- * This module performs no network, filesystem or persistence operation itself;
- * every capability call goes through `execute` (the existing closed tool
- * executor), and every result in the report is an actual observation receipt.
+ * KCI-01-F4 adds bounded automatic candidate fallback, persisted per-candidate
+ * attempt outcomes across retries, source-diverse selection and one bounded
+ * refined discovery round when an explicit retry has exhausted cited leads.
+ * Every result in the report is an actual observation receipt.
  */
 
-import type {
-  ShisoObservation,
-  ShisoRecipeDiscoveryCandidate,
-  ShisoToolArgs,
+import {
+  SHISO_LIMITS,
+  type ShisoObservation,
+  type ShisoRecipeDiscoveryCandidate,
+  type ShisoToolArgs,
 } from '../core/shiso/protocol';
 import {
   requestsRandomRecipeSelection,
@@ -23,16 +25,24 @@ import {
 } from '../core/shiso/recipeDiscoveryIntent';
 import type { ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
+  RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS,
   buildRecipeDiscoveryQuery,
+  buildRefinedRecipeDiscoveryQuery,
   emptyShisoRecipeDiscoveryProgress,
+  isRetryableRecipeDiscoveryAttemptOutcome,
   parseShisoRecipeDiscoveryProgress,
+  progressAfterAttempt,
   progressAfterDiscovery,
   progressAfterImport,
+  progressAfterSave,
   recipeDiscoveryCandidatesFromObservation,
   recipeDiscoveryDirectUrl,
   recipeDiscoverySaveAuthorized,
+  rejectedRecipeDiscoverySourceNames,
   resolveRecipeDiscoveryQuery,
   selectRecipeDiscoveryCandidate,
+  type ShisoRecipeDiscoveryAttempt,
+  type ShisoRecipeDiscoveryAttemptOutcome,
   type ShisoRecipeDiscoveryProgress,
 } from '../core/shiso/recipeDiscoveryWorkflow';
 
@@ -56,6 +66,103 @@ export interface ShisoRecipeDiscoveryWorkflowOutcome {
   readonly observations: readonly ShisoRecipeDiscoveryWorkflowObservation[];
 }
 
+function urlKey(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function sourceNameForUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '').slice(0, 160) || 'web source';
+  } catch {
+    return 'web source';
+  }
+}
+
+function boundedAttemptMessage(value: string): string {
+  return value.replace(/\s+/g, ' ').trim().slice(0, 280);
+}
+
+function observationText(observation: ShisoObservation): string {
+  return observation.ok
+    ? observation.summary
+    : (observation as Extract<ShisoObservation, { readonly ok: false }>).message;
+}
+
+function attemptOutcomeFromObservation(
+  observation: ShisoObservation | null | undefined,
+): ShisoRecipeDiscoveryAttemptOutcome {
+  if (observation?.ok) {
+    const status = observation.data['extraction_status'];
+    const requiresReview = observation.data['requires_review'] === true || observation.data['status'] === 'incomplete';
+    return status === 'complete' && !requiresReview ? 'imported' : 'incomplete_extraction';
+  }
+  if (!observation) return 'import_failed';
+  const failure = observation as Extract<ShisoObservation, { readonly ok: false }>;
+  const code = typeof failure.code === 'string' ? failure.code : '';
+  if (code === 'recipe_author_mismatch') return 'author_mismatch';
+  if (code === 'recipe_author_unverified') return 'author_unverified';
+  if (code === 'incomplete_extraction' || code === 'import_review_required') return 'incomplete_extraction';
+  if (code === 'recipe_source_blocked') return 'source_blocked';
+  if (code === 'recipe_source_unavailable') return 'source_unavailable';
+  if (code === 'recipe_source_unsupported') return 'unsupported_page';
+  if (code === 'recipe_provider_failure') return 'provider_failure';
+  const message = String(failure.message ?? '');
+  if (/bot protection|web application firewall|cloudflare|akamai|waf|http\s*403|refused access/i.test(message)) {
+    return 'source_blocked';
+  }
+  if (/could not extract|no usable recipe|unsupported|could not be extracted|page structure/i.test(message)) {
+    return 'unsupported_page';
+  }
+  if (/incomplete|no cooking instructions|missing cooking instructions|no ingredients|missing ingredients/i.test(message)) {
+    return 'incomplete_extraction';
+  }
+  if (/provider failed|extraction provider/i.test(message)) return 'provider_failure';
+  if (/timed out|could not be reached|network|http\s*404|http\s*5\d\d|unavailable/i.test(message)) {
+    return 'source_unavailable';
+  }
+  return 'import_failed';
+}
+
+function attemptForCandidate(
+  candidate: ShisoRecipeDiscoveryCandidate,
+  observation: ShisoObservation | null | undefined,
+): ShisoRecipeDiscoveryAttempt {
+  const outcome = attemptOutcomeFromObservation(observation);
+  const failure = observation && !observation.ok
+    ? observation as Extract<ShisoObservation, { readonly ok: false }>
+    : null;
+  return {
+    candidate_id: candidate.candidate_id,
+    url: candidate.url,
+    source_name: candidate.source_name,
+    outcome,
+    ...(failure ? { code: failure.code } : outcome === 'incomplete_extraction' ? { code: 'incomplete_extraction' } : {}),
+    ...(observation
+      ? { message: boundedAttemptMessage(observationText(observation)) }
+      : {}),
+  };
+}
+
+function workingRecipeIdFrom(observation: ShisoObservation): string {
+  if (!observation.ok) return '';
+  return typeof observation.data['working_recipe_id'] === 'string'
+    ? observation.data['working_recipe_id'].trim()
+    : '';
+}
+
+function observationHasCompleteExtraction(observation: ShisoObservation): boolean {
+  if (!observation.ok) return false;
+  return observation.data['extraction_status'] === 'complete'
+    && observation.data['requires_review'] !== true
+    && observation.data['status'] !== 'incomplete';
+}
+
 export async function runShisoRecipeDiscoveryWorkflow(args: {
   readonly objective: ShisoRecipeDiscoveryObjective;
   readonly restrictions: ShisoTurnRestrictions;
@@ -76,17 +183,22 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   ): boolean => args.capabilityAvailable !== undefined
     ? args.capabilityAvailable(tool)
     : args.availableTools.includes(tool);
+  const parsedResume = parseShisoRecipeDiscoveryProgress(args.resume);
+  const wasResumed = parsedResume !== undefined;
+  const resumedWithCandidateHistory = parsedResume !== undefined
+    && (parsedResume.discovered || parsedResume.attempts.length > 0);
   const executed: ShisoRecipeDiscoveryWorkflowObservation[] = [];
   let progress: ShisoRecipeDiscoveryProgress =
-    parseShisoRecipeDiscoveryProgress(args.resume) ?? emptyShisoRecipeDiscoveryProgress();
+    parsedResume ?? emptyShisoRecipeDiscoveryProgress();
 
   if (
     progress.imported
     && args.workingRecipeAvailable !== undefined
     && args.workingRecipeAvailable() !== true
   ) {
+    const { imported_extraction: _ignored, ...rest } = progress;
     progress = Object.freeze({
-      ...progress,
+      ...rest,
       imported: false,
       imported_working_recipe_id: undefined,
     });
@@ -105,11 +217,6 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       || entry.args.tool === 'import_recipe'
       || entry.args.tool === 'save_working_recipe');
 
-  const observationText = (observation: ShisoObservation): string =>
-    observation.ok
-      ? observation.summary
-      : (observation as Extract<ShisoObservation, { readonly ok: false }>).message;
-
   const observedReport = (): string => {
     const texts: string[] = [];
     for (const entry of observations()) {
@@ -126,6 +233,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   ): ShisoRecipeDiscoveryWorkflowOutcome => Object.freeze({
     version: RECIPE_DISCOVERY_WORKFLOW_VERSION,
     ...result,
+    progress,
     observations: Object.freeze([...observations()]),
   });
 
@@ -173,24 +281,77 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
     return aborted() ? null : observation;
   };
 
+  const findCandidate = (candidateId: string | undefined, url?: string): ShisoRecipeDiscoveryCandidate | null => {
+    if (candidateId) {
+      const byId = progress.candidates.find((entry) => entry.candidate_id === candidateId);
+      if (byId) return byId;
+    }
+    if (url) {
+      const key = urlKey(url);
+      const byUrl = progress.candidates.find((entry) => urlKey(entry.url) === key);
+      if (byUrl) return byUrl;
+    }
+    return null;
+  };
+
   // Rehydrate current state from actual observations already executed this turn
   // (for example a valid model tool request before its final reply).
   const priorDiscovery = [...workflowHistory()].reverse().find((entry) => entry.args.tool === 'discover_recipes');
   if (priorDiscovery?.observation.ok) {
     const candidates = recipeDiscoveryCandidatesFromObservation(priorDiscovery.observation);
-    if (candidates.length > 0) progress = progressAfterDiscovery(candidates, progress);
+    if (candidates.length > 0) {
+      const discoveryArgs = priorDiscovery.args as Extract<ShisoToolArgs, { readonly tool: 'discover_recipes' }>;
+      const query = typeof discoveryArgs.query === 'string'
+        ? discoveryArgs.query
+        : typeof priorDiscovery.observation.data['query'] === 'string'
+          ? priorDiscovery.observation.data['query']
+          : undefined;
+      progress = progressAfterDiscovery(candidates, progress, query ? { query } : {});
+    }
   }
   for (const entry of workflowHistory()) {
-    if (entry.args.tool !== 'import_recipe' || !entry.observation.ok) continue;
-    const workingId = typeof entry.observation.data['working_recipe_id'] === 'string'
-      ? entry.observation.data['working_recipe_id'].trim()
-      : '';
-    if (workingId) progress = progressAfterImport(workingId, progress);
+    if (entry.args.tool !== 'import_recipe') continue;
+    const request = entry.args as unknown as { readonly candidate_id?: string; readonly url?: string };
+    const isDirectImport = request.candidate_id === undefined && typeof request.url === 'string';
+    const candidate = findCandidate(request.candidate_id, request.url);
+    if (isDirectImport && entry.observation.ok) {
+      const workingId = workingRecipeIdFrom(entry.observation);
+      if (workingId) {
+        progress = progressAfterImport(workingId, progress, {
+          extraction: observationHasCompleteExtraction(entry.observation) ? 'complete' : 'incomplete',
+        });
+      }
+      continue;
+    }
+    if (candidate) {
+      const outcome = attemptOutcomeFromObservation(entry.observation);
+      progress = progressAfterAttempt(attemptForCandidate(candidate, entry.observation), progress);
+      if (entry.observation.ok && outcome === 'imported') {
+        const workingId = workingRecipeIdFrom(entry.observation);
+        if (workingId) progress = progressAfterImport(workingId, progress, { extraction: 'complete' });
+      }
+    } else if (entry.observation.ok) {
+      const workingId = workingRecipeIdFrom(entry.observation);
+      if (workingId) {
+        progress = progressAfterImport(workingId, progress, {
+          extraction: observationHasCompleteExtraction(entry.observation) ? 'complete' : 'incomplete',
+        });
+      }
+    }
   }
 
   const latestDiscoveryFailure = [...workflowHistory()]
     .reverse()
     .find((entry) => entry.args.tool === 'discover_recipes' && !entry.observation.ok);
+
+  const directTarget: { readonly candidate_id?: string; readonly url?: string } | undefined =
+    objective.import_target ?? (objective.intent.directUrl
+      ? (() => {
+          const url = recipeDiscoveryDirectUrl(objective);
+          return url ? { url } : undefined;
+        })()
+      : undefined);
+  const isAutomaticCandidateSearch = directTarget === undefined;
 
   // 1. Discovery (provider search). The application constructs/validates the
   // query before execution; genuine observed failures are reported, not retried
@@ -199,8 +360,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
     if (!progress.discovered) {
       if (latestDiscoveryFailure) {
         const failureObs = latestDiscoveryFailure.observation as Extract<ShisoObservation, { readonly ok: false }>;
-        const report = observedReport();
-        return fail('discovery', report || failureObs.message, { code: failureObs.code });
+        return fail('discovery', observedReport() || failureObs.message, { code: failureObs.code });
       }
       if (!capabilityAvailable('discover_recipes')) {
         return fail(
@@ -236,7 +396,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'no_recipe_candidates' },
         );
       }
-      progress = progressAfterDiscovery(candidates, progress);
+      progress = progressAfterDiscovery(candidates, progress, { query });
     }
     if (!objective.intent.requiresImport) {
       const report = observedReport()
@@ -253,27 +413,12 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   // 2. Import through the existing Recipe Grabber / working-recipe port.
   if (objective.intent.requiresImport && !progress.imported) {
     let importObservation: ShisoObservation | null = null;
+    let lastImportFailureMessage = '';
+    let lastImportFailureCode = 'recipe_import_unavailable';
+    let lastImportFailureObservation: ShisoObservation | null = null;
 
-    const tryImport = async (target: ShisoToolArgs): Promise<ShisoObservation | null> => {
-      const result = await runTool(target);
-      if (result === null) return null;
-      importObservation = result;
-      if (result.ok) {
-        const workingId = typeof result.data['working_recipe_id'] === 'string'
-          ? result.data['working_recipe_id'].trim()
-          : '';
-        if (workingId) progress = progressAfterImport(workingId, progress);
-      }
-      return result;
-    };
-
-    const directTarget: { readonly candidate_id?: string; readonly url?: string } | undefined =
-      objective.import_target ?? (objective.intent.directUrl
-        ? (() => {
-            const url = recipeDiscoveryDirectUrl(objective);
-            return url ? { url } : undefined;
-          })()
-        : undefined);
+    const attemptOutcomeForObservation = (observation: ShisoObservation): ShisoRecipeDiscoveryAttemptOutcome =>
+      attemptOutcomeFromObservation(observation);
 
     if (directTarget !== undefined) {
       if (!capabilityAvailable('import_recipe')) {
@@ -304,22 +449,36 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       });
       if (priorSameTarget) {
         if (priorSameTarget.observation.ok) {
-          // Already imported successfully; the loop above updated progress.
+          importObservation = priorSameTarget.observation;
         } else {
+          const failureObs = priorSameTarget.observation as Extract<ShisoObservation, { readonly ok: false }>;
           return fail(
             'import',
-            observedReport()
-              || (priorSameTarget.observation as Extract<ShisoObservation, { readonly ok: false }>).message,
-            { code: (priorSameTarget.observation as Extract<ShisoObservation, { readonly ok: false }>).code },
+            observedReport() || failureObs.message,
+            { code: failureObs.code },
           );
         }
       } else {
-        const result = await tryImport(targetArgs);
+        const result = await runTool(targetArgs);
         if (result === null) return cancelled();
+        importObservation = result;
         if (!result.ok) {
           const failureObs = result as Extract<ShisoObservation, { readonly ok: false }>;
           return fail('import', observedReport() || failureObs.message, { code: failureObs.code });
         }
+      }
+      if (importObservation.ok) {
+        const workingId = workingRecipeIdFrom(importObservation);
+        if (!workingId) {
+          return fail(
+            'import',
+            observedReport() || 'The recipe import did not populate an unsaved working recipe. Nothing was imported or saved.',
+            { code: 'recipe_import_unavailable' },
+          );
+        }
+        progress = progressAfterImport(workingId, progress, {
+          extraction: observationHasCompleteExtraction(importObservation) ? 'complete' : 'incomplete',
+        });
       }
     } else {
       if (!capabilityAvailable('import_recipe')) {
@@ -329,64 +488,167 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'recipe_import_unavailable', missingCapability: true },
         );
       }
-      const candidates = progress.candidates;
-      if (candidates.length === 0) {
+      if (progress.candidates.length === 0) {
         return fail(
           'import',
           'No validated recipe candidates are available to import. No working recipe was created and nothing was saved.',
           { code: 'no_recipe_candidates' },
         );
       }
-      const attemptedCandidateIds = new Set<string>();
-      for (const entry of workflowHistory()) {
-        if (entry.args.tool !== 'import_recipe') continue;
-        const priorArgs = entry.args as unknown as { readonly candidate_id?: string };
-        const candidateId = priorArgs.candidate_id
-          ?? (entry.observation.ok && typeof entry.observation.data['candidate_id'] === 'string'
-            ? entry.observation.data['candidate_id']
-            : undefined);
-        if (candidateId) attemptedCandidateIds.add(candidateId);
-      }
       const randomSelection = objective.random_selection === true
         || requestsRandomRecipeSelection(objective.original_message);
-      let lastImportFailure: Extract<ShisoObservation, { readonly ok: false }> | null = null;
-      while (true) {
-        const candidate = selectRecipeDiscoveryCandidate(candidates, attemptedCandidateIds, {
-          random: randomSelection,
-        });
-        if (candidate === null) break;
-        attemptedCandidateIds.add(candidate.candidate_id);
-        const result = await tryImport({ tool: 'import_recipe', candidate_id: candidate.candidate_id });
-        if (result === null) return cancelled();
-        if (result.ok) break;
-        const failureObs = result as Extract<ShisoObservation, { readonly ok: false }>;
-        lastImportFailure = failureObs;
-        // A different author/missing-author evidence is deterministic and does
-        // not spend another extraction call: try the next validated candidate.
-        if (failureObs.code !== 'recipe_author_mismatch' && failureObs.code !== 'recipe_author_unverified') {
-          break;
+      const attemptedThisTurn = new Set<string>();
+      let attemptedThisTurnCount = 0;
+      let attemptedRefinedDiscovery = false;
+      let refinedFreshCandidateCount = 0;
+
+      const blockedCandidateState = (): { ids: Set<string>; urls: Set<string> } => {
+        const ids = new Set<string>(attemptedThisTurn);
+        const urls = new Set<string>();
+        for (const attempt of progress.attempts) {
+          if (attemptedThisTurn.has(attempt.candidate_id)) continue;
+          if (isRetryableRecipeDiscoveryAttemptOutcome(attempt.outcome)) continue;
+          ids.add(attempt.candidate_id);
+          const key = urlKey(attempt.url);
+          if (key) urls.add(key);
+        }
+        return { ids, urls };
+      };
+
+      const attemptAvailableCandidates = async (
+        maxAttempts: number,
+      ): Promise<ShisoRecipeDiscoveryWorkflowOutcome | null> => {
+        while (attemptedThisTurnCount < maxAttempts) {
+          if (aborted()) return cancelled();
+          const blocked = blockedCandidateState();
+          const candidate = selectRecipeDiscoveryCandidate(progress.candidates, blocked.ids, {
+            random: randomSelection,
+            attemptedUrls: blocked.urls,
+            attempts: progress.attempts,
+          });
+          if (candidate === null) break;
+          attemptedThisTurn.add(candidate.candidate_id);
+          attemptedThisTurnCount += 1;
+          const result = await runTool({ tool: 'import_recipe', candidate_id: candidate.candidate_id });
+          if (result === null) return cancelled();
+          importObservation = result;
+          const attempt = attemptForCandidate(candidate, result);
+          progress = progressAfterAttempt(attempt, progress);
+          if (result.ok && attempt.outcome === 'imported') {
+            const workingId = workingRecipeIdFrom(result);
+            if (workingId) {
+              progress = progressAfterImport(workingId, progress, { extraction: 'complete' });
+              break;
+            }
+            // Malformed success observation: never treat as complete.
+            lastImportFailureMessage = observedReport() || 'The recipe import did not confirm an unsaved working recipe.';
+            lastImportFailureCode = 'recipe_import_unavailable';
+            lastImportFailureObservation = result;
+            continue;
+          }
+          if (result.ok) {
+            // Incomplete extraction is not a successful automated import; keep
+            // its truthful observation and fall through to the next candidate.
+            lastImportFailureMessage = result.summary;
+            lastImportFailureCode = 'incomplete_extraction';
+            lastImportFailureObservation = result;
+            continue;
+          }
+          const failureObs = result as Extract<ShisoObservation, { readonly ok: false }>;
+          lastImportFailureObservation = failureObs;
+          lastImportFailureMessage = failureObs.message;
+          lastImportFailureCode = failureObs.code;
+          if (
+            failureObs.code === 'existing_working_recipe'
+            || failureObs.code === 'operation_prohibited'
+            || failureObs.code === 'candidate_not_found'
+            || failureObs.code === 'recipe_url_not_authorized'
+            || failureObs.code === 'invalid_arguments'
+          ) {
+            break;
+          }
+          // Source access/extraction/author failures are recoverable through the
+          // next validated cited candidate (bounded by candidates and budget).
+        }
+        return null;
+      };
+
+      const maxAttemptsPerTurn = SHISO_LIMITS.maxRecipeDiscoveryResults;
+      let outcome = await attemptAvailableCandidates(maxAttemptsPerTurn);
+      if (outcome !== null) return outcome;
+
+      if (!progress.imported) {
+        const blocked = blockedCandidateState();
+        const hasRemainingCandidate = selectRecipeDiscoveryCandidate(progress.candidates, blocked.ids, {
+          random: false,
+          attemptedUrls: blocked.urls,
+          attempts: progress.attempts,
+        }) !== null;
+        // One bounded refined discovery is permitted only on an explicit
+        // retry/resume after the prior candidate set has been exhausted. It
+        // preserves the author/dish constraints and excludes rejected sources.
+        const canRefine = resumedWithCandidateHistory
+          && objective.intent.requiresDiscovery
+          && !objective.intent.directUrl
+          && !hasRemainingCandidate
+          && progress.refinement_rounds < RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS
+          && attemptedThisTurnCount < maxAttemptsPerTurn;
+        if (canRefine && capabilityAvailable('discover_recipes') && !progress.discovery_queries.includes(buildRefinedRecipeDiscoveryQuery(objective, progress))) {
+          attemptedRefinedDiscovery = true;
+          const refinedQuery = buildRefinedRecipeDiscoveryQuery(objective, progress);
+          const refinedDiscovery = await runTool({ tool: 'discover_recipes', query: refinedQuery });
+          if (refinedDiscovery === null) return cancelled();
+          const recordedProgress = progressAfterDiscovery([], progress, { query: refinedQuery, refined: true });
+          if (!refinedDiscovery.ok) {
+            progress = recordedProgress;
+            const failureObs = refinedDiscovery as Extract<ShisoObservation, { readonly ok: false }>;
+            return fail('discovery', observedReport() || failureObs.message, { code: failureObs.code });
+          }
+          const rawCandidates = recipeDiscoveryCandidatesFromObservation(refinedDiscovery);
+          const rejectedSources = new Set(rejectedRecipeDiscoverySourceNames(progress));
+          const attemptedUrls = new Set(progress.attempts.map((attempt) => urlKey(attempt.url)).filter(Boolean));
+          const knownUrls = new Set(progress.candidates.map((candidate) => urlKey(candidate.url)));
+          const freshCandidates = rawCandidates.filter((candidate) => {
+            const key = urlKey(candidate.url);
+            const source = candidate.source_name.trim().toLowerCase().replace(/^www\./, '');
+            return key.length > 0
+              && !attemptedUrls.has(key)
+              && !knownUrls.has(key)
+              && !rejectedSources.has(source);
+          });
+          refinedFreshCandidateCount = freshCandidates.length;
+          progress = progressAfterDiscovery(freshCandidates, recordedProgress);
+          if (freshCandidates.length > 0) {
+            outcome = await attemptAvailableCandidates(maxAttemptsPerTurn);
+            if (outcome !== null) return outcome;
+          }
         }
       }
+
       if (!progress.imported) {
-        const failureMessage = lastImportFailure?.message
-          ?? 'No validated recipe candidate could be imported. No working recipe was created and nothing was saved.';
+        const attempts = progress.attempts;
+        const failedSources = new Set(
+          attempts
+            .filter((attempt) => attempt.outcome !== 'imported')
+            .map((attempt) => attempt.source_name.trim().toLowerCase().replace(/^www\./, '')),
+        );
+        const refinedNote = attemptedRefinedDiscovery
+          ? refinedFreshCandidateCount > 0
+            ? ` Refined discovery was attempted and produced ${refinedFreshCandidateCount} additional candidate${refinedFreshCandidateCount === 1 ? '' : 's'}, but none produced a complete verified recipe.`
+            : ' Refined discovery was attempted and produced no additional eligible candidate.'
+          : '';
+        const summary = attempts.length > 0
+          ? `Tried ${attempts.length} provider-cited candidate${attempts.length === 1 ? '' : 's'} across ${failedSources.size} source${failedSources.size === 1 ? '' : 's'}; none produced a complete verified recipe. No working recipe was created and nothing was saved.${refinedNote || (wasResumed ? ' No further automatic retry or refined discovery is available for this objective.' : ' You can retry to refine the search.')}`
+          : 'No validated recipe candidate could be imported. No working recipe was created and nothing was saved.';
+        const detail = observedReport()
+          || (lastImportFailureObservation ? observationText(lastImportFailureObservation) : '')
+          || lastImportFailureMessage;
         return fail(
           'import',
-          observedReport() || failureMessage,
-          { code: lastImportFailure?.code ?? 'recipe_import_unavailable' },
+          [detail, summary].filter(Boolean).join('\n\n'),
+          { code: lastImportFailureCode },
         );
       }
-    }
-
-    if (!progress.imported) {
-      const failureObs = importObservation as Extract<ShisoObservation, { readonly ok: false }> | null;
-      return fail(
-        'import',
-        observedReport()
-          || failureObs?.message
-          || 'The recipe import did not populate an unsaved working recipe. Nothing was imported or saved.',
-        { code: failureObs?.code ?? 'recipe_import_unavailable' },
-      );
     }
   }
 
@@ -402,6 +664,21 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         { code: 'operation_prohibited' },
       );
     }
+    if (progress.imported_extraction === 'incomplete') {
+      return fail(
+        'save',
+        'The imported recipe is INCOMPLETE and remains in an UNSAVED working recipe for manual review. It cannot be saved automatically until the missing ingredients or cooking instructions are completed and the owner saves deliberately. Nothing was saved.',
+        { code: 'import_review_required' },
+      );
+    }
+    if (progress.saved === true) {
+      return finish({
+        completed: true,
+        stage: 'complete',
+        progress,
+        message: observedReport() || 'The canonical Vault save receipt for this objective was already confirmed; no duplicate save was executed.',
+      });
+    }
     const history = workflowHistory();
     let importIndex = -1;
     for (let index = history.length - 1; index >= 0; index -= 1) {
@@ -415,6 +692,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
     if (priorSave) {
       if (priorSave.observation.ok && priorSave.observation.data['saved'] === true) {
         saveObservation = priorSave.observation;
+        progress = progressAfterSave(progress);
       } else {
         const failureObs = priorSave.observation.ok
           ? null
@@ -449,6 +727,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'save_unavailable' },
         );
       }
+      progress = progressAfterSave(progress);
     }
   }
 
