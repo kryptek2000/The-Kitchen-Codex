@@ -319,15 +319,29 @@ export function recipeDiscoveryCandidatesFromObservation(
   return Object.freeze(candidates);
 }
 
-/** Deterministic provider-order selection of the next untried candidate. */
+/**
+ * Selects the next untried validated cited candidate. Non-random objectives
+ * keep deterministic provider order; an explicit owner random-selection
+ * request chooses uniformly among the remaining eligible cited candidates.
+ */
 export function selectRecipeDiscoveryCandidate(
   candidates: readonly ShisoRecipeDiscoveryCandidate[],
   attemptedCandidateIds: ReadonlySet<string>,
+  options: {
+    readonly random?: boolean;
+    readonly randomValue?: () => number;
+  } = {},
 ): ShisoRecipeDiscoveryCandidate | null {
-  for (const candidate of candidates) {
-    if (!attemptedCandidateIds.has(candidate.candidate_id)) return candidate;
+  const eligible = candidates.filter((candidate) => !attemptedCandidateIds.has(candidate.candidate_id));
+  if (eligible.length === 0) return null;
+  if (options.random === true) {
+    const raw = typeof options.randomValue === 'function' ? options.randomValue() : Math.random();
+    const bounded = typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(Math.max(raw, 0), 0.999999999999)
+      : 0;
+    return eligible[Math.floor(bounded * eligible.length)] ?? eligible[0]!;
   }
-  return null;
+  return eligible[0]!;
 }
 
 /** True only when the active objective explicitly authorizes canonical Save. */

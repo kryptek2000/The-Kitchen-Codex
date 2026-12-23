@@ -17,7 +17,10 @@ import type {
   ShisoRecipeDiscoveryCandidate,
   ShisoToolArgs,
 } from '../core/shiso/protocol';
-import type { ShisoRecipeDiscoveryObjective } from '../core/shiso/recipeDiscoveryIntent';
+import {
+  requestsRandomRecipeSelection,
+  type ShisoRecipeDiscoveryObjective,
+} from '../core/shiso/recipeDiscoveryIntent';
 import type { ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
   buildRecipeDiscoveryQuery,
@@ -344,9 +347,13 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
             : undefined);
         if (candidateId) attemptedCandidateIds.add(candidateId);
       }
+      const randomSelection = objective.random_selection === true
+        || requestsRandomRecipeSelection(objective.original_message);
       let lastImportFailure: Extract<ShisoObservation, { readonly ok: false }> | null = null;
       while (true) {
-        const candidate = selectRecipeDiscoveryCandidate(candidates, attemptedCandidateIds);
+        const candidate = selectRecipeDiscoveryCandidate(candidates, attemptedCandidateIds, {
+          random: randomSelection,
+        });
         if (candidate === null) break;
         attemptedCandidateIds.add(candidate.candidate_id);
         const result = await tryImport({ tool: 'import_recipe', candidate_id: candidate.candidate_id });

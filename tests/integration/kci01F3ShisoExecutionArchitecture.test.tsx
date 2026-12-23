@@ -40,6 +40,7 @@ const ACCOUNT = 'acct_0123456789abcdef0123456789abcdef';
 const MODEL = 'gpt-6-luna';
 const BOBBY_URL = 'https://www.example-kitchen.test/recipes/bobby-flay-burger';
 const GORDON_URL = 'https://www.example-kitchen.test/recipes/gordon-ramsay-roast-chicken';
+const BOBBY_ALT_URL = 'https://www.example-kitchen.test/recipes/bobby-flay-grilled-burger';
 const WRONG_URL = 'https://www.example-kitchen.test/recipes/chef-example-burger';
 const UNVERIFIED_URL = 'https://www.example-kitchen.test/recipes/unattributed-burger';
 // The mounted workflow crosses React state plus several real loopback HTTP
@@ -88,6 +89,13 @@ const HTML_BY_URL: Record<string, string> = {
     author: 'Bobby Flay',
     ingredients: ['1 lb ground beef', '4 burger buns'],
     steps: ['Form the beef into patties.', 'Grill and assemble in buns.'],
+    cuisine: 'American',
+  }),
+  [BOBBY_ALT_URL]: recipeHtml({
+    title: 'Bobby Flay Grilled Burger',
+    author: 'Bobby Flay',
+    ingredients: ['2 lb ground beef', '4 brioche buns'],
+    steps: ['Form the beef into patties.', 'Grill and assemble in brioche buns.'],
     cuisine: 'American',
   }),
   [GORDON_URL]: recipeHtml({
@@ -953,5 +961,36 @@ describe('KCI-01-F3 — authoritative mounted SHISO discovery/import workflow', 
     expect(savedRequests).toHaveLength(0);
     expect(files.size).toBe(0);
     expect(document.body.textContent).not.toMatch(/A candidate or direct recipe URL is required|A recipe discovery query is required/i);
+  });
+
+  it('16. honors an explicit random-selection request among eligible cited candidates through import and canonical Save', async () => {
+    researchScript = [{
+      kind: 'success',
+      candidates: [
+        { url: BOBBY_URL, title: 'Bobby Flay Burger | Example Kitchen' },
+        { url: BOBBY_ALT_URL, title: 'Bobby Flay Grilled Burger | Example Kitchen' },
+      ],
+    }];
+    inferScript = ['I will search the web for a Bobby Flay recipe and import it.'];
+    const { network, state } = mountedNetwork();
+    const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    try {
+      await openAndSend('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
+      await waitFor(() => expect(savedRequests).toHaveLength(1), WORKFLOW_WAIT);
+      await waitIdle();
+      expect(state.discoveryCalls).toHaveLength(1);
+      expect(state.grabCalls).toEqual([{ url: BOBBY_ALT_URL }]);
+      expect(savedRequests[0]?.preparedRecipe?.frontmatter).toMatchObject({
+        source_url: BOBBY_ALT_URL,
+        author: 'Bobby Flay',
+      });
+      expect(files.has('Bobby Flay Grilled Burger.md')).toBe(true);
+      expect(files.size).toBe(1);
+      expect(await screen.findByTestId('shiso-saved-recipe')).toBeTruthy();
+    } finally {
+      random.mockRestore();
+    }
   });
 });

@@ -16,6 +16,7 @@ import {
   createRecipeDiscoveryObjectiveFromIntent,
   classifyRecipeDiscoveryIntent,
   isRecipeDiscoveryConfirmation,
+  requestsRandomRecipeSelection,
 } from '../../src/core/shiso/recipeDiscoveryIntent';
 import { classifyTurnRestrictions } from '../../src/core/shiso/turnRestrictions';
 import type { ShisoObservation, ShisoRecipeDiscoveryCandidate } from '../../src/core/shiso/protocol';
@@ -153,6 +154,142 @@ describe('KCI-01-F3 recipe discovery workflow contracts', () => {
     expect(selectRecipeDiscoveryCandidate([CANDIDATE, second], new Set())).toEqual(CANDIDATE);
     expect(selectRecipeDiscoveryCandidate([CANDIDATE, second], new Set([CANDIDATE.candidate_id]))).toEqual(second);
     expect(selectRecipeDiscoveryCandidate([CANDIDATE], new Set([CANDIDATE.candidate_id]))).toBeNull();
+  });
+
+  it('honors explicit random selection only among untried eligible cited candidates and keeps default deterministic order', () => {
+    const second = { ...CANDIDATE, candidate_id: 'recipe-candidate-abcdef0123456789abcdef01', url: 'https://www.example-kitchen.test/recipes/second' };
+    const third = { ...CANDIDATE, candidate_id: 'recipe-candidate-fedcba9876543210fedcba98', url: 'https://www.example-kitchen.test/recipes/third' };
+    expect(selectRecipeDiscoveryCandidate([CANDIDATE, second, third], new Set(), {
+      random: true,
+      randomValue: () => 0,
+    })).toEqual(CANDIDATE);
+    expect(selectRecipeDiscoveryCandidate([CANDIDATE, second, third], new Set(), {
+      random: true,
+      randomValue: () => 0.99,
+    })).toEqual(third);
+    expect(selectRecipeDiscoveryCandidate([CANDIDATE, second, third], new Set([CANDIDATE.candidate_id, third.candidate_id]), {
+      random: true,
+      randomValue: () => 0.99,
+    })).toEqual(second);
+    // Without an explicit random request, provider order stays deterministic
+    // even when the random source would choose another candidate.
+    expect(selectRecipeDiscoveryCandidate([CANDIDATE, second], new Set(), {
+      randomValue: () => 0.99,
+    })).toEqual(CANDIDATE);
+    expect(selectRecipeDiscoveryCandidate([CANDIDATE, second], new Set(), { random: false })).toEqual(CANDIDATE);
+
+    for (const text of [
+      'Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.',
+      'Find a recipe online and pick one at random.',
+      'Randomly choose a lasagna recipe online.',
+      'Find a recipe online and pick any one.',
+      'Find a recipe online and surprise me.',
+    ]) {
+      expect(requestsRandomRecipeSelection(text), text).toBe(true);
+    }
+    for (const text of [
+      'Find an authentic Italian lasagna recipe online.',
+      "Search the web for a recipe by Bobby Flay, but don't pick a random one.",
+      'Do not choose a random recipe online.',
+      'Pick a recipe online.',
+    ]) {
+      expect(requestsRandomRecipeSelection(text), text).toBe(false);
+    }
+  });
+
+  it('routes existing Vault selection/opening and ordinary creation outside external discovery', () => {
+    for (const text of [
+      'Select the Candidate Long Salad recipe.',
+      'Choose the Candidate Long Salad recipe.',
+      'Pick the Candidate Long Salad recipe.',
+      'Open the Candidate Long Salad recipe.',
+      'Show me the Candidate Long Salad recipe.',
+      'Look up the Candidate Long Salad recipe.',
+      'Select Candidate Long Salad.',
+      'Compare one salad recipe and recommend it.',
+      'Find the best chicken recipe for dinner.',
+      'Find a recipe online in my Vault.',
+      'What should I cook tonight?',
+      'Create a chicken recipe for dinner.',
+      'Create a spicy Mexican chicken casserole for six people.',
+    ]) {
+      expect(classifyRecipeDiscoveryIntent(text), text).toMatchObject({ requested: false });
+      expect(createRecipeDiscoveryObjective(text), text).toBeNull();
+    }
+  });
+
+  it('does not authorize external discovery from author-like capitalization or ambiguous requests without external evidence', () => {
+    // The broad classifier flag is preserved for the existing F1 pick phrasing,
+    // but only explicit external evidence may create the authoritative workflow
+    // objective. A capitalized recipe title or author-like phrase is not enough.
+    expect(classifyRecipeDiscoveryIntent('Pick a Gordon Ramsay chicken recipe for dinner.').requested).toBe(true);
+    for (const text of [
+      'Pick a Gordon Ramsay chicken recipe for dinner.',
+      'Find a Bobby Flay recipe for dinner.',
+      'Find a chicken recipe for dinner.',
+      'Select the Candidate Long Salad recipe.',
+      'Open the Candidate Long Salad recipe.',
+    ]) {
+      expect(createRecipeDiscoveryObjective(text), text).toBeNull();
+    }
+  });
+
+  it('preserves explicit external discovery, direct URL and mismatch-acceptance objectives', () => {
+    const bobbyMessage = 'Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.';
+    expect(classifyRecipeDiscoveryIntent(bobbyMessage)).toMatchObject({
+      requested: true,
+      directUrl: false,
+      saveToVault: true,
+      requiresDiscovery: true,
+      requiresImport: true,
+    });
+    const bobby = objective(bobbyMessage);
+    expect(bobby).toMatchObject({
+      requested_author: 'Bobby Flay',
+      random_selection: true,
+      intent: { saveToVault: true, requiresDiscovery: true, requiresImport: true },
+    });
+    expect(bobby.turn_restrictions.prohibitSave).toBe(false);
+
+    const gordonMessage = "Find a Gordon Ramsay chicken recipe online and import it for review. Don't save it yet.";
+    expect(classifyRecipeDiscoveryIntent(gordonMessage)).toMatchObject({
+      requested: true,
+      saveToVault: false,
+      requiresDiscovery: true,
+      requiresImport: true,
+    });
+    const gordon = objective(gordonMessage);
+    expect(gordon).toMatchObject({
+      requested_author: 'Gordon Ramsay',
+      intent: { saveToVault: false, requiresDiscovery: true, requiresImport: true },
+    });
+    expect(gordon.turn_restrictions.prohibitSave).toBe(true);
+    expect(gordon.random_selection).toBeUndefined();
+
+    expect(classifyRecipeDiscoveryIntent('Find an authentic Italian lasagna recipe online.')).toMatchObject({
+      requested: true,
+      directUrl: false,
+      requiresDiscovery: true,
+      requiresImport: false,
+    });
+    expect(objective('Find an authentic Italian lasagna recipe online.')).toMatchObject({
+      intent: { requiresDiscovery: true, requiresImport: false, saveToVault: false },
+    });
+
+    const directMessage = 'Import this recipe: https://www.example-kitchen.test/recipes/bobby-flay-burger';
+    expect(classifyRecipeDiscoveryIntent(directMessage)).toMatchObject({
+      requested: true,
+      directUrl: true,
+      requiresImport: true,
+      saveToVault: false,
+    });
+    expect(createRecipeDiscoveryObjective(directMessage)).toMatchObject({
+      original_message: directMessage,
+      intent: { directUrl: true, requiresImport: true },
+    });
+    expect(recipeDiscoveryDirectUrl(objective(directMessage))).toBe(
+      'https://www.example-kitchen.test/recipes/bobby-flay-burger',
+    );
   });
 
   it('extracts only valid cited candidates from discovery observations and enforces save authorization', () => {

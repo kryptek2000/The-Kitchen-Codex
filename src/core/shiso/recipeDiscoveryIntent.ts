@@ -38,6 +38,8 @@ export interface ShisoRecipeDiscoveryObjective {
   readonly turn_restrictions: ShisoTurnRestrictions;
   /** Application-owned target for an already-recorded author-mismatch acceptance. */
   readonly import_target?: ShisoRecipeDiscoveryImportTarget;
+  /** Owner explicitly requested random selection among validated cited candidates. */
+  readonly random_selection?: true;
 }
 
 function boundedImportTarget(raw: ShisoRecipeDiscoveryImportTarget | undefined): ShisoRecipeDiscoveryImportTarget | undefined {
@@ -78,11 +80,22 @@ const VAULT_TARGET = /\b(?:my|the|our)\s+(?:recipe\s+)?vault\b|\bsaved\s+recipes
 const IMPORT_TO_VAULT = /\b(?:import|add|put|save|store|move|write)\b[^.!?]{0,140}\b(?:to|into|in)\s+(?:(?:the|my|your|our)\s+)?(?:recipe\s+)?vault\b/i;
 const ACCEPTANCE_ACTION = /\b(?:accept|accepted|use|take|go\s+with|choose|keep)\b/i;
 const ACCEPTANCE_CONTEXT = /\b(?:anyway|instead|different\s+(?:author|recipe|one)|other\s+(?:author|recipe)|not\s+by|isn['’]?t\s+by|even\s+though|even\s+if|despite)\b/i;
+const EXISTING_RECIPE_SELECTION = /\b(?:select|choose|open|show(?:\s+me)?|view|display)\b|\b(?:pick|find|look\s+up|search\s+for)\s+(?:the|this|that|my|our)\b/i;
+const RANDOM_SELECTION = /\brandom(?:ly)?\b|\bat\s+random\b|\b(?:pick|choose|select|take|use|import)\s+(?:any|either)\s+(?:one|recipe)\b|\bsurprise\s+me\b/i;
+const RANDOM_SELECTION_NEGATION = /\b(?:not|never|don['’]?t|do\s+not)\b[^.!?]{0,30}\b(?:random|randomly|surprise)\b|\b(?:random|randomly)\s+(?:is\s+)?(?:not|never)\b/i;
 
 function normalized(message: string): string {
   return typeof message === 'string'
     ? message.normalize('NFKC').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim()
     : '';
+}
+
+/** True only for an explicit, non-negated owner request to choose randomly. */
+export function requestsRandomRecipeSelection(message: string): boolean {
+  const text = normalized(message);
+  if (!text || text.length > 4000) return false;
+  if (INJECTION_SHAPE.test(text) || RANDOM_SELECTION_NEGATION.test(text)) return false;
+  return RANDOM_SELECTION.test(text);
 }
 
 export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDiscoveryIntent {
@@ -107,13 +120,20 @@ export function classifyRecipeDiscoveryIntent(message: string): ShisoRecipeDisco
 
   const directUrl = hasUrl && hasRecipeContext;
   const importRequest = importVerb && (hasRecipeContext || hasUrl);
+  const acceptanceRequest = hasRecipeContext && ACCEPTANCE_ACTION.test(text) && ACCEPTANCE_CONTEXT.test(text);
   // "Search my Vault for a recipe" / "Find a recipe online in my Vault" is a
   // Vault capability request, never web recipe discovery. An explicit import
   // (including "import to Vault") or direct URL is still the discovery/import path.
   if (vaultTarget && !importVerb && !directUrl) return none;
+  // Selecting, choosing, opening or looking up an existing (often capitalized)
+  // recipe title without any web/import/URL evidence is an existing Vault
+  // selection/investigation request, not external web discovery.
+  if (
+    !webContext && !importVerb && !directUrl && !acceptanceRequest
+    && hasRecipeContext && EXISTING_RECIPE_SELECTION.test(text)
+  ) return none;
   const explicitWebOrImport = webContext || directUrl || importRequest;
   const discoveryRequest = hasRecipeContext && discoveryVerb && (explicitWebOrImport || !vaultTarget);
-  const acceptanceRequest = hasRecipeContext && ACCEPTANCE_ACTION.test(text) && ACCEPTANCE_CONTEXT.test(text);
   if (!directUrl && !importRequest && !discoveryRequest && !acceptanceRequest) return none;
 
   const requiresDiscovery = !directUrl && discoveryRequest && !acceptanceRequest;
@@ -156,6 +176,7 @@ export function createRecipeDiscoveryObjectiveFromIntent(
   const author = parseRequestedRecipeAuthor(text);
   const target = boundedImportTarget(importTarget);
   if (importTarget !== undefined && target === undefined) return null;
+  const randomSelection = requestsRandomRecipeSelection(text);
   return Object.freeze({
     version: RECIPE_DISCOVERY_OBJECTIVE_VERSION,
     original_message: text.slice(0, 4000),
@@ -163,6 +184,7 @@ export function createRecipeDiscoveryObjectiveFromIntent(
     ...(author ? { requested_author: author.display_name } : {}),
     turn_restrictions: classifyTurnRestrictions(text),
     ...(target ? { import_target: target } : {}),
+    ...(randomSelection ? { random_selection: true as const } : {}),
   });
 }
 
@@ -171,11 +193,15 @@ export function createRecipeDiscoveryObjective(message: string): ShisoRecipeDisc
   if (!text) return null;
   const intent = classifyRecipeDiscoveryIntent(text);
   if (!intent.requested) return null;
-  const author = parseRequestedRecipeAuthor(text);
+  // Author-like capitalization is NOT evidence of an external web discovery
+  // task. Existing recipe titles such as "Candidate Long Salad" can look like
+  // a person's name to the generic author parser. Only explicit external
+  // evidence (owner URL, web/online context, explicit import/search+import
+  // request or mismatch acceptance) authorizes the authoritative discovery
+  // workflow; otherwise the turn stays on existing Vault/ordinary routing.
   const externalTask = intent.directUrl
     || intent.reason === 'explicit_different_author_acceptance'
     || WEB_CONTEXT.test(text)
-    || author !== null
     || (intent.requiresDiscovery && intent.requiresImport);
   if (!externalTask) return null;
   return createRecipeDiscoveryObjectiveFromIntent(text, intent);
