@@ -131,6 +131,60 @@ describe('ChatGPT plan bridge', () => {
     });
   });
 
+  it('executes one bounded research request through the bridge', async () => {
+    const research = vi.fn(async ({ accountKey, model, input, instructions, requestId }: {
+      readonly accountKey: string;
+      readonly model: string;
+      readonly input: unknown;
+      readonly instructions: string;
+      readonly requestId: string;
+    }) => ({
+      requestId,
+      accountKey,
+      model,
+      input,
+      instructions,
+      text: JSON.stringify({ candidates: [{ url: 'https://example.test/recipe', reason: 'Cited.' }] }),
+      citations: [{ url: 'https://example.test/recipe', title: 'Cited Recipe' }],
+      queries: ['recipe search'],
+      searchRequests: 1,
+      completed: true,
+    }));
+    const service = fakeService({ research });
+    const bridge = await start(service);
+    const res = await fetch(`${bridge.url}/v1/research`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${bridge.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        accountKey: ACCOUNT,
+        model: 'gpt-plan-test',
+        input: [{ role: 'user', content: 'find a cited recipe' }],
+        instructions: 'trusted discovery instructions',
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      value: {
+        model: 'gpt-plan-test',
+        citations: [{ url: 'https://example.test/recipe', title: 'Cited Recipe' }],
+        queries: ['recipe search'],
+        searchRequests: 1,
+        completed: true,
+      },
+    });
+    expect(research).toHaveBeenCalledTimes(1);
+    expect(research.mock.calls[0][0]).toMatchObject({
+      accountKey: ACCOUNT,
+      model: 'gpt-plan-test',
+      input: [{ role: 'user', content: 'find a cited recipe' }],
+      instructions: 'trusted discovery instructions',
+    });
+  });
+
   it('rejects malformed bodies and unknown paths', async () => {
     const bridge = await start(fakeService());
     const bad = await fetch(`${bridge.url}/v1/infer`, {

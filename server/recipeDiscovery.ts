@@ -19,12 +19,21 @@
  */
 
 import { createHash } from 'node:crypto';
-import { resolveExecutableTextCandidates, type SelectionInput } from './ai/effectiveSelection.js';
+import {
+  resolveExecutableTextCandidates,
+  type SelectionInput,
+} from './ai/effectiveSelection.js';
 import {
   effectiveCapabilities,
   findRegisteredProvider,
   getRegisteredProviders,
 } from './ai/providerRegistry.js';
+import { resolveProviderReadiness } from './ai/providerReadiness.js';
+import {
+  CHATGPT_PLAN_PROVIDER_ID,
+  isChatGptPlanBridgeConfigured,
+  refreshChatGptPlanCatalog,
+} from './ai/chatGptPlanBridge.js';
 import { normalizeProviderError, throwIfCallerCancelled } from './ai/providerErrors.js';
 import { MODEL_CONFIG } from './modelConfig.js';
 import { culinaryExpertiseBlock } from './ai/culinaryExpertise.js';
@@ -89,6 +98,14 @@ export interface RecipeDiscoveryFailure {
 }
 
 export type RecipeDiscoveryResult = RecipeDiscoverySuccess | RecipeDiscoveryFailure;
+
+function selectionRequestsNativePlan(selection: SelectionInput): boolean {
+  if (!selection || typeof selection !== 'object') return false;
+  const row = selection as Record<string, unknown>;
+  if (row['kind'] === 'INVALID' || row['kind'] === 'ABSENT' || row['kind'] === 'EXPLICIT_DEFAULT') return false;
+  return row['providerId'] === CHATGPT_PLAN_PROVIDER_ID
+    && row['credentialSource'] === 'native_plan';
+}
 
 function boundedString(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -312,21 +329,57 @@ export async function discoverRecipesOnServer(
   if (!request) return failure('invalid_request', 'Invalid recipe discovery request.', false);
   if (signal?.aborted) return failure('cancelled', 'Recipe discovery was cancelled.', false);
 
+  const nativePlanSelected = selectionRequestsNativePlan(selection);
+  // KCI-01-F3: the native plan's catalog is execution authority for at most five
+  // minutes. Discovery is a separate route from /api/shiso/turn, so it must use
+  // the same bounded, non-spending readiness refresh before resolving a model;
+  // otherwise a live, connected plan can be misreported as unable to search.
+  if (nativePlanSelected && isChatGptPlanBridgeConfigured()) {
+    const timeout = AbortSignal.timeout(20_000);
+    const refreshSignal = signal
+      ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal)
+      : timeout;
+    try {
+      await refreshChatGptPlanCatalog({ maxAgeMs: 15_000, signal: refreshSignal });
+    } catch {
+      // The readiness resolution below remains authoritative and fail-closed.
+    }
+    if (signal?.aborted) return failure('cancelled', 'Recipe discovery was cancelled.', false);
+  }
+
   const registry = getRegisteredProviders();
   const resolved = resolveExecutableTextCandidates('culinaryResearch', registry, selection);
   const candidate = resolved[0];
   const registered = candidate
     ? findRegisteredProvider(registry, candidate.provider.id)
     : undefined;
+  const capabilityMissing = Boolean(candidate && registered)
+    && (
+      effectiveCapabilities(registered, candidate.model).webResearch !== true
+      || typeof candidate.provider.researchWeb !== 'function'
+    );
   // Fail closed on the SINGLE selected candidate: never scan past it to a
   // different provider/model. Missing webResearch capability is not a reason to
   // silently fall back to another (possibly paid) provider.
-  if (
-    !candidate
-    || !registered
-    || effectiveCapabilities(registered, candidate.model).webResearch !== true
-    || typeof candidate.provider.researchWeb !== 'function'
-  ) {
+  if (!candidate || !registered || capabilityMissing) {
+    if (nativePlanSelected && !capabilityMissing) {
+      const readiness = resolveProviderReadiness('culinaryResearch', selection, registry);
+      const domain = readiness.failure?.domainCode;
+      const message = domain === 'ACCOUNT_MISSING'
+        ? 'ChatGPT plan is selected for recipe discovery, but no eligible account is connected. Connect or reconnect the account in AI Studio → ChatGPT plan. No search or recipe import was performed.'
+        : domain === 'AUTHORIZATION_REJECTED'
+          ? 'The ChatGPT plan session was rejected or expired before recipe discovery. Reconnect the account in AI Studio → ChatGPT plan. No search or recipe import was performed.'
+          : domain === 'SCOPE_REJECTED'
+            ? 'The connected ChatGPT account has not granted plan usage for recipe discovery. Review account access in AI Studio → ChatGPT plan. No search or recipe import was performed.'
+            : domain === 'ELIGIBILITY_DENIED'
+              ? 'This ChatGPT account or workspace is not eligible for plan usage in this app. No search or recipe import was performed.'
+              : domain === 'MODEL_UNSUPPORTED'
+                ? 'The selected ChatGPT model is not available to this account for recipe discovery. Choose an available model in AI Studio → ChatGPT plan. No search or recipe import was performed.'
+                : domain === 'POLICY_CONFLICT'
+                  ? 'An operator-managed provider policy overrides the saved recipe-discovery selection. Review the managed assignment in AI Studio. No search or recipe import was performed.'
+                  : 'The ChatGPT plan catalog is stale or temporarily unavailable, so recipe discovery could not be verified. No search or recipe import was performed. You can retry.';
+      return failure('web_unavailable', message, false);
+    }
     return failure(
       'web_unavailable',
       'The selected AI provider does not support provider-backed web research, which recipe discovery requires. Choose a research-capable provider or paste the recipe URL directly. No search or recipe import was performed.',
@@ -345,15 +398,27 @@ export async function discoverRecipesOnServer(
     });
   } catch (error) {
     if (signal?.aborted) return failure('cancelled', 'Recipe discovery was cancelled.', true);
-    normalizeProviderError(error, {
+    const normalized = normalizeProviderError(error, {
       providerId: candidate.provider.id,
       model: candidate.model,
     });
-    return failure(
-      'search_failed',
-      'The research provider could not complete recipe discovery. No candidate was imported.',
-      true,
-    );
+    if (normalized.code === 'INVALID_RESPONSE') {
+      return failure(
+        'invalid_response',
+        'The research provider returned discovery output that did not match the bounded recipe-discovery contract. No candidate was imported.',
+        true,
+      );
+    }
+    const message = normalized.code === 'AUTH'
+      ? 'The research provider session was rejected or expired during recipe discovery. Reconnect the selected provider in AI Studio. No search or recipe import was performed.'
+      : normalized.code === 'UNSUPPORTED_CAPABILITY'
+        ? 'The selected provider or model cannot perform provider-backed web research for recipe discovery. Choose a research-capable provider or paste the recipe URL directly. No search or recipe import was performed.'
+        : normalized.code === 'TIMEOUT'
+          ? 'The research provider timed out during recipe discovery. No candidate was imported. You can retry.'
+          : normalized.code === 'RATE_LIMIT' || normalized.code === 'QUOTA' || normalized.code === 'UNAVAILABLE'
+            ? 'The research provider is temporarily unavailable for recipe discovery. No candidate was imported. You can retry.'
+            : 'The research provider could not complete recipe discovery. No candidate was imported.';
+    return failure('search_failed', message, true);
   }
   if (signal?.aborted) return failure('cancelled', 'Recipe discovery was cancelled.', true);
   if (!research || typeof research.text !== 'string') {

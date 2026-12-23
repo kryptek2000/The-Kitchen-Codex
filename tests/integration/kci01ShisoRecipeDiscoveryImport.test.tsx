@@ -953,7 +953,7 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     expect(screen.queryByTestId('shiso-saved-recipe')).toBeNull();
   });
 
-  it('refuses a model-supplied URL that was not provided by the owner or discovered by the application', async () => {
+  it('refuses a model-supplied URL that was not provided by the owner or discovered by the application, then completes only application discovery', async () => {
     const { network, state } = scriptedNetwork({ mode: 'unauthorized-url' });
     const { savedRequests, onSaveWorkingRecipe } = memoryVault();
     render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
@@ -964,10 +964,15 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
       && observation['ok'] === false
       && observation['code'] === 'recipe_url_not_authorized',
     )).toBe(true));
+    // KCI-01-F3: the unauthorized model URL is refused and never fetched; the
+    // application completes only the owner's discovery-only objective.
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     expect(state.grabCalls).toHaveLength(0);
-    expect(state.discoveryCalls).toHaveLength(0);
+    expect(state.discoveryCalls).toHaveLength(1);
+    expect(state.grabCalls.some((call) => String(call['url']).includes('evil.example.test'))).toBe(false);
     expect(savedRequests).toHaveLength(0);
     expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
+    expect(document.body.textContent).toMatch(/provider-cited recipe page candidate/i);
   });
 
   it('scopes discovery candidates to the conversation and rejects a stale candidate after switching', async () => {
@@ -1000,8 +1005,9 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
       return originalPost(path, body, options);
     };
     await send('Find an authentic Italian lasagna recipe online.');
-    await screen.findByText(/I found one candidate/);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
     expect(state.discoveryCalls).toHaveLength(1);
+    expect(document.body.textContent).toMatch(/provider-cited recipe page candidate/i);
 
     rendered.rerender(
       <Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} conversationKeyOverride="conv-b" />,
@@ -1046,7 +1052,9 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
       return originalPost(path, body, options);
     };
     await send('Find an authentic Italian lasagna recipe online.');
-    await screen.findByText(/I found one candidate/);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    expect(state.discoveryCalls).toHaveLength(1);
+    expect(document.body.textContent).toMatch(/provider-cited recipe page candidate/i);
     rendered.rerender(
       <Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} vaultScope="vault:b" />,
     );

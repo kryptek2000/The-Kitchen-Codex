@@ -2468,7 +2468,12 @@ export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
     if (!isShisoToolName(tool)) return null;
     const argsRaw = rec["args"];
     const args = readToolArgs(tool, argsRaw);
-    // H-2R: a VALID tool with unusable args becomes a bounded repair request
+    // KCI-01-F3: discovery/import arguments are not synthesized from an empty
+    // salvage shape. A malformed discovery/import request is not an executable
+    // operation; the application-owned objective workflow repairs missing
+    // query/target arguments from trusted owner intent instead.
+    if (args === null && (tool === "discover_recipes" || tool === "import_recipe")) return null;
+    // H-2R: other VALID tools with unusable args become a bounded repair request
     // (executed by the browser against real authority) instead of an unreadable
     // response that ends the message. Only an unknown TOOL (or an unknown
     // `kind`, or an empty reply) is a genuine contract violation.

@@ -200,6 +200,7 @@ import {
   type ShisoRecipeDiscoveryObjective,
 } from '../core/shiso/recipeDiscoveryIntent';
 import { mergeTurnRestrictions } from '../core/shiso/turnRestrictions';
+import type { ShisoRecipeDiscoveryProgress } from '../core/shiso/recipeDiscoveryWorkflow';
 import {
   classifyAuthorMismatchAcceptance,
   evaluateRequestedAuthorIdentity,
@@ -726,6 +727,8 @@ interface PendingRecipeDiscoveryObjective {
   readonly generation: number;
   readonly vaultScope: string;
   readonly lifecycle: string;
+  /** Application-owned workflow progress retained across recoverable failures. */
+  readonly progress?: ShisoRecipeDiscoveryProgress;
 }
 
 const SERVING_WORDS: Readonly<Record<string, number>> = Object.freeze({
@@ -5089,7 +5092,15 @@ export function ShisoModal({
       : null;
     const freshRecipeDiscoveryObjective = createRecipeDiscoveryObjective(message)
       ?? (mismatchAcceptanceIntent !== null
-        ? createRecipeDiscoveryObjectiveFromIntent(message, mismatchAcceptanceIntent)
+        ? createRecipeDiscoveryObjectiveFromIntent(
+            message,
+            mismatchAcceptanceIntent,
+            pendingMismatchAtSend?.candidate_id
+              ? { candidate_id: pendingMismatchAtSend.candidate_id }
+              : pendingMismatchAtSend?.url
+                ? { url: pendingMismatchAtSend.url }
+                : undefined,
+          )
         : null);
     const pendingObjectiveAtSend = pendingRecipeDiscoveryObjectiveRef.current;
     const pendingObjectiveScoped = pendingObjectiveAtSend !== null
@@ -5102,6 +5113,25 @@ export function ShisoModal({
       && isRecipeDiscoveryConfirmation(message);
     const activeRecipeDiscoveryObjective = freshRecipeDiscoveryObjective
       ?? (discoveryConfirmation ? pendingObjectiveAtSend.objective : null);
+    const pendingDiscoveryProgress = activeRecipeDiscoveryObjective !== null && discoveryConfirmation
+      ? pendingObjectiveAtSend.progress
+      : undefined;
+    const resumeWorkingRecord = workingRecipeRef.current;
+    const recipeDiscoveryResume = pendingDiscoveryProgress === undefined
+      ? undefined
+      : pendingDiscoveryProgress.imported
+        && (
+          resumeWorkingRecord === null
+          || resumeWorkingRecord.id !== pendingDiscoveryProgress.imported_working_recipe_id
+          || resumeWorkingRecord.savedRecipe !== null
+          || resumeWorkingRecord.saveStatus === 'saved'
+        )
+        ? Object.freeze({
+            ...pendingDiscoveryProgress,
+            imported: false,
+            imported_working_recipe_id: undefined,
+          })
+        : pendingDiscoveryProgress;
     const recipeDiscoveryIntent = activeRecipeDiscoveryObjective?.intent
       ?? mismatchAcceptanceIntent
       ?? baseRecipeDiscoveryIntent;
@@ -5118,6 +5148,7 @@ export function ShisoModal({
         generation: conversationGenerationRef.current,
         vaultScope: draftVaultScopeRef.current,
         lifecycle: liveVaultLifecycle(),
+        ...(recipeDiscoveryResume !== undefined ? { progress: recipeDiscoveryResume } : {}),
       };
     } else if (pendingRecipeDiscoveryObjectiveRef.current !== null) {
       pendingRecipeDiscoveryObjectiveRef.current = null;
@@ -5172,10 +5203,22 @@ export function ShisoModal({
       && !turnRestrictions.prohibitSave
       && !turnRestrictions.readOnly
       && (recipeDiscoveryIntent.saveToVault || saveIntentAuthorized);
+    const resumeImportedSaveAuthorized = activeRecipeDiscoveryObjective !== null
+      && recipeDiscoveryResume?.imported === true
+      && typeof recipeDiscoveryResume.imported_working_recipe_id === 'string'
+      && workingRecordAtStart !== null
+      && workingRecordAtStart.id === recipeDiscoveryResume.imported_working_recipe_id
+      && workingRecordAtStart.savedRecipe === null
+      && workingRecordAtStart.saveStatus !== 'saved'
+      && activeRecipeDiscoveryObjective.intent.saveToVault === true
+      && !turnRestrictions.prohibitSave
+      && !turnRestrictions.readOnly
+      && !turnRestrictions.prohibitRecipeMutation
+      && !turnRestrictions.prohibitApply;
     currentTurnImageRequestedRef.current = explicitImageRequest;
     // Every turn replaces the single-use creation save grant.
     creationSaveGrantRef.current = null;
-    if (creationSaveAuthorized || importSaveAuthorized) {
+    if (creationSaveAuthorized || importSaveAuthorized || resumeImportedSaveAuthorized) {
       const currentDraft = createdDraftRef.current;
       const baseGrant = {
         grantId: ++creationSaveSequenceRef.current,
@@ -5196,6 +5239,18 @@ export function ShisoModal({
           draftRevision: null,
           draftFingerprint: null,
           pendingImport: true,
+        };
+      } else if (resumeImportedSaveAuthorized && workingRecordAtStart !== null) {
+        // Retrying a save for the exact imported working recipe already
+        // populated by this objective binds only to that revision; no new
+        // import or model authority is created.
+        creationSaveGrantRef.current = {
+          ...baseGrant,
+          proposal: null,
+          proposalFingerprint: null,
+          draftRevision: workingRecordAtStart.revision,
+          draftFingerprint: creationDraftFingerprint(workingRecordAtStart.draft),
+          pendingImport: false,
         };
       } else if (currentDraft !== null) {
         creationSaveGrantRef.current = {
@@ -6136,6 +6191,7 @@ export function ShisoModal({
         },
         ...(turnWorkingStateNote.length > 0 ? { workingStateNote: turnWorkingStateNote } : {}),
         ...(activeRecipeDiscoveryObjective !== null ? { recipeDiscoveryObjective: activeRecipeDiscoveryObjective } : {}),
+        ...(recipeDiscoveryResume !== undefined ? { recipeDiscoveryResume } : {}),
         turnRestrictions,
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
         // Read-only, real-step notifications. A superseded turn's steps are
@@ -6189,16 +6245,20 @@ export function ShisoModal({
     cancelPendingKitchenApproval(turnId);
     cancelPendingImageLocalizationApproval(turnId);
     if (activeRecipeDiscoveryObjective !== null) {
-      const terminalTool = activeRecipeDiscoveryObjective.intent.requiresImport ? 'import_recipe' : 'discover_recipes';
-      if (outcome.toolsUsed.includes(terminalTool)) {
-        const pendingObjective = pendingRecipeDiscoveryObjectiveRef.current;
-        if (
-          pendingObjective !== null
-          && pendingObjective.objective === activeRecipeDiscoveryObjective
-          && pendingObjective.conversationKey === turnKey
-        ) {
-          pendingRecipeDiscoveryObjectiveRef.current = null;
-        }
+      const pendingObjective = pendingRecipeDiscoveryObjectiveRef.current;
+      const samePendingObjective = pendingObjective !== null
+        && pendingObjective.objective === activeRecipeDiscoveryObjective
+        && pendingObjective.conversationKey === turnKey;
+      if (outcome.recipeDiscoveryWorkflow?.completed === true) {
+        if (samePendingObjective) pendingRecipeDiscoveryObjectiveRef.current = null;
+      } else if (outcome.recipeDiscoveryWorkflow !== undefined && samePendingObjective) {
+        // Preserve the objective and actual progress across recoverable
+        // discovery/import/save failures so an explicit retry resumes without
+        // repeating completed steps or losing restrictions/author identity.
+        pendingRecipeDiscoveryObjectiveRef.current = {
+          ...pendingObjective,
+          progress: outcome.recipeDiscoveryWorkflow.progress,
+        };
       }
     }
     activeRecipeDiscoveryObjectiveRef.current = null;

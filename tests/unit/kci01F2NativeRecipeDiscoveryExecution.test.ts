@@ -308,9 +308,6 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
   it('recovers from a provider offer for reproduction 1, executes discovery then import, and completes the authorized save', async () => {
     bridgeScript = [
       'Would you like me to search the web for a Bobby Flay recipe and import it to Vault?',
-      toolRequest('discover_recipes', { query: 'Bobby Flay recipe' }),
-      toolRequest('import_recipe', { candidate_id: CANDIDATE.candidate_id }),
-      'The recipe was imported into the working recipe and is ready.',
     ];
     const { network, sent } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe, saveWorkingRecipe } = nativeToolContext();
@@ -324,32 +321,28 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(outcome.status).toBeNull();
     expect(outcome.toolsUsed).toEqual(['discover_recipes', 'import_recipe', 'save_working_recipe']);
     expect(discoverRecipes).toHaveBeenCalledTimes(1);
-    expect(discoverRecipes.mock.calls[0]?.[0]).toMatchObject({ query: 'Bobby Flay recipe' });
+    expect(discoverRecipes.mock.calls[0]?.[0]).toMatchObject({ query: 'recipe by Bobby Flay' });
     expect(importRecipe).toHaveBeenCalledTimes(1);
     expect(importRecipe.mock.calls[0]?.[0]).toMatchObject({ candidateId: CANDIDATE.candidate_id });
     expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
     expect(outcome.message).toMatch(/saved successfully to the Vault/i);
     expect(outcome.state.messages).toHaveLength(2);
     expect(outcome.state.messages[1]?.text).not.toMatch(/Would you like me to search/i);
-    expect(bridgeInferRequests).toHaveLength(4);
-    // The premature offer is not accepted: the next request carries the
-    // application-produced objective gap requirement and the native adapter
-    // receives the executable capability contract on the first call.
+    expect(outcome.recipeDiscoveryWorkflow?.completed).toBe(true);
+    expect(bridgeInferRequests).toHaveLength(1);
+    // The native adapter receives the executable capability contract, and the
+    // application completes the objective through real mounted ports even when
+    // the model only offered to act.
     expect(String(bridgeInferRequests[0]?.instructions)).toContain(SHISO_TEXT_DECISION_CONTRACT);
     expect(String(bridgeInferRequests[0]?.instructions)).toContain('Available now:');
     expect(String(bridgeInferRequests[0]?.instructions)).toContain('discover_recipes');
     expect(String(bridgeInferRequests[0]?.instructions)).toContain('import_recipe');
-    const secondBlock = (bridgeInferRequests[1]?.input ?? []).map((entry) => entry.content ?? '').join('\n');
-    expect(secondBlock).toContain('Application evidence requirement while continuing');
-    expect(secondBlock).toMatch(/no discover_recipes observation exists yet/i);
-    expect(sent.length).toBe(4);
+    expect(sent.length).toBe(1);
   }, 20_000);
 
-  it('does not accept a persistent promise; bounded recovery ends with a truthful terminal outcome', async () => {
+  it('ignores a conversational promise and executes the authoritative discovery/import/save workflow', async () => {
     bridgeScript = [
       'I will search the web for a Bobby Flay recipe and import it now.',
-      'I am going to search and import the recipe for you.',
-      'I will do it in a moment.',
     ];
     const { network } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe, saveWorkingRecipe } = nativeToolContext();
@@ -360,22 +353,20 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     );
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual([]);
-    expect(discoverRecipes).not.toHaveBeenCalled();
-    expect(importRecipe).not.toHaveBeenCalled();
-    expect(saveWorkingRecipe).not.toHaveBeenCalled();
-    expect(bridgeInferRequests).toHaveLength(3);
+    expect(outcome.toolsUsed).toEqual(['discover_recipes', 'import_recipe', 'save_working_recipe']);
+    expect(discoverRecipes).toHaveBeenCalledTimes(1);
+    expect(importRecipe).toHaveBeenCalledTimes(1);
+    expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
+    expect(bridgeInferRequests).toHaveLength(1);
     expect(outcome.state.messages).toHaveLength(2);
-    expect(outcome.message).toMatch(/did not run the requested web recipe discovery/i);
-    expect(outcome.message).toMatch(/No search, candidate, recipe import or Vault write was performed/i);
-    expect(outcome.message).not.toMatch(/I will search|I am going to search/i);
+    expect(outcome.message).toMatch(/Recipe saved successfully/i);
+    expect(outcome.message).not.toMatch(/I will search/i);
+    expect(outcome.recipeDiscoveryWorkflow?.completed).toBe(true);
   }, 20_000);
 
   it('recovers from an incorrect web-search disclaimer and runs the mounted discovery capability', async () => {
     bridgeScript = [
       'I do not have web search access in this session, so I cannot look up recipes.',
-      toolRequest('discover_recipes', { query: 'Bobby Flay recipe online' }),
-      'I found one provider-cited candidate for a Bobby Flay recipe.',
     ];
     const { network } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe } = nativeToolContext();
@@ -389,8 +380,8 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(outcome.toolsUsed).toEqual(['discover_recipes']);
     expect(discoverRecipes).toHaveBeenCalledTimes(1);
     expect(importRecipe).not.toHaveBeenCalled();
-    expect(bridgeInferRequests).toHaveLength(3);
-    expect(outcome.message).toContain('provider-cited candidate');
+    expect(bridgeInferRequests).toHaveLength(1);
+    expect(outcome.message).toContain('provider-cited recipe page candidate');
     expect(outcome.message).not.toMatch(/do not have web search access/i);
   }, 20_000);
 
@@ -418,15 +409,13 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
       observation: { ok: true, tool: 'discover_recipes' },
     });
     expect((sent[1]?.['continuation'] as Record<string, unknown> | undefined)?.['evidence_gap']).toBeUndefined();
-    expect(outcome.message).toContain('provider-cited candidate');
+    expect(outcome.message).toContain('provider-cited recipe page candidate');
   }, 20_000);
 
   it('recovers from a candidates-only reply and carries the discovered candidate ids into import', async () => {
     bridgeScript = [
       toolRequest('discover_recipes', { query: 'Bobby Flay recipe online' }),
       'I found a Bobby Flay recipe candidate. Would you like me to import it into an unsaved working recipe?',
-      toolRequest('import_recipe', { candidate_id: CANDIDATE.candidate_id }),
-      'Imported the recipe into the unsaved working recipe for review.',
     ];
     const { network, sent } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe, saveWorkingRecipe } = nativeToolContext();
@@ -442,24 +431,27 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(importRecipe).toHaveBeenCalledTimes(1);
     expect(importRecipe.mock.calls[0]?.[0]).toMatchObject({ candidateId: CANDIDATE.candidate_id });
     expect(saveWorkingRecipe).not.toHaveBeenCalled();
-    expect(bridgeInferRequests).toHaveLength(4);
+    expect(bridgeInferRequests).toHaveLength(2);
     expect(outcome.message).toMatch(/unsaved working recipe/i);
     expect(outcome.message).not.toMatch(/Would you like me to import/i);
-    const continuation = (sent[2]?.['continuation'] as Record<string, unknown> | undefined)?.['evidence_gap'];
-    expect(String(continuation)).toMatch(/requested recipe import has not run yet/i);
-    expect(String(continuation)).toContain(CANDIDATE.candidate_id);
-    expect(String(continuation)).toMatch(/Import is unsaved/i);
+    expect(sent).toHaveLength(2);
+    expect(outcome.recipeDiscoveryWorkflow?.completed).toBe(true);
   }, 20_000);
 
-  it('ends a candidates-only promise with a truthful terminal report and never fabricates an import', async () => {
+  it('reports an import failure truthfully instead of accepting a candidates-only promise', async () => {
     bridgeScript = [
       toolRequest('discover_recipes', { query: 'Bobby Flay recipe online' }),
       'I found candidates and will import the best one next.',
-      'I am still going to import the recipe.',
-      'I will import it shortly.',
     ];
     const { network } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe, saveWorkingRecipe } = nativeToolContext();
+    importRecipe.mockResolvedValueOnce({
+      ok: false,
+      status: 'rejected',
+      code: 'recipe_author_mismatch',
+      message: 'The extracted page is attributed to Chef Example, not the requested author Bobby Flay. Nothing was imported or saved.',
+      saved: false,
+    } as never);
     const outcome = await runShisoConversationTurn(
       { network, context: CONTEXT, toolContext },
       initialShisoConversation(),
@@ -467,20 +459,21 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     );
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.toolsUsed).toEqual(['discover_recipes']);
+    expect(outcome.toolsUsed).toEqual(['discover_recipes', 'import_recipe']);
     expect(discoverRecipes).toHaveBeenCalledTimes(1);
-    expect(importRecipe).not.toHaveBeenCalled();
+    expect(importRecipe).toHaveBeenCalledTimes(1);
     expect(saveWorkingRecipe).not.toHaveBeenCalled();
-    expect(bridgeInferRequests).toHaveLength(4);
-    expect(outcome.message).toMatch(/Recipe discovery returned candidates, but I did not run the requested recipe import/i);
-    expect(outcome.message).toMatch(/No working recipe was created and nothing was saved/i);
+    expect(bridgeInferRequests).toHaveLength(2);
+    expect(outcome.message).toMatch(/Failed or outstanding observations/i);
+    expect(outcome.message).toMatch(/Chef Example/);
+    expect(outcome.message).toMatch(/Nothing was imported or saved/i);
     expect(outcome.message).not.toMatch(/I will import|will import the best/i);
+    expect(outcome.recipeDiscoveryWorkflow?.completed).toBe(false);
   }, 20_000);
 
   it('accepts a genuine observed unavailable-provider outcome without retrying or fabricating candidates', async () => {
     bridgeScript = [
-      toolRequest('discover_recipes', { query: 'Bobby Flay recipe' }),
-      'Web recipe discovery is unavailable.',
+      'I will search the web and import that recipe.',
     ];
     const { network } = nativeNetwork();
     const { toolContext, discoverRecipes, importRecipe } = nativeToolContext();
@@ -499,13 +492,15 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(outcome.toolsUsed).toEqual(['discover_recipes']);
     expect(discoverRecipes).toHaveBeenCalledTimes(1);
     expect(importRecipe).not.toHaveBeenCalled();
-    expect(bridgeInferRequests).toHaveLength(2);
+    expect(bridgeInferRequests).toHaveLength(1);
     expect(outcome.message).toMatch(/does not support provider-backed web research/i);
-    expect(outcome.message).not.toMatch(/candidate_id|candidate found/i);
+    expect(outcome.message).toMatch(/Failed or outstanding observations/i);
+    expect(outcome.message).not.toMatch(/candidate_id|candidate found|saved successfully/i);
     expect(outcome.state.messages[1]?.text).toContain('does not support provider-backed web research');
+    expect(outcome.recipeDiscoveryWorkflow?.completed).toBe(false);
   }, 20_000);
 
-  it('preserves a review objective across "do it", imports unsaved, and blocks a model save attempt under "Don\'t save it yet"', async () => {
+  it('preserves a review objective across a failed turn and "do it", imports unsaved, and blocks a model save attempt under "Don\'t save it yet"', async () => {
     const original = 'Find a Gordon Ramsay chicken recipe online and import it for review. Don\'t save it yet.';
     const objective = createRecipeDiscoveryObjective(original);
     expect(objective).not.toBeNull();
@@ -529,25 +524,32 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(createRecipeDiscoveryObjective('Find three dinners sharing several main ingredients.')).toBeNull();
     expect(mergeTurnRestrictions(classifyTurnRestrictions('do it'), objective?.turn_restrictions).prohibitSave).toBe(true);
 
-    // First turn: the provider keeps offering/promising without invoking a
-    // mounted capability. The application refuses to present that as done and
-    // leaves the actual review objective pending for the owner's follow-up.
+    // First turn: the provider promises to search, while the real mounted
+    // discovery capability reports a provider failure. The application reports
+    // the actual failure truthfully and leaves the objective pending.
     bridgeScript = [
-      'Would you like me to search for a Gordon Ramsay chicken recipe and import it for review?',
-      'I will search for it and import it for review without saving.',
-      'I am going to search and import it for you.',
+      'I will search for a Gordon Ramsay chicken recipe and import it for review without saving.',
     ];
     const firstNetwork = nativeNetwork();
     const firstTools = nativeToolContext();
+    firstTools.discoverRecipes.mockResolvedValueOnce({
+      ok: false,
+      code: 'search_failed',
+      message: 'Web recipe discovery is temporarily unavailable. No candidate was imported or saved.',
+    } as never);
     const first = await runShisoConversationTurn(
       { network: firstNetwork.network, context: CONTEXT, toolContext: firstTools.toolContext },
       initialShisoConversation(),
       original,
     );
     expect(first.ok).toBe(true);
-    expect(first.toolsUsed).toEqual([]);
-    expect(firstTools.discoverRecipes).not.toHaveBeenCalled();
-    expect(first.message).toMatch(/did not run the requested web recipe discovery/i);
+    expect(first.toolsUsed).toEqual(['discover_recipes']);
+    expect(firstTools.discoverRecipes).toHaveBeenCalledTimes(1);
+    expect(firstTools.importRecipe).not.toHaveBeenCalled();
+    expect(firstTools.saveWorkingRecipe).not.toHaveBeenCalled();
+    expect(first.message).toMatch(/temporarily unavailable/i);
+    expect(first.message).toMatch(/No candidate was imported/i);
+    expect(first.recipeDiscoveryWorkflow?.completed).toBe(false);
 
     // Follow-up "do it": the pending objective supplies discovery/import and
     // the original "don't save it yet" restriction; a model save attempt is
@@ -581,6 +583,7 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(secondTools.saveWorkingRecipe).not.toHaveBeenCalled();
     expect(second.message).toMatch(/prohibits saving|Nothing was saved/i);
     expect(second.message).not.toMatch(/saved successfully/i);
+    expect(second.recipeDiscoveryWorkflow?.completed).toBe(true);
     expect(secondNetwork.sent[0]).toMatchObject({ user_message: 'do it' });
     const secondInferText = (bridgeInferRequests[0]?.input ?? []).map((entry) => entry.content ?? '').join('\n');
     expect(secondInferText).toContain('Gordon Ramsay');
@@ -663,14 +666,12 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
       tool: 'discover_recipes',
       args: { tool: 'discover_recipes', query: 'Bobby Flay recipe' },
     });
+    // KCI-01-F3: malformed import arguments are not salvaged into an empty
+    // executable request; the authoritative objective repairs the target.
     expect(parseShisoDecision({
       kind: 'tool_request',
       tool: 'import_recipe',
       args: { candidate_id: CANDIDATE.candidate_id, url: CANDIDATE.url },
-    })).toEqual({
-      kind: 'tool_request',
-      tool: 'import_recipe',
-      args: { tool: 'import_recipe' },
-    });
+    })).toBeNull();
   });
 });
