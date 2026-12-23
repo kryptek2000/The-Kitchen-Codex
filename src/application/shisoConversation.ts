@@ -171,6 +171,26 @@ function withTurnProvider(
   }) as ShisoToolContext;
 }
 
+/** Bind the application-only automated-import completeness policy to one tool context. */
+function withRecipeImportPolicy(
+  ctx: ShisoToolContext,
+  requireComplete: boolean,
+): ShisoToolContext {
+  if (!requireComplete) return ctx;
+  return new Proxy(ctx, {
+    get(target, property, receiver) {
+      if (property === 'requireCompleteRecipeImport') return true;
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (property === 'requireCompleteRecipeImport') {
+        return { value: true, enumerable: true, configurable: true, writable: false };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+  }) as ShisoToolContext;
+}
+
 /** How many verified findings survive across turns for continuation. */
 const MAX_RETAINED_FINDINGS = 12;
 
@@ -1913,6 +1933,16 @@ export async function runShisoConversationTurn(
   if (restrictedToolContext !== deps.toolContext) {
     deps = { ...deps, toolContext: restrictedToolContext };
   }
+  // Automated discovery candidates must extract completely (ingredients and
+  // cooking instructions) before they can be presented as a complete import or
+  // automatically saved. Direct owner URLs/manual imports may still preserve an
+  // incomplete working draft for deliberate review.
+  const automaticCandidateImport = activeRecipeDiscoveryObjective !== null
+    && !activeRecipeDiscoveryObjective.intent.directUrl
+    && activeRecipeDiscoveryObjective.import_target?.url === undefined;
+  if (automaticCandidateImport) {
+    deps = { ...deps, toolContext: withRecipeImportPolicy(deps.toolContext, true) };
+  }
   let working: ShisoConversationState = deps.retry === true
     ? state
     : appendShisoMessage(state, { role: 'user', text: trimmed });
@@ -3283,6 +3313,18 @@ export async function runShisoConversationTurn(
 
     if (turn.kind === 'tool_request' && activeRecipeDiscoveryObjective !== null) {
       const proposedArgs = turn.args as unknown as Record<string, unknown>;
+      if (
+        deps.recipeDiscoveryResume !== undefined
+        && (deps.recipeDiscoveryResume.discovered || deps.recipeDiscoveryResume.attempts.length > 0)
+        && (turn.tool === 'discover_recipes' || turn.tool === 'import_recipe')
+      ) {
+        // An explicit retry/resume uses the persisted objective progress,
+        // attempt outcomes, bounded fallback and refined discovery. A model
+        // tool request must not bypass rejected-source memory or blindly repeat
+        // an earlier discovery/import.
+        const workflowOutcome = await completeRecipeDiscoveryWorkflow();
+        if (workflowOutcome !== null) return workflowOutcome;
+      }
       const importedAlready = recipeDiscoveryHistory.some((entry) =>
         entry.args.tool === 'import_recipe' && entry.observation.ok);
       const savedAlready = recipeDiscoveryHistory.some((entry) =>

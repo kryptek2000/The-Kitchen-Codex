@@ -2960,6 +2960,7 @@ export function ShisoModal({
     candidateId,
     url,
     signal,
+    requireComplete,
   }) => {
     const scope = {
       conversationKey,
@@ -3096,8 +3097,19 @@ export function ShisoModal({
     }
     if (fetched.ok !== true) {
       const failure = fetched as Extract<typeof fetched, { readonly ok: false }>;
+      const failureCode = failure.code === 'WAF_PROTECTION_BLOCKED'
+        ? 'recipe_source_blocked'
+        : failure.code === 'NETWORK_ERROR' || failure.code === 'FETCH_TIMEOUT'
+          ? 'recipe_source_unavailable'
+          : failure.code === 'EXTRACTION_FAILED'
+            || failure.code === 'INVALID_RESPONSE'
+            || failure.code === 'SOURCE_TOO_LARGE'
+            ? 'recipe_source_unsupported'
+            : failure.code === 'PROVIDER_FAILURE'
+              ? 'recipe_provider_failure'
+              : 'recipe_import_rejected';
       return reject(
-        failure.status === 'cancelled' ? 'cancelled' : 'recipe_import_rejected',
+        failure.status === 'cancelled' ? 'cancelled' : failureCode,
         failure.message,
         failure.status,
       );
@@ -3178,6 +3190,16 @@ export function ShisoModal({
         pendingAuthorMismatchRef.current = null;
       }
       if (acceptanceMatchesTarget) turnAuthorMismatchAcceptanceRef.current = null;
+    }
+
+    if (requireComplete === true && fetched.imported.extractionStatus === 'incomplete') {
+      const issues = fetched.imported.extractionIssues.length > 0
+        ? fetched.imported.extractionIssues.join('; ')
+        : 'missing ingredients or cooking instructions';
+      return reject(
+        'incomplete_extraction',
+        `"${fetched.imported.recipe.title}" did not extract as a complete recipe (${issues}). This automatic discovery candidate was not imported or saved.`,
+      );
     }
 
     const origin: ShisoImportedRecipeOrigin = {
@@ -5210,6 +5232,7 @@ export function ShisoModal({
       && workingRecordAtStart.id === recipeDiscoveryResume.imported_working_recipe_id
       && workingRecordAtStart.savedRecipe === null
       && workingRecordAtStart.saveStatus !== 'saved'
+      && workingRecordAtStart.imported?.extractionStatus === 'complete'
       && activeRecipeDiscoveryObjective.intent.saveToVault === true
       && !turnRestrictions.prohibitSave
       && !turnRestrictions.readOnly

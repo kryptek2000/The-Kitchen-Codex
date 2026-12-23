@@ -27,7 +27,7 @@ export interface RecipeCardInstructionGroup {
 }
 
 export interface RecipeCardData {
-  kind: "wprm" | "jetpack" | "microdata" | "tasty-recipes";
+  kind: "wprm" | "jetpack" | "microdata" | "tasty-recipes" | "semantic";
   title?: string;
   description?: string;
   attribution?: string;
@@ -836,11 +836,313 @@ function extractGenericCard(root: HtmlNode): { kind: "microdata" | "tasty-recipe
   };
 }
 
+const SEMANTIC_SKIP_TAGS = new Set([
+  "script", "style", "noscript", "svg", "template", "iframe", "nav", "footer",
+  "form", "button", "input", "select", "textarea",
+]);
+
+function semanticDescriptor(node: HtmlNode): string {
+  return `${getAttr(node, "class") || ""} ${getAttr(node, "id") || ""}`.trim();
+}
+
+function isSemanticElement(node: HtmlNode): boolean {
+  return node.type === "element" && Boolean(node.tag) && !isHiddenTextNode(node);
+}
+
+function isSemanticSkipped(node: HtmlNode): boolean {
+  if (node.type !== "element") return false;
+  if (node.tag && SEMANTIC_SKIP_TAGS.has(node.tag)) return true;
+  if (isHiddenTextNode(node)) return true;
+  const descriptor = semanticDescriptor(node);
+  return /\b(?:comments?|commentlist|respond|sidebar|site-nav|menu|navbar|breadcrumb|related|sharedaddy|advert|ad-|newsletter|cookie|popup|modal|screen-reader-text|sr-only)\b/i.test(descriptor);
+}
+
+function semanticText(node: HtmlNode): string {
+  return cleanLine(textOf(node));
+}
+
+function isSemanticHeading(node: HtmlNode): boolean {
+  return node.type === "element" && /^h[1-6]$/i.test(node.tag || "");
+}
+
+function isStrongHeadingParagraph(node: HtmlNode): boolean {
+  if (node.type !== "element" || node.tag !== "p") return false;
+  const text = semanticText(node);
+  if (!text || text.length > 100) return false;
+  if (!/\d/.test(text) && !/^(?:ingredients?|method|instructions?|directions?|steps?|preparation)$/i.test(text)) {
+    // A short standalone strong/em label (for example "For the marinade")
+    // behaves like a section heading in authored recipe markup.
+    const strong = findFirst(node, (child) => child.tag === "strong" || child.tag === "b" || child.tag === "em");
+    if (strong && semanticText(strong).toLowerCase() === text.toLowerCase()) return true;
+  }
+  return false;
+}
+
+function isGenericSectionHeading(text: string): boolean {
+  return /^(?:ingredients?|what you(?:'|’)ll need|you will need|method|instructions?|directions?|steps?|preparation|how to make(?: it)?)$/i.test(text);
+}
+
+function directListItems(list: HtmlNode): HtmlNode[] {
+  return list.children.filter((child) => child.type === "element" && child.tag === "li");
+}
+
+function extractSemanticIngredientGroups(container: HtmlNode): RecipeCardIngredientGroup[] {
+  const groups: RecipeCardIngredientGroup[] = [];
+  let currentName = "";
+  let lines: string[] = [];
+  const flush = () => {
+    const ingredients = lines.filter(Boolean);
+    if (ingredients.length > 0) groups.push({ name: currentName, ingredients });
+    lines = [];
+  };
+  const walk = (node: HtmlNode): void => {
+    if (node.type === "text") return;
+    if (isSemanticSkipped(node)) return;
+    if (node !== container && (isSemanticHeading(node) || isStrongHeadingParagraph(node))) {
+      const label = semanticText(node);
+      if (label && !/^ingredients?$/i.test(label)) {
+        flush();
+        currentName = label;
+      }
+      return;
+    }
+    if (node.tag === "ul" || node.tag === "ol") {
+      for (const item of directListItems(node)) {
+        const line = semanticText(item);
+        if (line) lines.push(line);
+      }
+      return;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of container.children) walk(child);
+  flush();
+  return groups;
+}
+
+function extractSemanticInstructionGroups(container: HtmlNode): RecipeCardInstructionGroup[] {
+  const groups: RecipeCardInstructionGroup[] = [];
+  let currentName = "";
+  let listSteps: string[] = [];
+  let paragraphSteps: string[] = [];
+  const flush = () => {
+    const steps = listSteps.length > 0
+      // Authored list steps are authoritative; paragraphs outside the list
+      // (yield labels, book/attribution lines, social copy) are not steps.
+      ? listSteps.filter(Boolean)
+      : paragraphSteps
+        .filter((step) => step.length >= 3 && !isGenericSectionHeading(step));
+    if (steps.length > 0) groups.push({ name: currentName, steps });
+    listSteps = [];
+    paragraphSteps = [];
+  };
+  const walk = (node: HtmlNode): void => {
+    if (node.type === "text") return;
+    if (isSemanticSkipped(node)) return;
+    if (node !== container && (isSemanticHeading(node) || isStrongHeadingParagraph(node))) {
+      const label = semanticText(node);
+      if (label && !isGenericSectionHeading(label)) {
+        flush();
+        currentName = label;
+      }
+      return;
+    }
+    if (node.tag === "ul" || node.tag === "ol") {
+      for (const item of directListItems(node)) {
+        const line = semanticText(item).replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "").trim();
+        if (line) listSteps.push(line);
+      }
+      return;
+    }
+    if ((node.tag === "p" || node.tag === "div") && !findFirst(node, (child) => child.tag === "ul" || child.tag === "ol")) {
+      // Paragraph blocks are only a fallback when the method has no authored
+      // ordered/unordered steps. Skip yield labels and attribution lines.
+      const text = semanticText(node).replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "").trim();
+      if (
+        text
+        && !/^(?:serves?|servings?|yield|makes)\s*[:.\-]?\s*\d/iu.test(text)
+        && !/(?:©|copyright|photograph|photo by|recipe from|adapted from|all rights reserved|ultimate cookery course)/iu.test(text)
+        && text.length <= 1200
+      ) {
+        paragraphSteps.push(text);
+      }
+      return;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of container.children) walk(child);
+  flush();
+  return groups;
+}
+
+function extractSemanticHeadingSections(container: HtmlNode): {
+  ingredientGroups: RecipeCardIngredientGroup[];
+  instructionGroups: RecipeCardInstructionGroup[];
+} {
+  const ingredientGroups: RecipeCardIngredientGroup[] = [];
+  const instructionGroups: RecipeCardInstructionGroup[] = [];
+  let section: "ingredients" | "instructions" | null = null;
+  let currentName = "";
+  let ingredientLines: string[] = [];
+  let instructionLines: string[] = [];
+  let instructionParagraphs: string[] = [];
+  const flush = () => {
+    if (section === "ingredients") {
+      if (ingredientLines.length > 0) ingredientGroups.push({ name: currentName, ingredients: ingredientLines });
+      ingredientLines = [];
+    } else if (section === "instructions") {
+      const steps = (instructionLines.length > 0 ? instructionLines : instructionParagraphs).filter(Boolean);
+      if (steps.length > 0) instructionGroups.push({ name: currentName, steps });
+      instructionLines = [];
+      instructionParagraphs = [];
+    }
+  };
+  const walk = (node: HtmlNode): void => {
+    if (node.type === "text") return;
+    if (isSemanticSkipped(node)) return;
+    if (isSemanticHeading(node)) {
+      const label = semanticText(node);
+      if (/^ingredients?$|what you(?:'|’)ll need|you will need/i.test(label)) {
+        flush();
+        section = "ingredients";
+        currentName = "";
+        return;
+      }
+      if (/^(?:method|instructions?|directions?|steps?|preparation|how to make(?: it)?)$/i.test(label)) {
+        flush();
+        section = "instructions";
+        currentName = "";
+        return;
+      }
+      if (section !== null) {
+        flush();
+        currentName = label;
+      }
+      return;
+    }
+    if (section === null) return;
+    if (isStrongHeadingParagraph(node)) {
+      const label = semanticText(node);
+      if (label && !isGenericSectionHeading(label)) {
+        flush();
+        currentName = label;
+      }
+      return;
+    }
+    if (node.tag === "ul" || node.tag === "ol") {
+      for (const item of directListItems(node)) {
+        const raw = semanticText(item).replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "").trim();
+        if (!raw) continue;
+        if (section === "ingredients") ingredientLines.push(raw);
+        else instructionLines.push(raw);
+      }
+      return;
+    }
+    if (section === "instructions" && node.tag === "p") {
+      const text = semanticText(node).replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "").trim();
+      if (
+        text
+        && text.length >= 3
+        && text.length <= 1200
+        && !/^(?:serves?|servings?|yield|makes)\s*[:.\-]?\s*\d/iu.test(text)
+        && !/(?:©|copyright|photograph|photo by|recipe from|adapted from|all rights reserved)/iu.test(text)
+      ) {
+        instructionParagraphs.push(text);
+      }
+      return;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of container.children) walk(child);
+  flush();
+  return { ingredientGroups, instructionGroups };
+}
+
+function extractSemanticYield(container: HtmlNode | null, text: string): string | undefined {
+  const lines = textLines(container).map((line) => line.replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "").trim());
+  for (const line of lines) {
+    const match = line.match(/^(?:serves?|servings?|yield|makes)\s*[:\-]?\s*(.+)$/i);
+    if (match?.[1]) {
+      const value = cleanLine(match[1]);
+      if (value && value.length <= 120 && !/^\d+(?:\s+\d+\/\d+)?\s*(?:minutes?|mins?|hours?|hrs?)/i.test(value)) {
+        return value;
+      }
+    }
+  }
+  const inline = text.match(/\b(?:serves?|servings?|yield|makes)\s*[:\-]\s*([^.\n]{1,80})/i);
+  return inline?.[1] ? cleanLine(inline[1]) : undefined;
+}
+
+function extractSemanticCard(root: HtmlNode): RecipeCardData | null {
+  const ingredientPattern = /\b(?:recipe[-_ ]?ingredients?|ingredients?[-_ ]?(?:list|section|container))\b/i;
+  const instructionPattern = /\b(?:recipe[-_ ]?(?:instructions?|method|directions?|steps?|preparation)|method[-_ ]?(?:list|section|container))\b/i;
+  const ingredientContainers = findAll(root, (node) =>
+    isSemanticElement(node) && !isSemanticSkipped(node) && ingredientPattern.test(semanticDescriptor(node))
+  );
+  const instructionContainers = findAll(root, (node) =>
+    isSemanticElement(node) && !isSemanticSkipped(node) && instructionPattern.test(semanticDescriptor(node))
+  );
+  let ingredientContainer: HtmlNode | null = ingredientContainers[0] ?? null;
+  let instructionContainer: HtmlNode | null = instructionContainers[0] ?? null;
+
+  // Heading-section fallback for accessible recipe pages without plugin-specific
+  // class names: identify a section/article/main containing authored
+  // "Ingredients" and "Method/Instructions/Directions" headings.
+  if (!ingredientContainer || !instructionContainer) {
+    const sectionCandidates = findAll(root, (node) => {
+      if (!isSemanticElement(node) || isSemanticSkipped(node)) return false;
+      if (!["section", "article", "main", "div"].includes(node.tag || "")) return false;
+      const headings = findAll(node, (child) => isSemanticHeading(child)).map(semanticText);
+      const hasIngredients = headings.some((heading) => /^ingredients?$|what you(?:'|’)ll need/i.test(heading));
+      const hasInstructions = headings.some((heading) => /^(?:method|instructions?|directions?|steps?|preparation)$/i.test(heading));
+      return hasIngredients && hasInstructions;
+    });
+    if (sectionCandidates.length > 0) {
+      const container = sectionCandidates.sort((a, b) => semanticText(a).length - semanticText(b).length)[0]!;
+      ingredientContainer = ingredientContainer ?? container;
+      instructionContainer = instructionContainer ?? container;
+    }
+  }
+  if (!ingredientContainer && !instructionContainer) return null;
+
+  let ingredientGroups: RecipeCardIngredientGroup[] = [];
+  let instructionGroups: RecipeCardInstructionGroup[] = [];
+  if (ingredientContainer && ingredientContainer === instructionContainer) {
+    const sections = extractSemanticHeadingSections(ingredientContainer);
+    ingredientGroups = sections.ingredientGroups;
+    instructionGroups = sections.instructionGroups;
+  } else {
+    ingredientGroups = ingredientContainer ? extractSemanticIngredientGroups(ingredientContainer) : [];
+    instructionGroups = instructionContainer ? extractSemanticInstructionGroups(instructionContainer) : [];
+  }
+  const ingredients = ingredientGroups.flatMap((group) => group.ingredients);
+  const instructions = instructionGroups.flatMap((group) => group.steps);
+  if (ingredients.length === 0 && instructions.length === 0) return null;
+
+  const container = ingredientContainer ?? instructionContainer!;
+  const titleNodes = findAll(root, (node) => node.tag === "h1");
+  const title = titleNodes.length > 0 ? semanticText(titleNodes[0]!) || undefined : undefined;
+  const imageNode = findFirst(container, (node) => node.tag === "img");
+  const image = imageNode ? getAttr(imageNode, "src") || getAttr(imageNode, "data-src") : undefined;
+  const yieldRaw = extractSemanticYield(instructionContainer, semanticText(container));
+
+  return {
+    kind: "semantic",
+    title,
+    image,
+    yieldRaw,
+    ingredients,
+    ingredientGroups: ingredientGroups.length > 0 ? ingredientGroups : [{ name: "", ingredients }],
+    instructions,
+    instructionGroups: instructionGroups.length > 0 ? instructionGroups : [{ name: "", steps: instructions }],
+  };
+}
+
 /** Extracts structured recipe-card data from common recipe markup, if present. */
 export function extractRecipeCard(html: string): RecipeCardData | null {
   if (!html) return null;
   const root = parseHtmlDocument(html);
-  return extractWprm(root) ?? extractJetpack(root) ?? extractGenericCard(root)?.data ?? null;
+  return extractWprm(root) ?? extractJetpack(root) ?? extractGenericCard(root)?.data ?? extractSemanticCard(root);
 }
 
 const PAGE_SKIP_TAGS = new Set([
