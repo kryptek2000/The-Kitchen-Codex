@@ -314,7 +314,7 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     await waitFor(() => expect(savedRequests).toHaveLength(1));
     expect(state.discoveryCalls).toHaveLength(1);
     expect(state.discoveryCalls[0]).toMatchObject({
-      query: 'recipe by Bobby Flay',
+      query: 'recipe by Bobby Flay official website',
       requested_author: 'Bobby Flay',
     });
     expect(state.grabCalls).toHaveLength(1);

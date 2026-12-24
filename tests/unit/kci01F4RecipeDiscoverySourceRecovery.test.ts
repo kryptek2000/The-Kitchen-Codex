@@ -236,6 +236,95 @@ describe('KCI-01-F4 source recovery and attempt persistence contracts', () => {
 });
 
 describe('KCI-01-F4 bounded automatic fallback and recovery workflow', () => {
+  it('imports a successful alternative publisher after the primary publisher is blocked', async () => {
+    const calls: ShisoToolArgs[] = [];
+    const outcome = await runWorkflow({
+      objectiveMessage: 'Find a Bobby Flay recipe online and import to Vault.',
+      execute: async (args) => {
+        calls.push(args);
+        if (args.tool === 'discover_recipes') {
+          return args.query.includes('-site:source-a.test')
+            ? discoveryObservation(args.query, [B1])
+            : discoveryObservation(args.query, [A1, A2]);
+        }
+        if (args.tool === 'import_recipe' && args.candidate_id === A1.candidate_id) {
+          return importFailure('recipe_source_blocked', 'HTTP 403 bot protection.');
+        }
+        if (args.tool === 'import_recipe' && args.candidate_id === B1.candidate_id) {
+          return importComplete(B1, 'wr-alternative');
+        }
+        if (args.tool === 'save_working_recipe') return saveObservation();
+        throw new Error(`unexpected tool/candidate: ${JSON.stringify(args)}`);
+      },
+    });
+
+    expect(outcome.completed).toBe(true);
+    expect(outcome.progress.imported_working_recipe_id).toBe('wr-alternative');
+    const discoveries = calls.filter((entry) => entry.tool === 'discover_recipes');
+    expect(discoveries).toHaveLength(2);
+    expect((discoveries[1] as Extract<ShisoToolArgs, { tool: 'discover_recipes' }>).query)
+      .toContain('-site:source-a.test');
+    const imports = calls.filter((entry) => entry.tool === 'import_recipe') as Array<Extract<ShisoToolArgs, { tool: 'import_recipe' }>>;
+    expect(imports.map((entry) => entry.candidate_id)).toEqual([A1.candidate_id, B1.candidate_id]);
+    expect(outcome.progress.attempts.map((entry) => entry.outcome)).toEqual(['source_blocked', 'imported']);
+  });
+
+  it('records a failed initial provider search in resumable query-budget progress', async () => {
+    const calls: ShisoToolArgs[] = [];
+    const outcome = await runWorkflow({
+      execute: async (args) => {
+        calls.push(args);
+        return { ok: false, tool: args.tool, code: 'recipe_provider_failure', message: 'Search provider unavailable.' } as ShisoObservation;
+      },
+    });
+
+    expect(outcome.completed).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(outcome.progress.discovery_queries).toEqual([
+      (calls[0] as Extract<ShisoToolArgs, { tool: 'discover_recipes' }>).query,
+    ]);
+  });
+
+  it('exhausts initial and failed alternative searches, resumes, and makes no third provider call', async () => {
+    const firstCalls: ShisoToolArgs[] = [];
+    const first = await runWorkflow({
+      execute: async (args) => {
+        firstCalls.push(args);
+        if (args.tool === 'discover_recipes') {
+          if (args.query.includes('-site:source-a.test')) {
+            return { ok: false, tool: 'discover_recipes', code: 'recipe_provider_failure', message: 'Alternative search failed.' } as ShisoObservation;
+          }
+          return discoveryObservation(args.query, [A1, A2]);
+        }
+        if (args.tool === 'import_recipe') return importFailure('recipe_source_blocked', 'HTTP 403 bot protection.');
+        throw new Error('unexpected tool');
+      },
+    });
+    expect(first.completed).toBe(false);
+    expect(firstCalls.filter((entry) => entry.tool === 'discover_recipes')).toHaveLength(2);
+    expect(first.progress.discovery_queries).toHaveLength(2);
+    expect(first.progress.discovery_queries[1]).toContain('-site:source-a.test');
+    expect(first.progress.attempts.map((entry) => entry.outcome)).toEqual(['source_blocked', 'source_blocked']);
+
+    const resumedCalls: ShisoToolArgs[] = [];
+    const resumed = await runWorkflow({
+      resume: first.progress,
+      execute: async (args) => {
+        resumedCalls.push(args);
+        if (args.tool === 'discover_recipes') {
+          return discoveryObservation(args.query, [B1]);
+        }
+        if (args.tool === 'import_recipe') return importFailure('recipe_source_blocked', 'HTTP 403 bot protection.');
+        throw new Error('unexpected tool');
+      },
+    });
+    expect(resumed.completed).toBe(false);
+    expect(resumedCalls.filter((entry) => entry.tool === 'discover_recipes')).toHaveLength(0);
+    expect(resumed.progress.discovery_queries).toHaveLength(2);
+    expect(firstCalls.filter((entry) => entry.tool === 'discover_recipes').length
+      + resumedCalls.filter((entry) => entry.tool === 'discover_recipes').length).toBe(2);
+  });
+
   it('automatically falls back across blocked, unavailable, unsupported and incomplete candidates, prefers diverse sources, and saves only the complete verified recipe', async () => {
     const calls: ShisoToolArgs[] = [];
     const outcome = await runWorkflow({
@@ -313,7 +402,7 @@ describe('KCI-01-F4 bounded automatic fallback and recovery workflow', () => {
     const first = await runWorkflow({
       execute: async (args) => {
         firstCalls.push(args);
-        if (args.tool === 'discover_recipes') return discoveryObservation(args.query, [A1, A2]);
+        if (args.tool === 'discover_recipes') return discoveryObservation(args.query, [A1, B1]);
         if (args.tool === 'import_recipe') return importFailure('recipe_source_blocked', 'HTTP 403 bot protection.');
         if (args.tool === 'save_working_recipe') return saveObservation();
         throw new Error('unexpected tool');
@@ -332,12 +421,12 @@ describe('KCI-01-F4 bounded automatic fallback and recovery workflow', () => {
       execute: async (args) => {
         retryCalls.push(args);
         if (args.tool === 'discover_recipes') {
-          // Refined discovery may repeat a rejected URL or same rejected source;
-          // only the fresh diverse candidate is eligible.
-          return discoveryObservation(args.query, [A1, candidate(9, 'source-a.test'), B1]);
+          // Refined discovery may repeat rejected URLs/sources; only a fresh
+          // publisher candidate is eligible for import.
+          return discoveryObservation(args.query, [A1, B1, C1]);
         }
-        if (args.tool === 'import_recipe' && args.candidate_id === B1.candidate_id) {
-          return importComplete(B1, 'wr-b');
+        if (args.tool === 'import_recipe' && args.candidate_id === C1.candidate_id) {
+          return importComplete(C1, 'wr-b');
         }
         if (args.tool === 'save_working_recipe') return saveObservation();
         throw new Error(`rejected source/candidate was repeated: ${JSON.stringify(args)}`);
@@ -350,7 +439,7 @@ describe('KCI-01-F4 bounded automatic fallback and recovery workflow', () => {
     expect(refinedDiscoveries[0]!.query).toContain('-site:source-a.test');
     expect(refinedDiscoveries[0]!.query.length).toBeLessThanOrEqual(500);
     const retryImports = retryCalls.filter((entry) => entry.tool === 'import_recipe') as Array<Extract<ShisoToolArgs, { tool: 'import_recipe' }>>;
-    expect(retryImports.map((entry) => entry.candidate_id)).toEqual([B1.candidate_id]);
+    expect(retryImports.map((entry) => entry.candidate_id)).toEqual([C1.candidate_id]);
     expect(retryCalls.filter((entry) => entry.tool === 'save_working_recipe')).toHaveLength(1);
     expect(retry.progress.attempts).toHaveLength(3);
     expect(retry.progress.refinement_rounds).toBe(1);

@@ -321,7 +321,7 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(outcome.status).toBeNull();
     expect(outcome.toolsUsed).toEqual(['discover_recipes', 'import_recipe', 'save_working_recipe']);
     expect(discoverRecipes).toHaveBeenCalledTimes(1);
-    expect(discoverRecipes.mock.calls[0]?.[0]).toMatchObject({ query: 'recipe by Bobby Flay' });
+    expect(discoverRecipes.mock.calls[0]?.[0]).toMatchObject({ query: 'recipe by Bobby Flay official website' });
     expect(importRecipe).toHaveBeenCalledTimes(1);
     expect(importRecipe.mock.calls[0]?.[0]).toMatchObject({ candidateId: CANDIDATE.candidate_id });
     expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);

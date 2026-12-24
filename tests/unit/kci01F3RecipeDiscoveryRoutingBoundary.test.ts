@@ -243,8 +243,8 @@ describe('KCI-01-F3 recipe discovery routing boundary regressions', () => {
       );
 
       expect(outcome.ok).toBe(true);
-      expect(outcome.toolsUsed).toEqual(['discover_recipes', 'import_recipe', 'save_working_recipe']);
-      expect(discoverRecipes).toHaveBeenCalledTimes(1);
+      expect(outcome.toolsUsed).toEqual(['discover_recipes', 'discover_recipes', 'import_recipe', 'save_working_recipe']);
+      expect(discoverRecipes).toHaveBeenCalledTimes(2);
       expect(importRecipe).toHaveBeenCalledTimes(1);
       expect(importRecipe).toHaveBeenCalledWith(expect.objectContaining({ candidateId: CANDIDATE_B.candidate_id }));
       expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);

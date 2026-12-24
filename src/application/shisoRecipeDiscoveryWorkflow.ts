@@ -25,9 +25,13 @@ import {
 } from '../core/shiso/recipeDiscoveryIntent';
 import type { ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
+  RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES,
   RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS,
+  buildPublisherDiverseDiscoveryQuery,
   buildRecipeDiscoveryQuery,
   buildRefinedRecipeDiscoveryQuery,
+  isSinglePublisherSaturation,
+  recipeDiscoveryCandidateDomains,
   emptyShisoRecipeDiscoveryProgress,
   isRetryableRecipeDiscoveryAttemptOutcome,
   parseShisoRecipeDiscoveryProgress,
@@ -296,18 +300,18 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
 
   // Rehydrate current state from actual observations already executed this turn
   // (for example a valid model tool request before its final reply).
-  const priorDiscovery = [...workflowHistory()].reverse().find((entry) => entry.args.tool === 'discover_recipes');
-  if (priorDiscovery?.observation.ok) {
-    const candidates = recipeDiscoveryCandidatesFromObservation(priorDiscovery.observation);
-    if (candidates.length > 0) {
-      const discoveryArgs = priorDiscovery.args as Extract<ShisoToolArgs, { readonly tool: 'discover_recipes' }>;
-      const query = typeof discoveryArgs.query === 'string'
-        ? discoveryArgs.query
-        : typeof priorDiscovery.observation.data['query'] === 'string'
-          ? priorDiscovery.observation.data['query']
-          : undefined;
-      progress = progressAfterDiscovery(candidates, progress, query ? { query } : {});
-    }
+  for (const entry of workflowHistory()) {
+    if (entry.args.tool !== 'discover_recipes') continue;
+    const discoveryArgs = entry.args as Extract<ShisoToolArgs, { readonly tool: 'discover_recipes' }>;
+    const query = typeof discoveryArgs.query === 'string'
+      ? discoveryArgs.query
+      : entry.observation.ok && typeof entry.observation.data['query'] === 'string'
+        ? entry.observation.data['query']
+        : undefined;
+    const candidates = entry.observation.ok
+      ? recipeDiscoveryCandidatesFromObservation(entry.observation)
+      : [];
+    progress = progressAfterDiscovery(candidates, progress, query ? { query } : {});
   }
   for (const entry of workflowHistory()) {
     if (entry.args.tool !== 'import_recipe') continue;
@@ -371,6 +375,10 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       }
       let query = resolveRecipeDiscoveryQuery(objective, args.modelQueryHint);
       if (!query) query = buildRecipeDiscoveryQuery(objective);
+      // A resumed failed initial search consumes the same objective-wide query
+      // budget. Refine it instead of issuing the identical initial query again.
+      const refinedInitial = progress.discovery_queries.length > 0;
+      if (refinedInitial) query = buildRefinedRecipeDiscoveryQuery(objective, progress);
       if (!query) {
         return fail(
           'discovery',
@@ -378,8 +386,19 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'invalid_arguments' },
         );
       }
+      if (
+        progress.discovery_queries.length >= RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+        || progress.discovery_queries.includes(query)
+      ) {
+        return fail(
+          'discovery',
+          'The recipe-discovery query budget for this objective has been exhausted. No further provider search was performed.',
+          { code: 'recipe_discovery_budget_exhausted' },
+        );
+      }
       const discovery = await runTool({ tool: 'discover_recipes', query });
       if (discovery === null) return cancelled();
+      progress = progressAfterDiscovery([], progress, { query, refined: refinedInitial });
       if (!discovery.ok) {
         const failureObs = discovery as Extract<ShisoObservation, { readonly ok: false }>;
         return fail(
@@ -389,6 +408,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         );
       }
       const candidates = recipeDiscoveryCandidatesFromObservation(discovery);
+      progress = progressAfterDiscovery(candidates, progress);
       if (candidates.length === 0) {
         return fail(
           'discovery',
@@ -396,7 +416,64 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'no_recipe_candidates' },
         );
       }
-      progress = progressAfterDiscovery(candidates, progress, { query });
+      // Publisher-aware initial discovery: when the first search is saturated by
+      // one publisher, automatically attempt one bounded alternative-source
+      // discovery that excludes the saturated publisher and seeks the chef's
+      // official site plus other legitimate publishers.
+      if (
+        isSinglePublisherSaturation(progress.candidates)
+        && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+        && capabilityAvailable('discover_recipes')
+      ) {
+        const saturatedDomains = recipeDiscoveryCandidateDomains(progress.candidates);
+        const alternativeQuery = buildPublisherDiverseDiscoveryQuery(objective, saturatedDomains);
+        if (
+          alternativeQuery
+          && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+          && !progress.discovery_queries.includes(alternativeQuery)
+        ) {
+          const alternativeDiscovery = await runTool({ tool: 'discover_recipes', query: alternativeQuery });
+          if (alternativeDiscovery === null) return cancelled();
+          const recordedProgress = progressAfterDiscovery([], progress, { query: alternativeQuery });
+          if (alternativeDiscovery && alternativeDiscovery.ok) {
+            const alternativeCandidates = recipeDiscoveryCandidatesFromObservation(alternativeDiscovery);
+            progress = progressAfterDiscovery(alternativeCandidates, recordedProgress);
+          } else {
+            progress = recordedProgress;
+          }
+        }
+      }
+    }
+    // Publisher-aware recovery for resumed/already-executed discovery: if the
+    // carried candidate set is saturated by one publisher, attempt one bounded
+    // alternative discovery before importing, even though initial discovery was
+    // not executed in this turn.
+    if (
+      objective.intent.requiresDiscovery
+      && !objective.intent.directUrl
+      && isSinglePublisherSaturation(progress.candidates)
+      && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+      && capabilityAvailable('discover_recipes')
+    ) {
+      const saturatedDomains = recipeDiscoveryCandidateDomains(progress.candidates);
+      const alternativeQuery = buildPublisherDiverseDiscoveryQuery(objective, saturatedDomains);
+      if (
+        alternativeQuery
+        && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+        && !progress.discovery_queries.includes(alternativeQuery)
+      ) {
+        const alternativeDiscovery = await runTool({ tool: 'discover_recipes', query: alternativeQuery });
+        if (alternativeDiscovery === null) return cancelled();
+        const recordedProgress = progressAfterDiscovery([], progress, { query: alternativeQuery });
+        if (alternativeDiscovery && alternativeDiscovery.ok) {
+          progress = progressAfterDiscovery(
+            recipeDiscoveryCandidatesFromObservation(alternativeDiscovery),
+            recordedProgress,
+          );
+        } else {
+          progress = recordedProgress;
+        }
+      }
     }
     if (!objective.intent.requiresImport) {
       const report = observedReport()
@@ -525,6 +602,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
             random: randomSelection,
             attemptedUrls: blocked.urls,
             attempts: progress.attempts,
+            blockedSources: rejectedRecipeDiscoverySourceNames(progress),
           });
           if (candidate === null) break;
           attemptedThisTurn.add(candidate.candidate_id);
@@ -583,6 +661,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           random: false,
           attemptedUrls: blocked.urls,
           attempts: progress.attempts,
+          blockedSources: rejectedRecipeDiscoverySourceNames(progress),
         }) !== null;
         // One bounded refined discovery is permitted only on an explicit
         // retry/resume after the prior candidate set has been exhausted. It
@@ -591,6 +670,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           && objective.intent.requiresDiscovery
           && !objective.intent.directUrl
           && !hasRemainingCandidate
+          && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
           && progress.refinement_rounds < RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS
           && attemptedThisTurnCount < maxAttemptsPerTurn;
         if (canRefine && capabilityAvailable('discover_recipes') && !progress.discovery_queries.includes(buildRefinedRecipeDiscoveryQuery(objective, progress))) {

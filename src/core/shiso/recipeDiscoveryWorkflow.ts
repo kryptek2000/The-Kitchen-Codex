@@ -471,7 +471,58 @@ export function buildRecipeDiscoveryQuery(objective: ShisoRecipeDiscoveryObjecti
   }
   if (!text) text = author ? `${author} recipe` : 'recipe';
   if (author && !/\brecipes?\b/i.test(text) && text.length <= 460) text = `${text} recipe`;
+  // Publisher-aware discovery: nudge the provider toward the chef's official
+  // site and legitimate alternative publishers without dropping the author or
+  // dish constraints.
+  if (author && !/official\s+website/i.test(text) && text.length <= 470) text = `${text} official website`;
   return text.slice(0, SHISO_LIMITS.maxRecipeDiscoveryQueryChars).trim();
+}
+
+export function recipeDiscoveryCandidateDomains(
+  candidates: readonly ShisoRecipeDiscoveryCandidate[],
+): string[] {
+  const domains = new Set<string>();
+  for (const candidate of candidates) {
+    const key = normalizedSourceKey(candidate.source_name || candidate.url);
+    if (key) domains.add(key);
+  }
+  return Array.from(domains);
+}
+
+export function isSinglePublisherSaturation(
+  candidates: readonly ShisoRecipeDiscoveryCandidate[],
+): boolean {
+  return candidates.length >= 2 && recipeDiscoveryCandidateDomains(candidates).length <= 1;
+}
+
+export function buildPublisherDiverseDiscoveryQuery(
+  objective: ShisoRecipeDiscoveryObjective,
+  saturatedDomains: readonly string[] = [],
+): string {
+  const base = buildRecipeDiscoveryQuery(objective);
+  const exclusions = saturatedDomains
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((domain) => `-site:${domain}`)
+    .join(' ');
+  const suffix = exclusions ? ` ${exclusions} other publisher` : ' other publisher';
+  const max = SHISO_LIMITS.maxRecipeDiscoveryQueryChars;
+  let core = base;
+  if (core.length + suffix.length > max) {
+    core = core.slice(0, Math.max(1, max - suffix.length)).trim();
+  }
+  const author = objective.requested_author?.trim();
+  if (author && !authorMentioned(core, author)) {
+    const room = Math.max(1, max - suffix.length - author.length - 1);
+    core = `${core.slice(0, room).trim()} ${author}`.trim();
+  }
+  let query = `${core}${suffix}`.replace(/\s+/g, ' ').trim();
+  if (query.length > max) query = query.slice(0, max).trim();
+  if (author && !authorMentioned(query, author)) {
+    const tail = ` ${author}`;
+    query = `${query.slice(0, Math.max(1, max - tail.length)).trim()}${tail}`.trim();
+  }
+  return query;
 }
 
 /**
@@ -613,6 +664,7 @@ export function selectRecipeDiscoveryCandidate(
     readonly randomValue?: () => number;
     readonly attemptedUrls?: ReadonlySet<string>;
     readonly attempts?: readonly ShisoRecipeDiscoveryAttempt[];
+    readonly blockedSources?: readonly string[];
   } = {},
 ): ShisoRecipeDiscoveryCandidate | null {
   const attemptedUrls = new Set<string>();
@@ -620,10 +672,17 @@ export function selectRecipeDiscoveryCandidate(
     const key = canonicalAttemptUrlKey(url);
     if (key) attemptedUrls.add(key);
   }
-  const eligible = candidates.filter((candidate) =>
+  const blockedSourceKeys = new Set((options.blockedSources ?? []).map((source) => normalizedSourceKey(source)).filter(Boolean));
+  const baseEligible = candidates.filter((candidate) =>
     !attemptedCandidateIds.has(candidate.candidate_id)
     && !attemptedUrls.has(canonicalAttemptUrlKey(candidate.url))
   );
+  let eligible = baseEligible.filter((candidate) =>
+    !blockedSourceKeys.has(normalizedSourceKey(candidate.source_name))
+  );
+  // Never strand the workflow when every remaining candidate comes from a
+  // blocked publisher; keep explicit per-candidate attempts possible.
+  if (eligible.length === 0 && baseEligible.length > 0) eligible = baseEligible;
   if (eligible.length === 0) return null;
   if (options.attempts === undefined || options.attempts.length === 0) {
     if (options.random === true) {
