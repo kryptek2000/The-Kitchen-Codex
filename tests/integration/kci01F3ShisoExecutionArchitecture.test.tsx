@@ -980,7 +980,7 @@ describe('KCI-01-F3 — authoritative mounted SHISO discovery/import workflow', 
       await openAndSend('Search the web for a recipe by Bobby Flay, pick a random one and import to Vault.');
       await waitFor(() => expect(savedRequests).toHaveLength(1), WORKFLOW_WAIT);
       await waitIdle();
-      expect(state.discoveryCalls).toHaveLength(1);
+      expect(state.discoveryCalls).toHaveLength(2);
       expect(state.grabCalls).toEqual([{ url: BOBBY_ALT_URL }]);
       expect(savedRequests[0]?.preparedRecipe?.frontmatter).toMatchObject({
         source_url: BOBBY_ALT_URL,

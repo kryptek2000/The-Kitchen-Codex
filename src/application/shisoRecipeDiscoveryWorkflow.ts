@@ -29,9 +29,9 @@ import {
   RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS,
   buildPublisherDiverseDiscoveryQuery,
   buildRecipeDiscoveryQuery,
-  recipeDiscoveryCandidateDomains,
   buildRefinedRecipeDiscoveryQuery,
   isSinglePublisherSaturation,
+  recipeDiscoveryCandidateDomains,
   emptyShisoRecipeDiscoveryProgress,
   isRetryableRecipeDiscoveryAttemptOutcome,
   parseShisoRecipeDiscoveryProgress,
@@ -393,6 +393,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         );
       }
       const candidates = recipeDiscoveryCandidatesFromObservation(discovery);
+      progress = progressAfterDiscovery(candidates, progress, { query });
       if (candidates.length === 0) {
         return fail(
           'discovery',
@@ -400,7 +401,6 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'no_recipe_candidates' },
         );
       }
-      progress = progressAfterDiscovery(candidates, progress, { query });
       // Publisher-aware initial discovery: when the first search is saturated by
       // one publisher, automatically attempt one bounded alternative-source
       // discovery that excludes the saturated publisher and seeks the chef's
@@ -416,10 +416,36 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           const alternativeDiscovery = await runTool({ tool: 'discover_recipes', query: alternativeQuery });
           if (alternativeDiscovery && alternativeDiscovery.ok) {
             const alternativeCandidates = recipeDiscoveryCandidatesFromObservation(alternativeDiscovery);
-            if (alternativeCandidates.length > 0) {
-              progress = progressAfterDiscovery(alternativeCandidates, progress, { query: alternativeQuery });
-            }
+            progress = progressAfterDiscovery(alternativeCandidates, progress, { query: alternativeQuery });
+          } else {
+            progress = progressAfterDiscovery([], progress, { query: alternativeQuery });
           }
+        }
+      }
+    }
+    // Publisher-aware recovery for resumed/already-executed discovery: if the
+    // carried candidate set is saturated by one publisher, attempt one bounded
+    // alternative discovery before importing, even though initial discovery was
+    // not executed in this turn.
+    if (
+      objective.intent.requiresDiscovery
+      && !objective.intent.directUrl
+      && isSinglePublisherSaturation(progress.candidates)
+      && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+      && capabilityAvailable('discover_recipes')
+    ) {
+      const saturatedDomains = recipeDiscoveryCandidateDomains(progress.candidates);
+      const alternativeQuery = buildPublisherDiverseDiscoveryQuery(objective, saturatedDomains);
+      if (alternativeQuery && !progress.discovery_queries.includes(alternativeQuery)) {
+        const alternativeDiscovery = await runTool({ tool: 'discover_recipes', query: alternativeQuery });
+        if (alternativeDiscovery && alternativeDiscovery.ok) {
+          progress = progressAfterDiscovery(
+            recipeDiscoveryCandidatesFromObservation(alternativeDiscovery),
+            progress,
+            { query: alternativeQuery },
+          );
+        } else {
+          progress = progressAfterDiscovery([], progress, { query: alternativeQuery });
         }
       }
     }
