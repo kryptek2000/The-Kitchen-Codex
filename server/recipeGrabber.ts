@@ -553,7 +553,32 @@ function extractAuthorName(author: any): string {
  * inconsistent multi-author source is treated as ambiguous, never collapsed to
  * a convenient match.
  */
-function extractJsonLdAuthorNames(author: any): string[] {
+function normalizeCreditName(name: string): string {
+  return cleanPlainText(name).toLowerCase().replace(/[^a-z0-9+&]+/g, " ").replace(/\\s+/g, " ").trim();
+}
+
+export function extractPhotographerNames(text: string): string[] {
+  const names = new Set<string>();
+  const patterns = [
+    /(?:photograph(?:y|er|ed)?|photos?|images?|pictured?)\s+by\s+([^\n.!?]{1,160})/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of String(text || "").matchAll(pattern)) {
+      const segment = cleanPlainText(match[1] || "");
+      if (!segment) continue;
+      // Preserve studio credits such as "Peden + Munk"; split only on commas
+      // and explicit "and" conjunctions between separate credits.
+      for (const part of segment.split(/\s*,\s*|\s+\band\b\s+/i)) {
+        const cleaned = cleanPlainText(part);
+        if (cleaned && cleaned.length <= 240) names.add(cleaned);
+      }
+    }
+  }
+  return Array.from(names);
+}
+
+function extractJsonLdAuthorNames(author: any, photographerNames: readonly string[] = []): string[] {
+  const photographerSet = new Set(photographerNames.map(normalizeCreditName).filter(Boolean));
   const names: string[] = [];
   const orgTypes = new Set([
     "organization",
@@ -571,7 +596,9 @@ function extractJsonLdAuthorNames(author: any): string[] {
     if (!value) return;
     if (typeof value === "string") {
       const name = cleanPlainText(value);
-      if (name && name.length <= 240) names.push(name);
+      if (!name || name.length > 240) return;
+      if (photographerSet.has(normalizeCreditName(name))) return;
+      names.push(name);
       return;
     }
     if (Array.isArray(value)) {
@@ -586,7 +613,11 @@ function extractJsonLdAuthorNames(author: any): string[] {
       if (types.some((entry: string) => orgTypes.has(entry))) return;
       const rawName = value.name || [value.givenName, value.familyName].filter(Boolean).join(" ");
       const name = cleanPlainText(rawName);
-      if (name && name.length <= 240) names.push(name);
+      if (!name || name.length > 240) return;
+      // Role-aware attribution: verified photography/editorial credits are not
+      // recipe authorship evidence, even when schema.org models them as Person.
+      if (photographerSet.has(normalizeCreditName(name))) return;
+      names.push(name);
     }
   };
   collect(author);
@@ -629,7 +660,12 @@ function scoreRecipeCandidate(candidate: any): number {
  * STRICT ZERO-FABRICATION: missing metadata stays empty/undefined; description
  * is never copied into notes or callouts.
  */
-export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?: string): GrabbedRecipeResult | null {
+export function parseRecipeFromJsonLd(
+  jsonLdList: any[],
+  url?: string,
+  siteName?: string,
+  photographerNames: readonly string[] = [],
+): GrabbedRecipeResult | null {
   const recipeCandidates = jsonLdList.filter((item) => isRecipeType(item?.["@type"]));
   if (recipeCandidates.length === 0) return null;
   const recipeObj = recipeCandidates
@@ -692,7 +728,7 @@ export function parseRecipeFromJsonLd(jsonLdList: any[], url?: string, siteName?
   }));
 
   const authorName = extractAuthorName(recipeObj.author);
-  const jsonLdAuthorNames = extractJsonLdAuthorNames(recipeObj.author);
+  const jsonLdAuthorNames = extractJsonLdAuthorNames(recipeObj.author, photographerNames);
   let sourceHost = "";
   if (url) {
     try {
@@ -897,7 +933,8 @@ function buildResultFromCard(
 function mergeCardIntoResult(
   result: GrabbedRecipeResult,
   card: RecipeCardData | null,
-  metaTags: Record<string, string>
+  metaTags: Record<string, string>,
+  photographerNames: readonly string[] = [],
 ): GrabbedRecipeResult {
   if (!card) return result;
   const merged: GrabbedRecipeResult = { ...result };
@@ -1700,10 +1737,11 @@ export async function grabRecipeFromWeb(params: {
   if (htmlContent) {
     const card = extractRecipeCard(htmlContent);
     if (jsonLdList.length > 0) {
-      const jsonLdResult = parseRecipeFromJsonLd(jsonLdList, effectiveSourceUrl, preferredSiteName);
+      const photographerNames = extractPhotographerNames(cleanedText);
+      const jsonLdResult = parseRecipeFromJsonLd(jsonLdList, effectiveSourceUrl, preferredSiteName, photographerNames);
       if (jsonLdResult) {
         jsonLdResult.extractionMethod = "json-ld";
-        deterministicResult = mergeCardIntoResult(jsonLdResult, card, metaTags);
+        deterministicResult = mergeCardIntoResult(jsonLdResult, card, metaTags, photographerNames);
       }
     }
     if (!deterministicResult && card) {

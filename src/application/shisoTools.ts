@@ -3449,7 +3449,7 @@ async function discoverRecipes(
     : '';
   return ok(
     'discover_recipes',
-    `Found ${count} provider-cited recipe page candidate${count === 1 ? '' : 's'} for "${query}". These are search candidates only — no page has been extracted, imported or saved.${partialNote}${authorNote} Choose one candidate_id and call import_recipe with it (or import a direct owner-supplied URL with import_recipe).`,
+    `Found ${count} provider-cited recipe page candidate${count === 1 ? '' : 's'} for "${query}". These are search candidates only — no page has been extracted, imported or saved.${partialNote}${authorNote} SHISO will try suitable candidates automatically; if retrieval is blocked, use Paste Recipe Text / HTML or provide a direct recipe URL.`,
     {
       request_version: result.request_version,
       query: result.query,
