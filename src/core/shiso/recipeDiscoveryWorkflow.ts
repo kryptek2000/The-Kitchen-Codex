@@ -471,6 +471,10 @@ export function buildRecipeDiscoveryQuery(objective: ShisoRecipeDiscoveryObjecti
   }
   if (!text) text = author ? `${author} recipe` : 'recipe';
   if (author && !/\brecipes?\b/i.test(text) && text.length <= 460) text = `${text} recipe`;
+  // Publisher-aware discovery: nudge the provider toward the chef's official
+  // site and legitimate alternative publishers without dropping the author or
+  // dish constraints.
+  if (author && !/official\s+website/i.test(text) && text.length <= 470) text = `${text} official website`;
   return text.slice(0, SHISO_LIMITS.maxRecipeDiscoveryQueryChars).trim();
 }
 
