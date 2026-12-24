@@ -25,9 +25,13 @@ import {
 } from '../core/shiso/recipeDiscoveryIntent';
 import type { ShisoTurnRestrictions } from '../core/shiso/turnRestrictions';
 import {
+  RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES,
   RECIPE_DISCOVERY_MAX_REFINED_DISCOVERY_ROUNDS,
+  buildPublisherDiverseDiscoveryQuery,
   buildRecipeDiscoveryQuery,
+  recipeDiscoveryCandidateDomains,
   buildRefinedRecipeDiscoveryQuery,
+  isSinglePublisherSaturation,
   emptyShisoRecipeDiscoveryProgress,
   isRetryableRecipeDiscoveryAttemptOutcome,
   parseShisoRecipeDiscoveryProgress,
@@ -397,6 +401,27 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         );
       }
       progress = progressAfterDiscovery(candidates, progress, { query });
+      // Publisher-aware initial discovery: when the first search is saturated by
+      // one publisher, automatically attempt one bounded alternative-source
+      // discovery that excludes the saturated publisher and seeks the chef's
+      // official site plus other legitimate publishers.
+      if (
+        isSinglePublisherSaturation(progress.candidates)
+        && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES
+        && capabilityAvailable('discover_recipes')
+      ) {
+        const saturatedDomains = recipeDiscoveryCandidateDomains(progress.candidates);
+        const alternativeQuery = buildPublisherDiverseDiscoveryQuery(objective, saturatedDomains);
+        if (alternativeQuery && !progress.discovery_queries.includes(alternativeQuery)) {
+          const alternativeDiscovery = await runTool({ tool: 'discover_recipes', query: alternativeQuery });
+          if (alternativeDiscovery && alternativeDiscovery.ok) {
+            const alternativeCandidates = recipeDiscoveryCandidatesFromObservation(alternativeDiscovery);
+            if (alternativeCandidates.length > 0) {
+              progress = progressAfterDiscovery(alternativeCandidates, progress, { query: alternativeQuery });
+            }
+          }
+        }
+      }
     }
     if (!objective.intent.requiresImport) {
       const report = observedReport()
@@ -525,6 +550,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
             random: randomSelection,
             attemptedUrls: blocked.urls,
             attempts: progress.attempts,
+            blockedSources: rejectedRecipeDiscoverySourceNames(progress),
           });
           if (candidate === null) break;
           attemptedThisTurn.add(candidate.candidate_id);
@@ -583,6 +609,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           random: false,
           attemptedUrls: blocked.urls,
           attempts: progress.attempts,
+          blockedSources: rejectedRecipeDiscoverySourceNames(progress),
         }) !== null;
         // One bounded refined discovery is permitted only on an explicit
         // retry/resume after the prior candidate set has been exhausted. It

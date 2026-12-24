@@ -320,7 +320,7 @@ describe('KCI-01-F4 bounded automatic fallback and recovery workflow', () => {
       },
     });
     expect(first.completed).toBe(false);
-    expect(firstCalls.filter((entry) => entry.tool === 'discover_recipes')).toHaveLength(1);
+    expect(firstCalls.filter((entry) => entry.tool === 'discover_recipes')).toHaveLength(2);
     expect(firstCalls.filter((entry) => entry.tool === 'import_recipe')).toHaveLength(2);
     expect(first.progress.attempts).toHaveLength(2);
     expect(first.progress.attempts.every((attempt) => attempt.outcome === 'source_blocked')).toBe(true);

@@ -554,7 +554,7 @@ function extractAuthorName(author: any): string {
  * a convenient match.
  */
 function normalizeCreditName(name: string): string {
-  return cleanPlainText(name).toLowerCase().replace(/[^a-z0-9+&]+/g, " ").replace(/\\s+/g, " ").trim();
+  return cleanPlainText(name).toLowerCase().replace(/[^a-z0-9+&]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export function extractPhotographerNames(text: string): string[] {
