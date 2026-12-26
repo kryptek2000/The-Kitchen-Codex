@@ -1166,3 +1166,47 @@ export function extractReadablePageText(html: string, maxLength = 30000): string
   const text = normalizeRenderedLines(raw).join("\n");
   return text.slice(0, maxLength);
 }
+
+// Only inspect the recipe masthead. Stop before ingredients, related cards
+// and discussion, even when their authors have their own bylines.
+export function visibleRecipeBylines(html: string): string[] {
+  const names = new Set<string>();
+  let remaining = 0;
+  let started = false;
+  function skipCredit(node: HtmlNode): boolean {
+    return isHiddenTextNode(node)
+      || getAttr(node, "hidden") !== undefined
+      || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(getAttr(node, "style") ?? "")
+      || /^(aside|footer|nav|figure|figcaption)$/.test(node.tag ?? "")
+      || /related|comment|photo|editor|credit|recommend/i.test(classList(node).join(" "));
+  }
+  function visit(node: HtmlNode): void {
+    if (node.type !== "element" || skipCredit(node)) return;
+    const classes = classList(node).join(" ");
+    if (!started && node.tag === "h1") {
+      started = true;
+      remaining = 40;
+      return;
+    }
+    if (started && (isSemanticHeading(node) || node.tag === "ul" || node.tag === "ol")) remaining = 0;
+    if (remaining > 0) {
+      remaining--;
+      const marked = /byline|recipe-author/i.test(classes) || getAttr(node, "rel") === "author";
+      const simpleLine = /^(p|span|a|small|div)$/.test(node.tag ?? "")
+        && node.children.every(child => child.type === "text" || /^(a|span|strong|em|b)$/.test(child.tag ?? ""));
+      if (marked || simpleLine) {
+        const text = cleanLine(renderNode(node, skipCredit));
+        const match = /^(?:recipe\s+)?by\s*:?\s+(.+)$/i.exec(text);
+        const name = match?.[1] ?? (marked ? text : "");
+        if (/^[\p{L}.'’-]+(?: +[\p{L}.'’-]+){1,5}$/u.test(name)
+          && !/\b(by|photo|photography|edited|editor|updated|published)\b/i.test(name)) {
+          names.add(name);
+          return;
+        }
+      }
+    }
+    for (const child of node.children) visit(child);
+  }
+  visit(parseHtmlDocument(html));
+  return [...names];
+}

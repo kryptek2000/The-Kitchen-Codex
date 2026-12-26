@@ -9,7 +9,7 @@
  * membership, model prose, page mentions, publisher names or hostnames.
  */
 
-export type ShisoAuthorEvidenceSource = 'json_ld_author' | 'meta_author';
+export type ShisoAuthorEvidenceSource = 'json_ld_author' | 'meta_author' | 'visible_byline';
 
 export interface ShisoAuthorEvidence {
   readonly name: string;
@@ -257,7 +257,7 @@ export function evaluateRequestedAuthorIdentity(
         Boolean(entry)
         && typeof entry.name === 'string'
         && entry.name.trim().length > 0
-        && (entry.source === 'json_ld_author' || entry.source === 'meta_author'))
+        && (entry.source === 'json_ld_author' || entry.source === 'meta_author' || entry.source === 'visible_byline'))
     : [];
   const extractedAuthors: string[] = [];
   for (const entry of cleanEvidence) {

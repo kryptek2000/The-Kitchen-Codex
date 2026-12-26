@@ -222,13 +222,16 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       || entry.args.tool === 'save_working_recipe');
 
   const observedReport = (): string => {
-    const texts: string[] = [];
-    for (const entry of observations()) {
-      const text = observationText(entry.observation).trim();
-      if (text && !texts.includes(text)) texts.push(text);
-    }
-    return texts.join('\n\n');
+    const last = observations().slice(-1)[0];
+    return last ? observationText(last.observation).trim() : '';
   };
+
+  const eligible = (c: ShisoRecipeDiscoveryCandidate) => !objective.excluded?.some(e =>
+    urlKey(e.url) === urlKey(c.url) || e.title.toLowerCase() === c.title.toLowerCase());
+  const links = () => progress.candidates.map(({ title, source_name, url }, index) => {
+    const label = (title + ' — ' + source_name).replace(/[\[\]<>\\\r\n]/g, ' ');
+    return (index + 1) + '. [' + label + '](<' + encodeURI(url).replace(/%25([a-f0-9]{2})/gi, '%$1') + '>)';
+  }).join('\n');
 
   const aborted = (): boolean => args.signal?.aborted === true;
 
@@ -309,7 +312,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         ? entry.observation.data['query']
         : undefined;
     const candidates = entry.observation.ok
-      ? recipeDiscoveryCandidatesFromObservation(entry.observation)
+      ? recipeDiscoveryCandidatesFromObservation(entry.observation).filter(eligible)
       : [];
     progress = progressAfterDiscovery(candidates, progress, query ? { query } : {});
   }
@@ -362,7 +365,9 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   // in a loop or replaced with model prose.
   if (objective.intent.requiresDiscovery && !objective.intent.directUrl) {
     if (!progress.discovered) {
-      if (latestDiscoveryFailure) {
+      if (latestDiscoveryFailure && (latestDiscoveryFailure.observation.ok !== false
+        || latestDiscoveryFailure.observation.code !== 'no_recipe_candidates'
+        || progress.discovery_queries.length >= RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES)) {
         const failureObs = latestDiscoveryFailure.observation as Extract<ShisoObservation, { readonly ok: false }>;
         return fail('discovery', observedReport() || failureObs.message, { code: failureObs.code });
       }
@@ -378,7 +383,9 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       // A resumed failed initial search consumes the same objective-wide query
       // budget. Refine it instead of issuing the identical initial query again.
       const refinedInitial = progress.discovery_queries.length > 0;
-      if (refinedInitial) query = buildRefinedRecipeDiscoveryQuery(objective, progress);
+      if (refinedInitial) query = latestDiscoveryFailure
+        ? buildPublisherDiverseDiscoveryQuery(objective)
+        : buildRefinedRecipeDiscoveryQuery(objective, progress);
       if (!query) {
         return fail(
           'discovery',
@@ -396,9 +403,18 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: 'recipe_discovery_budget_exhausted' },
         );
       }
-      const discovery = await runTool({ tool: 'discover_recipes', query });
+      let discovery = await runTool({ tool: 'discover_recipes', query });
       if (discovery === null) return cancelled();
       progress = progressAfterDiscovery([], progress, { query, refined: refinedInitial });
+      if (discovery.ok === false && discovery.code === 'no_recipe_candidates'
+        && progress.discovery_queries.length < RECIPE_DISCOVERY_MAX_DISCOVERY_QUERIES) {
+        const alternate = buildPublisherDiverseDiscoveryQuery(objective);
+        if (alternate && !progress.discovery_queries.includes(alternate)) {
+          discovery = await runTool({ tool: 'discover_recipes', query: alternate });
+          if (!discovery) return cancelled();
+          progress = progressAfterDiscovery([], progress, { query: alternate, refined: true });
+        }
+      }
       if (!discovery.ok) {
         const failureObs = discovery as Extract<ShisoObservation, { readonly ok: false }>;
         return fail(
@@ -407,7 +423,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           { code: failureObs.code },
         );
       }
-      const candidates = recipeDiscoveryCandidatesFromObservation(discovery);
+      const candidates = recipeDiscoveryCandidatesFromObservation(discovery).filter(eligible);
       progress = progressAfterDiscovery(candidates, progress);
       if (candidates.length === 0) {
         return fail(
@@ -436,7 +452,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           if (alternativeDiscovery === null) return cancelled();
           const recordedProgress = progressAfterDiscovery([], progress, { query: alternativeQuery });
           if (alternativeDiscovery && alternativeDiscovery.ok) {
-            const alternativeCandidates = recipeDiscoveryCandidatesFromObservation(alternativeDiscovery);
+            const alternativeCandidates = recipeDiscoveryCandidatesFromObservation(alternativeDiscovery).filter(eligible);
             progress = progressAfterDiscovery(alternativeCandidates, recordedProgress);
           } else {
             progress = recordedProgress;
@@ -467,7 +483,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         const recordedProgress = progressAfterDiscovery([], progress, { query: alternativeQuery });
         if (alternativeDiscovery && alternativeDiscovery.ok) {
           progress = progressAfterDiscovery(
-            recipeDiscoveryCandidatesFromObservation(alternativeDiscovery),
+            recipeDiscoveryCandidatesFromObservation(alternativeDiscovery).filter(eligible),
             recordedProgress,
           );
         } else {
@@ -476,8 +492,11 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       }
     }
     if (!objective.intent.requiresImport) {
-      const report = observedReport()
-        || `Found ${progress.candidates.length} provider-cited recipe page candidate${progress.candidates.length === 1 ? '' : 's'}. These are search candidates only — no page has been extracted, imported or saved.`;
+      const report = links()
+        ? links() + (objective.replacement
+          ? '\n\nYour draft is unchanged. Say “Replace my draft with #1” to import a verified replacement.'
+          : '\n\nThese are provider-cited recipe page candidates only. Say “Import one of those recipes” or “Import #1” to review a recipe before saving.')
+        : observedReport() || `Found ${progress.candidates.length} provider-cited recipe page candidate${progress.candidates.length === 1 ? '' : 's'}. These are search candidates only — no page has been extracted, imported or saved.`;
       return finish({
         completed: true,
         stage: 'complete',
@@ -539,9 +558,12 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
         const result = await runTool(targetArgs);
         if (result === null) return cancelled();
         importObservation = result;
+        const selected = findCandidate(targetRecord.candidate_id, targetRecord.url);
+        if (selected) progress = progressAfterAttempt(attemptForCandidate(selected, result), progress);
         if (!result.ok) {
           const failureObs = result as Extract<ShisoObservation, { readonly ok: false }>;
-          return fail('import', observedReport() || failureObs.message, { code: failureObs.code });
+          const manual = selected ? '\n\n' + links() + '\n\nUse Paste Recipe Text / HTML in Recipe Grabber if you can access the source.' : '';
+          return fail('import', failureObs.message + manual, { code: failureObs.code });
         }
       }
       if (importObservation.ok) {
@@ -688,7 +710,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           const rejectedSources = new Set(rejectedRecipeDiscoverySourceNames(progress));
           const attemptedUrls = new Set(progress.attempts.map((attempt) => urlKey(attempt.url)).filter(Boolean));
           const knownUrls = new Set(progress.candidates.map((candidate) => urlKey(candidate.url)));
-          const freshCandidates = rawCandidates.filter((candidate) => {
+          const freshCandidates = rawCandidates.filter(eligible).filter((candidate) => {
             const key = urlKey(candidate.url);
             const source = candidate.source_name.trim().toLowerCase().replace(/^www\./, '');
             return key.length > 0
@@ -725,7 +747,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
           || lastImportFailureMessage;
         return fail(
           'import',
-          [detail, summary].filter(Boolean).join('\n\n'),
+          [detail, summary, links(), 'Open a source above and paste accessible recipe text into Recipe Grabber for manual import.'].filter(Boolean).join('\n\n'),
           { code: lastImportFailureCode },
         );
       }
@@ -812,7 +834,9 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   }
 
   // 4. Report actual receipts only.
-  const report = observedReport();
+  const receipt = [...observations()].reverse().find(entry =>
+    entry.observation.ok && entry.args.tool === (saveObservation ? 'save_working_recipe' : 'import_recipe'));
+  const report = receipt ? observationText(receipt.observation) : '';
   if (saveObservation !== null) {
     return finish({
       completed: true,

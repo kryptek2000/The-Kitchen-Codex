@@ -190,6 +190,7 @@ export function buildRecipeDiscoveryPrompt(request: RecipeDiscoveryRequest): str
     '',
     'RECIPE DISCOVERY RULES',
     '- Search the web for real recipe pages. Prefer recognizable published sources and exact published recipe pages; use the requested chef/author/cuisine/dish only as search terms.',
+    '- Cite each direct recipe URL using native web search citations. Seek publicly readable full recipes across independent domains, starting with the official chef website and legitimate alternative publishers. Include one per publisher before repeating a domain. Prefer accessible pages over blocked or login-only sources.',
     '- Never invent a URL, recipe title, author, source, image or recipe. Only propose URLs returned by your web search tool for this turn.',
     '- Do not claim an author/chef wrote a page unless the search evidence actually attributes it to them. If the requested author or dish cannot be verified, return fewer candidates or an empty list and explain the limitation.',
     ...requestedAuthorLines,
@@ -296,7 +297,7 @@ export function validateRecipeDiscoverySelection(
   const emitted = new Set<string>();
   let rejected = 0;
   for (const proposed of proposal.candidates) {
-    if (candidates.length >= maxResults) break;
+
     const key = researchCitationKey(proposed.url);
     const citation = key ? citations.find((entry) => entry.key === key) : undefined;
     if (!citation || emitted.has(citation.url)) {
@@ -313,7 +314,16 @@ export function validateRecipeDiscoverySelection(
       verification: 'provider_search_candidate',
     });
   }
-  return { candidates, rejected };
+  // Keep ranking within each pass while giving independent publishers a
+  // place before repeated domains consume the requested result limit.
+  const publishers = new Set<string>();
+  const first: RecipeDiscoveryCandidate[] = [];
+  const repeats: RecipeDiscoveryCandidate[] = [];
+  for (const candidate of candidates) {
+    (publishers.has(candidate.source_name) ? repeats : first).push(candidate);
+    publishers.add(candidate.source_name);
+  }
+  return { candidates: [...first, ...repeats].slice(0, maxResults), rejected };
 }
 
 /**
