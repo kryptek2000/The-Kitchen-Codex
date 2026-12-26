@@ -581,7 +581,7 @@ describe('KCI-01-F2 native provider recipe discovery execution', () => {
     expect(secondTools.discoverRecipes).toHaveBeenCalledTimes(1);
     expect(secondTools.importRecipe).toHaveBeenCalledTimes(1);
     expect(secondTools.saveWorkingRecipe).not.toHaveBeenCalled();
-    expect(second.message).toMatch(/prohibits saving|Nothing was saved/i);
+    expect(second.message).toMatch(/prohibits saving|Nothing (was|has been) saved/i);
     expect(second.message).not.toMatch(/saved successfully/i);
     expect(second.recipeDiscoveryWorkflow?.completed).toBe(true);
     expect(secondNetwork.sent[0]).toMatchObject({ user_message: 'do it' });
