@@ -39,6 +39,8 @@ export interface ShisoRecipeDiscoveryObjective {
   /** Application-owned target for an already-recorded author-mismatch acceptance. */
   readonly import_target?: ShisoRecipeDiscoveryImportTarget;
   /** Owner explicitly requested random selection among validated cited candidates. */
+  readonly replacement?: { readonly id: string; readonly revision: number; readonly authorized: boolean };
+  readonly excluded?: readonly { readonly title: string; readonly url: string }[];
   readonly random_selection?: true;
 }
 

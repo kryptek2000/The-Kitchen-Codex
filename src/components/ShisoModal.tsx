@@ -2973,11 +2973,16 @@ export function ShisoModal({
       message: string,
       status: 'rejected' | 'failed' | 'cancelled' = 'rejected',
     ): ShisoRecipeImportOutcome => ({ ok: false, status, code, message, saved: false });
+    const replacement = activeRecipeDiscoveryObjectiveRef.current?.replacement;
+    const replacing = workingRecipeRef.current;
+    const mayReplace = () => Boolean(replacement?.authorized && replacing?.imported
+      && replacing.id === replacement.id && replacing.revision === replacement.revision
+      && replacing.saveStatus === 'unsaved' && workingRecipeRef.current === replacing && candidateId);
     const hasUnsavedWorking = (): boolean => {
       const record = workingRecipeRef.current;
       return record !== null && record.savedRecipe === null;
     };
-    if (hasUnsavedWorking()) {
+    if (hasUnsavedWorking() && !mayReplace()) {
       return reject(
         'existing_working_recipe',
         'An unsaved working recipe already exists. Save or discard it before importing another recipe; nothing was overwritten.',
@@ -3013,7 +3018,7 @@ export function ShisoModal({
       ) {
         return reject(
           'candidate_not_found',
-          'That candidate_id is not an accepted discovery candidate for this conversation and Vault. Nothing was imported.',
+          'That result is unavailable in this conversation and Vault. Nothing was imported.',
         );
       }
       originCandidate = entry;
@@ -3074,6 +3079,9 @@ export function ShisoModal({
     if (targetUrl === null) {
       return reject('recipe_import_rejected', 'A candidate or direct recipe URL is required. Nothing was imported.');
     }
+    if (activeRecipeDiscoveryObjectiveRef.current?.intent.requiresImport === false) {
+      return reject('recipe_import_rejected', 'Choose a recipe to import first. Nothing was imported.');
+    }
     const matchedCandidateId = originCandidate?.candidate.candidate_id;
     const acceptanceMatchesTarget = acceptance !== null
       && pendingMismatchCurrent
@@ -3115,7 +3123,7 @@ export function ShisoModal({
       );
     }
     // Re-check at the mutation boundary: a concurrent draft must not be overwritten.
-    if (hasUnsavedWorking()) {
+    if (hasUnsavedWorking() && !mayReplace()) {
       return reject(
         'existing_working_recipe',
         'An unsaved working recipe already exists. Save or discard it before importing another recipe; nothing was overwritten.',
@@ -3158,10 +3166,10 @@ export function ShisoModal({
           ? evaluatedIdentity.extracted_authors.join(', ')
           : 'no reliable source author';
         const message = evaluatedIdentity.status === 'mismatch'
-          ? `The extracted page is attributed to ${extractedLabel}, not the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved, and it was not presented as the requested recipe. You may try another candidate from the discovery results, or ask the owner to explicitly accept this different recipe.`
+          ? `The extracted page is attributed to ${extractedLabel}, not the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved, and it was not presented as the requested recipe. You can choose another result or explicitly accept this different recipe.`
           : evaluatedIdentity.status === 'ambiguous'
-            ? `Reliable source authorship for ${evaluatedIdentity.requested_author} is ambiguous or inconsistent (source evidence: ${extractedLabel}). Nothing was imported or saved. You may try another candidate, or ask the owner to explicitly accept a different recipe.`
-            : `Reliable source authorship could not be established for the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved. You may try another candidate, or ask the owner to explicitly accept a different recipe.`;
+            ? `Reliable source authorship for ${evaluatedIdentity.requested_author} is ambiguous or inconsistent (source evidence: ${extractedLabel}). Nothing was imported or saved. You can choose another result or explicitly accept a different recipe.`
+            : `Reliable source authorship could not be established for the requested author ${evaluatedIdentity.requested_author}. Nothing was imported or saved. You can choose another result or explicitly accept a different recipe.`;
         return reject(
           evaluatedIdentity.status === 'mismatch' ? 'recipe_author_mismatch' : 'recipe_author_unverified',
           message,
@@ -3192,7 +3200,11 @@ export function ShisoModal({
       if (acceptanceMatchesTarget) turnAuthorMismatchAcceptanceRef.current = null;
     }
 
-    if (requireComplete === true && fetched.imported.extractionStatus === 'incomplete') {
+    if (replacement?.authorized && (!mayReplace() || fetched.imported.sourceUrl === replacing?.imported?.origin.sourceUrl
+      || fetched.imported.recipe.title.trim().toLowerCase() === replacing?.draft.title.trim().toLowerCase())) {
+      return reject('existing_working_recipe', 'I could not verify a different recipe for this draft. Your draft is unchanged.');
+    }
+    if ((requireComplete === true || replacement?.authorized) && fetched.imported.extractionStatus === 'incomplete') {
       const issues = fetched.imported.extractionIssues.length > 0
         ? fetched.imported.extractionIssues.join('; ')
         : 'missing ingredients or cooking instructions';
@@ -4675,6 +4687,13 @@ export function ShisoModal({
           throw new ImportedRecipeSaveBlockedError(blocked.reason_code, blocked.message);
         }
         importedPrepared = readiness.recipe;
+        if (recordAtStart.revision > 1 && recordAtStart.provenance.providerId !== 'recipe-grabber') {
+          importedPrepared = {
+            ...importedPrepared,
+            notes: [importedPrepared.notes, 'Adapted by SHISO. Source and author credits refer to the original recipe.']
+              .filter(Boolean).join('\n\n'),
+          };
+        }
       }
       const preparedDraftRecipe = importedPrepared === null ? draftCapabilities.getPreparedRecipe() : null;
       const preparedForSave = importedPrepared ?? (stagedForSave === null
@@ -5130,13 +5149,43 @@ export function ShisoModal({
       && pendingObjectiveAtSend.generation === conversationGenerationRef.current
       && pendingObjectiveAtSend.vaultScope === draftVaultScopeRef.current
       && pendingObjectiveAtSend.lifecycle === liveVaultLifecycle();
+    const followUp = message.trim().replace(/[.!]+$/, '');
+    const replace = /^replace (?:it|the draft|my draft)(?: with #([1-9]))?$/i.exec(followUp);
+    const selection = replace ?? /^import(?: one of those recipes| it| #([1-9]))?( to (?:the )?vault)?$/i.exec(followUp);
+    const another = /^(?:find (?:a )?different recipe(?: that meets the criteria)?|show me another one)$/i.test(followUp);
+    const continuing = Boolean(pendingObjectiveScoped && pendingObjectiveAtSend.progress?.discovered
+      && (another || (selection && !pendingObjectiveAtSend.progress.imported
+        && (!selection[1] || pendingObjectiveAtSend.progress.candidates[Number(selection[1]) - 1]))));
+    const priorObjective = continuing ? pendingObjectiveAtSend?.objective : null;
+    const chosen = continuing && selection?.[1]
+      ? pendingObjectiveAtSend?.progress?.candidates[Number(selection[1]) - 1] : undefined;
+    const openDraft = workingRecipeRef.current;
+    const excluded = another && continuing
+      ? [...(priorObjective?.excluded ?? []), ...(pendingObjectiveAtSend?.progress?.candidates.filter((candidate, index) =>
+          pendingObjectiveAtSend.progress?.attempts.some(a => a.url === candidate.url) ||
+          (!pendingObjectiveAtSend.progress?.attempts.length && index === 0)) ?? [])]
+      : priorObjective?.excluded;
+    const continuation: ShisoRecipeDiscoveryObjective | null = priorObjective ? {
+      ...priorObjective,
+      excluded,
+      replacement: another && openDraft?.imported && openDraft.id === pendingObjectiveAtSend?.progress?.imported_working_recipe_id
+        ? { id: openDraft.id, revision: openDraft.revision, authorized: false }
+        : priorObjective.replacement && { ...priorObjective.replacement, authorized: Boolean(replace) },
+      intent: { ...priorObjective.intent, requiresImport: !another, saveToVault: Boolean(selection?.[2]) },
+      import_target: chosen ? { candidate_id: chosen.candidate_id } : undefined,
+    } : null;
     const discoveryConfirmation = pendingObjectiveScoped
       && freshRecipeDiscoveryObjective === null
       && isRecipeDiscoveryConfirmation(message);
-    const activeRecipeDiscoveryObjective = freshRecipeDiscoveryObjective
+    const activeRecipeDiscoveryObjective = continuation ?? freshRecipeDiscoveryObjective
       ?? (discoveryConfirmation ? pendingObjectiveAtSend.objective : null);
-    const pendingDiscoveryProgress = activeRecipeDiscoveryObjective !== null && discoveryConfirmation
-      ? pendingObjectiveAtSend.progress
+    const remaining = pendingObjectiveAtSend?.progress?.candidates.filter(c =>
+      !excluded?.some(e => e.url === c.url || e.title.toLowerCase() === c.title.toLowerCase())) ?? [];
+    const pendingDiscoveryProgress = continuing && another && pendingObjectiveAtSend?.progress
+      ? { ...pendingObjectiveAtSend.progress, imported: false, imported_working_recipe_id: undefined,
+          candidates: remaining, discovered: remaining.length > 0 }
+      : activeRecipeDiscoveryObjective !== null && (discoveryConfirmation || continuing)
+      ? pendingObjectiveAtSend?.progress
       : undefined;
     const resumeWorkingRecord = workingRecipeRef.current;
     const recipeDiscoveryResume = pendingDiscoveryProgress === undefined
@@ -5676,6 +5725,7 @@ export function ShisoModal({
       if (!startingNewCreationTask && workingUnsaved?.imageRequested === true) {
         requestImageForThisTask = true;
       }
+      if (workingUnsaved?.imported && !startingNewCreationTask) requestImageForThisTask = explicitImageRequest;
       // The owner's requested dish is authoritative task evidence. A refinement
       // keeps it unless the owner explicitly replaces the dish. Explicit
       // ingredient replacements/removals update the SAME task requirements.
@@ -6272,7 +6322,7 @@ export function ShisoModal({
       const samePendingObjective = pendingObjective !== null
         && pendingObjective.objective === activeRecipeDiscoveryObjective
         && pendingObjective.conversationKey === turnKey;
-      if (outcome.recipeDiscoveryWorkflow?.completed === true) {
+      if (outcome.recipeDiscoveryWorkflow?.completed && (!activeRecipeDiscoveryObjective.intent.requiresDiscovery || outcome.recipeDiscoveryWorkflow.progress.saved)) {
         if (samePendingObjective) pendingRecipeDiscoveryObjectiveRef.current = null;
       } else if (outcome.recipeDiscoveryWorkflow !== undefined && samePendingObjective) {
         // Preserve the objective and actual progress across recoverable

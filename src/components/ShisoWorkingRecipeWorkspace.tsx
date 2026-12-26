@@ -529,6 +529,9 @@ export function ShisoWorkingRecipeWorkspace({
                   aria-label="Imported recipe source and review"
                 >
                   <strong>Imported from the web</strong>
+                  {record.revision > 1 && <p>{record.provenance.providerId !== 'recipe-grabber'
+                    ? 'Adapted by SHISO. Attribution below applies to the original recipe.'
+                    : 'Edited after import. Attribution below applies to the original recipe.'}</p>}
                   <p>
                     {importSourceAttribution
                       ? <>Source attribution: {importSourceAttribution}. </>

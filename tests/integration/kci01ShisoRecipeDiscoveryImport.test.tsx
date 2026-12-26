@@ -467,6 +467,9 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     fireEvent.click(screen.getByText('open create'));
 
     await send('Find an authentic Italian lasagna recipe online.');
+    await screen.findByRole('link', { name: /Lasagna/i });
+    expect(state.grabCalls).toHaveLength(0);
+    await send('Import #1');
 
     const workspace = await screen.findByTestId('shiso-working-recipe-workspace');
     expect(workspace.textContent).toContain('Authentic Italian Lasagna');
@@ -896,7 +899,7 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     } as unknown as import('../../src/application/adapters/SettingsAdapter').SettingsAdapter;
     render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} settings={settings} />);
     fireEvent.click(screen.getByText('open global'));
-    await send('Find an authentic Italian lasagna recipe online.');
+    await send('Find an authentic Italian lasagna recipe online and import it for review.');
     const workspace = await screen.findByTestId('shiso-working-recipe-workspace');
     expect(workspace.textContent).toContain('1 1/2 cups (360 ml) whole milk');
 
@@ -920,7 +923,7 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     const { savedRequests, onSaveWorkingRecipe } = memoryVault();
     render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
     fireEvent.click(screen.getByText('open global'));
-    await send('Find an authentic Italian lasagna recipe online.');
+    await send('Find an authentic Italian lasagna recipe online and import it for review.');
     await screen.findByTestId('shiso-working-recipe-workspace');
     expect(state.grabCalls).toHaveLength(1);
 
@@ -941,7 +944,7 @@ describe('KCI-01 — SHISO recipe discovery/import in Culinary Studio', () => {
     const { savedRequests, onSaveWorkingRecipe } = memoryVault();
     render(<Host network={network} mode="global" onSaveWorkingRecipe={onSaveWorkingRecipe} />);
     fireEvent.click(screen.getByText('open global'));
-    await send('Find an authentic Italian lasagna recipe online.');
+    await send('Find an authentic Italian lasagna recipe online and import it for review.');
     await screen.findByTestId('shiso-working-recipe-workspace');
     await waitFor(() => expect(state.turnObservations.some((observation) =>
       observation['tool'] === 'save_working_recipe'

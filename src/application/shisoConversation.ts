@@ -1914,8 +1914,8 @@ export async function runShisoConversationTurn(
    */
   const kitchenTurnAuthority = classifyKitchenTurnAuthority(trimmed);
   const freshRecipeDiscoveryObjective = createRecipeDiscoveryObjective(trimmed);
-  const activeRecipeDiscoveryObjective = freshRecipeDiscoveryObjective
-    ?? deps.recipeDiscoveryObjective
+  const activeRecipeDiscoveryObjective = deps.recipeDiscoveryObjective
+    ?? freshRecipeDiscoveryObjective
     ?? null;
   const turnRestrictions = mergeTurnRestrictions(
     classifyTurnRestrictions(trimmed),
@@ -3322,6 +3322,11 @@ export async function runShisoConversationTurn(
         // attempt outcomes, bounded fallback and refined discovery. A model
         // tool request must not bypass rejected-source memory or blindly repeat
         // an earlier discovery/import.
+        const workflowOutcome = await completeRecipeDiscoveryWorkflow();
+        if (workflowOutcome !== null) return workflowOutcome;
+      }
+      if (!activeRecipeDiscoveryObjective.intent.requiresImport
+        && recipeDiscoveryHistory.some(entry => entry.args.tool === 'discover_recipes')) {
         const workflowOutcome = await completeRecipeDiscoveryWorkflow();
         if (workflowOutcome !== null) return workflowOutcome;
       }

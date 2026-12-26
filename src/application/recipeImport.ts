@@ -228,13 +228,13 @@ function readAuthorEvidence(raw: unknown): ShisoAuthorEvidence[] {
     if (!isRecord(entry)) continue;
     const name = boundedText(entry['name'], 240);
     const source = entry['source'];
-    if (!name || (source !== 'json_ld_author' && source !== 'meta_author')) continue;
+    if (!name || (source !== 'json_ld_author' && source !== 'meta_author' && source !== 'visible_byline')) continue;
     if (out.some((existing) => existing.name.toLowerCase() === name.toLowerCase() && existing.source === source)) continue;
     out.push({ name, source });
   }
   return [
     ...out.filter((entry) => entry.source === 'json_ld_author'),
-    ...out.filter((entry) => entry.source === 'meta_author'),
+    ...out.filter((entry) => entry.source !== 'json_ld_author'),
   ];
 }
 

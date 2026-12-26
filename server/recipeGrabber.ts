@@ -1,3 +1,4 @@
+import { visibleRecipeBylines } from "./recipeHtml.js";
 import dotenv from "dotenv";
 import { dump as yamlDump } from "js-yaml";
 import { safeFetchHtml } from "./ssrfGuard.js";
@@ -1189,6 +1190,7 @@ function finalizeExtractionResult(
   metaTags: Record<string, string> = {},
   photographerNames: readonly string[] = [],
   recipeAuthorNames: readonly string[] = [],
+  bylines: readonly string[] = [],
 ): GrabbedRecipeResult {
   const cleanIngredient = (ing: GrabbedRecipeResult["ingredients"][number]) => {
     const original = cleanPlainText(ing.original || ing.name || "");
@@ -1256,10 +1258,11 @@ function finalizeExtractionResult(
     if (authorEvidence.some((entry) => entry.name.toLowerCase() === name.toLowerCase() && entry.source === sourceKind)) return;
     authorEvidence.push({ name, source: sourceKind });
   };
+  for (const name of bylines) pushAuthorEvidence(name, "visible_byline");
   if (Array.isArray(result.authorEvidence)) {
     for (const entry of result.authorEvidence) {
       if (!entry || typeof entry !== "object") continue;
-      if (entry.source !== "json_ld_author" && entry.source !== "meta_author") continue;
+      if (entry.source !== "json_ld_author" && entry.source !== "meta_author" && entry.source !== "visible_byline") continue;
       pushAuthorEvidence(entry.name, entry.source);
     }
   }
@@ -1275,9 +1278,13 @@ function finalizeExtractionResult(
       pushAuthorEvidence(metaTags.author, "meta_author");
     }
   }
+  // A site credit matching the declared publisher is not a second person.
+  const publisher = normalizeCreditName(metaTags.siteName || source);
+  const personalEvidence = authorEvidence.filter(entry => !bylines.length
+    || normalizeCreditName(entry.name) !== publisher || entry.source === "visible_byline");
   const orderedAuthorEvidence = [
-    ...authorEvidence.filter((entry) => entry.source === "json_ld_author"),
-    ...authorEvidence.filter((entry) => entry.source === "meta_author"),
+    ...personalEvidence.filter((entry) => entry.source === "json_ld_author"),
+    ...personalEvidence.filter((entry) => entry.source !== "json_ld_author"),
   ];
   const resolvedAuthor = orderedAuthorEvidence[0]?.name ?? (author || undefined);
   const rawDefaulted = Array.isArray(result.defaultedMetadata) ? result.defaultedMetadata : [];
@@ -1710,7 +1717,7 @@ function mergeDeterministicIntoAi(
     const row = entry as { name?: unknown; source?: unknown };
     const name = cleanPlainText(row.name);
     if (!name || name.length > 240) return;
-    if (row.source !== "json_ld_author" && row.source !== "meta_author") return;
+    if (row.source !== "json_ld_author" && row.source !== "meta_author" && row.source !== "visible_byline") return;
     if (evidence.some((existing) => existing.name.toLowerCase() === name.toLowerCase() && existing.source === row.source)) return;
     evidence.push({ name, source: row.source });
   };
@@ -1719,7 +1726,7 @@ function mergeDeterministicIntoAi(
   if (evidence.length > 0) {
     const ordered = [
       ...evidence.filter((entry) => entry.source === "json_ld_author"),
-      ...evidence.filter((entry) => entry.source === "meta_author"),
+      ...evidence.filter((entry) => entry.source !== "json_ld_author"),
     ];
     merged.authorEvidence = ordered;
     merged.author = ordered[0]!.name;
@@ -1781,6 +1788,7 @@ export async function grabRecipeFromWeb(params: {
   const preferredSiteName = cleanPlainText(metaTags.siteName) || siteName;
   const cleanedText = htmlContent ? cleanHtmlToText(htmlContent) : decodeHtmlEntities(rawText || "");
   const photographerNames = htmlContent ? extractPhotographerNames(cleanedText) : [];
+  const bylines = htmlContent ? visibleRecipeBylines(htmlContent) : [];
   const recipeAuthorNames = htmlContent ? extractRecipeAuthorNames(cleanedText) : [];
 
   let deterministicResult: GrabbedRecipeResult | null = null;
@@ -1798,7 +1806,7 @@ export async function grabRecipeFromWeb(params: {
     }
     if (deterministicResult) {
       deterministicResult = applyVisibleTimingFallback(deterministicResult, cleanedText);
-      deterministicResult = finalizeExtractionResult(deterministicResult, metaTags, photographerNames, recipeAuthorNames);
+      deterministicResult = finalizeExtractionResult(deterministicResult, metaTags, photographerNames, recipeAuthorNames, bylines);
       // Deterministic structured data is sufficient: avoid unnecessary AI calls.
       if (deterministicResult.extractionStatus === "complete") {
         return deterministicResult;
@@ -1885,7 +1893,7 @@ REQUIREMENTS:
         aiResult.extractionMethod = htmlContent ? "ai:html" : "ai:text";
       }
       aiResult = applyVisibleTimingFallback(aiResult, cleanedText);
-      return finalizeExtractionResult(aiResult, metaTags, photographerNames, recipeAuthorNames);
+      return finalizeExtractionResult(aiResult, metaTags, photographerNames, recipeAuthorNames, bylines);
     } catch (err: any) {
       // Total AI-chain failure. Emit sanitized per-attempt diagnostics + terminal
       // (never the raw provider exception / key / prompt / body), then fall through
@@ -1904,7 +1912,7 @@ REQUIREMENTS:
   if (deterministicResult) {
     const partial = finalizeExtractionResult(
       applyVisibleTimingFallback(deterministicResult, cleanedText),
-      metaTags
+      metaTags, photographerNames, recipeAuthorNames, bylines
     );
     if (providerFailure) partial.providerFailure = true;
     return partial;
@@ -1920,7 +1928,7 @@ REQUIREMENTS:
       Boolean(htmlContent && !rawText)
     );
     if (providerFailure) heuristic.providerFailure = true;
-    return heuristic;
+    return bylines.length ? finalizeExtractionResult(heuristic, metaTags, photographerNames, recipeAuthorNames, bylines) : heuristic;
   }
 
   throw new Error("Could not extract recipe content from the provided website or text. Please verify the URL or paste the recipe text directly.");

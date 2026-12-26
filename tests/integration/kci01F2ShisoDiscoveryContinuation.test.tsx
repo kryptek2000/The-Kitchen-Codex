@@ -64,6 +64,10 @@ function extractedRecipe(overrides: Record<string, unknown> = {}) {
 }
 
 interface ScriptOptions {
+  readonly alternate?: boolean;
+  readonly blocked?: boolean;
+  readonly saturated?: boolean;
+  readonly invalid?: boolean;
   readonly offerCount: number;
   readonly failDiscoveryCount?: number;
   readonly attemptSaveAfterImport?: boolean;
@@ -73,6 +77,7 @@ interface ScriptOptions {
 
 function scriptedNetwork(options: ScriptOptions) {
   const state = {
+    images: [] as string[],
     discoveryCalls: [] as Array<Record<string, unknown>>,
     grabCalls: [] as Array<Record<string, unknown>>,
     turnCalls: [] as Array<Record<string, unknown>>,
@@ -87,6 +92,8 @@ function scriptedNetwork(options: ScriptOptions) {
     selection_note: 'Published recipe page.',
     verification: 'provider_search_candidate',
   };
+  const alternative = { ...candidate, candidate_id: 'recipe-candidate-abcdef012345678901234567',
+    url: 'https://other.test/chicken', source_name: 'other.test', title: 'Lemon Chicken' };
   const reply = (record: Record<string, unknown>, text: string) => ({
     status: 200,
     ok: true,
@@ -128,6 +135,12 @@ function scriptedNetwork(options: ScriptOptions) {
         const requestedAuthor = typeof record['requested_author'] === 'string'
           ? record['requested_author']
           : undefined;
+        if (state.discoveryCalls.length === 1 && options.invalid) {
+          return { status: 200, ok: true, data: { ok: true, candidates: [{ url: 'invalid' }] } };
+        }
+        if (state.discoveryCalls.length === 1 && options.saturated) {
+          return { status: 200, ok: true, data: { ok: false, code: 'NO_RECIPE_CANDIDATES' } };
+        }
         if (state.discoveryCalls.length <= (options.failDiscoveryCount ?? 0)) {
           return {
             status: 200,
@@ -147,7 +160,9 @@ function scriptedNetwork(options: ScriptOptions) {
             ok: true,
             request_version: 'shiso_recipe_discovery_v1',
             query: typeof record['query'] === 'string' ? record['query'] : '',
-            candidates: [candidate],
+            candidates: options.saturated ? Array.from({ length: 5 }, (_, index) => ({
+              ...candidate, candidate_id: CANDIDATE_ID.slice(0, -1) + index, url: SOURCE_URL + index,
+            })) : options.alternate ? [candidate, alternative] : [candidate],
             queries: ['gordon ramsay chicken recipe'],
             limitations: [],
             partial: false,
@@ -159,15 +174,26 @@ function scriptedNetwork(options: ScriptOptions) {
           },
         };
       }
+      if (/image/.test(path)) state.images.push(path);
+      if (path === '/api/recipes/generate') {
+        return { status: 200, ok: true, data: {
+          draft: { ...(record['currentDraft'] as object), servings: 6 },
+          provenance: { generated: true, providerId: 'test', model: 'fixture' },
+        } };
+      }
       if (path === '/api/grab-recipe') {
         state.grabCalls.push(record);
+        if (options.saturated || (options.blocked && record['url'] === SOURCE_URL)) {
+          return { status: 403, ok: false, data: { code: 'WAF_PROTECTION_BLOCKED' } };
+        }
         return {
           status: 200,
           ok: true,
           data: {
             success: true,
             status: 'complete',
-            recipe: extractedRecipe(options.recipeOverrides),
+            recipe: extractedRecipe({ ...options.recipeOverrides, ...(record['url'] === alternative.url
+              ? { title: alternative.title, sourceUrl: alternative.url } : {}) }),
           },
         };
       }
@@ -177,6 +203,7 @@ function scriptedNetwork(options: ScriptOptions) {
         if (observation !== undefined) state.turnObservations.push(observation);
         const userMessage = typeof record['user_message'] === 'string' ? record['user_message'] : '';
         if (observation === undefined) {
+          if (/^Save it/i.test(userMessage)) return toolRequest(record, 'save_working_recipe', {});
           if (userMessage.startsWith('Search the web for a recipe by Bobby Flay') || userMessage.startsWith('Find a Gordon Ramsay')) {
             originalMessageCalls += 1;
             if (originalMessageCalls <= options.offerCount) {
@@ -296,6 +323,102 @@ function memoryVault() {
 }
 
 describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () => {
+  it('keeps the current draft until a different verified import is authorized', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, alternate: true });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a Gordon Ramsay chicken recipe online and import it for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    await send('Find a different recipe that meets the criteria.');
+    await screen.findByRole('link', { name: /Lemon Chicken/ });
+    expect(state.grabCalls).toHaveLength(1);
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Roast Chicken');
+    await send('Replace my draft with #1');
+    await waitFor(() => expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lemon Chicken'));
+    expect(state.grabCalls).toHaveLength(2);
+    expect(savedRequests).toHaveLength(0);
+  });
+
+  it('reports only verified success after a blocked publisher', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, alternate: true, blocked: true,
+      recipeOverrides: { author: 'Bobby Flay', authorEvidence: [{ name: 'Bobby Flay', source: 'visible_byline' }] } });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Bobby Flay and import it.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(state.grabCalls).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/Nothing was imported|refused access|candidate_id/i);
+    expect(savedRequests).toHaveLength(0);
+  });
+
+  it('stops after an uncited search and a saturated blocked publisher with clickable manual recovery', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, saturated: true });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Bobby Flay and import to Vault.');
+    await screen.findByText(/Recipe Grabber for manual import/);
+    expect(screen.getAllByRole('link', { name: /Roast Chicken/ })).toHaveLength(5);
+    expect(state.discoveryCalls).toHaveLength(2);
+    expect(state.grabCalls.length).toBeGreaterThan(0);
+    expect(savedRequests).toHaveLength(0);
+    expect(screen.queryByTestId('shiso-working-recipe-workspace')).toBeNull();
+  });
+
+  it('resumes after malformed discovery without importing unvalidated data', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, invalid: true });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a Gordon Ramsay chicken recipe online and import it for review.');
+    await screen.findByText(/bounded candidate contract/);
+    expect(state.grabCalls).toHaveLength(0);
+    await send('Retry.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(state.discoveryCalls).toHaveLength(2);
+    expect(state.grabCalls).toHaveLength(1);
+    expect(savedRequests).toHaveLength(0);
+  });
+
+  it.each(['Import to Vault.', 'Import one of those recipes.'])('continues a Martha Stewart search with %s', async (command) => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, recipeOverrides: {
+      author: 'Martha Stewart', authorEvidence: [{ name: 'Martha Stewart', source: 'visible_byline' }],
+      title: 'Roast Chicken',
+    } });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Martha Stewart.');
+    await screen.findByRole('link', { name: /Roast Chicken/ });
+    expect(state.grabCalls).toHaveLength(0);
+    await send(command);
+    await waitFor(() => expect(state.grabCalls).toHaveLength(1));
+    if (!command.includes('Vault')) {
+      await screen.findByTestId('shiso-working-recipe-workspace');
+      expect(savedRequests).toHaveLength(0);
+      await send('Save it.');
+    }
+    await waitFor(() => expect(savedRequests).toHaveLength(1));
+    expect(state.discoveryCalls).toHaveLength(1);
+    expect(savedRequests[0]?.preparedRecipe?.title).toBe('Roast Chicken');
+  });
+
+  it('refines an imported chicken without generating an image', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, recipeOverrides: { image: SOURCE_URL + '.jpg' } });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a Gordon Ramsay chicken recipe online and import it for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    await send('Change it to 6 servings.');
+    await screen.findByText(/Adapted by SHISO/);
+    expect(screen.getByTestId('shiso-working-recipe-workspace').querySelector('img')?.getAttribute('src')).toBe(SOURCE_URL + '.jpg');
+    expect(state.images).toEqual([]);
+    expect(savedRequests).toHaveLength(0);
+  });
+
   it('recovers from a provider offer in reproduction 1 and completes the authorized import/save', async () => {
     const { network, state } = scriptedNetwork({
       offerCount: 1,

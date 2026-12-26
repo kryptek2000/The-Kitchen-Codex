@@ -42,3 +42,14 @@ describe('KCI-01-F5 publisher-aware attribution', () => {
     expect(extractPhotographerNames('Recipe by Bobby Flay\nPhotography by Peden + Munk')).toContain('Peden + Munk');
   });
 });
+it('uses a visible recipe byline while ignoring credits and unrelated cards', async () => {
+  const html = `<meta property="og:site_name" content="PBS Food">
+    <script type="application/ld+json">{"@type":"Recipe","name":"Italian-American Lasagna",
+      "recipeIngredient":["1 cup sauce"],"recipeInstructions":["Bake."]}</script>
+    <h1>Italian-American Lasagna</h1><div class="byline">By <a>Lidia Bastianich</a></div>
+    <p>Edited by Other Person</p><figure><p>By Photo Credit</p></figure>
+    <aside><p>By Unrelated Person</p></aside><h2>Comments</h2><p>By Comment Author</p>`;
+  const result = await grabRecipeFromWeb({ html, url: 'https://example.test/lasagna' });
+  expect(result.authorEvidence).toEqual([{ name: 'Lidia Bastianich', source: 'visible_byline' }]);
+  expect(result.author).toBe('Lidia Bastianich');
+});
