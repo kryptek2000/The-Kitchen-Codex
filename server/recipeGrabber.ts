@@ -1452,7 +1452,14 @@ function buildHeuristicRecipe(
         flushInstruction();
         instructedParagraph = bullet[1].trim();
       } else if (instructedParagraph) {
-        instructedParagraph = `${instructedParagraph} ${cleanedLine}`;
+        // Preserve visible paragraph boundaries: a new capitalized sentence
+        // after completed punctuation begins a separate authored step.
+        if (/[.!?]["')\]]?$/.test(instructedParagraph) && /^[A-Z0-9]/.test(cleanedLine)) {
+          flushInstruction();
+          instructedParagraph = cleanedLine;
+        } else {
+          instructedParagraph = `${instructedParagraph} ${cleanedLine}`;
+        }
       } else {
         instructedParagraph = cleanedLine;
       }

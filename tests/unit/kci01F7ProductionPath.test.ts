@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseRequestedRecipeAuthor } from '../../src/core/shiso/recipeAuthorIdentity';
-import { recipeTitleFromUrl, sourceNameOf } from '../../server/recipeDiscovery';
+import { applyPublisherExclusions, recipeTitleFromUrl, sourceNameOf } from '../../server/recipeDiscovery';
 import { grabRecipeFromWeb } from '../../server/recipeGrabber';
 
 describe('KCI-01-F7 production-path corrections', () => {
@@ -31,5 +31,33 @@ describe('KCI-01-F7 production-path corrections', () => {
       'Layer noodles with sauce and cheese.',
       'Bake until bubbling.',
     ]);
+  });
+
+  it('removes excluded publishers even when every candidate is excluded', () => {
+    const candidates = [
+      { candidate_id: 'a', url: 'https://www.foodnetwork.com/recipes/a', title: 'A', source_name: 'foodnetwork.com', verification: 'provider_search_candidate' },
+      { candidate_id: 'b', url: 'https://www.foodnetwork.com/recipes/b', title: 'B', source_name: 'foodnetwork.com', verification: 'provider_search_candidate' },
+    ] as const;
+    expect(applyPublisherExclusions(candidates, ['foodnetwork.com'])).toEqual([]);
+    expect(applyPublisherExclusions(candidates, ['other.test'])).toHaveLength(2);
+  });
+
+  it('distinguishes visible author byline from photographer/editor credits', async () => {
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+      '@context': 'https://schema.org', '@type': 'Recipe', name: 'Lasagna',
+      author: [{ '@type': 'Person', name: 'Lidia Bastianich' }, { '@type': 'Person', name: 'Photo Person' }, { '@type': 'Person', name: 'Edit Person' }],
+      recipeIngredient: ['1 box lasagna noodles'],
+      recipeInstructions: ['Boil noodles.', 'Bake.'],
+    })}</script></head><body><p>Recipe by Lidia Bastianich</p><p>Photography by Photo Person</p><p>Edited by Edit Person</p><ul><li>1 box lasagna noodles</li></ul><ol><li>Boil noodles.</li><li>Bake.</li></ol></body></html>`;
+    const result = await grabRecipeFromWeb({ url: 'https://example.test/lasagna', html });
+    const names = result.authorEvidence?.map((entry) => entry.name) ?? [];
+    expect(names).toContain('Lidia Bastianich');
+    expect(names).not.toContain('Photo Person');
+  });
+
+  it('preserves paragraph boundaries in free-text HTML recipe extraction', async () => {
+    const html = `<html><body><h1>Soup</h1><h2>Ingredients</h2><ul><li>1 carrot</li></ul><h2>Method</h2><p>Peel the carrot.</p><p>Simmer for 20 minutes.</p></body></html>`;
+    const result = await grabRecipeFromWeb({ url: 'https://example.test/soup', html });
+    expect(result.instructions.map((step) => step.text)).toEqual(['Peel the carrot.', 'Simmer for 20 minutes.']);
   });
 });

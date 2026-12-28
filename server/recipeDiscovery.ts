@@ -287,6 +287,18 @@ export function parseRecipeDiscoveryProposal(rawText: string): ProposedDiscovery
   return { candidates, limitations };
 }
 
+export function applyPublisherExclusions(
+  candidates: readonly RecipeDiscoveryCandidate[],
+  excludedPublishers: readonly string[],
+): RecipeDiscoveryCandidate[] {
+  const normalized = excludedPublishers.map((domain) => domain.replace(/^www\./i, '').toLowerCase()).filter(Boolean);
+  if (normalized.length === 0) return [...candidates];
+  return candidates.filter((candidate) => {
+    const source = sourceNameOf(candidate.url).toLowerCase();
+    return !normalized.some((domain) => source === domain || source.endsWith(`.${domain}`));
+  });
+}
+
 /**
  * Validates the model's candidate selection against ONLY the provider-backed
  * citation allowlist. The provider citation URL remains the retrieval target;
@@ -489,23 +501,21 @@ export async function discoverRecipesOnServer(
   const excludedPublishers = Array.from(request.query.matchAll(/(?:^|\s)-site:([^\s]+)/gi))
     .map((match) => match[1].replace(/^www\./i, '').toLowerCase())
     .filter(Boolean);
+  let excludedCount = 0;
   if (excludedPublishers.length > 0) {
-    const before = validated.candidates.length;
-    const filtered = validated.candidates.filter((candidate) => {
-      const source = sourceNameOf(candidate.url).toLowerCase();
-      return !excludedPublishers.some((domain) => source === domain || source.endsWith(`.${domain}`));
-    });
-    if (filtered.length > 0) {
-      validated.candidates = filtered;
-      validated.rejected += before - filtered.length;
-    }
+    const filtered = applyPublisherExclusions(validated.candidates, excludedPublishers);
+    excludedCount = validated.candidates.length - filtered.length;
+    validated.candidates = filtered;
+    validated.rejected += excludedCount;
   }
   if (validated.candidates.length === 0) {
     return failure(
       'no_candidates',
-      validated.rejected > 0
-        ? 'The research provider proposed no URL from its own provider-backed citations. No candidate was accepted or imported.'
-        : 'No genuine recipe page matching that request was found. No candidate was imported.',
+      excludedCount > 0
+        ? 'The search provider returned only recipe pages from excluded publishers. No candidate was imported.'
+        : validated.rejected > 0
+          ? 'The research provider proposed no URL from its own provider-backed citations. No candidate was accepted or imported.'
+          : 'No genuine recipe page matching that request was found. No candidate was imported.',
       true,
     );
   }
