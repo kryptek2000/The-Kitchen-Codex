@@ -61,7 +61,7 @@ interface BridgeResearchRequest {
 type ResearchReply =
   | {
       readonly kind: 'success';
-      readonly candidates: ReadonlyArray<{ readonly url: string; readonly title: string }>;
+      readonly candidates: ReadonlyArray<{ readonly url: string; readonly title?: string }>;
     }
   | {
       readonly kind: 'failure';
@@ -660,6 +660,27 @@ describe('KCI-01-F3 — authoritative mounted SHISO discovery/import workflow', 
     expect(state.discoveryCalls).toHaveLength(2);
     expect(state.grabCalls).toHaveLength(1);
     expect(document.body.textContent).toMatch(/Recipe saved successfully/i);
+  });
+
+  it('16b. renders distinct URL-derived recipe labels with visible ordered numbers when citation titles are missing', async () => {
+    researchScript = [
+      { kind: 'success', candidates: [{ url: BOBBY_URL }, { url: BOBBY_ALT_URL }] },
+      { kind: 'success', candidates: [{ url: BOBBY_URL }, { url: BOBBY_ALT_URL }] },
+    ];
+    grabScript = ['fail', 'fail'];
+    inferScript = ['I will search and import.'];
+    const { network, state } = mountedNetwork();
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    await openAndSend('Search the web for a recipe by Bobby Flay and import it for review.');
+    await waitIdle();
+    expect(state.discoveryCalls.length).toBeGreaterThanOrEqual(1);
+    const body = document.body.textContent ?? '';
+    expect(body).toMatch(/1\.\s*Bobby Flay Burger\s*—\s*example-kitchen\.test/);
+    expect(body).toMatch(/2\.\s*Bobby Flay Grilled Burger\s*—\s*example-kitchen\.test/);
+    expect(screen.getAllByRole('link', { name: /Bobby Flay Burger/ }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('link', { name: /Bobby Flay Grilled Burger/ }).length).toBeGreaterThanOrEqual(1);
+    expect(savedRequests).toHaveLength(0);
   });
 
   it('7. retries a failed import after discovery without repeating the completed discovery', async () => {

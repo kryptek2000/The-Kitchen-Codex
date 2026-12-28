@@ -73,6 +73,7 @@ interface ScriptOptions {
   readonly attemptSaveAfterImport?: boolean;
   readonly recipeOverrides?: Record<string, unknown>;
   readonly discoveryQuery?: string;
+  readonly malformedContinuation?: boolean;
 }
 
 function scriptedNetwork(options: ScriptOptions) {
@@ -193,7 +194,7 @@ function scriptedNetwork(options: ScriptOptions) {
             success: true,
             status: 'complete',
             recipe: extractedRecipe({ ...options.recipeOverrides, ...(record['url'] === alternative.url
-              ? { title: alternative.title, sourceUrl: alternative.url } : {}) }),
+              ? { title: alternative.title, sourceUrl: alternative.url, source: 'Other Kitchen', image: 'https://cdn.other.test/lemon.jpg' } : {}) }),
           },
         };
       }
@@ -203,6 +204,10 @@ function scriptedNetwork(options: ScriptOptions) {
         if (observation !== undefined) state.turnObservations.push(observation);
         const userMessage = typeof record['user_message'] === 'string' ? record['user_message'] : '';
         if (observation === undefined) {
+          if (options.malformedContinuation && /^Import one of those recipes for review/i.test(userMessage)) {
+            // Unusable conversational model response: missing candidate/url args.
+            return toolRequest(record, 'import_recipe', {});
+          }
           if (/^Save it/i.test(userMessage)) return toolRequest(record, 'save_working_recipe', {});
           if (userMessage.startsWith('Search the web for a recipe by Bobby Flay') || userMessage.startsWith('Find a Gordon Ramsay')) {
             originalMessageCalls += 1;
@@ -338,6 +343,65 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     await waitFor(() => expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lemon Chicken'));
     expect(state.grabCalls).toHaveLength(2);
     expect(savedRequests).toHaveLength(0);
+  });
+
+  it('keeps author/dish/save constraints through a malformed model response and recognized continuation', async () => {
+    const { network, state } = scriptedNetwork({
+      offerCount: 10,
+      malformedContinuation: true,
+      recipeOverrides: {
+        author: 'Lidia Bastianich',
+        authorEvidence: [{ name: 'Lidia Bastianich', source: 'visible_byline' }],
+        source: 'Lidia Bastianich',
+        title: 'Lasagna',
+      },
+    });
+    const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Search the web for a recipe by Lidia Bastianich for lasagna.');
+    await waitFor(() => expect(state.discoveryCalls).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    expect(state.grabCalls).toHaveLength(0);
+    expect(savedRequests).toHaveLength(0);
+    await send('Import one of those recipes for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(state.grabCalls).toHaveLength(1);
+    expect(state.grabCalls[0]?.['url']).toBe(SOURCE_URL);
+    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Lidia Bastianich' });
+    expect(String(state.discoveryCalls[0]?.['query'])).toMatch(/lasagna/i);
+    expect(String(state.discoveryCalls[0]?.['query'])).toMatch(/Lidia Bastianich/i);
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lidia Bastianich');
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lasagna');
+    expect(savedRequests).toHaveLength(0);
+    expect(files.size).toBe(0);
+  });
+
+  it('completes authorized replacement, preserves source/image metadata and saves canonical Vault content', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, alternate: true });
+    const { files, savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a Gordon Ramsay chicken recipe online and import it for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Roast Chicken');
+    await send('Find a different recipe that meets the original criteria.');
+    await screen.findByRole('link', { name: /Lemon Chicken/ });
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Roast Chicken');
+    expect(savedRequests).toHaveLength(0);
+    await send('Replace my draft with #1');
+    await waitFor(() => expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lemon Chicken'));
+    expect(state.grabCalls).toHaveLength(2);
+    expect(state.grabCalls[1]?.['url']).toBe('https://other.test/chicken');
+    expect(screen.getByTestId('shiso-imported-source-link')?.getAttribute('href')).toBe('https://other.test/chicken');
+    expect(screen.getByTestId('shiso-working-recipe-workspace').querySelector('img')?.getAttribute('src')).toBe('https://cdn.other.test/lemon.jpg');
+    expect(savedRequests).toHaveLength(0);
+    await send('Save it.');
+    await waitFor(() => expect(savedRequests).toHaveLength(1));
+    const markdown = Array.from(files.values())[0]!;
+    expect(markdown).toContain('source_url: https://other.test/chicken');
+    expect(markdown).toContain('Lemon Chicken');
+    expect(savedRequests[0]?.preparedRecipe?.title).toBe('Lemon Chicken');
   });
 
   it('recognizes the exact original-criteria follow-up and keeps the current draft until replacement', async () => {

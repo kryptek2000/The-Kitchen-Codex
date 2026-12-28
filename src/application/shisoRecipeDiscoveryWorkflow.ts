@@ -229,9 +229,9 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
   const eligible = (c: ShisoRecipeDiscoveryCandidate) => !objective.excluded?.some(e =>
     urlKey(e.url) === urlKey(c.url) || e.title.toLowerCase() === c.title.toLowerCase());
   const links = () => progress.candidates.map(({ title, source_name, url }, index) => {
-    const label = (title + ' — ' + source_name).replace(/[\[\]<>\\\r\n]/g, ' ');
-    return (index + 1) + '. [' + label + '](<' + encodeURI(url).replace(/%25([a-f0-9]{2})/gi, '%$1') + '>)';
-  }).join('\n');
+    const label = ((index + 1) + '. ' + title + ' — ' + source_name).replace(/[\[\]<>\\\r\n]/g, ' ');
+    return '[' + label + '](<' + encodeURI(url).replace(/%25([a-f0-9]{2})/gi, '%$1') + '>)';
+  }).join('\n\n');
 
   const aborted = (): boolean => args.signal?.aborted === true;
 

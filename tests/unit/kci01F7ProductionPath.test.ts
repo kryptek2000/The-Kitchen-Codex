@@ -55,6 +55,18 @@ describe('KCI-01-F7 production-path corrections', () => {
     expect(names).not.toContain('Photo Person');
   });
 
+  it('extracts visible byline authorship without JSON-LD and excludes photographer/editor/publisher credits', async () => {
+    const html = `<html><head><meta property="og:site_name" content="Example Publisher" /></head><body><h1>Lasagna</h1><p class="byline">By Lidia Bastianich</p><p>Photography by Photo Person</p><p>Edited by Edit Person</p><p>Published by Example Publisher</p><ul><li>1 box lasagna noodles</li></ul><ol><li>Boil noodles.</li><li>Bake.</li></ol></body></html>`;
+    const result = await grabRecipeFromWeb({ url: 'https://example.test/lasagna', html });
+    expect(result.authorEvidence).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'Lidia Bastianich', source: 'visible_byline' }),
+    ]));
+    const names = result.authorEvidence?.map((entry) => entry.name) ?? [];
+    expect(names).not.toContain('Photo Person');
+    expect(names).not.toContain('Edit Person');
+    expect(names).not.toContain('Example Publisher');
+  });
+
   it('preserves paragraph boundaries in free-text HTML recipe extraction', async () => {
     const html = `<html><body><h1>Soup</h1><h2>Ingredients</h2><ul><li>1 carrot</li></ul><h2>Method</h2><p>Peel the carrot.</p><p>Simmer for 20 minutes.</p></body></html>`;
     const result = await grabRecipeFromWeb({ url: 'https://example.test/soup', html });
