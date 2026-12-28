@@ -340,6 +340,35 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     expect(savedRequests).toHaveLength(0);
   });
 
+  it('recognizes the exact original-criteria follow-up and keeps the current draft until replacement', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, alternate: true });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a Gordon Ramsay chicken recipe online and import it for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    await send('Find a different recipe that meets the original criteria.');
+    await screen.findByRole('link', { name: /Lemon Chicken/ });
+    expect(state.grabCalls).toHaveLength(1);
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Roast Chicken');
+    expect(savedRequests).toHaveLength(0);
+  });
+
+  it('preserves the requested author for natural dish-and-author phrasing', async () => {
+    const { network, state } = scriptedNetwork({ offerCount: 10, recipeOverrides: {
+      author: 'Lidia Bastianich', authorEvidence: [{ name: 'Lidia Bastianich', source: 'visible_byline' }],
+      title: 'Lasagna', source: 'Lidia Bastianich',
+    } });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a recipe for lasagna by Lidia Bastianich online and import it for review.');
+    await screen.findByTestId('shiso-working-recipe-workspace');
+    expect(state.discoveryCalls[0]).toMatchObject({ requested_author: 'Lidia Bastianich' });
+    expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lidia Bastianich');
+    expect(savedRequests).toHaveLength(0);
+  });
+
   it('reports only verified success after a blocked publisher', async () => {
     const { network, state } = scriptedNetwork({ offerCount: 10, alternate: true, blocked: true,
       recipeOverrides: { author: 'Bobby Flay', authorEvidence: [{ name: 'Bobby Flay', source: 'visible_byline' }] } });
@@ -382,7 +411,7 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     expect(savedRequests).toHaveLength(0);
   });
 
-  it.each(['Import to Vault.', 'Import one of those recipes.'])('continues a Martha Stewart search with %s', async (command) => {
+  it.each(['Import to Vault.', 'Import one of those recipes.', 'Import one of those recipes for review.'])('continues a Martha Stewart search with %s', async (command) => {
     const { network, state } = scriptedNetwork({ offerCount: 10, recipeOverrides: {
       author: 'Martha Stewart', authorEvidence: [{ name: 'Martha Stewart', source: 'visible_byline' }],
       title: 'Roast Chicken',
