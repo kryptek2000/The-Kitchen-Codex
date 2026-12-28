@@ -5151,8 +5151,8 @@ export function ShisoModal({
       && pendingObjectiveAtSend.lifecycle === liveVaultLifecycle();
     const followUp = message.trim().replace(/[.!]+$/, '');
     const replace = /^replace (?:it|the draft|my draft)(?: with #([1-9]))?$/i.exec(followUp);
-    const selection = replace ?? /^import(?: one of those recipes| it| #([1-9]))?( to (?:the )?vault)?$/i.exec(followUp);
-    const another = /^(?:find (?:a )?different recipe(?: that meets the criteria)?|show me another one)$/i.test(followUp);
+    const selection = replace ?? /^import(?: one of those recipes(?: for review)?| it| #([1-9]))?(?: (?:to (?:the )?vault|for review))?$/i.exec(followUp);
+    const another = /^(?:find (?:a )?different recipe(?: (?:that|which) meets (?:the )?(?:original )?criteria)?|show me another one|find a different recipe that meets the original criteria)$/i.test(followUp);
     const continuing = Boolean(pendingObjectiveScoped && pendingObjectiveAtSend.progress?.discovered
       && (another || (selection && !pendingObjectiveAtSend.progress.imported
         && (!selection[1] || pendingObjectiveAtSend.progress.candidates[Number(selection[1]) - 1]))));

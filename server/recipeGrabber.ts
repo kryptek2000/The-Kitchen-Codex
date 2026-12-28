@@ -433,7 +433,7 @@ function expandInstructionText(raw: string): string[] {
     ? textLines(parseHtmlDocument(decoded))
     : decoded
         .replace(/\r\n?/g, "\n")
-        .split("\n")
+        .split(/\n{1,}/)
         .map((line) => normalizeWhitespace(line))
         .filter(Boolean);
   if (lines.length === 0) return [];

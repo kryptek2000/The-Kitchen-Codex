@@ -224,8 +224,15 @@ export function parseRequestedRecipeAuthor(message: string): ShisoRequestedRecip
   // Cue form: "recipe by Bobby Flay", "dish from chef José Andrés".
   const cued = /\b(?:recipe|recipes|dish|dishes|meal|meals)\s+(?:by|from|created\s+by|authored\s+by|written\s+by|developed\s+by|via)\s+([^,.;!?()\n]{1,100})/iu;
   const cuedMatch = cued.exec(text);
+  // Natural dish-and-author construction: "recipe for lasagna by Lidia Bastianich".
+  const recipeForAuthor = /\brecipe\s+(?:for|of)\s+[^,.;!?()\n]{1,100}?\s+(?:by|from)\s+([^,.;!?()\n]{1,100})/iu;
+  const recipeForAuthorMatch = recipeForAuthor.exec(text);
   if (cuedMatch) {
     const name = sanitizeAuthorCapture(cuedMatch[1] ?? '');
+    if (name && normalizeAuthorNameTokens(name).length >= 2) return { display_name: name, source: 'owner_request' };
+  }
+  if (recipeForAuthorMatch) {
+    const name = sanitizeAuthorCapture(recipeForAuthorMatch[1] ?? '');
     if (name && normalizeAuthorNameTokens(name).length >= 2) return { display_name: name, source: 'owner_request' };
   }
   // Explicit "chef <name>" cue: "a dish from chef Bobby Flay", "chef José Andrés recipe".

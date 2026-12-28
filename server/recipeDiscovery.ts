@@ -174,6 +174,25 @@ export function sourceNameOf(url: string): string {
   }
 }
 
+export function recipeTitleFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments.length > 0 ? segments[segments.length - 1] : '';
+    const cleaned = decodeURIComponent(last)
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 4) {
+      return cleaned.replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+    return `${parsed.hostname.replace(/^www\./i, '')} recipe`;
+  } catch {
+    return 'Untitled recipe';
+  }
+}
+
 export function buildRecipeDiscoveryPrompt(request: RecipeDiscoveryRequest): string {
   const max = request.max_results ?? 5;
   const requestedAuthorLines = request.requested_author
@@ -308,7 +327,7 @@ export function validateRecipeDiscoverySelection(
     candidates.push({
       candidate_id: recipeCandidateId(citation.url),
       url: citation.url,
-      title: citation.title ?? sourceNameOf(citation.url),
+      title: citation.title ?? recipeTitleFromUrl(citation.url),
       source_name: sourceNameOf(citation.url),
       ...(proposed.reason ? { selection_note: proposed.reason } : {}),
       verification: 'provider_search_candidate',
@@ -463,7 +482,24 @@ export async function discoverRecipesOnServer(
     );
   }
   const maxResults = request.max_results ?? 5;
-  const validated = validateRecipeDiscoverySelection(proposal, citations, maxResults);
+  const validated = validateRecipeDiscoverySelection(proposal, citations, maxResults) as {
+    candidates: RecipeDiscoveryCandidate[];
+    rejected: number;
+  };
+  const excludedPublishers = Array.from(request.query.matchAll(/(?:^|\s)-site:([^\s]+)/gi))
+    .map((match) => match[1].replace(/^www\./i, '').toLowerCase())
+    .filter(Boolean);
+  if (excludedPublishers.length > 0) {
+    const before = validated.candidates.length;
+    const filtered = validated.candidates.filter((candidate) => {
+      const source = sourceNameOf(candidate.url).toLowerCase();
+      return !excludedPublishers.some((domain) => source === domain || source.endsWith(`.${domain}`));
+    });
+    if (filtered.length > 0) {
+      validated.candidates = filtered;
+      validated.rejected += before - filtered.length;
+    }
+  }
   if (validated.candidates.length === 0) {
     return failure(
       'no_candidates',
