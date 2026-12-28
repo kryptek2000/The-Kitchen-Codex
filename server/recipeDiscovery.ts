@@ -174,6 +174,25 @@ export function sourceNameOf(url: string): string {
   }
 }
 
+export function recipeTitleFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments.length > 0 ? segments[segments.length - 1] : '';
+    const cleaned = decodeURIComponent(last)
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 4) {
+      return cleaned.replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+    return `${parsed.hostname.replace(/^www\./i, '')} recipe`;
+  } catch {
+    return 'Untitled recipe';
+  }
+}
+
 export function buildRecipeDiscoveryPrompt(request: RecipeDiscoveryRequest): string {
   const max = request.max_results ?? 5;
   const requestedAuthorLines = request.requested_author
@@ -268,6 +287,18 @@ export function parseRecipeDiscoveryProposal(rawText: string): ProposedDiscovery
   return { candidates, limitations };
 }
 
+export function applyPublisherExclusions(
+  candidates: readonly RecipeDiscoveryCandidate[],
+  excludedPublishers: readonly string[],
+): RecipeDiscoveryCandidate[] {
+  const normalized = excludedPublishers.map((domain) => domain.replace(/^www\./i, '').toLowerCase()).filter(Boolean);
+  if (normalized.length === 0) return [...candidates];
+  return candidates.filter((candidate) => {
+    const source = sourceNameOf(candidate.url).toLowerCase();
+    return !normalized.some((domain) => source === domain || source.endsWith(`.${domain}`));
+  });
+}
+
 /**
  * Validates the model's candidate selection against ONLY the provider-backed
  * citation allowlist. The provider citation URL remains the retrieval target;
@@ -308,7 +339,7 @@ export function validateRecipeDiscoverySelection(
     candidates.push({
       candidate_id: recipeCandidateId(citation.url),
       url: citation.url,
-      title: citation.title ?? sourceNameOf(citation.url),
+      title: citation.title ?? recipeTitleFromUrl(citation.url),
       source_name: sourceNameOf(citation.url),
       ...(proposed.reason ? { selection_note: proposed.reason } : {}),
       verification: 'provider_search_candidate',
@@ -463,13 +494,28 @@ export async function discoverRecipesOnServer(
     );
   }
   const maxResults = request.max_results ?? 5;
-  const validated = validateRecipeDiscoverySelection(proposal, citations, maxResults);
+  const validated = validateRecipeDiscoverySelection(proposal, citations, maxResults) as {
+    candidates: RecipeDiscoveryCandidate[];
+    rejected: number;
+  };
+  const excludedPublishers = Array.from(request.query.matchAll(/(?:^|\s)-site:([^\s]+)/gi))
+    .map((match) => match[1].replace(/^www\./i, '').toLowerCase())
+    .filter(Boolean);
+  let excludedCount = 0;
+  if (excludedPublishers.length > 0) {
+    const filtered = applyPublisherExclusions(validated.candidates, excludedPublishers);
+    excludedCount = validated.candidates.length - filtered.length;
+    validated.candidates = filtered;
+    validated.rejected += excludedCount;
+  }
   if (validated.candidates.length === 0) {
     return failure(
       'no_candidates',
-      validated.rejected > 0
-        ? 'The research provider proposed no URL from its own provider-backed citations. No candidate was accepted or imported.'
-        : 'No genuine recipe page matching that request was found. No candidate was imported.',
+      excludedCount > 0
+        ? 'The search provider returned only recipe pages from excluded publishers. No candidate was imported.'
+        : validated.rejected > 0
+          ? 'The research provider proposed no URL from its own provider-backed citations. No candidate was accepted or imported.'
+          : 'No genuine recipe page matching that request was found. No candidate was imported.',
       true,
     );
   }

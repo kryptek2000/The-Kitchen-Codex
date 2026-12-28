@@ -647,7 +647,7 @@ describe('KCI-01-F4 — mounted intelligent source recovery regression coverage'
     expect(state.grabCalls.map((call) => call['url'])).toEqual([PARTIAL_URL]);
     expect(savedRequests).toHaveLength(0);
     expect(files.size).toBe(0);
-    expect(document.body.textContent).toMatch(/Refined discovery was attempted and produced no additional eligible candidate/i);
+    expect(document.body.textContent).toMatch(/The search provider returned only recipe pages from excluded publishers\. No candidate was imported\./i);
     expect(document.body.textContent).not.toMatch(/Recipe saved successfully/i);
 
     await send('retry');

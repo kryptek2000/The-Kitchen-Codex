@@ -5151,8 +5151,9 @@ export function ShisoModal({
       && pendingObjectiveAtSend.lifecycle === liveVaultLifecycle();
     const followUp = message.trim().replace(/[.!]+$/, '');
     const replace = /^replace (?:it|the draft|my draft)(?: with #([1-9]))?$/i.exec(followUp);
-    const selection = replace ?? /^import(?: one of those recipes| it| #([1-9]))?( to (?:the )?vault)?$/i.exec(followUp);
-    const another = /^(?:find (?:a )?different recipe(?: that meets the criteria)?|show me another one)$/i.test(followUp);
+    const selection = replace ?? /^import(?: one of those recipes(?: for review)?| it| #([1-9]))?(?: ((?:to )?(?:the )?vault|for review))?$/i.exec(followUp);
+    const selectionSavesToVault = Boolean(selection?.[2] && /vault/i.test(selection[2]));
+    const another = /^(?:find (?:a )?different recipe(?: (?:that|which) meets (?:the )?(?:original )?criteria)?|show me another one|find a different recipe that meets the original criteria)$/i.test(followUp);
     const continuing = Boolean(pendingObjectiveScoped && pendingObjectiveAtSend.progress?.discovered
       && (another || (selection && !pendingObjectiveAtSend.progress.imported
         && (!selection[1] || pendingObjectiveAtSend.progress.candidates[Number(selection[1]) - 1]))));
@@ -5171,7 +5172,7 @@ export function ShisoModal({
       replacement: another && openDraft?.imported && openDraft.id === pendingObjectiveAtSend?.progress?.imported_working_recipe_id
         ? { id: openDraft.id, revision: openDraft.revision, authorized: false }
         : priorObjective.replacement && { ...priorObjective.replacement, authorized: Boolean(replace) },
-      intent: { ...priorObjective.intent, requiresImport: !another, saveToVault: Boolean(selection?.[2]) },
+      intent: { ...priorObjective.intent, requiresImport: !another, saveToVault: selectionSavesToVault },
       import_target: chosen ? { candidate_id: chosen.candidate_id } : undefined,
     } : null;
     const discoveryConfirmation = pendingObjectiveScoped
