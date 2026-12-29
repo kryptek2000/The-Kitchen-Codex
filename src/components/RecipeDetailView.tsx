@@ -188,6 +188,7 @@ export function RecipeDetailView({
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     setCurrentServings(recipe.servings || 4);
     setCheckedIngredients({});
+    setShowImageViewer(false);
   }, [recipe.id]);
 
   // SHISO recipe entry point (see the button below).
@@ -206,8 +207,10 @@ export function RecipeDetailView({
   const [voiceFocusEpoch, setVoiceFocusEpoch] = useState(0);
   const [showImageViewer, setShowImageViewer] = useState(false);
   const heroImgRef = useRef<HTMLDivElement | null>(null);
+  const contentWrapperRef = useRef<HTMLDivElement | null>(null);
   const imageViewerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const imageViewerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const imageViewerDialogRef = useRef<HTMLDivElement | null>(null);
   const assetScope = useVaultAssetScope();
   const defaultImg = getRecipeImage(recipe, assetScope);
   const reactiveVaultImage = useVaultImage(recipe.image, defaultImg);
@@ -225,11 +228,42 @@ export function RecipeDetailView({
 
   useEffect(() => {
     if (!showImageViewer) return;
+    const focusableSelector = [
+      'button:not([disabled])',
+      'a[href]',
+      'input:not([disabled])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(',');
+    const focusableInDialog = (): HTMLElement[] => {
+      const dialog = imageViewerDialogRef.current;
+      if (!dialog) return [];
+      return Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))
+        .filter((element) => !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true');
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         setShowImageViewer(false);
         window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+        return;
+      }
+      if (event.key === 'Tab') {
+        const focusables = focusableInDialog();
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (active === first || !imageViewerDialogRef.current?.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !imageViewerDialogRef.current?.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -548,6 +582,12 @@ export function RecipeDetailView({
 
   return (
     <div id="recipe-detail-view" className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-6 pb-24 text-[var(--text-primary,#F3F4F6)]">
+      <div
+        ref={contentWrapperRef}
+        inert={showImageViewer}
+        aria-hidden={showImageViewer ? true : undefined}
+        className={showImageViewer ? "pointer-events-none select-none" : undefined}
+      >
       {/* Navigation Top Bar */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle,rgba(255,255,255,0.08))] pb-4">
         <button
@@ -969,40 +1009,6 @@ export function RecipeDetailView({
             </div>
           </div>
 
-          {showImageViewer && showPhoto && (
-            <div
-              className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 p-4 sm:p-8"
-              role="dialog"
-              aria-modal="true"
-              aria-label={`Enlarged photograph for ${recipe.title}`}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setShowImageViewer(false);
-                  window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
-                }
-              }}
-            >
-              <div className="relative flex max-h-full max-w-full flex-col items-center gap-3">
-                <button
-                  ref={imageViewerCloseRef}
-                  type="button"
-                  onClick={() => {
-                    setShowImageViewer(false);
-                    window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
-                  }}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-white/30 bg-black/50 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                  aria-label="Close enlarged photograph"
-                >
-                  Close
-                </button>
-                <img
-                  src={imageUrl}
-                  alt={recipe.title}
-                  className="max-h-[82vh] max-w-[92vw] object-contain"
-                />
-              </div>
-            </div>
-          )}
 
           {description ? (
             <p
@@ -1272,6 +1278,45 @@ export function RecipeDetailView({
       )}
 
       {/* Ingredient Usage Modal (recipes using a tapped ingredient) */}
+      </div>
+
+
+          {showImageViewer && showPhoto && (
+            <div
+              className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 p-4 sm:p-8"
+              ref={imageViewerDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Enlarged photograph for ${recipe.title}`}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setShowImageViewer(false);
+                  window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+                }
+              }}
+            >
+              <div className="relative flex max-h-full max-w-full flex-col items-center gap-3">
+                <button
+                  ref={imageViewerCloseRef}
+                  type="button"
+                  onClick={() => {
+                    setShowImageViewer(false);
+                    window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-white/30 bg-black/50 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  aria-label="Close enlarged photograph"
+                >
+                  Close
+                </button>
+                <img
+                  src={imageUrl}
+                  alt={recipe.title}
+                  className="max-h-[82vh] max-w-[92vw] object-contain"
+                />
+              </div>
+            </div>
+          )}
+
       <IngredientUsageModal
         isOpen={!!ingredientUsage}
         display={ingredientUsage?.display ?? ''}
