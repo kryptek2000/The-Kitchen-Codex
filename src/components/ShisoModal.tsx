@@ -5184,7 +5184,11 @@ export function ShisoModal({
       !excluded?.some(e => e.url === c.url || e.title.toLowerCase() === c.title.toLowerCase())) ?? [];
     const pendingDiscoveryProgress = continuing && another && pendingObjectiveAtSend?.progress
       ? { ...pendingObjectiveAtSend.progress, imported: false, imported_working_recipe_id: undefined,
-          candidates: remaining, discovered: remaining.length > 0 }
+          candidates: remaining, discovered: remaining.length > 0,
+          // An explicit owner request for different results authorizes one
+          // fresh bounded discovery round; attempted candidates and rejected
+          // publishers remain preserved for exclusion.
+          discovery_queries: [], refinement_rounds: 0 }
       : activeRecipeDiscoveryObjective !== null && (discoveryConfirmation || continuing)
       ? pendingObjectiveAtSend?.progress
       : undefined;
