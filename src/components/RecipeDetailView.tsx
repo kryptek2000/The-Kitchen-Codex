@@ -188,6 +188,7 @@ export function RecipeDetailView({
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     setCurrentServings(recipe.servings || 4);
     setCheckedIngredients({});
+    setShowImageViewer(false);
   }, [recipe.id]);
 
   // SHISO recipe entry point (see the button below).
@@ -204,7 +205,12 @@ export function RecipeDetailView({
   const [favoriteAnnouncement, setFavoriteAnnouncement] = useState('');
   const [ratingPending, setRatingPending] = useState(false);
   const [voiceFocusEpoch, setVoiceFocusEpoch] = useState(0);
+  const [showImageViewer, setShowImageViewer] = useState(false);
   const heroImgRef = useRef<HTMLDivElement | null>(null);
+  const contentWrapperRef = useRef<HTMLDivElement | null>(null);
+  const imageViewerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const imageViewerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const imageViewerDialogRef = useRef<HTMLDivElement | null>(null);
   const assetScope = useVaultAssetScope();
   const defaultImg = getRecipeImage(recipe, assetScope);
   const reactiveVaultImage = useVaultImage(recipe.image, defaultImg);
@@ -219,6 +225,56 @@ export function RecipeDetailView({
     hasExplicitImage &&
     !!imageUrl &&
     imageUrl !== LOCAL_RECIPE_IMAGE_PLACEHOLDER;
+
+  useEffect(() => {
+    if (!showImageViewer) return;
+    const focusableSelector = [
+      'button:not([disabled])',
+      'a[href]',
+      'input:not([disabled])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(',');
+    const focusableInDialog = (): HTMLElement[] => {
+      const dialog = imageViewerDialogRef.current;
+      if (!dialog) return [];
+      return Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))
+        .filter((element) => !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true');
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowImageViewer(false);
+        window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+        return;
+      }
+      if (event.key === 'Tab') {
+        const focusables = focusableInDialog();
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (active === first || !imageViewerDialogRef.current?.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !imageViewerDialogRef.current?.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    const focusTimer = window.setTimeout(() => imageViewerCloseRef.current?.focus(), 0);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.clearTimeout(focusTimer);
+      document.body.style.overflow = '';
+    };
+  }, [showImageViewer]);
 
 
   const description = storedRecipeDescription(recipe);
@@ -526,6 +582,12 @@ export function RecipeDetailView({
 
   return (
     <div id="recipe-detail-view" className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-6 pb-24 text-[var(--text-primary,#F3F4F6)]">
+      <div
+        ref={contentWrapperRef}
+        inert={showImageViewer}
+        aria-hidden={showImageViewer ? true : undefined}
+        className={showImageViewer ? "pointer-events-none select-none" : undefined}
+      >
       {/* Navigation Top Bar */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle,rgba(255,255,255,0.08))] pb-4">
         <button
@@ -674,15 +736,6 @@ export function RecipeDetailView({
             <span className="hidden sm:inline">Recipe Card</span>
           </button>
 
-          {/* Start Cooking Mode Button */}
-          <button
-            id="launch-cooking-mode-btn"
-            onClick={() => onStartCooking(recipe, currentServings)}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-sm bg-[var(--accent,#F59E0B)] px-4 py-1.5 text-xs font-bold text-[var(--accent-contrast,#0C0C0C)] shadow-sm transition-colors duration-[140ms] hover:bg-[var(--accent-hover,#D97706)]"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>Start Cooking Mode</span>
-          </button>
         </div>
       </div>
 
@@ -709,23 +762,29 @@ export function RecipeDetailView({
       ) : (
         /* Visual Kitchen View */
         <div className="space-y-6">
-          {/* Editorial Hero */}
-          <section className="overflow-hidden rounded-3xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] shadow-xl">
-            <div className="relative h-64 sm:h-80 md:h-96">
+          {/* Signature Editorial Hero — photography-led, two-column desktop composition */}
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,55fr)_minmax(0,45fr)]">
+            {/* Left: naturally proportioned recipe photography */}
+            <div className="relative min-w-0 overflow-hidden rounded-3xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] shadow-xl">
               {showPhoto ? (
-                <>
-                  <div
-                    ref={heroImgRef as any}
-                    role="img"
-                    aria-label={recipe.title}
-                    className="h-full w-full bg-cover bg-center"
-                    style={{ backgroundImage: `url(${JSON.stringify(imageUrl)})` }}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-transparent pointer-events-none" />
-
-                </>
+                <button
+                  ref={imageViewerTriggerRef}
+                  type="button"
+                  onClick={() => setShowImageViewer(true)}
+                  className="group block w-full cursor-zoom-in text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-text,#F59E0B)]"
+                  aria-label={`Enlarge photograph for ${recipe.title}`}
+                >
+                  <div className="aspect-[4/3] w-full bg-[var(--bg-elevated,#1E1E1E)]">
+                    <img
+                      src={imageUrl}
+                      alt={recipe.title}
+                      className="h-full w-full object-contain"
+                      loading="lazy"
+                    />
+                  </div>
+                </button>
               ) : (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
+                <div className="flex min-h-[240px] w-full flex-col items-center justify-center gap-2 px-6 py-8 text-center lg:min-h-[340px]">
                   <ImageOff
                     className="h-7 w-7 text-[var(--text-secondary,#9CA3AF)]"
                     strokeWidth={1.5}
@@ -734,12 +793,11 @@ export function RecipeDetailView({
                   <p className="font-serif text-xl italic text-[var(--text-secondary,#9CA3AF)]">
                     No photograph saved.
                   </p>
-                  <p className="max-w-[24ch] text-xs leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                  <p className="max-w-[26ch] text-xs leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
                     This note has no saved image. Its recipe is still complete below.
                   </p>
                 </div>
               )}
-
               {onToggleFavorite && (
                 <button
                   id={`favorite-btn-${recipe.id}`}
@@ -755,196 +813,202 @@ export function RecipeDetailView({
                 {favoriteAnnouncement}
               </span>
             </div>
-          </section>
 
-          {/* Editorial title, compact rating, subtle metadata, and tags */}
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-3xl font-serif font-bold tracking-tight text-[var(--text-primary,#F3F4F6)] sm:text-5xl break-words">
-                {recipe.title}
-              </h1>
-              {builtIn && (
-                <span
-                  data-testid="builtin-recipe-badge"
-                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-subtle,rgba(255,255,255,0.12))] bg-[var(--bg-elevated,#1E1E1E)] px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--accent-text,#F59E0B)]"
-                >
-                  <BookMarked className="h-3.5 w-3.5" aria-hidden="true" />
-                  Built-in Signature Recipe
-                </span>
-              )}
-            </div>
-
-            {builtIn && (
-              <div
-                data-testid="builtin-recipe-notice"
-                className="rounded-xl border-l-[3px] border-l-[var(--accent-text,#F59E0B)] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]"
-              >
-                This original is application-owned and read-only. Save a copy to My Vault to edit it,
-                keep ratings or nutrition, and make it part of your personal recipe count.
-              </div>
-            )}
-
-            {starterSaveState && (
-              <div
-                data-testid="starter-save-status"
-                role={starterSaveState.status === 'saved' || starterSaveState.status === 'already_saved' ? 'status' : 'alert'}
-                className={`rounded-xl border-l-[3px] px-3 py-2 text-[11px] leading-relaxed ${
-                  starterSaveState.status === 'saved' || starterSaveState.status === 'already_saved'
-                    ? 'border-l-emerald-400 bg-emerald-500/10 text-[var(--text-primary,#F3F4F6)]'
-                    : 'border-l-amber-400 bg-amber-500/10 text-[var(--text-primary,#F3F4F6)]'
-                }`}
-              >
-                {starterSaveState.message}
-              </div>
-            )}
-
-            <div id="recipe-rating" className="flex flex-wrap items-center gap-3">
-              <div
-                role="group"
-                aria-label="Personal recipe rating"
-                className="flex items-center gap-1"
-              >
-                {Array.from({ length: 5 }).map((_, i) => {
-                  const value = i + 1;
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-label={`Rate ${value} out of 5 stars`}
-                      aria-pressed={recipe.rating === value}
-                      disabled={ratingPending || !onRateRecipe}
-                      onClick={() => {
-                        setRatingPending(true);
-                        Promise.resolve(onRateRecipe?.(recipe.id, value)).finally(() =>
-                          setRatingPending(false)
-                        );
-                      }}
-                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm text-[var(--accent-text,#F59E0B)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-text,#F59E0B)] disabled:opacity-60"
-                    >
-                      <Star
-                        className={`w-5 h-5 ${value <= recipe.rating ? 'fill-amber-400 text-amber-400' : 'text-gray-600'}`}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-              <span className="text-sm text-[var(--text-secondary,#9CA3AF)]" aria-live="polite">
-                {recipe.rating > 0
-                  ? `${recipe.ratingSource === 'imported' ? 'Imported rating' : 'Your rating'}: ${recipe.rating} out of 5`
-                  : 'Not rated'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setRatingPending(true);
-                  Promise.resolve(onRateRecipe?.(recipe.id, 0)).finally(() =>
-                    setRatingPending(false)
-                  );
-                }}
-                disabled={ratingPending || !onRateRecipe || recipe.rating === 0}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors duration-[140ms] hover:border-[var(--accent-text,#F59E0B)] hover:text-[var(--accent-text,#F59E0B)] disabled:opacity-50"
-              >
-                Clear Rating
-              </button>
-              <span className="text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-                Personal rating. Not a community average.
-              </span>
-            </div>
-
-            {(() => {
-              const metaParts = [
-                recipe.cuisine && recipe.cuisine !== 'General' ? recipe.cuisine : null,
-                recipe.category && recipe.category !== 'General' ? recipe.category : null,
-                recipe.difficulty || null,
-              ].filter(Boolean) as string[];
-              if (metaParts.length === 0) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text-secondary,#9CA3AF)]">
-                  {metaParts.map((part, index) => (
-                    <React.Fragment key={`${part}-${index}`}>
-                      {index > 0 && <span aria-hidden="true">·</span>}
-                      <span>{part}</span>
-                    </React.Fragment>
-                  ))}
-                </div>
-              );
-            })()}
-
-            {visibleTags.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {visibleTags.map((tag) => (
+            {/* Right: title, rating, metadata, metrics and primary action */}
+            <div className="min-w-0 space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="min-w-0 break-words text-3xl font-serif font-bold tracking-tight text-[var(--text-primary,#F3F4F6)] sm:text-4xl xl:text-5xl">
+                  {recipe.title}
+                </h1>
+                {builtIn && (
                   <span
-                    key={tag}
-                    className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-0.5 font-mono text-xs text-[var(--text-secondary,#9CA3AF)]"
+                    data-testid="builtin-recipe-badge"
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-subtle,rgba(255,255,255,0.12))] bg-[var(--bg-elevated,#1E1E1E)] px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--accent-text,#F59E0B)]"
                   >
-                    #{tag}
+                    <BookMarked className="h-3.5 w-3.5" aria-hidden="true" />
+                    Built-in Signature Recipe
                   </span>
-                ))}
-                {remainingTags > 0 && (
-                  <span className="text-xs text-[var(--text-secondary,#9CA3AF)]">+{remainingTags}</span>
                 )}
               </div>
-            )}
+
+              {builtIn && (
+                <div
+                  data-testid="builtin-recipe-notice"
+                  className="rounded-xl border-l-[3px] border-l-[var(--accent-text,#F59E0B)] bg-[var(--bg-elevated,#1E1E1E)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]"
+                >
+                  This original is application-owned and read-only. Save a copy to My Vault to edit it,
+                  keep ratings or nutrition, and make it part of your personal recipe count.
+                </div>
+              )}
+
+              {starterSaveState && (
+                <div
+                  data-testid="starter-save-status"
+                  role={starterSaveState.status === 'saved' || starterSaveState.status === 'already_saved' ? 'status' : 'alert'}
+                  className={`rounded-xl border-l-[3px] px-3 py-2 text-[11px] leading-relaxed ${
+                    starterSaveState.status === 'saved' || starterSaveState.status === 'already_saved'
+                      ? 'border-l-emerald-400 bg-emerald-500/10 text-[var(--text-primary,#F3F4F6)]'
+                      : 'border-l-amber-400 bg-amber-500/10 text-[var(--text-primary,#F3F4F6)]'
+                  }`}
+                >
+                  {starterSaveState.message}
+                </div>
+              )}
+
+              <div id="recipe-rating" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <div
+                  role="group"
+                  aria-label="Personal recipe rating"
+                  className="flex items-center gap-1"
+                >
+                  {Array.from({ length: 5 }).map((_, i) => {
+                    const value = i + 1;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-label={`Rate ${value} out of 5 stars`}
+                        aria-pressed={recipe.rating === value}
+                        disabled={ratingPending || !onRateRecipe}
+                        onClick={() => {
+                          setRatingPending(true);
+                          Promise.resolve(onRateRecipe?.(recipe.id, value)).finally(() =>
+                            setRatingPending(false)
+                          );
+                        }}
+                        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-sm text-[var(--accent-text,#F59E0B)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-text,#F59E0B)] disabled:opacity-60"
+                      >
+                        <Star
+                          className={`w-5 h-5 ${value <= recipe.rating ? 'fill-amber-400 text-amber-400' : 'text-gray-600'}`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-sm text-[var(--text-secondary,#9CA3AF)]" aria-live="polite">
+                  {recipe.rating > 0
+                    ? `${recipe.ratingSource === 'imported' ? 'Imported rating' : 'Your rating'}: ${recipe.rating} out of 5`
+                    : 'Not rated'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRatingPending(true);
+                    Promise.resolve(onRateRecipe?.(recipe.id, 0)).finally(() =>
+                      setRatingPending(false)
+                    );
+                  }}
+                  disabled={ratingPending || !onRateRecipe || recipe.rating === 0}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary,#9CA3AF)] transition-colors duration-[140ms] hover:border-[var(--accent-text,#F59E0B)] hover:text-[var(--accent-text,#F59E0B)] disabled:opacity-50"
+                >
+                  Clear Rating
+                </button>
+                <span className="w-full text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
+                  Personal rating. Not a community average.
+                </span>
+              </div>
+
+              {(() => {
+                const metaParts = [
+                  recipe.cuisine && recipe.cuisine !== 'General' ? recipe.cuisine : null,
+                  recipe.category && recipe.category !== 'General' ? recipe.category : null,
+                  recipe.difficulty || null,
+                ].filter(Boolean) as string[];
+                if (metaParts.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text-secondary,#9CA3AF)]">
+                    {metaParts.map((part, index) => (
+                      <React.Fragment key={`${part}-${index}`}>
+                        {index > 0 && <span aria-hidden="true">·</span>}
+                        <span>{part}</span>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {visibleTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {visibleTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-0.5 font-mono text-xs text-[var(--text-secondary,#9CA3AF)]"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                  {remainingTags > 0 && (
+                    <span className="text-xs text-[var(--text-secondary,#9CA3AF)]">+{remainingTags}</span>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-3 shadow-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">Prep Time</span>
+                    <span className="block truncate text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
+                      {recipe.prepTime || '—'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
+                    <Flame className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">Cook Time</span>
+                    <span className="block truncate text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
+                      {recipe.cookTime || '—'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">
+                      {authoredYieldLabel ? 'Yield' : 'Servings'}
+                    </span>
+                    <span className="block truncate text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
+                      {authoredYieldLabel
+                        ? authoredYieldLabel
+                        : hasServingCount
+                          ? `${currentServings} ${currentServings === 1 ? 'person' : 'people'}`
+                          : '—'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
+                    <Utensils className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">Calories</span>
+                    <span className="block truncate text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
+                      {displayedHeaderCalories !== undefined && displayedHeaderCalories !== null && String(displayedHeaderCalories).trim()
+                        ? `${displayedHeaderCalories}${String(displayedHeaderCalories).toLowerCase().includes('cal') ? '' : ' kcal'}`
+                        : '—'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                id="launch-cooking-mode-btn"
+                onClick={() => onStartCooking(recipe, currentServings)}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-sm bg-[var(--accent,#F59E0B)] px-5 py-2.5 text-sm font-bold text-[var(--accent-contrast,#0C0C0C)] shadow-sm transition-colors duration-[140ms] hover:bg-[var(--accent-hover,#D97706)] sm:w-auto"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Start Cooking Mode</span>
+              </button>
+            </div>
           </div>
 
-          {/* Quick Metrics Bar */}
-          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] p-4 shadow-xs sm:grid-cols-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">Prep Time</span>
-                <span className="text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                  {recipe.prepTime || '—'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
-                <Flame className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">Cook Time</span>
-                <span className="text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                  {recipe.cookTime || '—'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
-                <Users className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">
-                  {authoredYieldLabel ? 'Yield' : 'Servings'}
-                </span>
-                <span className="text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                  {authoredYieldLabel
-                    ? authoredYieldLabel
-                    : hasServingCount
-                      ? `${currentServings} ${currentServings === 1 ? 'person' : 'people'}`
-                      : '—'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent-subtle,rgba(245,158,11,0.2))] bg-[var(--accent-subtle,rgba(245,158,11,0.10))] text-[var(--accent-text,#F59E0B)]">
-                <Utensils className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="block text-[11px] font-medium text-[var(--text-secondary,#9CA3AF)]">Calories</span>
-                <span className="text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                  {displayedHeaderCalories !== undefined && displayedHeaderCalories !== null && String(displayedHeaderCalories).trim()
-                    ? `${displayedHeaderCalories}${String(displayedHeaderCalories).toLowerCase().includes('cal') ? '' : ' kcal'}`
-                    : '—'}
-                </span>
-              </div>
-            </div>
-          </div>
 
           {description ? (
             <p
@@ -1214,6 +1278,45 @@ export function RecipeDetailView({
       )}
 
       {/* Ingredient Usage Modal (recipes using a tapped ingredient) */}
+      </div>
+
+
+          {showImageViewer && showPhoto && (
+            <div
+              className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 p-4 sm:p-8"
+              ref={imageViewerDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Enlarged photograph for ${recipe.title}`}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setShowImageViewer(false);
+                  window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+                }
+              }}
+            >
+              <div className="relative flex max-h-full max-w-full flex-col items-center gap-3">
+                <button
+                  ref={imageViewerCloseRef}
+                  type="button"
+                  onClick={() => {
+                    setShowImageViewer(false);
+                    window.setTimeout(() => imageViewerTriggerRef.current?.focus(), 0);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-white/30 bg-black/50 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  aria-label="Close enlarged photograph"
+                >
+                  Close
+                </button>
+                <img
+                  src={imageUrl}
+                  alt={recipe.title}
+                  className="max-h-[82vh] max-w-[92vw] object-contain"
+                />
+              </div>
+            </div>
+          )}
+
       <IngredientUsageModal
         isOpen={!!ingredientUsage}
         display={ingredientUsage?.display ?? ''}

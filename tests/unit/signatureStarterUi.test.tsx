@@ -116,6 +116,6 @@ describe('Signature built-in ownership UI', () => {
 
     detail(builtIn);
     const hero = screen.getByRole('img', { name: builtIn.title });
-    expect(hero.getAttribute('style')).toContain(builtIn.image as string);
+    expect(hero.getAttribute('src')).toBe(builtIn.image);
   });
 });
