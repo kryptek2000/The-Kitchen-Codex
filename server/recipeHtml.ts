@@ -1197,7 +1197,11 @@ export function visibleRecipeBylines(html: string): string[] {
       if (marked || simpleLine) {
         const text = cleanLine(renderNode(node, skipCredit));
         const match = /^(?:recipe\s+)?by\s*:?\s+(.+)$/i.exec(text);
-        const name = match?.[1] ?? (marked ? text : "");
+        const name = (match?.[1] ?? (marked ? text : ""))
+          // Visible bylines commonly append a date ("by Jane Doe on Nov 10, 2016").
+          .replace(/\s+(?:on|at|published|updated)\s+.*$/i, "")
+          .replace(/[,\s]+$/, "")
+          .trim();
         if (/^[\p{L}.'’-]+(?: +[\p{L}.'’-]+){1,5}$/u.test(name)
           && !/\b(by|photo|photography|edited|editor|updated|published)\b/i.test(name)) {
           names.add(name);

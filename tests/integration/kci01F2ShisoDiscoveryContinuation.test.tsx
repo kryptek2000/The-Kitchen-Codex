@@ -74,6 +74,7 @@ interface ScriptOptions {
   readonly recipeOverrides?: Record<string, unknown>;
   readonly discoveryQuery?: string;
   readonly malformedContinuation?: boolean;
+  readonly exhaustedPublisherRecovery?: boolean;
 }
 
 function scriptedNetwork(options: ScriptOptions) {
@@ -161,9 +162,13 @@ function scriptedNetwork(options: ScriptOptions) {
             ok: true,
             request_version: 'shiso_recipe_discovery_v1',
             query: typeof record['query'] === 'string' ? record['query'] : '',
-            candidates: options.saturated ? Array.from({ length: 5 }, (_, index) => ({
-              ...candidate, candidate_id: CANDIDATE_ID.slice(0, -1) + index, url: SOURCE_URL + index,
-            })) : options.alternate ? [candidate, alternative] : [candidate],
+            candidates: options.exhaustedPublisherRecovery && state.discoveryCalls.length > 2
+              ? [alternative]
+              : options.saturated || options.exhaustedPublisherRecovery
+                ? Array.from({ length: 5 }, (_, index) => ({
+                    ...candidate, candidate_id: CANDIDATE_ID.slice(0, -1) + index, url: SOURCE_URL + index,
+                  }))
+                : options.alternate ? [candidate, alternative] : [candidate],
             queries: ['gordon ramsay chicken recipe'],
             limitations: [],
             partial: false,
@@ -184,6 +189,10 @@ function scriptedNetwork(options: ScriptOptions) {
       }
       if (path === '/api/grab-recipe') {
         state.grabCalls.push(record);
+        if (options.exhaustedPublisherRecovery && state.discoveryCalls.length <= 2
+          && String(record['url'] ?? '').startsWith(SOURCE_URL)) {
+          return { status: 403, ok: false, data: { code: 'WAF_PROTECTION_BLOCKED' } };
+        }
         if (options.saturated || (options.blocked && record['url'] === SOURCE_URL)) {
           return { status: 403, ok: false, data: { code: 'WAF_PROTECTION_BLOCKED' } };
         }
@@ -375,6 +384,36 @@ describe('KCI-01-F2 — SHISO pending discovery objective and continuation', () 
     expect(screen.getByTestId('shiso-working-recipe-workspace').textContent).toContain('Lasagna');
     expect(savedRequests).toHaveLength(0);
     expect(files.size).toBe(0);
+  });
+
+  it('authorizes one bounded fresh discovery round for an explicit different-recipe request after budget exhaustion', async () => {
+    const { network, state } = scriptedNetwork({
+      offerCount: 10,
+      exhaustedPublisherRecovery: true,
+      recipeOverrides: {
+        author: 'Martha Stewart',
+        authorEvidence: [{ name: 'Martha Stewart', source: 'visible_byline' }],
+        title: 'Roast Chicken',
+      },
+    });
+    const { savedRequests, onSaveWorkingRecipe } = memoryVault();
+    render(<Host network={network} onSaveWorkingRecipe={onSaveWorkingRecipe} />);
+    fireEvent.click(screen.getByText('open global'));
+    await send('Find a popular Martha Stewart recipe online.');
+    await waitFor(() => expect(state.discoveryCalls).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    await send('Import one of those recipes for review.');
+    await waitFor(() => expect(state.grabCalls.length).toBeGreaterThanOrEqual(5));
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    expect(state.grabCalls.every((call) => String(call['url'] ?? '').startsWith(SOURCE_URL))).toBe(true);
+    await send('Find a different recipe that meets the original criteria.');
+    await waitFor(() => expect(state.discoveryCalls).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull());
+    const freshQuery = String(state.discoveryCalls[2]?.['query'] ?? '');
+    expect(freshQuery).toMatch(/Martha Stewart/i);
+    expect(freshQuery).toMatch(/-site:example-kitchen\.test/i);
+    expect(state.discoveryCalls[2]).toMatchObject({ requested_author: 'Martha Stewart' });
+    expect(savedRequests).toHaveLength(0);
   });
 
   it('completes authorized replacement, preserves source/image metadata and saves canonical Vault content', async () => {

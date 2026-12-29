@@ -382,7 +382,7 @@ export async function runShisoRecipeDiscoveryWorkflow(args: {
       if (!query) query = buildRecipeDiscoveryQuery(objective);
       // A resumed failed initial search consumes the same objective-wide query
       // budget. Refine it instead of issuing the identical initial query again.
-      const refinedInitial = progress.discovery_queries.length > 0;
+      const refinedInitial = progress.discovery_queries.length > 0 || progress.attempts.length > 0;
       if (refinedInitial) query = latestDiscoveryFailure
         ? buildPublisherDiverseDiscoveryQuery(objective)
         : buildRefinedRecipeDiscoveryQuery(objective, progress);
