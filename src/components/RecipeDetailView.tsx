@@ -762,10 +762,10 @@ export function RecipeDetailView({
       ) : (
         /* Visual Kitchen View */
         <div className="space-y-6">
-          {/* Signature Editorial Hero — photography-led, two-column desktop composition */}
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,55fr)_minmax(0,45fr)]">
-            {/* Left: naturally proportioned recipe photography */}
-            <div className="relative min-w-0 overflow-hidden rounded-3xl border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-surface,#141414)] shadow-xl">
+          {/* Signature Editorial Hero — single-column, full-width photography above the title */}
+          <div className="space-y-5">
+            {/* Full-width recipe photography */}
+            <div className="relative min-w-0 overflow-hidden rounded-3xl shadow-xl">
               {showPhoto ? (
                 <button
                   ref={imageViewerTriggerRef}
@@ -774,14 +774,12 @@ export function RecipeDetailView({
                   className="group block w-full cursor-zoom-in text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-text,#F59E0B)]"
                   aria-label={`Enlarge photograph for ${recipe.title}`}
                 >
-                  <div className="aspect-[4/3] w-full bg-[var(--bg-elevated,#1E1E1E)]">
-                    <img
-                      src={imageUrl}
-                      alt={recipe.title}
-                      className="h-full w-full object-contain"
-                      loading="lazy"
-                    />
-                  </div>
+                  <img
+                    src={imageUrl}
+                    alt={recipe.title}
+                    className="h-64 w-full object-cover sm:h-80 md:h-[420px] lg:h-[460px]"
+                    loading="lazy"
+                  />
                 </button>
               ) : (
                 <div className="flex min-h-[240px] w-full flex-col items-center justify-center gap-2 px-6 py-8 text-center lg:min-h-[340px]">
@@ -814,7 +812,7 @@ export function RecipeDetailView({
               </span>
             </div>
 
-            {/* Right: title, rating, metadata, metrics and primary action */}
+            {/* Title, rating, metadata, metrics and primary action */}
             <div className="min-w-0 space-y-4">
               <div className="flex flex-wrap items-center gap-3">
                 <h1 className="min-w-0 break-words text-3xl font-serif font-bold tracking-tight text-[var(--text-primary,#F3F4F6)] sm:text-4xl xl:text-5xl">
