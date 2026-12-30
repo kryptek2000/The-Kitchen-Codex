@@ -227,15 +227,17 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
             background: white !important;
             color: black !important;
           }
-          .fixed, header, nav, button, .modal-controls-bar, .modal-header, .modal-footer {
-            display: none !important;
+          body * {
+            visibility: hidden !important;
           }
-          .overflow-y-auto {
-            overflow: visible !important;
-            max-height: none !important;
-            padding: 0 !important;
+          .recipe-card-print-container,
+          .recipe-card-print-container * {
+            visibility: visible !important;
           }
           .recipe-card-print-container {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
             box-shadow: none !important;
             border: none !important;
             width: 100% !important;
@@ -243,13 +245,42 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
             margin: 0 !important;
             padding: 0 !important;
           }
+          .fixed {
+            position: static !important;
+            display: block !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            background: white !important;
+          }
+          .modal-header,
+          .modal-controls-bar,
+          .modal-footer,
+          header,
+          nav,
+          button {
+            display: none !important;
+          }
+          .overflow-y-auto {
+            display: block !important;
+            overflow: visible !important;
+            max-height: none !important;
+            padding: 0 !important;
+          }
+          .recipe-card-modal-shell {
+            display: block !important;
+            max-height: none !important;
+            overflow: visible !important;
+            border: none !important;
+            box-shadow: none !important;
+            background: white !important;
+          }
           li, h3, h4, .break-inside-avoid {
             break-inside: avoid !important;
             page-break-inside: avoid !important;
           }
         }
       `}</style>
-      <div className="relative w-full max-w-4xl bg-[#121214] border border-white/15 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+      <div className="recipe-card-modal-shell relative w-full max-w-4xl bg-[#121214] border border-white/15 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
         
         {/* Modal Header */}
         <div className="modal-header flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#18181B]">
@@ -344,7 +375,7 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
         </div>
 
         {/* Scrollable Preview Area */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-[#0B0B0E] flex items-center justify-center">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 bg-[#0B0B0E] flex items-start justify-center">
           <div className="w-full max-w-3xl recipe-card-print-container">
             <div
               ref={cardRef}
@@ -424,7 +455,7 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                     className="mb-5 rounded-xl border p-3 break-inside-avoid"
                   >
                     <div className="mb-2 text-center text-[10px] font-medium uppercase tracking-[0.14em] opacity-65">
-                      Nutrition per serving · based on {servings} {servings === 1 ? 'serving' : 'servings'}
+                      Total nutrition · {servings} {servings === 1 ? 'serving' : 'servings'}
                     </div>
                     <div className="flex items-center justify-around text-xs font-medium">
                       <div className="text-center">

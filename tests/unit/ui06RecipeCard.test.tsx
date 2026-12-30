@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { RecipeCardExportModal } from '../../src/components/RecipeCardExportModal';
 import type { ObsidianRecipe } from '../../src/types';
@@ -47,7 +47,7 @@ describe('UI-06 Signature Edition recipe card', () => {
     );
     const text = container.textContent ?? '';
     expect(text).not.toMatch(/Allow to cool before slicing|Serve warm and enjoy immediately|Enjoy prepared fresh to taste|Summer Salad/);
-    expect(text).toContain('Nutrition per serving · based on 4 servings');
+    expect(text).toContain('Total nutrition · 4 servings');
     expect(text).toContain('kitchencodex.app');
     expect(text).toContain('Chef\'s Notes');
     expect(text).toContain('Example Kitchen');
@@ -55,5 +55,14 @@ describe('UI-06 Signature Edition recipe card', () => {
     for (const theme of ['classic', 'modern', 'obsidian', 'kraft']) {
       expect(screen.getByRole('button', { name: theme })).toBeTruthy();
     }
+  });
+
+  it('updates the total nutrition serving basis when servings change', () => {
+    render(
+      <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
+    );
+    expect(screen.getByText('Total nutrition · 4 servings')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '+' }));
+    expect(screen.getByText('Total nutrition · 5 servings')).toBeTruthy();
   });
 });
