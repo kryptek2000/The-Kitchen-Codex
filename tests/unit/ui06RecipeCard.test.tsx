@@ -51,10 +51,21 @@ describe('UI-06 Signature Edition recipe card', () => {
     expect(text).toContain('kitchencodex.app');
     expect(text).toContain('Chef\'s Notes');
     expect(text).toContain('Example Kitchen');
-    expect(container.querySelector('img')?.getAttribute('src')).toBe('/app-images/starter/thai-green-coconut-curry.jpg');
+    const photo = screen.getByRole('img', { name: 'Signature Roast Chicken' });
+    expect(photo.getAttribute('style')).toContain('/app-images/starter/thai-green-coconut-curry.jpg');
+    expect(photo.style.backgroundSize).toBe('cover');
     for (const theme of ['classic', 'modern', 'obsidian', 'kraft']) {
       expect(screen.getByRole('button', { name: theme })).toBeTruthy();
     }
+  });
+
+  it('omits the photograph section entirely when no genuine recipe photograph exists', () => {
+    const noPhoto = { ...cardRecipe(), image: undefined, rawMarkdown: '' } as ObsidianRecipe;
+    render(
+      <RecipeCardExportModal recipe={noPhoto} currentServings={4} onClose={vi.fn()} />,
+    );
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(document.querySelector('img')).toBeNull();
   });
 
   it('updates the total nutrition serving basis when servings change', () => {

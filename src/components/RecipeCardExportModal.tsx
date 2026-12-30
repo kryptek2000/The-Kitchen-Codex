@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   X, Download, Printer, Copy, Check, Sparkles, 
   Clock, Users, Flame, ChefHat, FileText, Utensils 
@@ -7,7 +7,7 @@ import { ObsidianRecipe } from '../types';
 import { scaleIngredientText } from '../utils/markdownParser';
 import { nutritionForServings, roundNutritionForDisplay, resolveNutritionBase } from '../utils/nutrition';
 import { downloadMarkdownFile } from '../utils/vaultFileSystem';
-import { getRecipeImage, DEFAULT_FOOD_IMAGES } from '../utils/imageHelper';
+import { getRecipeImage, DEFAULT_FOOD_IMAGES, LOCAL_RECIPE_IMAGE_PLACEHOLDER } from '../utils/imageHelper';
 import { useVaultImage } from '../hooks/useVaultImage';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { normalizeCardColors } from '../utils/cardExportColors';
@@ -52,6 +52,22 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
   const defaultImg = getRecipeImage(recipe, assetScope);
   const reactiveVaultImage = useVaultImage(recipe.image, defaultImg);
   const imageUrl = imageError ? DEFAULT_FOOD_IMAGES.default : (reactiveVaultImage || defaultImg);
+  const hasGenuineCardPhoto =
+    !imageError
+    && Boolean(imageUrl)
+    && imageUrl !== DEFAULT_FOOD_IMAGES.default
+    && imageUrl !== LOCAL_RECIPE_IMAGE_PLACEHOLDER;
+
+  useEffect(() => {
+    setImageError(false);
+    if (!imageUrl || imageUrl === DEFAULT_FOOD_IMAGES.default || imageUrl === LOCAL_RECIPE_IMAGE_PLACEHOLDER) return;
+    const probe = new Image();
+    probe.onerror = () => setImageError(true);
+    probe.src = imageUrl;
+    return () => {
+      probe.onerror = null;
+    };
+  }, [imageUrl]);
 
   // Independent description mapping (never fallback to Chef's Notes)
   const recipeDescription = recipe.dataviewFields?.description || recipe.dataviewFields?.summary || (recipe as any).description || (recipe as any).summary || '';
@@ -223,8 +239,18 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overflow-y-auto">
       <style>{`
         @media print {
-          body {
+          html,
+          body,
+          #root,
+          .fixed,
+          .recipe-card-modal-shell,
+          .overflow-y-auto,
+          .recipe-card-print-container {
             background: white !important;
+            print-color-adjust: exact !important;
+            -webkit-print-color-adjust: exact !important;
+          }
+          body {
             color: black !important;
           }
           body * {
@@ -433,18 +459,20 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                 </div>
               </div>
 
-              {/* Prominent edge-to-edge photography */}
-              {includeImage && imageUrl && !imageError && Boolean(recipe.image || reactiveVaultImage) && (
-                <div className="w-full">
-                  <img
-                    src={imageUrl}
-                    alt={recipe.title}
-                    crossOrigin="anonymous"
-                    referrerPolicy="no-referrer"
-                    onError={() => setImageError(true)}
-                    className="h-56 w-full object-cover object-center sm:h-72"
-                  />
-                </div>
+              {/* Prominent edge-to-edge photography — background cover preserves
+                  aspect ratio and crop in both live preview and html2canvas PNG export. */}
+              {includeImage && hasGenuineCardPhoto && (
+                <div
+                  role="img"
+                  aria-label={recipe.title}
+                  className="h-56 w-full bg-cover bg-center sm:h-72"
+                  style={{
+                    backgroundImage: `url(${JSON.stringify(imageUrl)})`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                    backgroundRepeat: 'no-repeat',
+                  }}
+                />
               )}
 
               <div className="px-8 pb-8 pt-5">
