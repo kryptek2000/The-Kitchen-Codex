@@ -1,0 +1,59 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import React from 'react';
+import { RecipeCardExportModal } from '../../src/components/RecipeCardExportModal';
+import type { ObsidianRecipe } from '../../src/types';
+
+vi.mock('html2canvas', () => ({ default: vi.fn() }));
+
+afterEach(() => cleanup());
+
+function cardRecipe(): ObsidianRecipe {
+  return {
+    id: 'ui06.md', fileName: 'ui06.md', filePath: 'ui06.md', rawMarkdown: '',
+    title: 'Signature Roast Chicken',
+    tags: ['food/recipes'], category: 'Main Course', cuisine: 'British',
+    prepTime: '20 mins', cookTime: '1 hr', servings: 4,
+    image: '/app-images/starter/thai-green-coconut-curry.jpg',
+    source: 'Example Kitchen',
+    ingredients: [{ original: '1 whole chicken', name: 'chicken' }],
+    instructions: [{ stepNumber: 1, text: '**Roast** until golden and *rest* before carving.' }],
+    notes: '**Make ahead**: reserve pan juices.',
+    nutrition: { calories: 400, protein: 30, carbohydrates: 10, fat: 20 },
+    dataviewFields: {
+      description: 'A crisp chicken ![photo](Assets/secret.jpg) with **bold** flavor.',
+    },
+    callouts: [], wikilinks: [],
+  } as unknown as ObsidianRecipe;
+}
+
+describe('UI-06 Signature Edition recipe card', () => {
+  it('removes raw image refs and renders safe Markdown in description, notes and instructions', () => {
+    const { container } = render(
+      <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
+    );
+    const text = container.textContent ?? '';
+    expect(text).not.toContain('![photo]');
+    expect(text).not.toContain('Assets/secret.jpg');
+    expect(text).toContain('A crisp chicken');
+    expect(container.querySelectorAll('strong').length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelectorAll('em').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('removes fabricated serving advice and labels nutrition serving basis + branded footer', () => {
+    const { container } = render(
+      <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
+    );
+    const text = container.textContent ?? '';
+    expect(text).not.toMatch(/Allow to cool before slicing|Serve warm and enjoy immediately|Enjoy prepared fresh to taste|Summer Salad/);
+    expect(text).toContain('Nutrition per serving · based on 4 servings');
+    expect(text).toContain('kitchencodex.app');
+    expect(text).toContain('Chef\'s Notes');
+    expect(text).toContain('Example Kitchen');
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('/app-images/starter/thai-green-coconut-curry.jpg');
+    for (const theme of ['classic', 'modern', 'obsidian', 'kraft']) {
+      expect(screen.getByRole('button', { name: theme })).toBeTruthy();
+    }
+  });
+});

@@ -62,23 +62,17 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
 
   const categoryLabel = recipe.category || recipe.cuisine || 'Recipe';
 
-  // Recipe-aware serving advice for left footer
-  const getServingAdvice = () => {
-    const titleLower = recipe.title.toLowerCase();
-    const catLower = categoryLabel.toLowerCase();
-    const notesLower = (recipe.notes || '').toLowerCase();
-    
-    if (notesLower.includes('cool') || notesLower.includes('slice') || catLower.includes('bread') || catLower.includes('baking') || titleLower.includes('bread') || titleLower.includes('sourdough')) {
-      return 'Allow to cool before slicing. Enjoy fresh or toasted.';
-    }
-    if (catLower.includes('soup') || catLower.includes('curry') || catLower.includes('stew') || catLower.includes('noodles')) {
-      return 'Serve warm and enjoy immediately.';
-    }
-    if (catLower.includes('salad') || catLower.includes('dessert') || catLower.includes('cake')) {
-      return 'Serve chilled or at room temperature.';
-    }
-    return 'Enjoy prepared fresh to taste.';
-  };
+  // Never expose raw Markdown image references or Vault asset paths in card prose.
+  const stripMarkdownImages = (value: string): string => String(value || '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/!\[\[[^\]]*\]\]/g, ' ')
+    .replace(/(?:^|\s)(?:Assets\/|app-images\/)[^\s]+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const cardDescription = stripMarkdownImages(recipeDescription);
+  const cardNotes = stripMarkdownImages(recipe.notes || '');
+  const cardFoodDisplay = stripMarkdownImages(foodDisplayText || '');
 
   // Helper to render markdown formatting in instruction text (bold, italic, code)
   const renderMarkdownText = (text: string) => {
@@ -352,252 +346,196 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
         {/* Scrollable Preview Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-[#0B0B0E] flex items-center justify-center">
           <div className="w-full max-w-3xl recipe-card-print-container">
-            
-            {/* The Actual Rendered Recipe Card matching reference layout */}
-            <div 
+            <div
               ref={cardRef}
               style={{
                 backgroundColor: currentThemeConfig.bg,
                 color: currentThemeConfig.color,
                 borderColor: currentThemeConfig.border,
               }}
-              className="p-8 sm:p-10 rounded-2xl border-[1.5px] shadow-2xl transition-all duration-300 break-inside-auto"
+              className="overflow-hidden rounded-2xl border-[1.5px] shadow-2xl transition-all duration-300 break-inside-auto"
             >
-              
-              {/* TOP HEADER SECTION (Grid: Left Title/Meta, Right Photo) */}
-              <div style={{ borderColor: currentThemeConfig.border }} className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-6 border-b break-inside-avoid">
-                
-                {/* Left Side: Category, Title, Description, Stats */}
-                <div className={`flex flex-col justify-between ${includeImage && imageUrl ? 'md:col-span-7' : 'md:col-span-12'}`}>
-                  <div>
-                    {/* Cuisine & Category Badge */}
-                    <div className="text-xs font-serif font-bold tracking-wide uppercase mb-3 opacity-80" style={{ color: currentThemeConfig.accent }}>
-                      {recipe.cuisine || 'Global'} • {recipe.category || 'Recipe'}
-                    </div>
-
-                    {/* Recipe Title */}
-                    <h1 className="text-3xl sm:text-4xl font-serif font-bold tracking-tight mb-3 leading-tight break-words">
-                      {recipe.title}
-                    </h1>
-
-                    {/* Small Divider Icon */}
-                    <div className="flex items-center gap-3 my-3">
-                      <div className="h-px flex-1 opacity-25" style={{ backgroundColor: currentThemeConfig.color }} />
-                      <ChefHat className="w-4 h-4 opacity-75" style={{ color: currentThemeConfig.accent }} />
-                      <div className="h-px flex-1 opacity-25" style={{ backgroundColor: currentThemeConfig.color }} />
-                    </div>
-
-                    {/* Short Description / Summary (Mapped independently from Chef's Notes) */}
-                    {recipeDescription && (
-                      <p className="text-xs sm:text-sm opacity-85 leading-relaxed mb-4 break-words">
-                        {recipeDescription}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Prep Time / Cook Time / Servings Metrics Bar */}
-                  <div 
-                    style={{ 
-                      backgroundColor: currentThemeConfig.boxBg, 
-                      borderColor: currentThemeConfig.boxBorder 
-                    }} 
-                    className="grid grid-cols-3 gap-2 p-3 rounded-xl border text-center mt-2"
-                  >
-                    <div className="flex flex-col items-center justify-center">
-                      <Clock className="w-4 h-4 mb-1 opacity-75" style={{ color: currentThemeConfig.accent }} />
-                      <span className="text-[10px] uppercase font-bold tracking-wider opacity-60">Prep Time</span>
-                      <span className="text-xs sm:text-sm font-serif font-bold mt-0.5">{cardTiming(recipe.prepTime)}</span>
-                    </div>
-
-                    <div className="flex flex-col items-center justify-center border-x" style={{ borderColor: currentThemeConfig.boxBorder }}>
-                      <Flame className="w-4 h-4 mb-1 opacity-75" style={{ color: currentThemeConfig.accent }} />
-                      <span className="text-[10px] uppercase font-bold tracking-wider opacity-60">Cook Time</span>
-                      <span className="text-xs sm:text-sm font-serif font-bold mt-0.5">{cardTiming(recipe.cookTime)}</span>
-                    </div>
-
-                    <div className="flex flex-col items-center justify-center">
-                      <Users className="w-4 h-4 mb-1 opacity-75" style={{ color: currentThemeConfig.accent }} />
-                      <span className="text-[10px] uppercase font-bold tracking-wider opacity-60">Servings</span>
-                      <span className="text-xs sm:text-sm font-serif font-bold mt-0.5">{servings}</span>
-                    </div>
-                  </div>
+              {/* Brand header */}
+              <div className="flex items-center justify-between gap-3 px-8 pt-6">
+                <div className="flex items-center gap-2">
+                  <ChefHat className="h-4 w-4" style={{ color: currentThemeConfig.accent }} />
+                  <span className="font-serif text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: currentThemeConfig.accent }}>
+                    The Kitchen Codex
+                  </span>
                 </div>
-
-                {/* Right Side: Food Display Photo */}
-                {includeImage && imageUrl && (
-                  <div className="md:col-span-5 flex items-center">
-                    <div 
-                      style={{ borderColor: currentThemeConfig.border }}
-                      className="w-full aspect-[4/3] md:aspect-[4/3] rounded-xl overflow-hidden border shadow-md bg-black/5 relative"
-                    >
-                      <img
-                        src={imageUrl}
-                        alt={recipe.title}
-                        crossOrigin="anonymous"
-                        referrerPolicy="no-referrer"
-                        onError={() => setImageError(true)}
-                        className="w-full h-full object-cover object-center"
-                      />
-                    </div>
-                  </div>
-                )}
+                <span className="text-[10px] font-serif font-bold uppercase tracking-[0.16em] opacity-70">
+                  {recipe.cuisine || 'Global'} • {recipe.category || 'Recipe'}
+                </span>
               </div>
 
-              {/* Nutrition Bar if enabled */}
-              {includeNutrition && recipe.nutrition && (
-                <div 
-                  style={{
-                    backgroundColor: currentThemeConfig.boxBg,
-                    borderColor: currentThemeConfig.boxBorder
-                  }}
-                  className="my-5 p-3 rounded-xl border flex items-center justify-around text-xs font-medium break-inside-avoid"
+              {/* Full-width title, description and compact metrics */}
+              <div className="px-8 pb-6 pt-5">
+                <h1 className="mb-3 break-words font-serif text-3xl font-bold leading-[1.08] tracking-tight sm:text-4xl md:text-[2.75rem]">
+                  {recipe.title}
+                </h1>
+
+                {cardDescription && (
+                  <p className="mb-4 max-w-[72ch] break-words text-xs leading-relaxed opacity-85 sm:text-sm">
+                    {renderMarkdownText(cardDescription)}
+                  </p>
+                )}
+
+                <div
+                  style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
+                  className="grid grid-cols-3 gap-2 rounded-xl border p-2.5 text-center"
                 >
-                  <div className="text-center">
-                    <span className="block text-[10px] uppercase opacity-70">Calories</span>
-                    <span className="font-bold">{cardNutrition.calories ?? recipe.calories ?? '—'} kcal</span>
+                  <div className="flex flex-col items-center justify-center">
+                    <Clock className="mb-0.5 h-3.5 w-3.5 opacity-75" style={{ color: currentThemeConfig.accent }} />
+                    <span className="text-[9px] font-bold uppercase tracking-wider opacity-60">Prep</span>
+                    <span className="mt-0.5 font-serif text-xs font-bold sm:text-sm">{cardTiming(recipe.prepTime)}</span>
                   </div>
-                  <div className="w-px h-6 bg-current opacity-20" />
-                  <div className="text-center">
-                    <span className="block text-[10px] uppercase opacity-70">Protein</span>
-                    <span className="font-bold">{cardNutrition.protein ? `${cardNutrition.protein}g` : '—'}</span>
+                  <div className="flex flex-col items-center justify-center border-x" style={{ borderColor: currentThemeConfig.boxBorder }}>
+                    <Flame className="mb-0.5 h-3.5 w-3.5 opacity-75" style={{ color: currentThemeConfig.accent }} />
+                    <span className="text-[9px] font-bold uppercase tracking-wider opacity-60">Cook</span>
+                    <span className="mt-0.5 font-serif text-xs font-bold sm:text-sm">{cardTiming(recipe.cookTime)}</span>
                   </div>
-                  <div className="w-px h-6 bg-current opacity-20" />
-                  <div className="text-center">
-                    <span className="block text-[10px] uppercase opacity-70">Carbs</span>
-                    <span className="font-bold">{cardNutrition.carbohydrates ? `${cardNutrition.carbohydrates}g` : '—'}</span>
+                  <div className="flex flex-col items-center justify-center">
+                    <Users className="mb-0.5 h-3.5 w-3.5 opacity-75" style={{ color: currentThemeConfig.accent }} />
+                    <span className="text-[9px] font-bold uppercase tracking-wider opacity-60">Servings</span>
+                    <span className="mt-0.5 font-serif text-xs font-bold sm:text-sm">{servings}</span>
                   </div>
-                  <div className="w-px h-6 bg-current opacity-20" />
-                  <div className="text-center">
-                    <span className="block text-[10px] uppercase opacity-70">Fat</span>
-                    <span className="font-bold">{cardNutrition.fat ? `${cardNutrition.fat}g` : '—'}</span>
-                  </div>
+                </div>
+              </div>
+
+              {/* Prominent edge-to-edge photography */}
+              {includeImage && imageUrl && !imageError && Boolean(recipe.image || reactiveVaultImage) && (
+                <div className="w-full">
+                  <img
+                    src={imageUrl}
+                    alt={recipe.title}
+                    crossOrigin="anonymous"
+                    referrerPolicy="no-referrer"
+                    onError={() => setImageError(true)}
+                    className="h-56 w-full object-cover object-center sm:h-72"
+                  />
                 </div>
               )}
 
-              {/* MIDDLE SECTION: TWO COLUMNS (Ingredients & Instructions) */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-8 mt-6">
-                
-                {/* Left Column: Ingredients & Notes */}
-                <div className="md:col-span-5 space-y-6">
-                  
-                  {/* Ingredients Header */}
-                  <div className="break-inside-avoid">
-                    <div style={{ borderColor: currentThemeConfig.border }} className="flex items-center justify-between border-b pb-2 mb-3">
-                      <h3 className="font-serif font-bold text-sm tracking-wider uppercase flex items-center gap-2">
-                        <ChefHat className="w-4 h-4" style={{ color: currentThemeConfig.accent }} />
-                        Ingredients
-                      </h3>
-                    </div>
-
-                    {/* Ingredients List */}
-                    <ul className="space-y-2 text-xs leading-relaxed">
-                      {(recipe.ingredients || []).map((ing, idx) => {
-                        const scaledText = scaleIngredientText(ing.original, baseServings, servings);
-                        return (
-                          <li key={idx} className="flex items-start gap-2 break-inside-avoid">
-                            <span 
-                              style={{ backgroundColor: currentThemeConfig.bullet }}
-                              className="inline-block w-1.5 h-1.5 rounded-full mt-1.5 shrink-0" 
-                            />
-                            <span className="opacity-95 break-words">{scaledText}</span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-
-                  {/* Chef's Notes Box (Rendered ONLY here) */}
-                  {includeNotes && recipe.notes && (
-                    <div 
-                      style={{ 
-                        backgroundColor: currentThemeConfig.boxBg, 
-                        borderColor: currentThemeConfig.boxBorder 
-                      }} 
-                      className="p-4 rounded-xl border text-xs space-y-2 break-inside-avoid"
-                    >
-                      <h4 className="font-serif font-bold uppercase tracking-wider text-[11px]" style={{ color: currentThemeConfig.accent }}>
-                        Chef's Notes
-                      </h4>
-                      <p className="opacity-85 italic leading-relaxed whitespace-pre-line break-words">
-                        {recipe.notes}
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Right Column: Instructions */}
-                <div className="md:col-span-7 space-y-4">
-                  <div style={{ borderColor: currentThemeConfig.border }} className="border-b pb-2 mb-3 break-inside-avoid">
-                    <h3 className="font-serif font-bold text-sm tracking-wider uppercase">
-                      Instructions
-                    </h3>
-                  </div>
-
-                  <ol className="space-y-4 text-xs leading-relaxed">
-                    {(recipe.instructions || []).map((step, idx) => (
-                      <li key={idx} className="flex items-start gap-3 break-inside-avoid">
-                        <span 
-                          style={{
-                            backgroundColor: currentThemeConfig.stepBg,
-                            color: currentThemeConfig.accent,
-                            borderColor: currentThemeConfig.border
-                          }}
-                          className="w-5 h-5 rounded-full font-serif font-bold text-xs flex items-center justify-center shrink-0 border shadow-sm"
-                        >
-                          {idx + 1}
-                        </span>
-                        <div className="opacity-95 pt-0.5 break-words">{renderMarkdownText(step.text)}</div>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              </div>
-
-              {/* CARD BOTTOM FOOTER CALLOUT BOXES */}
-              <div className={`grid grid-cols-1 ${hasFoodDisplay ? 'sm:grid-cols-2' : 'sm:grid-cols-1'} gap-4 mt-8 pt-6 border-t break-inside-avoid`} style={{ borderColor: currentThemeConfig.border }}>
-                
-                {/* Left Footer Callout */}
-                <div 
-                  style={{ 
-                    backgroundColor: currentThemeConfig.boxBg, 
-                    borderColor: currentThemeConfig.boxBorder 
-                  }} 
-                  className="p-4 rounded-xl border flex items-center gap-3"
-                >
-                  <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 flex items-center justify-center">
-                    <Utensils className="w-5 h-5" style={{ color: currentThemeConfig.accent }} />
-                  </div>
-                  <div>
-                    <h5 className="font-serif font-bold text-xs italic" style={{ color: currentThemeConfig.accent }}>
-                      Enjoy your {categoryLabel.toLowerCase()}!
-                    </h5>
-                    <p className="text-[11px] opacity-75 mt-0.5">{getServingAdvice()}</p>
-                  </div>
-                </div>
-
-                {/* Right Food Display Callout (Rendered ONLY when actual food display / presentation info exists) */}
-                {hasFoodDisplay && (
-                  <div 
-                    style={{ 
-                      backgroundColor: currentThemeConfig.boxBg, 
-                      borderColor: currentThemeConfig.boxBorder 
-                    }} 
-                    className="p-4 rounded-xl border space-y-1"
+              <div className="px-8 pb-8 pt-5">
+                {/* Nutrition bar with explicit serving basis */}
+                {includeNutrition && recipe.nutrition && (
+                  <div
+                    style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
+                    className="mb-5 rounded-xl border p-3 break-inside-avoid"
                   >
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider uppercase" style={{ color: currentThemeConfig.accent }}>
-                      <span>⭐</span>
-                      <span>Food Display</span>
+                    <div className="mb-2 text-center text-[10px] font-medium uppercase tracking-[0.14em] opacity-65">
+                      Nutrition per serving · based on {servings} {servings === 1 ? 'serving' : 'servings'}
                     </div>
-                    <p className="text-[11px] opacity-80 leading-relaxed">
-                      {foodDisplayText}
-                    </p>
+                    <div className="flex items-center justify-around text-xs font-medium">
+                      <div className="text-center">
+                        <span className="block text-[10px] uppercase opacity-70">Calories</span>
+                        <span className="font-bold">{cardNutrition.calories ?? recipe.calories ?? '—'} kcal</span>
+                      </div>
+                      <div className="h-6 w-px bg-current opacity-20" />
+                      <div className="text-center">
+                        <span className="block text-[10px] uppercase opacity-70">Protein</span>
+                        <span className="font-bold">{cardNutrition.protein ? `${cardNutrition.protein}g` : '—'}</span>
+                      </div>
+                      <div className="h-6 w-px bg-current opacity-20" />
+                      <div className="text-center">
+                        <span className="block text-[10px] uppercase opacity-70">Carbs</span>
+                        <span className="font-bold">{cardNutrition.carbohydrates ? `${cardNutrition.carbohydrates}g` : '—'}</span>
+                      </div>
+                      <div className="h-6 w-px bg-current opacity-20" />
+                      <div className="text-center">
+                        <span className="block text-[10px] uppercase opacity-70">Fat</span>
+                        <span className="font-bold">{cardNutrition.fat ? `${cardNutrition.fat}g` : '—'}</span>
+                      </div>
+                    </div>
                   </div>
                 )}
 
+                {/* Ingredients & Instructions */}
+                <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
+                  <div className="space-y-5 md:col-span-5">
+                    <div className="break-inside-avoid">
+                      <div style={{ borderColor: currentThemeConfig.border }} className="mb-3 flex items-center justify-between border-b pb-2">
+                        <h3 className="flex items-center gap-2 font-serif text-sm font-bold uppercase tracking-wider">
+                          <ChefHat className="h-4 w-4" style={{ color: currentThemeConfig.accent }} />
+                          Ingredients
+                        </h3>
+                      </div>
+                      <ul className="space-y-2 text-xs leading-relaxed">
+                        {(recipe.ingredients || []).map((ing, idx) => {
+                          const scaledText = scaleIngredientText(ing.original, baseServings, servings);
+                          return (
+                            <li key={idx} className="flex items-start gap-2 break-inside-avoid">
+                              <span
+                                style={{ backgroundColor: currentThemeConfig.bullet }}
+                                className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                              />
+                              <span className="break-words opacity-95">{scaledText}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+
+                    {includeNotes && cardNotes && (
+                      <div
+                        style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
+                        className="space-y-2 rounded-xl border p-4 text-xs break-inside-avoid"
+                      >
+                        <h4 className="font-serif text-[11px] font-bold uppercase tracking-wider" style={{ color: currentThemeConfig.accent }}>
+                          Chef's Notes
+                        </h4>
+                        <div className="whitespace-pre-line break-words italic leading-relaxed opacity-85">
+                          {renderMarkdownText(cardNotes)}
+                        </div>
+                      </div>
+                    )}
+
+                    {hasFoodDisplay && cardFoodDisplay && (
+                      <div
+                        style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
+                        className="space-y-1 rounded-xl border p-4 break-inside-avoid"
+                      >
+                        <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: currentThemeConfig.accent }}>
+                          Food Display
+                        </div>
+                        <p className="break-words text-[11px] leading-relaxed opacity-80">
+                          {renderMarkdownText(cardFoodDisplay)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-4 md:col-span-7">
+                    <div style={{ borderColor: currentThemeConfig.border }} className="mb-3 border-b pb-2 break-inside-avoid">
+                      <h3 className="font-serif text-sm font-bold uppercase tracking-wider">Instructions</h3>
+                    </div>
+                    <ol className="space-y-4 text-xs leading-relaxed">
+                      {(recipe.instructions || []).map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-3 break-inside-avoid">
+                          <span
+                            style={{
+                              backgroundColor: currentThemeConfig.stepBg,
+                              color: currentThemeConfig.accent,
+                              borderColor: currentThemeConfig.border,
+                            }}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-serif text-xs font-bold shadow-sm"
+                          >
+                            {idx + 1}
+                          </span>
+                          <div className="break-words pt-0.5 opacity-95">{renderMarkdownText(step.text)}</div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+
+                {/* Discreet branded footer */}
+                <div style={{ borderColor: currentThemeConfig.border }} className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-[10px] opacity-70">
+                  <span className="break-words">{recipe.source ? `Source: ${recipe.source}` : 'The Kitchen Codex'}</span>
+                  <span className="font-serif font-bold tracking-[0.14em]">kitchencodex.app</span>
+                </div>
               </div>
-
             </div>
-
           </div>
         </div>
 
