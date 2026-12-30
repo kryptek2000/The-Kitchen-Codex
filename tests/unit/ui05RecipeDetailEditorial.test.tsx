@@ -82,6 +82,17 @@ describe('UI-05 Signature editorial recipe detail', () => {
     expect(document.body.style.overflow).toBe('');
   });
 
+  it('uses a single-column full-width object-cover hero while the viewer keeps object-contain', async () => {
+    const { container } = renderDetail();
+    const heroImage = screen.getByRole('img', { name: 'Thai Green Coconut Curry' });
+    expect(heroImage.className).toContain('object-cover');
+    expect(container.innerHTML).not.toContain('55fr');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Enlarge photograph/ }));
+    const dialog = await screen.findByRole('dialog', { name: /Enlarged photograph/ });
+    expect(dialog.querySelector('img')?.className).toContain('object-contain');
+  });
+
   it('renders compact no-photograph state and keeps favorite control available', () => {
     renderDetail({ image: undefined });
     expect(screen.getByText('No photograph saved.')).toBeTruthy();
