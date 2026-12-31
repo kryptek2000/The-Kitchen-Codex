@@ -68,6 +68,43 @@ describe('UI-06 Signature Edition recipe card', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
+  it('preserves Chef\'s Notes paragraphs, bullet lists, line breaks and emphasis', () => {
+    const notesRecipe = {
+      ...cardRecipe(),
+      notes: '**Make ahead**: reserve sauce.\n\n- First note line\n- Second note line\n\nLine one\nLine two',
+    } as ObsidianRecipe;
+    render(
+      <RecipeCardExportModal recipe={notesRecipe} currentServings={4} onClose={vi.fn()} />,
+    );
+    const notesHeading = screen.getByText("Chef's Notes");
+    const notesBox = notesHeading.parentElement!;
+    expect(notesBox.querySelectorAll('ul li')).toHaveLength(2);
+    expect(notesBox.querySelectorAll('p').length).toBeGreaterThanOrEqual(2);
+    expect(notesBox.querySelectorAll('br').length).toBeGreaterThanOrEqual(1);
+    expect(notesBox.querySelector('strong')?.textContent).toBe('Make ahead');
+  });
+
+  it('keeps consistent title-to-metrics spacing wrapper and centers step numbers', () => {
+    const { container } = render(
+      <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
+    );
+    const title = container.querySelector('h1')!;
+    const titleBlock = title.parentElement!;
+    expect(titleBlock.className).toContain('recipe-card-title-block');
+    const spacer = titleBlock.nextElementSibling as HTMLElement;
+    expect(spacer.className).toContain('recipe-card-title-spacer');
+    expect(spacer.style.height).toBe('16px');
+    const stepMarker = container.querySelector('ol li > span')! as HTMLElement;
+    expect(stepMarker.className).toContain('recipe-step-marker');
+    expect(stepMarker.getAttribute('data-step-label')).toBe('1');
+    expect(stepMarker.className).toContain('rounded-full');
+    expect(stepMarker.className).toContain('tabular-nums');
+    expect(stepMarker.style.width).toBe('22px');
+    expect(stepMarker.style.height).toBe('22px');
+    expect(stepMarker.style.lineHeight).toBe('22px');
+    expect(stepMarker.style.textAlign).toBe('center');
+  });
+
   it('updates the total nutrition serving basis when servings change', () => {
     render(
       <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
