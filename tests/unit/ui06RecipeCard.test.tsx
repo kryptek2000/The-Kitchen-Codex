@@ -68,6 +68,36 @@ describe('UI-06 Signature Edition recipe card', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
+  it('preserves Chef\'s Notes paragraphs, bullet lists, line breaks and emphasis', () => {
+    const notesRecipe = {
+      ...cardRecipe(),
+      notes: '**Make ahead**: reserve sauce.\n\n- First note line\n- Second note line\n\nLine one\nLine two',
+    } as ObsidianRecipe;
+    render(
+      <RecipeCardExportModal recipe={notesRecipe} currentServings={4} onClose={vi.fn()} />,
+    );
+    const notesHeading = screen.getByText("Chef's Notes");
+    const notesBox = notesHeading.parentElement!;
+    expect(notesBox.querySelectorAll('ul li')).toHaveLength(2);
+    expect(notesBox.querySelectorAll('p').length).toBeGreaterThanOrEqual(2);
+    expect(notesBox.querySelectorAll('br').length).toBeGreaterThanOrEqual(1);
+    expect(notesBox.querySelector('strong')?.textContent).toBe('Make ahead');
+  });
+
+  it('keeps consistent title-to-metrics spacing wrapper and centers step numbers', () => {
+    const { container } = render(
+      <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
+    );
+    const title = container.querySelector('h1')!;
+    expect(title.parentElement?.className).toContain('mb-4 space-y-2');
+    const stepMarker = container.querySelector('ol li > span')!;
+    expect(stepMarker.className).toContain('items-center');
+    expect(stepMarker.className).toContain('justify-center');
+    expect(stepMarker.className).toContain('leading-none');
+    expect(stepMarker.className).toContain('tabular-nums');
+    expect(stepMarker.firstElementChild?.className).toContain('leading-none');
+  });
+
   it('updates the total nutrition serving basis when servings change', () => {
     render(
       <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,

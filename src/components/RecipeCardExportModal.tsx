@@ -80,10 +80,12 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
 
   // Never expose raw Markdown image references or Vault asset paths in card prose.
   const stripMarkdownImages = (value: string): string => String(value || '')
+    .replace(/\r\n?/g, '\n')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/!\[\[[^\]]*\]\]/g, ' ')
     .replace(/(?:^|\s)(?:Assets\/|app-images\/)[^\s]+/gi, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 
   const cardDescription = stripMarkdownImages(recipeDescription);
@@ -111,6 +113,54 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
     });
 
     return <>{parts}</>;
+  };
+
+  // Safe block-level Markdown renderer for Chef's Notes: paragraphs, bullet and
+  // numbered lists, deliberate line breaks and inline emphasis. Never injects HTML.
+  const renderMarkdownBlocks = (text: string) => {
+    if (!text) return null;
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    const blocks: React.ReactNode[] = [];
+    let index = 0;
+    let key = 0;
+    while (index < lines.length) {
+      const line = lines[index] ?? '';
+      if (!line.trim()) { index += 1; continue; }
+      const bulletMatch = /^\s*[-*+•]\s+(.*)$/.exec(line);
+      const numberMatch = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (bulletMatch || numberMatch) {
+        const ordered = Boolean(numberMatch);
+        const items: React.ReactNode[] = [];
+        while (index < lines.length) {
+          const current = lines[index] ?? '';
+          const match = ordered ? /^\s*\d+[.)]\s+(.*)$/.exec(current) : /^\s*[-*+•]\s+(.*)$/.exec(current);
+          if (!match) break;
+          items.push(<li key={items.length}>{renderMarkdownText(match[1] ?? '')}</li>);
+          index += 1;
+        }
+        blocks.push(ordered ? (
+          <ol key={key++} className="list-decimal space-y-1 pl-4 marker:opacity-70">{items}</ol>
+        ) : (
+          <ul key={key++} className="list-disc space-y-1 pl-4 marker:opacity-70">{items}</ul>
+        ));
+        continue;
+      }
+      const paragraphLines: string[] = [];
+      while (index < lines.length) {
+        const current = lines[index] ?? '';
+        if (!current.trim()) { index += 1; break; }
+        if (/^\s*[-*+•]\s+/.test(current) || /^\s*\d+[.)]\s+/.test(current)) break;
+        paragraphLines.push(current);
+        index += 1;
+      }
+      const paragraph: React.ReactNode[] = [];
+      paragraphLines.forEach((paragraphLine, lineIndex) => {
+        if (lineIndex > 0) paragraph.push(<br key={`br-${lineIndex}`} />);
+        paragraph.push(<React.Fragment key={`line-${lineIndex}`}>{renderMarkdownText(paragraphLine)}</React.Fragment>);
+      });
+      blocks.push(<p key={key++}>{paragraph}</p>);
+    }
+    return <>{blocks}</>;
   };
 
   const handleDownloadImage = async () => {
@@ -427,15 +477,17 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
 
               {/* Full-width title, description and compact metrics */}
               <div className="px-8 pb-6 pt-5">
-                <h1 className="mb-3 break-words font-serif text-3xl font-bold leading-[1.08] tracking-tight sm:text-4xl md:text-[2.75rem]">
-                  {recipe.title}
-                </h1>
+                <div className="mb-4 space-y-2">
+                  <h1 className="break-words font-serif text-3xl font-bold leading-[1.08] tracking-tight sm:text-4xl md:text-[2.75rem]">
+                    {recipe.title}
+                  </h1>
 
-                {cardDescription && (
-                  <p className="mb-4 max-w-[72ch] break-words text-xs leading-relaxed opacity-85 sm:text-sm">
-                    {renderMarkdownText(cardDescription)}
-                  </p>
-                )}
+                  {cardDescription && (
+                    <p className="max-w-[72ch] break-words text-xs leading-relaxed opacity-85 sm:text-sm">
+                      {renderMarkdownText(cardDescription)}
+                    </p>
+                  )}
+                </div>
 
                 <div
                   style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
@@ -543,8 +595,8 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                         <h4 className="font-serif text-[11px] font-bold uppercase tracking-wider" style={{ color: currentThemeConfig.accent }}>
                           Chef's Notes
                         </h4>
-                        <div className="whitespace-pre-line break-words italic leading-relaxed opacity-85">
-                          {renderMarkdownText(cardNotes)}
+                        <div className="space-y-2 break-words text-xs leading-relaxed opacity-85">
+                          {renderMarkdownBlocks(cardNotes)}
                         </div>
                       </div>
                     )}
@@ -577,9 +629,9 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                               color: currentThemeConfig.accent,
                               borderColor: currentThemeConfig.border,
                             }}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-serif text-xs font-bold shadow-sm"
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border p-0 text-center font-serif text-[11px] font-bold leading-none tabular-nums shadow-sm"
                           >
-                            {idx + 1}
+                            <span className="block leading-none">{idx + 1}</span>
                           </span>
                           <div className="break-words pt-0.5 opacity-95">{renderMarkdownText(step.text)}</div>
                         </li>
