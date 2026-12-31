@@ -89,13 +89,20 @@ describe('UI-06 Signature Edition recipe card', () => {
       <RecipeCardExportModal recipe={cardRecipe()} currentServings={4} onClose={vi.fn()} />,
     );
     const title = container.querySelector('h1')!;
-    expect(title.parentElement?.className).toContain('mb-4 space-y-2');
-    const stepMarker = container.querySelector('ol li > span')!;
-    expect(stepMarker.className).toContain('items-center');
-    expect(stepMarker.className).toContain('justify-center');
-    expect(stepMarker.className).toContain('leading-none');
+    const titleBlock = title.parentElement!;
+    expect(titleBlock.className).toContain('recipe-card-title-block');
+    const spacer = titleBlock.nextElementSibling as HTMLElement;
+    expect(spacer.className).toContain('recipe-card-title-spacer');
+    expect(spacer.style.height).toBe('16px');
+    const stepMarker = container.querySelector('ol li > span')! as HTMLElement;
+    expect(stepMarker.className).toContain('recipe-step-marker');
+    expect(stepMarker.getAttribute('data-step-label')).toBe('1');
+    expect(stepMarker.className).toContain('rounded-full');
     expect(stepMarker.className).toContain('tabular-nums');
-    expect(stepMarker.firstElementChild?.className).toContain('leading-none');
+    expect(stepMarker.style.width).toBe('22px');
+    expect(stepMarker.style.height).toBe('22px');
+    expect(stepMarker.style.lineHeight).toBe('22px');
+    expect(stepMarker.style.textAlign).toBe('center');
   });
 
   it('updates the total nutrition serving basis when servings change', () => {

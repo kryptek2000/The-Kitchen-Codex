@@ -174,6 +174,74 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
         backgroundColor: null,
         logging: false,
         onclone: (clonedDoc) => {
+          const clonedWin = clonedDoc.defaultView;
+          // html2canvas 1.4.1 positions glyphs lower within line boxes than the
+          // browser (font-metric difference). Compensate the title-to-metrics
+          // gap in the export clone so the PNG matches the corrected preview.
+          const titleSpacer = clonedDoc.querySelector('.recipe-card-title-spacer') as HTMLElement | null;
+          if (titleSpacer) {
+            const hasDescription = Boolean(clonedDoc.querySelector('.recipe-card-title-block p'));
+            titleSpacer.style.height = hasDescription ? '25px' : '37px';
+          }
+          // html2canvas does not honor flex/line-height vertical centering for
+          // text. Render each numbered step marker as a high-resolution canvas
+          // image with optically centered numerals for exact PNG fidelity.
+          if (clonedWin) {
+            const markers = Array.from(clonedDoc.querySelectorAll<HTMLElement>('.recipe-step-marker[data-step-label]'));
+            for (const marker of markers) {
+              const label = marker.getAttribute('data-step-label') || marker.textContent?.trim() || '';
+              if (!label) continue;
+              const cs = clonedWin.getComputedStyle(marker);
+              const rect = marker.getBoundingClientRect();
+              const size = Math.round(rect.width || 22);
+              const pixelScale = 4;
+              const canvas = clonedDoc.createElement('canvas');
+              canvas.width = size * pixelScale;
+              canvas.height = size * pixelScale;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) continue;
+              const center = (size * pixelScale) / 2;
+              const borderWidthCss = parseFloat(cs.borderTopWidth) || 1.5;
+              const borderWidthPx = Math.max(1, borderWidthCss * pixelScale);
+              const radius = Math.max(1, center - borderWidthPx / 2);
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              ctx.beginPath();
+              ctx.arc(center, center, radius, 0, Math.PI * 2);
+              ctx.fillStyle = cs.backgroundColor;
+              ctx.fill();
+              ctx.lineWidth = borderWidthPx;
+              ctx.strokeStyle = cs.borderTopColor;
+              ctx.stroke();
+              const fontWeight = cs.fontWeight || '700';
+              const fontFamily = cs.fontFamily || 'Georgia, serif';
+              let fontSize = (parseFloat(cs.fontSize) || 11) * pixelScale;
+              const maxTextWidth = (size - borderWidthCss * 2 - 4) * pixelScale;
+              ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+              let metrics = ctx.measureText(label);
+              if (metrics.width > maxTextWidth && metrics.width > 0) {
+                fontSize = fontSize * (maxTextWidth / metrics.width);
+                ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+                metrics = ctx.measureText(label);
+              }
+              const ascent = metrics.actualBoundingBoxAscent ?? fontSize * 0.72;
+              const descent = metrics.actualBoundingBoxDescent ?? fontSize * 0.2;
+              const baseline = center + (ascent - descent) / 2;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'alphabetic';
+              ctx.fillStyle = cs.color;
+              ctx.fillText(label, center, baseline);
+              const img = clonedDoc.createElement('img');
+              img.src = canvas.toDataURL('image/png');
+              img.width = size;
+              img.height = size;
+              img.style.width = `${size}px`;
+              img.style.height = `${size}px`;
+              img.style.display = 'block';
+              img.style.flexShrink = '0';
+              img.setAttribute('aria-hidden', 'true');
+              marker.replaceWith(img);
+            }
+          }
           // Keep stylesheets intact so the Tailwind v4 layout & typography are
           // preserved. html2canvas 1.4.1 cannot parse the modern colour
           // functions (oklch/oklab/color-mix) Tailwind v4 emits, so resolve
@@ -350,6 +418,27 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
             box-shadow: none !important;
             background: white !important;
           }
+          .recipe-card-sheet {
+            border-radius: 0 !important;
+          }
+          .recipe-card-header {
+            padding: 14px 28px 12px !important;
+          }
+          .recipe-card-title-block {
+            margin-bottom: 10px !important;
+          }
+          .recipe-card-photo {
+            height: 170px !important;
+          }
+          .recipe-card-body {
+            padding: 14px 28px 16px !important;
+          }
+          .recipe-card-footer {
+            margin-top: 14px !important;
+            padding-top: 10px !important;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
           li, h3, h4, .break-inside-avoid {
             break-inside: avoid !important;
             page-break-inside: avoid !important;
@@ -460,7 +549,7 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                 color: currentThemeConfig.color,
                 borderColor: currentThemeConfig.border,
               }}
-              className="overflow-hidden rounded-2xl border-[1.5px] shadow-2xl transition-all duration-300 break-inside-auto"
+              className="recipe-card-sheet overflow-hidden rounded-2xl border-[1.5px] shadow-2xl transition-all duration-300 break-inside-auto"
             >
               {/* Brand header */}
               <div className="flex items-center justify-between gap-3 px-8 pt-6">
@@ -476,18 +565,25 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
               </div>
 
               {/* Full-width title, description and compact metrics */}
-              <div className="px-8 pb-6 pt-5">
-                <div className="mb-4 space-y-2">
-                  <h1 className="break-words font-serif text-3xl font-bold leading-[1.08] tracking-tight sm:text-4xl md:text-[2.75rem]">
+              <div className="recipe-card-header px-8 pb-6 pt-5">
+                <div className="recipe-card-title-block">
+                  <h1
+                    className="break-words font-serif text-3xl font-bold tracking-tight sm:text-4xl md:text-[2.75rem]"
+                    style={{ lineHeight: '1.15', marginBottom: cardDescription ? '8px' : 0 }}
+                  >
                     {recipe.title}
                   </h1>
 
                   {cardDescription && (
-                    <p className="max-w-[72ch] break-words text-xs leading-relaxed opacity-85 sm:text-sm">
+                    <p
+                      className="max-w-[72ch] break-words text-xs opacity-85 sm:text-sm"
+                      style={{ lineHeight: '1.5', marginTop: 0, marginBottom: 0 }}
+                    >
                       {renderMarkdownText(cardDescription)}
                     </p>
                   )}
                 </div>
+                <div aria-hidden="true" className="recipe-card-title-spacer" style={{ height: '16px' }} />
 
                 <div
                   style={{ backgroundColor: currentThemeConfig.boxBg, borderColor: currentThemeConfig.boxBorder }}
@@ -517,7 +613,7 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                 <div
                   role="img"
                   aria-label={recipe.title}
-                  className="h-56 w-full bg-cover bg-center sm:h-72"
+                  className="recipe-card-photo h-56 w-full bg-cover bg-center sm:h-72"
                   style={{
                     backgroundImage: `url(${JSON.stringify(imageUrl)})`,
                     backgroundSize: 'cover',
@@ -527,7 +623,7 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                 />
               )}
 
-              <div className="px-8 pb-8 pt-5">
+              <div className="recipe-card-body px-8 pb-8 pt-5">
                 {/* Nutrition bar with explicit serving basis */}
                 {includeNutrition && recipe.nutrition && (
                   <div
@@ -621,27 +717,38 @@ export function RecipeCardExportModal({ recipe, currentServings: initialServings
                       <h3 className="font-serif text-sm font-bold uppercase tracking-wider">Instructions</h3>
                     </div>
                     <ol className="space-y-4 text-xs leading-relaxed">
-                      {(recipe.instructions || []).map((step, idx) => (
-                        <li key={idx} className="flex items-start gap-3 break-inside-avoid">
-                          <span
-                            style={{
-                              backgroundColor: currentThemeConfig.stepBg,
-                              color: currentThemeConfig.accent,
-                              borderColor: currentThemeConfig.border,
-                            }}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border p-0 text-center font-serif text-[11px] font-bold leading-none tabular-nums shadow-sm"
-                          >
-                            <span className="block leading-none">{idx + 1}</span>
-                          </span>
-                          <div className="break-words pt-0.5 opacity-95">{renderMarkdownText(step.text)}</div>
-                        </li>
-                      ))}
+                      {(recipe.instructions || []).map((step, idx) => {
+                        const label = String(idx + 1);
+                        return (
+                          <li key={idx} className="flex items-start gap-3 break-inside-avoid">
+                            <span
+                              style={{
+                                backgroundColor: currentThemeConfig.stepBg,
+                                color: currentThemeConfig.accent,
+                                borderColor: currentThemeConfig.border,
+                                width: '22px',
+                                height: '22px',
+                                lineHeight: '22px',
+                                textAlign: 'center',
+                                fontSize: label.length > 1 ? '9.5px' : '11px',
+                                padding: 0,
+                                boxSizing: 'border-box',
+                              }}
+                              className="recipe-step-marker inline-block shrink-0 rounded-full border font-serif font-bold tabular-nums shadow-sm"
+                              data-step-label={label}
+                            >
+                              {label}
+                            </span>
+                            <div className="break-words pt-0.5 opacity-95">{renderMarkdownText(step.text)}</div>
+                          </li>
+                        );
+                      })}
                     </ol>
                   </div>
                 </div>
 
                 {/* Discreet branded footer */}
-                <div style={{ borderColor: currentThemeConfig.border }} className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-[10px] opacity-70">
+                <div style={{ borderColor: currentThemeConfig.border }} className="recipe-card-footer mt-8 flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-[10px] opacity-70">
                   <span className="break-words">{recipe.source ? `Source: ${recipe.source}` : 'The Kitchen Codex'}</span>
                   <span className="font-serif font-bold tracking-[0.14em]">kitchencodex.app</span>
                 </div>
