@@ -14,7 +14,7 @@ import type { ObsidianRecipe } from '../../src/types';
 import { FeaturedRecipe } from '../../src/components/FeaturedRecipe';
 import { RecipeCard } from '../../src/components/RecipeCard';
 import { MobileRecipeRow } from '../../src/components/MobileRecipeRow';
-import { storedRecipeDescription, visibleRecipeTags } from '../../src/utils/recipePresentation';
+import { presentRecipeTags, storedRecipeDescription, visibleRecipeTags } from '../../src/utils/recipePresentation';
 import { describeVaultConnection } from '../../src/core/vaultConnection';
 
 afterEach(() => cleanup());
@@ -71,7 +71,8 @@ describe('Featured Signature spread', () => {
     expect(screen.getByText('10 mins')).toBeTruthy();
     expect(screen.getByText('20 mins')).toBeTruthy();
     expect(screen.getByText('4')).toBeTruthy();
-    expect(screen.getByText('#dinner')).toBeTruthy();
+    expect(screen.getByText('Dinner')).toBeTruthy();
+    expect(screen.queryByText('#dinner')).toBeNull();
     expect(screen.queryByText('#food/recipes')).toBeNull();
   });
 
@@ -197,6 +198,22 @@ describe('Presentation helpers', () => {
     expect(visibleRecipeTags(['food/recipes', 'dinner', 'italian']).tags).toEqual(['dinner', 'italian']);
     expect(visibleRecipeTags(['food/recipes']).tags).toEqual(['food/recipes']);
     expect(visibleRecipeTags(['a', 'b', 'c', 'd', 'e'], 3).remaining).toBe(2);
+  });
+
+  it('presents readable tags, removes metadata-redundant and plural-duplicate tags without mutating source data', () => {
+    const rawTags = ['food/recipes', 'cuisine/american', 'salads', 'Salad', 'vegetarian', 'healthy', 'quick-30min'];
+    const r = recipe({ tags: rawTags, cuisine: 'American', category: 'Salads' });
+    const presented = presentRecipeTags(r, 5);
+    expect(presented.tags.map((tag) => tag.label)).toEqual(['Vegetarian', 'Healthy', 'Quick 30min']);
+    expect(presented.remaining).toBe(0);
+    expect(r.tags).toEqual(rawTags);
+
+    const alfredo = recipe({
+      tags: ['food/recipes', 'cuisine/american', 'main-course', 'pasta', 'chicken'],
+      cuisine: 'American',
+      category: 'Main Course',
+    });
+    expect(presentRecipeTags(alfredo, 5).tags.map((tag) => tag.label)).toEqual(['Pasta', 'Chicken']);
   });
 
   it('uses only stored description fields', () => {

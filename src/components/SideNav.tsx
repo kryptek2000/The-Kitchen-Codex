@@ -46,7 +46,7 @@ interface SideNavProps {
 }
 
 const navItem = (active: boolean) =>
-  `flex items-center gap-3 rounded-lg border px-3 py-2 text-[15px] font-medium transition-colors duration-[140ms] min-h-[44px] ${
+  `flex min-h-[44px] w-full items-center gap-3 whitespace-nowrap rounded-lg border px-3 py-2 text-left text-[15px] font-medium leading-5 transition-colors duration-[140ms] ${
     active
       ? 'border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--accent-subtle,rgba(245,158,11,0.12))] text-[var(--text-primary,#F3F4F6)]'
       : 'border-transparent text-[var(--text-secondary,#9CA3AF)] hover:bg-[var(--bg-elevated,#1E1E1E)] hover:text-[var(--text-primary,#F3F4F6)]'
@@ -163,9 +163,10 @@ export function SideNav({
           className={navItem(vaultIntelligenceActive)}
           onClick={onOpenVaultIntelligence}
         >
-          <BrainCircuit className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Vault Intelligence
+          <BrainCircuit className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0 flex-1 whitespace-nowrap">Vault Intelligence</span>
           {legacyRecipeCount > 0 && (
-            <span className="ml-auto text-[10px] px-1.5 py-0.2 rounded-full bg-purple-500 text-black font-bold">
+            <span className="ml-auto inline-flex h-5 min-w-[22px] shrink-0 items-center justify-center rounded-full bg-[var(--accent,#F59E0B)] px-1.5 text-[10px] font-bold leading-none text-[var(--accent-contrast,#0C0C0C)]">
               {legacyRecipeCount}
             </span>
           )}

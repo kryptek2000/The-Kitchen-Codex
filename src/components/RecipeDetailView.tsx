@@ -46,7 +46,7 @@ import { useVaultImage } from '../hooks/useVaultImage';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
 import { assessRecipeHealth } from '../utils/vaultIntelligence';
 import { buildRecipeRelationshipIndex, recipeIdentity } from '../utils/recipeRelationships';
-import { storedRecipeDescription, visibleRecipeTags } from '../utils/recipePresentation';
+import { presentRecipeTags, resolveRecipeCaloriePresentation, storedRecipeDescription } from '../utils/recipePresentation';
 import {
   type AdvancedNutritionAiResolveHandler,
   type AdvancedNutritionCookingAdjustmentHandler,
@@ -62,10 +62,7 @@ import {
 import { useShiso } from '../application-ui/shisoEntryPoints';
 import { RecipeNutritionSection } from './RecipeNutritionSection';
 import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4';
-import {
-  resolveNutritionDisplayCalories,
-  resolveRecipeNutritionPresentation,
-} from '../core/nutritionV2/phase5c';
+import { resolveRecipeNutritionPresentation } from '../core/nutritionV2/phase5c';
 import { WikilinkPreviewModal } from './WikilinkPreviewModal';
 import { RecipeRelationshipsPanel } from './RecipeRelationshipsPanel';
 import { IngredientUsageModal } from './IngredientUsageModal';
@@ -278,7 +275,7 @@ export function RecipeDetailView({
 
 
   const description = storedRecipeDescription(recipe);
-  const { tags: visibleTags, remaining: remainingTags } = visibleRecipeTags(recipe.tags, 6);
+  const { tags: visibleTags, remaining: remainingTags } = presentRecipeTags(recipe, 6);
 
   const authoredYieldLabel = recipe.yieldLabel?.trim();
   const hasServingCount =
@@ -303,8 +300,7 @@ export function RecipeDetailView({
   // using the SAME deterministic serving-scaled contract as the Nutrition
   // surface: canonical saved entire-recipe totals × (current / saved base).
   // `resolveNutritionDisplayCalories` is the SINGLE precedence authority.
-  const displayedHeaderCalories: number | string | undefined =
-    resolveNutritionDisplayCalories(nutritionPresentation, currentServings);
+  const caloriePresentation = resolveRecipeCaloriePresentation(nutritionPresentation, currentServings);
 
   // Derived relationship data (Step 6). Built from the currently loaded recipe
   // collection, memoized so it is not rebuilt on every render; it recomputes only
@@ -929,10 +925,10 @@ export function RecipeDetailView({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {visibleTags.map((tag) => (
                     <span
-                      key={tag}
-                      className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-0.5 font-mono text-xs text-[var(--text-secondary,#9CA3AF)]"
+                      key={tag.key}
+                      className="rounded-md border border-[var(--border-subtle,rgba(255,255,255,0.08))] bg-[var(--bg-elevated,#1E1E1E)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary,#9CA3AF)]"
                     >
-                      #{tag}
+                      {tag.label}
                     </span>
                   ))}
                   {remainingTags > 0 && (
@@ -986,12 +982,15 @@ export function RecipeDetailView({
                     <Utensils className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">Calories</span>
+                    <span className="block text-[10px] font-medium text-[var(--text-secondary,#9CA3AF)]">{caloriePresentation.label}</span>
                     <span className="block truncate text-sm font-bold text-[var(--text-primary,#F3F4F6)]">
-                      {displayedHeaderCalories !== undefined && displayedHeaderCalories !== null && String(displayedHeaderCalories).trim()
-                        ? `${displayedHeaderCalories}${String(displayedHeaderCalories).toLowerCase().includes('cal') ? '' : ' kcal'}`
-                        : '—'}
+                      {caloriePresentation.formatted !== null ? `${caloriePresentation.formatted} kcal` : '—'}
                     </span>
+                    {caloriePresentation.basisLabel ? (
+                      <span className="block text-[10px] leading-tight text-[var(--text-secondary,#9CA3AF)]">
+                        {caloriePresentation.basisLabel}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               </div>
