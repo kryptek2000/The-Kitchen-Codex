@@ -4035,7 +4035,9 @@ export async function runShisoConversationTurn(
         };
         const deniedCacheKey = cacheKeyFor(turn.args);
         cache.set(deniedCacheKey, deniedObservation);
-        recordAttempt(turn.args, deniedObservation);
+        if (isNutritionExecutionStateChangingTool(turn.tool)) {
+          recordAttempt(turn.args, deniedObservation);
+        }
         retain(deniedObservation);
         observation = deniedObservation;
         toolsUsed.push(turn.tool);
