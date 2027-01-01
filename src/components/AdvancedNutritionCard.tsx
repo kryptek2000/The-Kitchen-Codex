@@ -3821,11 +3821,16 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       // remaining unresolved lines may receive validated Tier-C nutrient
       // estimates. The existing Apply/standing-authority boundary still decides
       // whether the resulting review is saved.
+      // NSR-01: the contextual SHISO pass and Analyze with SHISO share the same
+      // validated Tier-C unresolved-line estimate capability. If the two-pass
+      // AI-first interpretation is unavailable or returns no usable selections,
+      // continue with the existing application-owned estimate fallback rather
+      // than reporting a dead end while contextual SHISO can still finish.
       const fallbackBase = outcome.state !== undefined
         && phase4StateRef.current.recipeKey === outcome.state.recipeKey
         ? phase4StateRef.current
-        : outcome.state;
-      const fallback = outcome.ok && fallbackBase !== undefined
+        : outcome.state ?? phase4StateRef.current;
+      const fallback = fallbackBase !== undefined && fallbackBase.preview !== undefined
         ? await runUnresolvedNutrientEstimateFallback(fallbackBase, operationId)
         : null;
       const operation = intelligentOperationRef.current;
@@ -3854,13 +3859,17 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
         setStandingTransactionPending(null);
         return;
       }
-      const finalOutcome: IntelligentAnalysisOutcome = !outcome.ok
-        ? 'failed'
-        : fallback !== null
-          ? fallback.outcome
-          : outcome.stillNeedReview > 0
-            ? 'completed_partial'
-            : 'completed';
+      const fallbackEstablished = fallback !== null
+        && (fallback.outcome === 'completed' || fallback.outcome === 'completed_partial');
+      const finalOutcome: IntelligentAnalysisOutcome = fallbackEstablished
+        ? fallback.outcome
+        : !outcome.ok
+          ? 'failed'
+          : fallback !== null
+            ? fallback.outcome
+            : outcome.stillNeedReview > 0
+              ? 'completed_partial'
+              : 'completed';
       // Final authoritative publication: recompute the preview from the state
       // that actually holds the merged contributions. This closes the batched
       // apply_analysis/fallback race so Apply eligibility and Save see the same
@@ -3938,15 +3947,19 @@ export const AdvancedNutritionCard: React.FC<AdvancedNutritionCardProps> = ({
       operation.coverage = coverage;
       if (fallback?.message !== undefined) operation.fallbackMessage = fallback.message;
 
+      const primaryAnalysisMessage = !outcome.ok && fallbackEstablished
+        ? 'SHISO completed the remaining nutrition lines through the validated nutrient-estimate fallback.'
+        : outcome.message;
       const finalMessage = [
-        outcome.message,
+        primaryAnalysisMessage,
         fallback?.message,
         cookingMessage,
         intelligentCoverageText(coverage),
       ].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' ');
       const analyzable = finalOutcome !== 'failed' && finalOutcome !== 'cancelled' && finalOutcome !== 'superseded';
       const complete = finalOutcome === 'completed' && coverage.unresolved === 0 && coverage.partialKnown === 0;
-      const noUsableInterpretation = outcome.interpretedCount === 0
+      const noUsableInterpretation = !fallbackEstablished
+        && outcome.interpretedCount === 0
         && (fallback === null
           || fallback.outcome === 'estimate_unavailable'
           || fallback.outcome === 'no_defensible_estimate'

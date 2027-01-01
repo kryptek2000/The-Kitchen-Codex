@@ -105,6 +105,8 @@ import {
 interface CatalogAuthority {
   readonly metadata: ReviewCatalogMetadata;
   readonly entries: ReadonlyArray<RankableEntry>;
+  /** Bounded deterministic review memo keyed by parsed ingredient + limit. */
+  readonly reviewCache: Map<string, IngredientReviewResult>;
 }
 
 /**
@@ -351,7 +353,11 @@ export function createReviewCatalog(
   });
 
   // Establish the private, runtime-verifiable catalog authority capability.
-  registerCatalogAuthority(catalog, Object.freeze({ metadata, entries: frozenEntries }));
+  registerCatalogAuthority(catalog, Object.freeze({
+    metadata,
+    entries: frozenEntries,
+    reviewCache: new Map<string, IngredientReviewResult>(),
+  }));
 
   return { ok: true, catalog };
 }
@@ -463,6 +469,28 @@ export function reviewIngredient(
     );
   }
   const parsed = parsedResult.parsed;
+  const cacheAuthority = resolveCatalogAuthority(catalog);
+  const cacheKey = cacheAuthority === undefined
+    ? null
+    : canonicalStringify({
+        original_text: parsed.original_text,
+        line_ref: parsed.line_ref,
+        query: parsed.query,
+        count_noun: parsed.count_noun ?? null,
+        container: parsed.container ?? null,
+        limit,
+      });
+  if (cacheAuthority !== undefined && cacheKey !== null) {
+    const memo = cacheAuthority.reviewCache.get(cacheKey);
+    if (memo !== undefined) return memo;
+  }
+  const remember = (result: IngredientReviewResult): IngredientReviewResult => {
+    if (cacheAuthority !== undefined && cacheKey !== null) {
+      if (cacheAuthority.reviewCache.size >= 512) cacheAuthority.reviewCache.clear();
+      cacheAuthority.reviewCache.set(cacheKey, result);
+    }
+    return result;
+  };
 
   // Project descriptive parentheticals before normalization so preparation
   // words cannot become mandatory food identity. The original authored line is
@@ -547,19 +575,19 @@ export function reviewIngredient(
   if (exactCount === 1) {
     const exact = candidates.find((candidate) => candidate.match_class === 'exact_phrase');
     if (exact) {
-      return deepFreeze({
+      return remember(deepFreeze({
         ...common,
         outcome: 'matched_exact' as const,
         selected_fdc_id: exact.fdc_id,
-      });
+      }));
     }
   }
 
   if (exactCount > 1 || candidates.length > 0) {
-    return deepFreeze({ ...common, outcome: 'review_required' as const });
+    return remember(deepFreeze({ ...common, outcome: 'review_required' as const }));
   }
 
-  return deepFreeze({ ...common, outcome: 'unmatched' as const });
+  return remember(deepFreeze({ ...common, outcome: 'unmatched' as const }));
 }
 
 // ---------------------------------------------------------------------------

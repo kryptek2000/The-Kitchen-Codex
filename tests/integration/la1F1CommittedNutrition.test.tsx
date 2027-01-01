@@ -27,7 +27,10 @@ import {
 } from '../../src/application-ui/shisoEntryPoints';
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
 import type { SettingsAdapter } from '../../src/application/adapters/SettingsAdapter';
-import { resetShisoConversationPersistenceForTests } from '../../src/application/shisoConversationPersistence';
+import {
+  resetShisoConversationPersistenceForTests,
+  shisoConversationStorageKey,
+} from '../../src/application/shisoConversationPersistence';
 import { resetShisoConversationIndexForTests } from '../../src/application/shisoConversationIndex';
 import { SHISO_NUTRITION_HISTORY_SETTING } from '../../src/application/nutritionChangeHistory';
 import { createBrowserVaultAdapter } from '../../src/platform/browser';
@@ -444,7 +447,16 @@ const roots: string[] = [];
 
 async function mountApp(
   markdown = RECIPE_MARKDOWN,
-  options: { readonly failWrites?: boolean; readonly session?: typeof SESSION; readonly title?: string } = {},
+  options: {
+    readonly failWrites?: boolean;
+    readonly session?: typeof SESSION;
+    readonly title?: string;
+    readonly existingRootPath?: string;
+    readonly seedRecipeTranscript?: {
+      readonly messages: ReadonlyArray<{ readonly role: 'user' | 'assistant'; readonly text: string; readonly proposalCount?: number }>;
+      readonly findings: ReadonlyArray<{ readonly tool: string; readonly ok: boolean; readonly summary: string }>;
+    };
+  } = {},
 ): Promise<MountedApp> {
   const recipeTitle = options.title ?? 'Correction Fixture';
   window.localStorage.clear();
@@ -460,13 +472,35 @@ async function mountApp(
     imageAi: { mode: 'server_default' },
   });
   await hydrateAiSelections(settings);
-  const rootPath = await mkdtemp(join('/tmp', 'tkc-nut-intel-correction-'));
-  roots.push(rootPath);
+  const rootPath = options.existingRootPath
+    ?? await mkdtemp(join('/tmp', 'tkc-nut-intel-correction-'));
+  if (options.existingRootPath === undefined) roots.push(rootPath);
   const name = 'Disposable Correction Vault';
   const recipePath = join(rootPath, 'Recipes', 'Dinner', `${recipeTitle}.md`);
-  await mkdir(dirname(recipePath), { recursive: true });
-  await writeFile(recipePath, markdown, 'utf8');
-  await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll(recipeTitle, 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
+  if (options.existingRootPath === undefined) {
+    await mkdir(dirname(recipePath), { recursive: true });
+    await writeFile(recipePath, markdown, 'utf8');
+    await writeFile(join(dirname(recipePath), 'Neighbor.md'), markdown.replaceAll(recipeTitle, 'Neighbor').replace('servings: 2','servings: 4').replace('calories: 111','calories: 999'), 'utf8');
+  }
+  if (options.seedRecipeTranscript !== undefined) {
+    const identity = `Recipes/Dinner/${recipeTitle}.md`;
+    const conversationKey = `recipe:${identity}`;
+    const stored = {
+      version: 1,
+      conversationKey,
+      messages: options.seedRecipeTranscript.messages,
+      entries: options.seedRecipeTranscript.messages.map((message, index) => ({
+        key: `${message.role === 'user' ? 'u' : 'a'}${index + 1}`,
+        role: message.role,
+        text: message.text,
+        tools: [],
+      })),
+      findings: options.seedRecipeTranscript.findings,
+      nextSeq: options.seedRecipeTranscript.messages.length,
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    };
+    settingsValues.set(shisoConversationStorageKey(conversationKey), stored);
+  }
   const root = new DiskDirectoryHandle(name, rootPath, options.failWrites === true);
   (window as unknown as { showDirectoryPicker: () => Promise<DiskDirectoryHandle> }).showDirectoryPicker = async () => root;
 
@@ -1494,3 +1528,168 @@ it('mounted Wings: an omitted edible yield cannot persist the purchased mass as 
   }
   await record(app, 'wings-omitted-yield');
 }, 240000);
+
+// ---------------------------------------------------------------------------
+// NSR-01 — Sushi execution integrity, contextual follow-through, restart
+// ---------------------------------------------------------------------------
+
+const NSR01_MARKDOWN = `---
+title: "NSR-01 Skillet Fixture"
+tags:
+  - food/recipes
+category: Dinner
+cuisine: Test fixture
+servings: 2
+---
+# NSR-01 Skillet Fixture
+## Ingredients
+- [ ] 1 cup raw rice
+- [ ] 1 habanero pepper, stemmed, halved, and seeded
+- [ ] 2 tbsp fresh lime juice
+- [ ] 1 tbsp apple cider vinegar
+## Instructions
+1. Cook the rice and combine with the lime juice, vinegar, and habanero.
+`;
+
+it('NSR-01 mounted source-nutrition: SHISO applies the just-computed complete review, saves canonical Markdown, and reopens after restart', async () => {
+  const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
+  await prepare(app, true);
+
+  // Reopen the mounted Advanced Nutrition card and open SHISO from its
+  // "Ask Shiso" entry so shiso.source === 'nutrition' (the owner failure context).
+  fireEvent.click(await screen.findByRole('button', { name: /^(?:Generate Nutrition|Open (?:Saved|Working) Advanced Report)$/ }, limit));
+  try {
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, { timeout: 2000 });
+  } catch {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit / Re-analyze Nutrition' }, limit));
+    await screen.findByRole('dialog', { name: 'Advanced Nutrition' }, limit);
+  }
+  await waitFor(() => expect(app.current().canApplyNutritionReview).toBe(true), limit);
+  fireEvent.click(await screen.findByTestId('advanced-nutrition-ask-shiso'));
+  await screen.findByPlaceholderText('Ask Shiso…', {}, limit);
+
+  cycle(
+    tool('complete_nutrition'),
+    tool('apply_nutrition_review'),
+    tool('save_working_recipe'),
+    tool('get_nutrition_review', { include_ingredients: true }),
+    final,
+  );
+  await send('Analyze the nutrition for this recipe.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'complete_nutrition' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  const complete = observations.find((entry) => entry.tool === 'complete_nutrition');
+  expect(complete?.data).toMatchObject({ total_lines: 4, accounted: 4, remaining: 0 });
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'apply_nutrition_review' && entry.ok)).toBe(true),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'save_working_recipe' && entry.ok && entry.data?.saved === true)).toBe(true),
+    { timeout: 30000 },
+  );
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), { timeout: 30000 });
+  await waitFor(async () => expect(await readFile(app.recipePath, 'utf8')).toContain('codex_nutrition:'), { timeout: 30000 });
+
+  const markdown = await readFile(app.recipePath, 'utf8');
+  const readback = parseObsidianRecipeMarkdown(markdown, app.recipe.fileName, app.recipe.filePath) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    schema?: number;
+    status?: string;
+    sources?: readonly string[];
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    ai_contributions?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  expect(block?.schema).toBeGreaterThanOrEqual(5);
+  expect(block?.sources).toEqual(expect.arrayContaining(['usda_fdc', 'ai_estimate']));
+  expect(block?.ingredients).toHaveLength(1);
+  expect(block?.ai_contributions).toHaveLength(3);
+  expect(block?.unresolved).toHaveLength(0);
+  const persistedRefs = new Set([
+    ...(block?.ingredients ?? []).map((entry) => entry['line_ref']),
+    ...(block?.ai_contributions ?? []).map((entry) => entry['line_ref']),
+  ]);
+  expect(persistedRefs.size).toBe(4);
+  const savedReview = observations.filter((entry) => entry.tool === 'get_nutrition_review').at(-1)?.data;
+  expect(savedReview?.saved_nutrition?.state).toBe('saved');
+  expect(savedReview?.saved_nutrition?.coverage).toMatchObject({ total: 4, resolved: 4, source_backed: 1, ai_estimated: 3 });
+  const savedTotals = savedReview?.saved_nutrition?.totals?.entire_recipe;
+  expect(typeof savedTotals?.calories).toBe('number');
+  await record(app, 'nsr01-source-nutrition-saved');
+
+  // Complete application restart: unmount the React tree, discard in-memory
+  // conversation/runtime state, mount a new App on the SAME disposable Vault,
+  // and read the saved nutrition from the physical Markdown.
+  cleanup();
+  observations.length = 0;
+  resetShisoConversationPersistenceForTests();
+  resetShisoConversationIndexForTests();
+  const restarted = await mountApp(NSR01_MARKDOWN, {
+    existingRootPath: app.rootPath,
+    title: 'NSR-01 Skillet Fixture',
+  });
+  cycle(tool('get_nutrition_review', { include_ingredients: true }));
+  await send('Show the saved nutrition for this recipe.');
+  await waitFor(
+    () => expect(observations.some((entry) => entry.tool === 'get_nutrition_review')).toBe(true),
+    { timeout: 30000 },
+  );
+  const reopened = observations.find((entry) => entry.tool === 'get_nutrition_review')?.data;
+  expect(reopened?.saved_nutrition?.state).toBe('saved');
+  expect(reopened?.saved_nutrition?.current).toBe(true);
+  expect(reopened?.saved_nutrition?.coverage).toMatchObject({ total: 4, resolved: 4, source_backed: 1, ai_estimated: 3 });
+  expect(reopened?.saved_nutrition?.totals?.entire_recipe?.calories).toBe(savedTotals?.calories);
+  expect(parseObsidianRecipeMarkdown(await readFile(restarted.recipePath, 'utf8'), restarted.recipe.fileName, restarted.recipe.filePath).codexNutrition).toBeDefined();
+  await record(restarted, 'nsr01-source-nutrition-restarted');
+}, 240000);
+
+it('NSR-01 mounted contextual follow-up: a persisted completion claim over incomplete nutrition executes real tools even when the provider would only promise', async () => {
+  const app = await mountApp(NSR01_MARKDOWN, {
+    title: 'NSR-01 Skillet Fixture',
+    seedRecipeTranscript: {
+      messages: [
+        { role: 'user', text: 'resolve ingredient nutrition' },
+        {
+          role: 'assistant',
+          text: 'I completed a bounded source-first pass: 4 of 4 ingredient lines covered. Standing nutrition authority applied the reviewed result and the canonical Vault save confirmed persistence.',
+        },
+      ],
+      findings: [
+        { tool: 'complete_nutrition', ok: true, summary: 'Completed a bounded source-first nutrition pass. Nothing was applied or saved.' },
+        { tool: 'apply_nutrition_review', ok: true, summary: 'Nutrition was applied to the working recipe.' },
+        { tool: 'save_working_recipe', ok: true, summary: 'Saved the recipe with 1 recipe change.' },
+      ],
+    },
+  });
+  await prepare(app, true);
+  // If this fallback failed, the provider script would return only a promise
+  // and no tool observation would ever reach the server.
+  cycle({ kind: 'reply', text: 'I’ll check the current nutrition review and address what remains.' });
+  await send('its not fixed');
+  await waitFor(async () => expect(await readFile(app.recipePath, 'utf8')).toContain('codex_nutrition:'), { timeout: 30000 });
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), { timeout: 30000 });
+  await waitFor(
+    () => expect(document.body.textContent ?? '').toContain('canonical Vault save confirmed persistence'),
+    { timeout: 30000 },
+  );
+  expect(document.body.textContent ?? '').not.toContain('I’ll check the current nutrition review');
+  expect(observations.filter((entry) => entry.tool === 'complete_nutrition')).toHaveLength(0);
+
+  const readback = parseObsidianRecipeMarkdown(
+    await readFile(app.recipePath, 'utf8'),
+    app.recipe.fileName,
+    app.recipe.filePath,
+  ) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    ai_contributions?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  expect(block?.ingredients).toHaveLength(1);
+  expect(block?.ai_contributions).toHaveLength(3);
+  expect(block?.unresolved).toHaveLength(0);
+  await record(app, 'nsr01-contextual-followup-saved');
+}, 180000);

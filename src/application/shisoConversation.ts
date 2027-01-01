@@ -40,7 +40,7 @@ import {
 
 import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
-import { executeShisoTool, type ShisoToolContext } from './shisoTools';
+import { executeShisoTool, nutritionContinuationPending, type ShisoToolContext } from './shisoTools';
 import { executeKitchenTask } from './shisoKitchenTask';
 import {
   autonomousScopesForTask,
@@ -298,6 +298,57 @@ function exactCorrectionIntents(
 }
 
 /** Estimate requests go to the nutrition owner directly, never the recipe-edit model path. */
+const NUTRITION_WORK_FINDING_TOOLS: ReadonlySet<string> = new Set([
+  'complete_nutrition',
+  'run_nutrition_analysis',
+  'get_nutrition_review',
+  'investigate_unresolved_ingredients',
+  'select_usda_nutrition_source',
+  'apply_nutrition_review',
+  'correct_nutrition_ingredient',
+  'apply_nutrition_corrections',
+  'set_cooking_adjustment',
+]);
+
+/** True when assistant prose promises future work rather than reporting a result. */
+function assistantPromisesFollowUp(text: string): boolean {
+  const normalized = text.replace(/[’']/g, "'");
+  if (/\b(?:i will not|i won't|will not|do not promise)\b/i.test(normalized)) return false;
+  return /\b(?:i(?:'ll| will)|i am going to|i'm going to|let me|going to (?:check|investigate|fix|resolve|review|complete|try|address)|will (?:check|investigate|fix|resolve|review|complete|try|address)|working on|next,? i)\b/i.test(normalized);
+}
+
+/**
+ * NSR-01: detect a contextual follow-up to an unfinished nutrition task from
+ * conversation findings + live application state, without routing on a fixed
+ * list of conversational phrases. A past promise to investigate or a past
+ * completion/persistence claim is accepted as a continuation request ONLY when
+ * the live saved/working nutrition state proves the task is still unfinished.
+ */
+function isUnfinishedNutritionContinuation(
+  state: ShisoConversationState,
+  toolContext: ShisoToolContext,
+  message: string,
+): boolean {
+  const hasNutritionWork = state.findings.some((finding) => NUTRITION_WORK_FINDING_TOOLS.has(finding.tool));
+  if (!hasNutritionWork) return false;
+  const lastAssistant = lastAssistantText(state);
+  if (!/\b(?:nutrition|nutrient|ingredient|calorie|macro|review|recipe|resolved|unresolved|unmatched|lines?)\b/i.test(lastAssistant)) return false;
+  const promisesFollowUp = assistantPromisesFollowUp(lastAssistant);
+  const claimsCompletion = /\b(?:resolved|completed|applied|saved|persisted|confirmed persistence|accounted for|fixed)\b/i.test(lastAssistant);
+  if (!promisesFollowUp && !claimsCompletion) return false;
+  if (classifySaveIntent(message).authorized || requestsAffirmativeNutritionApply(message)) return false;
+  if (exactCorrectionIntents(message, { recipe: toolContext.recipe }).length > 0) return false;
+  if (classifyRecipeDiscoveryIntent(message).requested) return false;
+  if (toolContext.recipe !== null) {
+    const planned = planDeterministicIngredientEdit({
+      userMessage: message,
+      ingredients: toolContext.recipe.ingredients,
+    });
+    if (planned.ok === true) return false;
+  }
+  return nutritionContinuationPending(toolContext).pending;
+}
+
 function requestsEstimatedNutrition(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
   return (
@@ -621,6 +672,19 @@ function cookingRelevantTargets(
   });
   const refs = new Set(candidates.map((candidate) => candidate.line_ref));
   return Object.freeze(targets.filter((target) => refs.has(target.line_ref)));
+}
+
+function dedupeNutritionStatusSentences(text: string): string {
+  let output = text.replace(/\s+/g, ' ').trim();
+  let previous = '';
+  while (previous !== output) {
+    previous = output;
+    output = output.replace(
+      /(Nothing was applied or saved\.)(?:\s*Nothing was applied or saved\.)+/gi,
+      '$1',
+    );
+  }
+  return output;
 }
 
 function cookingClarificationMessage(
@@ -1022,7 +1086,9 @@ async function ensureNutritionReviewForInvestigation(
   toolContext: ShisoToolContext,
   signal?: AbortSignal,
 ): Promise<NutritionInitResult> {
-  if (toolContext.nutrition !== null) return { ok: true, tools: [], message: null };
+  if (toolContext.nutrition !== null && toolContext.preferIndependentNutritionOwner !== true) {
+    return { ok: true, tools: [], message: null };
+  }
   const tools: string[] = [];
   if (toolContext.session === null) {
     if (toolContext.loadBundle === undefined) {
@@ -1040,6 +1106,7 @@ async function ensureNutritionReviewForInvestigation(
     return { ok: false, tools, message: 'The authenticated USDA catalogue is not available.' };
   }
   if (toolContext.runAnalysis === undefined) {
+    if (toolContext.nutrition !== null) return { ok: true, tools: [], message: null };
     return { ok: false, tools, message: 'The application-owned nutrition analysis is not available for this recipe.' };
   }
   let outcome;
@@ -1051,6 +1118,7 @@ async function ensureNutritionReviewForInvestigation(
   tools.push('run_nutrition_analysis');
   if (signal?.aborted) return { ok: false, tools, message: 'The nutrition investigation was cancelled.' };
   if (!outcome.ok) {
+    if (toolContext.nutrition !== null) return { ok: true, tools, message: null };
     return { ok: false, tools, message: outcome.message ?? 'The application-owned nutrition analysis could not be initialized.' };
   }
   // The owner may publish the review from a React effect. Wait one event-loop
@@ -2481,7 +2549,15 @@ export async function runShisoConversationTurn(
     let cookingEstimateMessage = '';
     let cookingProgress: CookingRetentionProgress | null = null;
     if (result.ok && !requiresAlternativeChoice && cookingTargets.length > 0) {
-      if (requestsCookingRetentionEstimate(trimmed)) {
+      const estimateRefused = /\b(?:do not|don't|dont|without)\b.{0,30}\b(?:estimate|guess)\b/i.test(trimmed);
+      // NSR-01: under the owner's standing Vault nutrition authorization, use
+      // the existing disclosed culinary-estimate capability rather than stalling
+      // every cooking-medium line for repetitive per-ingredient approval.
+      const standingEstimateAuthorized =
+        deps.nutritionAuthority?.enabled === true &&
+        !turnRestrictions.restricted &&
+        !estimateRefused;
+      if (requestsCookingRetentionEstimate(trimmed) || standingEstimateAuthorized) {
         cookingProgress = await applyCookingRetentionEstimate(deps.toolContext, eligibleCookingTargets, turnRestrictions, deps.signal);
         if (cookingProgress.responded) {
           cookingEstimateMessage = cookingProgress.message;
@@ -2507,7 +2583,7 @@ export async function runShisoConversationTurn(
     let persistenceMessage = requiresAlternativeChoice
       ? `${selectedProgress}${pendingQuestion ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`
       : requiresCookingChoice
-        ? `${selectedProgress}${cookingClarificationText} Nothing was applied or saved.`
+        ? `${selectedProgress}${cookingClarificationText}`
         : (turnRestrictions.readOnly || turnRestrictions.prohibitWorkingReviewMutation)
           ? 'Read-only instruction honored: the active nutrition review, recipe, and Vault were not changed; nothing was applied or saved.'
           : culinaryProgress.selected > 0
@@ -2582,13 +2658,14 @@ export async function runShisoConversationTurn(
           `${cookingEstimateMessage ? `${cookingEstimateMessage} ` : ''}` +
           persistenceMessage
       : `${summary} No ingredient edits or saves were made.`;
+    const normalizedMessage = dedupeNutritionStatusSentences(message);
     const nextState = result.ok
-      ? recordFinding(appendShisoMessage(shortcutState, { role: 'assistant', text: message, proposalCount: 0 }), { tool: result.tool, ok: true, summary: result.summary })
-      : appendShisoMessage(shortcutState, { role: 'assistant', text: message, proposalCount: 0 });
+      ? recordFinding(appendShisoMessage(shortcutState, { role: 'assistant', text: normalizedMessage, proposalCount: 0 }), { tool: result.tool, ok: true, summary: result.summary })
+      : appendShisoMessage(shortcutState, { role: 'assistant', text: normalizedMessage, proposalCount: 0 });
     return {
       ok: true,
       state: nextState,
-      message,
+      message: normalizedMessage,
       status: null,
       toolsUsed: Object.freeze(shortcutTools) as readonly string[],
     };
@@ -3832,6 +3909,193 @@ export async function runShisoConversationTurn(
     if (activeRecipeDiscoveryObjective !== null) {
       const workflowOutcome = await completeRecipeDiscoveryWorkflow();
       if (workflowOutcome !== null) return workflowOutcome;
+    }
+
+    // NSR-01: a contextual follow-up to an unfinished nutrition task must not
+    // end as a promise-only reply. When the model answers with future-work
+    // prose and executes no mutation, run the EXISTING source-first completion
+    // and the existing standing-authority Apply/Save transaction here instead
+    // of promising it to the owner. The provider cannot widen authority: only
+    // the application ports, turn restrictions, and standing grant decide.
+    const nutritionFollowThroughEligible =
+      !turnRestrictions.restricted &&
+      !attempts.some((attempt) =>
+        attempt.tool === 'complete_nutrition'
+        || attempt.tool === 'apply_nutrition_review'
+        || attempt.tool === 'save_working_recipe'
+        || attempt.tool === 'apply_nutrition_corrections'
+        || attempt.tool === 'correct_nutrition_ingredient'
+        || attempt.tool === 'set_cooking_adjustment'
+      )
+      && typeof turn.text === 'string'
+      && assistantPromisesFollowUp(turn.text)
+      && isUnfinishedNutritionContinuation(state, deps.toolContext, trimmed);
+    if (nutritionFollowThroughEligible) {
+      const followTools: string[] = [];
+      const followFindings: ShisoCollectedFinding[] = [];
+      const finishFollowThrough = (message: string): ShisoTurnOutcome => {
+        let next = working;
+        for (const finding of followFindings) next = recordFinding(next, finding);
+        const normalized = dedupeNutritionStatusSentences(message);
+        next = appendShisoMessage(next, { role: 'assistant', text: normalized, proposalCount: 0 });
+        return {
+          ok: true,
+          state: next,
+          message: normalized,
+          status: null,
+          toolsUsed: Object.freeze([...followTools]) as readonly string[],
+        };
+      };
+      const progress = await tryCulinaryIdentityProgress(deps.toolContext, deps.signal);
+      followTools.push(...progress.tools);
+      if (deps.signal?.aborted) return cancelled(working, followTools);
+      if (progress.investigation?.ok) {
+        followFindings.push({ tool: progress.investigation.tool, ok: true, summary: progress.investigation.summary });
+      }
+      const onlyUserChoices = progress.pending.length > 0
+        && progress.pending.every((choice) => choice['kind'] !== 'measurement');
+      if (onlyUserChoices) {
+        const question = nutritionPendingQuestion(progress.pending);
+        return finishFollowThrough(`I examined ${progress.pending.length} unresolved ingredient line(s). ${question ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`);
+      }
+      let completion: ShisoObservation;
+      try {
+        completion = await executeShisoTool({ tool: 'complete_nutrition' }, deps.toolContext, deps.signal);
+      } catch {
+        completion = { ok: false, tool: 'complete_nutrition', code: 'unsupported', message: 'Nutrition completion could not be run.' };
+      }
+      if (
+        completion.ok === false
+        && (completion.code === 'no_nutrition_review' || completion.code === 'analysis_unavailable')
+        && deps.toolContext.runAnalysis !== undefined
+      ) {
+        try {
+          const refreshed = await deps.toolContext.runAnalysis(deps.signal);
+          if (refreshed.ok) {
+            followTools.push('run_nutrition_analysis');
+            completion = await executeShisoTool({ tool: 'complete_nutrition' }, deps.toolContext, deps.signal);
+          }
+        } catch {
+          // Preserve the original bounded failure below.
+        }
+      }
+      if (deps.signal?.aborted) return cancelled(working, followTools);
+      followTools.push('complete_nutrition');
+      if (!completion.ok) {
+        const failureMessage = (completion as Extract<ShisoObservation, { ok: false }>).message;
+        followFindings.push({ tool: completion.tool, ok: false, summary: failureMessage });
+        return finishFollowThrough(`${failureMessage} No ingredient edits or saves were made.`);
+      }
+      followFindings.push({ tool: completion.tool, ok: true, summary: completion.summary });
+      const data = completion.data;
+      const remaining = typeof data['remaining'] === 'number' ? data['remaining'] : 0;
+      const notes = Array.isArray(data['notes'])
+        ? data['notes'].filter((note): note is string => typeof note === 'string').slice(0, 3)
+        : [];
+      const remainingRefs = new Set<string>();
+      if (Array.isArray(data['remaining_line_refs'])) {
+        for (const ref of data['remaining_line_refs']) if (typeof ref === 'string' && ref.length > 0) remainingRefs.add(ref);
+      }
+      const postCompletionPending = remainingRefs.size > 0
+        ? progress.pending.filter((choice) => {
+            const ref = choice['line_ref'];
+            return typeof ref !== 'string' || remainingRefs.has(ref);
+          })
+        : remaining === 0
+          ? []
+          : progress.pending;
+      const pendingQuestion = nutritionPendingQuestion(postCompletionPending);
+      const requiresAlternativeChoice = (Array.isArray(data['alternative_scenarios'])
+        && data['alternative_scenarios'].some((scenario) =>
+          scenario !== null && typeof scenario === 'object' && !Array.isArray(scenario)
+          && (scenario as Record<string, unknown>)['definitive_choice_required'] === true
+        )) || postCompletionPending.length > 0;
+      let requiresCookingChoice = false;
+      let cookingClarification = '';
+      let cookingMessage = '';
+      if (!requiresAlternativeChoice) {
+        const eligibleCookingTargets = eligibleResolvedCookingTargets(deps.toolContext);
+        const cookingTargets = cookingRelevantTargets(deps.toolContext, eligibleCookingTargets);
+        if (eligibleCookingTargets.length > 0 && cookingTargets.length > 0) {
+          const estimateRefused = /\b(?:do not|don't|dont|without)\b.{0,30}\b(?:estimate|guess)\b/i.test(trimmed);
+          const standingEstimateAuthorized =
+            deps.nutritionAuthority?.enabled === true
+            && !turnRestrictions.restricted
+            && !estimateRefused;
+          if (requestsCookingRetentionEstimate(trimmed) || standingEstimateAuthorized) {
+            const cookingProgress = await applyCookingRetentionEstimate(
+              deps.toolContext,
+              eligibleCookingTargets,
+              turnRestrictions,
+              deps.signal,
+            );
+            followTools.push(...cookingProgress.toolsUsed);
+            for (const observation of cookingProgress.observations) {
+              if (observation.ok) {
+                followFindings.push({ tool: observation.tool, ok: true, summary: observation.summary });
+              }
+            }
+            if (deps.signal?.aborted) return cancelled(working, followTools);
+            if (cookingProgress.responded) cookingMessage = cookingProgress.message;
+            else {
+              requiresCookingChoice = true;
+              cookingClarification = cookingClarificationMessage(cookingTargets);
+            }
+          } else {
+            requiresCookingChoice = true;
+            cookingClarification = cookingClarificationMessage(cookingTargets);
+          }
+        }
+      }
+      const calculatedSummary = completion.summary.replace(/\s*Nothing was applied or saved\.\s*$/i, '').trim();
+      let persistenceMessage = requiresAlternativeChoice
+        ? `${pendingQuestion ?? 'I still need one or more ingredient choices.'} Nothing was applied or saved.`
+        : requiresCookingChoice
+          ? cookingClarification
+          : 'Calculated only: the prepared contributions remain in the UNSAVED Advanced Nutrition review. Nothing was applied or saved.';
+      const saveIntent = classifySaveIntent(trimmed);
+      const standingSave = deps.nutritionAuthority?.enabled === true;
+      const reviewMutationBlocked = turnRestrictions.readOnly || turnRestrictions.prohibitWorkingReviewMutation;
+      const applyBlocked = reviewMutationBlocked || turnRestrictions.prohibitApply || turnRestrictions.prohibitRecipeMutation;
+      const saveBlocked = turnRestrictions.readOnly || turnRestrictions.prohibitSave || turnRestrictions.prohibitRecipeMutation || turnRestrictions.prohibitApply;
+      if (
+        !requiresAlternativeChoice
+        && !requiresCookingChoice
+        && standingSave
+        && saveIntent.reason !== 'save_negated'
+        && !applyBlocked
+      ) {
+        followTools.push('apply_nutrition_review');
+        const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, deps.toolContext, deps.signal);
+        const appliedSummary = applied.ok ? applied.summary : (applied as Extract<ShisoObservation, { ok: false }>).message;
+        followFindings.push({ tool: applied.tool, ok: applied.ok, summary: appliedSummary });
+        if (applied.ok) {
+          if (!saveBlocked) {
+            followTools.push('save_working_recipe');
+            const saved = await executeShisoTool({ tool: 'save_working_recipe' }, deps.toolContext, deps.signal);
+            const savedSummary = saved.ok ? saved.summary : (saved as Extract<ShisoObservation, { ok: false }>).message;
+            followFindings.push({ tool: saved.tool, ok: saved.ok, summary: savedSummary });
+            persistenceMessage = saved.ok && saved.data['saved'] === true
+              ? 'Standing nutrition authority applied the reviewed result and the canonical Vault save confirmed persistence.'
+              : `The review was applied to the working recipe, but Vault persistence was not confirmed: ${savedSummary}`;
+          } else {
+            persistenceMessage = 'The reviewed result was applied to the working recipe; Vault save is prohibited by the current instruction. Nothing was saved.';
+          }
+        } else {
+          persistenceMessage = `The application could not apply this review: ${appliedSummary} Nothing was saved.`;
+        }
+      } else if (reviewMutationBlocked || applyBlocked) {
+        persistenceMessage = 'Read-only instruction honored: the active nutrition review, recipe, and Vault were not changed; nothing was applied or saved.';
+      }
+      if (deps.signal?.aborted) return cancelled(working, followTools);
+      const message = [
+        calculatedSummary,
+        remaining > 0 ? `${remaining} line(s) still need attention.` : '',
+        notes.length > 0 ? `Notes: ${notes.join(' ')}` : '',
+        cookingMessage,
+        persistenceMessage,
+      ].filter((part) => part.length > 0).join(' ');
+      return finishFollowThrough(message);
     }
 
     // A model cannot override the observed correction outcome with a success claim.

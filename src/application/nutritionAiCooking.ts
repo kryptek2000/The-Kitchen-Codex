@@ -360,18 +360,32 @@ export function selectCookingRetentionCandidateTargets(args: {
 }): Readonly<Array<LocalCookingProposalTarget>> {
   if (args.recipe === null || args.recipe === undefined) return Object.freeze([]);
   const instructions = args.recipe.instructions.map((step) => step.text).join(' ').toLowerCase();
-  const hasCookingContext = /\b(?:fry|frying|fried|deep[- ]?fr|shallow[- ]?fr|pan[- ]?fr|fryer|temperature|375|350|360|marinade|marinating|marinate|dredg(?:e|ed|ing)?|breading|battered|coated|discard(?:ed|ing)?\s+(?:the\s+)?marinade)\b/.test(instructions);
-  const hasExplicitCookingLine = args.targets.some((target) =>
+  // NSR-01: distinguish an INCORPORATED cooking fat (oil whisked into a dressing,
+  // or added to a sauté pan whose sauce/ingredients stay in the dish) from a
+  // genuine cooking medium whose retained quantity is materially uncertain
+  // (deep/shallow/pan frying, explicit frying oil, draining oil, or a discarded
+  // marinade). A bare oven temperature (350/375) no longer makes every oil in a
+  // baked or sautéed recipe look like an unresolved frying medium.
+  const deepOrShallowFryingContext =
+    /\b(?:deep[- ]?fr(?:y|ying|ied)|shallow[- ]?fr(?:y|ying|ied)|pan[- ]?fr(?:y|ying|ied)|fryer|\bfry\b|\bfrying\b|frying\s+oil|for\s+frying|drain(?:ed|ing)?\s+(?:on|well)\b|paper\s+towel|discard(?:ed|ing)?\s+(?:the\s+)?(?:oil|fat|frying))/i.test(instructions);
+  const hasExplicitFryingLine = args.targets.some((target) =>
     /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr(?:y|ying)|shallow[- ]?fr(?:y|ying)|depth\s+in\s+the)\b/i.test(target.original_text)
   );
-  if (!hasCookingContext && !hasExplicitCookingLine) return Object.freeze([]);
+  const marinatingContext = /\b(?:marinade|marinating|marinate)\b/i.test(instructions);
   const discardMarinadeContext = /\b(?:discard(?:ed|ing)?|throw\s+away)\s+(?:the\s+)?marinade\b|\bdrain\s+(?:and\s+)?discard\s+(?:the\s+)?marinade\b/.test(instructions);
   const coatingContext = /\b(?:dredg(?:e|ed|ing)?|bread(?:ed|ing)?|coat(?:ed|ing)?|batter(?:ed)?)\b/.test(instructions);
+  const hasCookingContext =
+    deepOrShallowFryingContext || hasExplicitFryingLine || marinatingContext || discardMarinadeContext || coatingContext;
+  if (!hasCookingContext) return Object.freeze([]);
   return Object.freeze(args.targets.filter((target) => {
     const text = `${target.original_text} ${target.source_description ?? ''}`.toLowerCase();
-    if (/\b(?:oil|shortening|lard|ghee|frying fat)\b/.test(text)) return true;
+    const isOilOrFat = /\b(?:oil|shortening|lard|ghee|frying fat)\b/.test(text);
+    const explicitFrying = /\b(?:for\s+frying|frying\s+oil|deep[- ]?fr|shallow[- ]?fr|depth\s+in\s+the)\b/.test(text);
+    if (isOilOrFat || explicitFrying) {
+      return deepOrShallowFryingContext || explicitFrying ||
+        (discardMarinadeContext && /\bmarinade\b/.test(text));
+    }
     if (/\bmarinade\b/.test(text)) return true;
-    if (/\b(?:for\s+frying|frying\s+oil|deep[- ]?fr|shallow[- ]?fr|depth\s+in\s+the)\b/.test(text)) return true;
     if (discardMarinadeContext && /\b(?:buttermilk|soy sauce|tamari|vinegar|yogurt|wine|beer|juice|lemon|lime)\b/.test(text)) return true;
     if (coatingContext && /\b(?:flour|cornmeal|breadcrumbs?|panko|starch|breading|dredging)\b/.test(text)) return true;
     return false;

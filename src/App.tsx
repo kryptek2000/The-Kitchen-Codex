@@ -1002,6 +1002,10 @@ export default function App({
     recipe: NonNullable<ShisoToolContext['recipe']>,
     session: import('./core/nutritionV2/phase4').AdvancedNutritionSession,
     signal?: AbortSignal,
+    seed?: {
+      readonly recipe: import('./types').ObsidianRecipe;
+      readonly state: import('./core/nutritionV2/phase4').Phase4State;
+    },
   ): Promise<ShisoAnalysisOutcome> => {
     if (signal?.aborted) {
       return {
@@ -1026,7 +1030,11 @@ export default function App({
       if (existing !== null && sameCanonicalRecipeIdentity(existing.recipe, selectedOwner)) {
         return existing.analyze(signal);
       }
-      const controller = createShisoNutritionReviewController(selectedOwner, session, undefined, selectedOwner.codexNutrition);
+      const matchingSeed = seed !== undefined
+        && sameCanonicalRecipeIdentity(seed.recipe, selectedOwner)
+        ? { state: seed.state }
+        : undefined;
+      const controller = createShisoNutritionReviewController(selectedOwner, session, matchingSeed, selectedOwner.codexNutrition);
       if (controller !== null) {
         shisoNutritionReviewRef.current = controller;
         return controller.analyze(signal);

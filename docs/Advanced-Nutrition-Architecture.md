@@ -88,6 +88,75 @@ evidence/authority rules, privacy constraints, and the phased roadmap.
 
 ---
 
+## NSR-01 — Nutrition & SHISO Flagship Reliability (development candidate, December 31, 2026)
+
+This section records the NSR-01 implementation candidate on branch
+`feat/nsr01-nutrition-shiso-flagship-reliability` based on accepted main
+`0f345dc9d35eec49c0e92c66698ffed62be3cba5` (source tree
+`dd9595da150d34318deee0d18ca9b710401f325a`). It is **not merged, installed,
+deployed or released**; it is automated/scripted verification only until
+independent audit, controlled installation and live configured-provider
+acceptance are performed.
+
+### Reproduced owner failures and architectural repairs
+
+- **Sushi execution integrity.** SHISO from an open Advanced Nutrition card
+  could accept `complete_nutrition` contributions into the card's asynchronous
+  React reducer and then immediately read the pre-completion card snapshot for
+  `apply_nutrition_review`, saving a stale partial block while reporting the
+  completed count. SHISO now activates and drives one synchronous
+  application-owned review controller for every turn (seeded with the card's
+  current compatible state). Its reads, source selections, cooking adjustments
+  and Apply all use that same owner, so a completed review cannot be split
+  across two revisions mid-turn. The canonical Phase 5 Apply authorization,
+  save authorization and readback verification remain unchanged.
+- **Cajun Chicken Alfredo Analyze-vs-SHISO inconsistency.** Analyze with SHISO
+  no longer stops at a failed or unusable AI-first interpretation when the
+  validated Tier-C unresolved-line estimate port is available; it continues
+  through the same bounded estimate fallback used by contextual SHISO. Generic
+  cooking-retention candidate selection now flags oil/fat only for genuine
+  frying or discarded cooking-media contexts, not an oven temperature or a dry
+  dredge over incorporated sauté oil; discarded marinade and coating
+  uncertainty remain. Standing nutrition authority may auto-run the existing
+  disclosed cooking estimate unless the owner explicitly refuses estimation.
+  Repeated status sentences are deduplicated.
+- **SHISO contextual follow-through.** A promise-only model reply to a follow-up
+  while verified conversation findings and the live saved/working nutrition
+  state prove the task is still unfinished now triggers the existing
+  source-first completion and standing-authority Apply/Save transaction after
+  the model reply instead of returning the promise. Detection is state-based
+  (findings + live pending state + promise-only model prose), not a user
+  phrase list, and excludes explicit deterministic edits, new discovery
+  intents, save-only commands and restricted turns.
+- **General ingredient intelligence (no recipe-specific exceptions).** Query
+  projection strips trailing preparation/serving clauses; `raw` and
+  `uncooked` are equivalent state tokens; `unseasoned` is an optional
+  refinement; bounded culinary aliases cover Japanese/sushi short-grain rice,
+  nori/seaweed, and English cucumber. `rankCandidates` uses a lazily built
+  deterministic anchor inverted index keyed by exact morphological/state token
+  equivalence, preserving ranking semantics while avoiding full-catalog scans
+  per ingredient line. `reviewIngredient` uses a bounded per-catalog memo keyed
+  by parsed ingredient **including `line_ref`** (review digests are line-bound
+  and must never be shared across lines).
+- **Persistence and restart evidence.** Nutrition-bearing saves continue to
+  verify the physical Markdown canonical `codex_nutrition` block before
+  reporting success; new disposable-Vault integration coverage proves a
+  complete review survives canonical save, full App unmount/remount on the same
+  Vault (restart hydration), reopen, and saved-report totals. Existing
+  do-not-save, revocation, failure and stale-revision tests remain enforced.
+
+### Remaining acceptance requirements
+
+Automated synthetic/scripted tests do **not** prove live configured-provider
+behavior. Before merge/installation, run the live-provider acceptance procedure
+in the implementation report on a disposable Vault with the owner's configured
+provider: contextual Sushi completion/apply/save/reopen, Alfredo Analyze and
+contextual SHISO convergence, promise-only follow-up repair, and
+do-not-save/revocation refusal. Preserve private Vault recipes read-only; never
+execute against production credentials or mutate personal recipes.
+
+---
+
 ## Authoritative product correction — November 21, 2026 — Nutrition Product Alignment
 
 This dated section is the CURRENT product contract and supersedes conflicting

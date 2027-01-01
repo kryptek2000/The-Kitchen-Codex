@@ -169,7 +169,7 @@ import {
   type ShisoStoredCreationDraft,
 } from '../application/shisoCreationDraftPersistence';
 import { shisoConversationContextKeyFor } from '../application/shisoConversationIdentity';
-import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4';
+import type { AdvancedNutritionSession, Phase4State } from '../core/nutritionV2/phase4';
 import type { LiveRowState } from '../core/nutritionV2/phase4/liveRow';
 import type { Phase4Row } from '../core/nutritionV2/phase4';
 import { validateAiNutrientContributions, sumAiNutrientContributions } from '../core/nutritionV2/aiContribution';
@@ -422,6 +422,10 @@ export interface ShisoModalProps {
     recipe: NonNullable<ShisoToolContext['recipe']>,
     session: AdvancedNutritionSession,
     signal?: AbortSignal,
+    seed?: {
+      readonly recipe: import('../types').ObsidianRecipe;
+      readonly state: Phase4State;
+    },
   ) => Promise<import('../core/shiso/protocol').ShisoAnalysisOutcome>;
   /** F3. General-chat review owner, backed by the same Phase 4 state as the card. */
   readonly getIndependentNutritionSnapshot?: () => ShisoNutritionSnapshot | null;
@@ -3357,6 +3361,7 @@ export function ShisoModal({
   const workingCopyUnsaved = shiso.workingRecipe !== null && shiso.workingRecipe.unsaved;
   const toolContext = useMemo<ShisoToolContext>(
     () => ({
+      preferIndependentNutritionOwner: runIndependentNutritionAnalysis !== undefined,
       vault: vaultCapabilities,
       kitchen,
       onVaultRecipeSelected,
@@ -3445,29 +3450,27 @@ export function ShisoModal({
       // manual modal open.
       runAnalysis: async (signal) => {
         if (draftForTools !== null) return draftCapabilities.analyze(signal);
-        const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
-        // A registered card is not necessarily the ACTIVE review. The card
-        // owns the visible nutrition surface and any unsaved working revision;
-        // canonical recipe/global/create chat uses the independent review,
-        // whose state is synchronous within the turn.
-        const cardOwnsRevision = shiso.source === 'nutrition' || workingCopyUnsaved;
-        if (
-          !correctionOwnsReview &&
-          shisoRef.current.canRunAnalysis &&
-          nutritionSession !== null &&
-          cardOwnsRevision
-        ) {
-          activateIndependentReview(false);
-          return shisoRef.current.runAnalysis();
-        }
         const currentRecipe = currentToolRecipe();
+        // NSR-01: one synchronous application-owned nutrition review is the
+        // authority for every SHISO turn, including when the visible card is
+        // open. The mounted card's reducer state can lag behind an accepted
+        // contribution within the same turn; driving Apply from that stale
+        // React snapshot produced a verified save of the pre-completion
+        // (5/15) block while the reply reported 15/15. Seed the synchronous
+        // owner from the card's current state so reviewed selections survive.
         if (
           runIndependentNutritionAnalysis !== undefined &&
           currentRecipe !== null &&
           liveNutritionSessionRef.current !== null
         ) {
           activateIndependentReview(true);
-          return runIndependentNutritionAnalysis(currentRecipe, liveNutritionSessionRef.current, signal);
+          const cardReview = shiso.getNutritionReviewState?.() ?? null;
+          return runIndependentNutritionAnalysis(
+            currentRecipe,
+            liveNutritionSessionRef.current,
+            signal,
+            cardReview ?? undefined,
+          );
         }
         activateIndependentReview(false);
         return shisoRef.current.runAnalysis();
@@ -3574,11 +3577,12 @@ export function ShisoModal({
         // the card remains registered. Prefer the independent owner when it is
         // active, or when a pending correction already owns the revision.
         if (independentReviewActiveRef.current || correctionOwnsReview) {
-          const independentAccepted = independentReview !== null && independentReview !== undefined
+          // Once the synchronous owner is active for this turn, a rejection is
+          // authoritative. Falling through to the mounted card here would split
+          // one nutrition revision across two owners again.
+          return independentReview !== null && independentReview !== undefined
             ? acceptIndependentNutrition?.(contributions, supplements) ?? false
             : false;
-          if (independentAccepted) return true;
-          if (correctionOwnsReview) return false;
         }
         // Try the active card review first; an applier whose dialog has closed
         // may return false without mutating anything. The independent review
@@ -3637,9 +3641,11 @@ export function ShisoModal({
         // owner is the mounted card. Recipe/global/create chat must use the
         // independent review, whose state is synchronous within the turn, so a
         // later tool in the SAME turn never reads a stale published snapshot.
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition')
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionSourceSelection === undefined) return undefined;
         return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionSourceSelection']>>[0]) => {
           let result;
@@ -3678,9 +3684,12 @@ export function ShisoModal({
       get applyNutritionCookingAdjustment() {
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingAdjustment;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingAdjustment === undefined) {
           return undefined;
         }
@@ -3729,9 +3738,12 @@ export function ShisoModal({
       get applyNutritionCookingBatch() {
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingBatch;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingBatch === undefined) {
           return undefined;
         }
@@ -3780,9 +3792,12 @@ export function ShisoModal({
       get proposeNutritionCookingRetention() {
         const cardOwnerAvailable = shisoRef.current.canRequestNutritionCookingProposals;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && requestIndependentNutritionCookingProposals === undefined) {
           return undefined;
         }
@@ -3856,10 +3871,9 @@ export function ShisoModal({
           const correctionOwnsReview = hasPendingNutritionCorrection?.() === true
             && applyIndependentNutritionReview !== undefined;
           const independentReview = getIndependentNutritionSnapshot?.() ?? null;
-          const preferIndependent = !workingCopyUnsaved
-            && shiso.source !== 'nutrition'
-            && independentReview !== null
-            && applyIndependentNutritionReview !== undefined;
+          const preferIndependent = independentReview !== null
+            && applyIndependentNutritionReview !== undefined
+            && (independentReviewActiveRef.current || !workingCopyUnsaved);
           let result: ShisoNutritionReviewApplyResult = correctionOwnsReview || preferIndependent
             ? await applyIndependentNutritionReview!()
             : cardOwnerAvailable

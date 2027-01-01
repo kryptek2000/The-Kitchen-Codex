@@ -317,6 +317,13 @@ export interface ShisoToolContext {
    * open, and SHISO says so instead of simulating a result.
    */
   readonly runAnalysis?: ((signal?: AbortSignal) => Promise<ShisoAnalysisOutcome>) | undefined;
+  /**
+   * NSR-01: when the shell owns a synchronous independent SHISO nutrition
+   * review controller, SHISO must initialize/use that single authoritative
+   * owner for every nutrition mutation instead of the mounted card's
+   * React-lagged reducer state.
+   */
+  readonly preferIndependentNutritionOwner?: boolean | undefined;
   /** Structured whole-recipe or nutrient-gap AI contribution pass, independently validated by the application. */
   readonly runAiNutrition?: ((signal?: AbortSignal, options?: ShisoAiNutritionOptions) => Promise<{ readonly ok: boolean; readonly contributions?: readonly AiNutrientContribution[]; readonly totals?: Readonly<Record<string, unknown>>; readonly message?: string }>) | undefined;
   /**
@@ -1132,6 +1139,34 @@ function workingNutritionForContext(ctx: ShisoToolContext): ShisoNutritionObserv
     applied: ctx.nutrition?.workingCopyApplied === true,
     coverage,
   });
+}
+
+/**
+ * NSR-01: machine-readable continuation truth for an unfinished nutrition task.
+ * A conversation follow-up must act on the live saved/working state rather than
+ * promise future work. This reads only existing observation owners.
+ */
+export function nutritionContinuationPending(ctx: ShisoToolContext): {
+  readonly pending: boolean;
+  readonly reason: 'working_pending' | 'saved_unresolved' | 'saved_incomplete' | 'no_saved_nutrition' | null;
+} {
+  if (ctx.recipe === null) return { pending: false, reason: null };
+  const liveReviewCurrent = ctx.nutrition !== null && nutritionMatchesActiveRecipe(ctx);
+  const saved = savedNutritionForContext(ctx);
+  const working = liveReviewCurrent ? workingNutritionForContext(ctx) : null;
+  if (working !== null
+    && !workingNutritionMatchesSaved(saved, working)
+    && (working.state === 'working_unsaved' || working.state === 'working_applied')) {
+    return { pending: true, reason: 'working_pending' };
+  }
+  if (saved === null) return { pending: true, reason: 'no_saved_nutrition' };
+  if (saved.coverage.unresolved !== null && saved.coverage.unresolved > 0) {
+    return { pending: true, reason: 'saved_unresolved' };
+  }
+  if (!saved.current || saved.state === 'saved_stale' || !saved.complete) {
+    return { pending: true, reason: 'saved_incomplete' };
+  }
+  return { pending: false, reason: null };
 }
 
 function activeNutritionForContext(ctx: ShisoToolContext): {
