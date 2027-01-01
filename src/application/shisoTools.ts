@@ -64,6 +64,9 @@ import {
   prohibitedTurnOperation,
   type ShisoTurnRestrictions,
 } from '../core/shiso/turnRestrictions';
+import {
+  requiredNutritionExecutionScopes,
+} from '../core/shiso/nutritionExecutionAuthority';
 import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
@@ -379,6 +382,21 @@ export interface ShisoToolContext {
   trustedCorrectionGrantId?: string | undefined;
   /** Internal primitive current-turn operation restrictions; never model-supplied. */
   readonly turnRestrictions?: ShisoTurnRestrictions | undefined;
+  /**
+   * TKC-NSR-01-F3 internal execution-boundary marker. Set only by the SHISO
+   * conversation turn wrapper; raw capability callers/tests do not carry it.
+   */
+  readonly nutritionExecutionBoundary?: boolean | undefined;
+  /** Application-owned positive authority check for the current turn/tool. */
+  readonly verifyNutritionExecution?:
+    | ((tool: string) => { readonly ok: boolean; readonly message?: string })
+    | undefined;
+  /** True only when the current turn independently authorized an ordinary recipe save. */
+  readonly applicationOrdinarySaveAuthorized?: boolean | undefined;
+  /** Application-owned post-execution observer (advances internal turn state). */
+  readonly noteNutritionExecution?:
+    | ((tool: string, observation: ShisoObservation) => void)
+    | undefined;
   /** Internal accepted batch evidence binding for pending culinary judgments. */
   readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding | undefined;
   /**
@@ -5235,7 +5253,7 @@ async function localizeRecipeImages(
   });
 }
 
-export function executeShisoTool(
+function executeShisoToolInner(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
   signal?: AbortSignal,
@@ -5385,4 +5403,60 @@ export function executeShisoTool(
       'That capability could not be completed.',
     );
   }
+}
+
+/**
+ * TKC-NSR-01-F3: single execution-boundary authorization check for every
+ * nutrition entry point inside a SHISO turn. Missing authority, stale identity
+ * or an out-of-scope operation fails closed with operation_prohibited.
+ */
+export function checkNutritionExecutionAuthority(
+  tool: string,
+  ctx: ShisoToolContext,
+): { readonly ok: boolean; readonly message?: string } {
+  if (ctx.nutritionExecutionBoundary !== true) return { ok: true };
+  const required = requiredNutritionExecutionScopes(tool, ctx);
+  if (required === null) return { ok: true };
+  const verify = ctx.verifyNutritionExecution;
+  if (verify === undefined) {
+    return {
+      ok: false,
+      message: 'This nutrition operation requires application-owned current-turn authority. Nothing was changed or saved.',
+    };
+  }
+  const checked = verify(tool);
+  return checked.ok
+    ? { ok: true }
+    : { ok: false, message: checked.message ?? 'This nutrition operation is outside the current authorized nutrition task. Nothing was changed or saved.' };
+}
+
+export function executeShisoTool(
+  args: ShisoToolArgs,
+  ctx: ShisoToolContext,
+  signal?: AbortSignal,
+  currentInstruction?: string,
+): ShisoObservation | Promise<ShisoObservation> {
+  const authorized = checkNutritionExecutionAuthority(args.tool, ctx);
+  if (!authorized.ok) {
+    return fail(
+      args.tool,
+      'operation_prohibited',
+      authorized.message ?? 'This nutrition operation is not authorized in the current turn. Nothing was changed or saved.',
+    );
+  }
+  const result = executeShisoToolInner(args, ctx, signal, currentInstruction);
+  const note = (observation: ShisoObservation): ShisoObservation => {
+    if (ctx.nutritionExecutionBoundary === true) {
+      try {
+        ctx.noteNutritionExecution?.(args.tool, observation);
+      } catch {
+        // Observers must never alter a real tool result.
+      }
+    }
+    return observation;
+  };
+  if (result !== null && typeof (result as Promise<ShisoObservation>).then === 'function') {
+    return Promise.resolve(result as Promise<ShisoObservation>).then(note);
+  }
+  return note(result as ShisoObservation);
 }

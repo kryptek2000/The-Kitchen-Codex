@@ -124,13 +124,14 @@ acceptance are performed.
   nutrition task can continue through the existing source-first completion and
   standing-authority Apply/Save transaction only when current-task authority is
   application-owned: an ordinary explicit nutrition request through the existing
-  validated tool workflow, or the explicit Resume Nutrition action attached to
-  the pending task. Per TKC-NSR-01-F2 below, model prose and `continue_active_task`
-  classification never authorize mutation and the earlier post-model automatic
-  follow-through fallback has been removed. Continuation remains bound to the
-  current conversation, Vault, recipe, review revision and application
-  authorization; state alone, a prior finding or model prose never authorizes
-  execution.
+  validated tool workflow, the explicit Resume Nutrition action attached to the
+  pending task, or the bounded Start Nutrition Task action. Per TKC-NSR-01-F3
+  below, every turn receives a positive application-owned nutrition execution
+  authority bound to conversation, Vault, recipe, review revision and operation
+  scope; unauthorized nutrition execution is denied by default across every
+  entry point regardless of provider classification, prose or pending history.
+  Model prose and `continue_active_task` never authorize mutation, and the
+  earlier post-model automatic follow-through fallback has been removed.
 - **General ingredient intelligence (no recipe-specific exceptions).** Query
   projection strips trailing preparation/serving clauses; `raw` and
   `uncooked` are equivalent state tokens; `unseasoned` is an optional
@@ -238,6 +239,56 @@ pending nutrition state existed. F2 removes that implicit authority:
   initial 5-resolved/10-unresolved -> 15/15 saved flow, full process-group
   termination, fresh-process relaunch, byte-identical Markdown, coverage,
   provenance and nutrient-total verification is preserved.
+
+### TKC-NSR-01-F3 — Positive application-owned nutrition execution authority (January 1, 2027)
+
+Independent F2 re-audit reproduced the remaining defect: the F2 tool guard only
+blocked when the provider explicitly returned `task_intent: continue_active_task`.
+Missing, null, invalid, `new_task` and `cancel_active_task` classifications could
+still execute completion, Apply and Save on an unrelated request. F3 replaces
+that conditional guard with positive authority:
+
+- `src/core/shiso/nutritionExecutionAuthority.ts` defines an application-owned
+  current-turn authority record bound to conversation/generation, Vault id/scope/
+  lifecycle, recipe identity/key, session/review identity, review revision, card
+  revision, recipe digest, saved-nutrition fingerprint, working-recipe revision
+  and bounded operation scopes (`read`, `analyze`, `investigate`, `source`,
+  `correct`, `cooking`, `complete`, `apply`, `save`). Authority is created only
+  from a trusted current user nutrition request derived by the existing
+  application classifier/mechanisms, an explicit application-owned nutrition
+  action (Resume Nutrition / Start Nutrition Task), or a validated resume of the
+  live pending task. Provider tool requests, prose, task intent, arguments,
+  pending history and standing save permission never create authority; provider
+  classification may only help planning or cancel/revoke a task.
+- `executeShisoTool` now enforces the central boundary before dispatching every
+  nutrition entry point: analysis, investigation for completion, source
+  selection, ingredient nutrition corrections, cooking adjustments, completion,
+  Apply, and nutrition-bearing Save. Ordinary recipe saves use the separate
+  existing save-authorization boundary; pure `get_nutrition_review` read-only
+  questions remain available. Identity/revision checks and existing tool
+  revision/conflict checks remain authoritative.
+- `runShisoConversationTurn` derives the bounded turn authority once and attaches
+  it to the tool context. Deterministic application-owned shortcuts receive only
+  their bounded scopes; deterministic source-selection helpers receive a
+  transient application-owned source scope only after their own authored-branch
+  validation. Explicit `cancel_active_task` revokes turn authority immediately
+  and wins over any tool request.
+- An unauthorized nutrition tool request is refused before execution. With a
+  live pending binding the application returns the real pending status and
+  Resume action; otherwise it returns a truthful `operation_prohibited` failure
+  observation to the bounded model loop (never a success receipt and never a
+  Markdown change) and the UI offers the bounded application-owned **Start
+  Nutrition Task** action instead of silently executing mutations.
+- Mounted tests add the complete classification matrix (`continue_active_task`,
+  missing, null, invalid, `new_task`, `cancel_active_task`) with and without a
+  prior pending binding over executable nutrition tools, multi-tool/multi-turn
+  attempts, attempts after a cleared binding, cancellation priority, bounded
+  Start Nutrition Task recovery, read-only preservation and existing authorized
+  workflows. Unit tests exhaust the classification × binding × tool matrix.
+- The F2-strengthened 15-line Sushi desktop restart harness remains unchanged
+  and is rerun with the repository-supported `npx tsx
+  scripts/nsr01_f1_desktop_restart_acceptance.ts` runtime against the exact F3
+  candidate commit.
 
 ### Remaining acceptance requirements
 

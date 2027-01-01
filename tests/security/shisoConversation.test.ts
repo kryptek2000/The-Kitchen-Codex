@@ -606,7 +606,7 @@ describe('SHISO — bounded conversational turn against the real route', () => {
         toolContext: readyToolCtx(),
       },
       initialShisoConversation(),
-      'loop forever',
+      'Analyze the nutrition for this recipe.',
     );
     // The bounds are the safety property and are NOT relaxed.
     expect(outcome.toolsUsed.length).toBeLessThanOrEqual(SHISO_LIMITS.maxToolCallsPerTurn);
@@ -640,7 +640,7 @@ describe('SHISO — bounded conversational turn against the real route', () => {
         toolContext: ctx,
       },
       initialShisoConversation(),
-      'save the verified result',
+      'Analyze the nutrition and save my changes.',
     );
     expect(outcome.ok).toBe(true);
     expect(outcome.message).toContain('later save succeeded');

@@ -42,16 +42,35 @@ import {
 
 import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
-import { executeShisoTool, nutritionContinuationPending, type ShisoToolContext } from './shisoTools';
 import {
-  isNutritionAccessTool,
+  checkNutritionExecutionAuthority,
+  executeShisoTool,
+  nutritionContinuationPending,
+  type ShisoToolContext,
+} from './shisoTools';
+import {
   isNutritionTaskTool,
   nutritionTaskPendingSummary,
   sameNutritionTaskBinding,
   type ShisoNutritionTaskBinding,
   type ShisoNutritionTaskLiveContext,
 } from '../core/shiso/nutritionTaskContinuity';
-import { isNutritionOperationRequest } from '../core/shiso/creationIntent';
+import {
+  authorityCoversNutritionScopes,
+  createNutritionExecutionAuthority,
+  isNutritionExecutionStateChangingTool,
+  requiredNutritionExecutionScopes,
+  sameNutritionExecutionIdentity,
+  sameNutritionExecutionRevision,
+  SHISO_NUTRITION_APPLY_SCOPES,
+  SHISO_NUTRITION_CORRECT_SCOPES,
+  SHISO_NUTRITION_FULL_TASK_SCOPES,
+  SHISO_NUTRITION_READ_SCOPES,
+  type ShisoNutritionExecutionAuthority,
+  type ShisoNutritionExecutionSource,
+  type ShisoNutritionOperationScope,
+} from '../core/shiso/nutritionExecutionAuthority';
+import { classifyNutritionOperationRequest } from '../core/shiso/creationIntent';
 import { executeKitchenTask } from './shisoKitchenTask';
 import {
   autonomousScopesForTask,
@@ -113,6 +132,8 @@ import {
   MAX_AI_COOKING_RATIONALE_LENGTH,
 } from '../core/nutritionV2/aiCookingAdjustment';
 
+let nutritionExecutionAuthoritySequence = 0;
+
 function contextualToolContext(
   ctx: ShisoToolContext,
   overrides: {
@@ -157,6 +178,50 @@ function contextualToolContext(
       if (hasBinding && !keys.includes('trustedCookingEvidenceBinding')) keys.push('trustedCookingEvidenceBinding');
       if (prohibitVaultAccess && !keys.includes('vault')) keys.push('vault');
       if (suppressRecipe && !keys.includes('recipe')) keys.push('recipe');
+      return keys;
+    },
+  }) as ShisoToolContext;
+}
+
+
+/**
+ * TKC-NSR-01-F3: attaches the positive nutrition execution boundary to the
+ * turn's tool context. Every nutrition execution entry point (model tools,
+ * deterministic shortcuts, save fallback, explicit Resume/Start actions)
+ * receives this proxy and must pass the central permission check.
+ */
+function withNutritionExecutionBoundary(
+  ctx: ShisoToolContext,
+  verify: (tool: string) => { readonly ok: boolean; readonly message?: string },
+  note: (tool: string, observation: ShisoObservation) => void,
+  applicationOrdinarySaveAuthorized?: boolean,
+): ShisoToolContext {
+  const overrides: Record<string, unknown> = {
+    nutritionExecutionBoundary: true,
+    verifyNutritionExecution: verify,
+    noteNutritionExecution: note,
+    ...(applicationOrdinarySaveAuthorized !== undefined
+      ? { applicationOrdinarySaveAuthorized }
+      : {}),
+  };
+  return new Proxy(ctx, {
+    get(target, property, receiver) {
+      if (typeof property === 'string' && Object.prototype.hasOwnProperty.call(overrides, property)) {
+        return overrides[property];
+      }
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (typeof property === 'string' && Object.prototype.hasOwnProperty.call(overrides, property)) {
+        return { value: overrides[property], enumerable: true, configurable: true, writable: false };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    ownKeys(target) {
+      const keys = Reflect.ownKeys(target);
+      for (const property of Object.keys(overrides)) {
+        if (!keys.includes(property)) keys.push(property);
+      }
       return keys;
     },
   }) as ShisoToolContext;
@@ -1299,6 +1364,11 @@ export interface ShisoTurnDeps {
    * action started this turn. Never derived from user/model text.
    */
   readonly resumeNutritionTask?: boolean;
+  /**
+   * TKC-NSR-01-F3: true only when the application's bounded nutrition task
+   * action started this turn. Never derived from user/model text.
+   */
+  readonly startNutritionTask?: boolean;
   /** Trusted owner approval for one normalized kitchen task. */
   readonly confirmKitchenTask?: (task: import('../core/shiso/protocol').ShisoKitchenTask) => Promise<boolean> | boolean;
   /**
@@ -1400,6 +1470,12 @@ export interface ShisoTurnOutcome {
    * explicit Resume Nutrition action bound to the verified pending task.
    */
   readonly nutritionTaskResumeAvailable?: boolean;
+  /**
+   * TKC-NSR-01-F3: no live pending binding exists, but an unauthorized nutrition
+   * execution attempt was denied. The UI may offer the bounded application-
+   * owned Start Nutrition Task action for the active recipe.
+   */
+  readonly nutritionTaskStartAvailable?: boolean;
 }
 
 function boundContext(context: ShisoConversationContext): ShisoConversationContext {
@@ -2037,26 +2113,184 @@ export async function runShisoConversationTurn(
       ? `${signature}\u0000revision:${workingRevision}`
       : signature;
   };
-  const applicationOwnedNutritionTurnAuthority = (): boolean => {
-    if (deps.resumeNutritionTask === true) return true;
-    if (isNutritionOperationRequest(trimmed)) return true;
-    if (requestsEstimatedNutrition(trimmed)) return true;
-    if (classifySaveIntent(trimmed).authorized) return true;
-    if (requestsAffirmativeNutritionApply(trimmed)) return true;
-    if (exactCorrectionIntents(trimmed, deps.toolContext).length > 0) return true;
-    if (requestsCookingRetentionEstimate(trimmed)) return true;
-    if (requestsManualUsdaChoice(trimmed)) return true;
-    return false;
+  const liveNutritionExecutionContext = (): ShisoNutritionTaskLiveContext => {
+    const portLive = deps.nutritionTaskContinuity?.liveBinding() ?? null;
+    if (portLive !== null) return portLive;
+    const recipeKey = deps.context.recipeKey ?? '';
+    const sessionIdentity = deps.context.sessionIdentity ?? '';
+    const nutrition = deps.toolContext.nutrition;
+    return {
+      conversationKey: recipeKey.length > 0 ? recipeKey : `surface:${sessionIdentity || 'local'}`,
+      conversationGeneration: 0,
+      vaultId: 'surface:local',
+      vaultScope: 'surface:local',
+      vaultLifecycle: 'surface:local',
+      recipeIdentity: recipeKey,
+      recipeKey,
+      sessionIdentity,
+      reviewIdentity: nutrition?.reviewIdentity ?? '',
+      reviewRevision: nutrition?.reviewRevision ?? '',
+      cardReviewRevision: '',
+      recipeDigest: nutrition?.recipeDigest ?? '',
+      savedNutritionFingerprint: 'surface:local',
+      workingRecipeRevision: 'surface:local',
+    };
+  };
+  const resolveTrustedNutritionScopes = (): readonly ShisoNutritionOperationScope[] => {
+    const scopes = new Set<ShisoNutritionOperationScope>();
+    const add = (values: readonly ShisoNutritionOperationScope[]): void => {
+      for (const value of values) scopes.add(value);
+    };
+    if (resumeNutritionRequestAuthorized || startNutritionTaskAuthorized) {
+      add(SHISO_NUTRITION_FULL_TASK_SCOPES);
+      return [...scopes];
+    }
+    const operationKind = classifyNutritionOperationRequest(trimmed);
+    if (operationKind === 'read') add(SHISO_NUTRITION_READ_SCOPES);
+    else if (operationKind === 'correct') add(SHISO_NUTRITION_CORRECT_SCOPES);
+    else if (operationKind === 'apply') add(SHISO_NUTRITION_APPLY_SCOPES);
+    else if (operationKind === 'analyze' || operationKind === 'complete' || operationKind === 'update') {
+      add(SHISO_NUTRITION_FULL_TASK_SCOPES);
+    }
+    if (requestsEstimatedNutrition(trimmed)) add(SHISO_NUTRITION_FULL_TASK_SCOPES);
+    if (requestsAffirmativeNutritionApply(trimmed)) add(SHISO_NUTRITION_APPLY_SCOPES);
+    if (exactCorrectionIntents(trimmed, deps.toolContext).length > 0) add(SHISO_NUTRITION_CORRECT_SCOPES);
+    if (requestsManualUsdaChoice(trimmed)) add(['read', 'source']);
+    if (requestsCookingRetentionEstimate(trimmed)) add(SHISO_NUTRITION_FULL_TASK_SCOPES);
+    if (classifySaveIntent(trimmed).authorized) add(SHISO_NUTRITION_APPLY_SCOPES);
+    return [...scopes];
+  };
+  const continuityPort = deps.nutritionTaskContinuity;
+  const resumeBinding = continuityPort?.currentBinding() ?? null;
+  const resumeLive = continuityPort?.liveBinding() ?? null;
+  const resumeNutritionRequestAuthorized = deps.resumeNutritionTask === true
+    && resumeBinding !== null
+    && resumeLive !== null
+    && sameNutritionTaskBinding(resumeBinding, resumeLive)
+    && nutritionContinuationPending(deps.toolContext).pending
+    && !turnRestrictions.readOnly
+    && !turnRestrictions.prohibitWorkingReviewMutation
+    && !turnRestrictions.prohibitVaultAccess;
+  const startNutritionTaskAuthorized = deps.startNutritionTask === true
+    && deps.toolContext.recipe !== null
+    && !turnRestrictions.readOnly
+    && !turnRestrictions.prohibitWorkingReviewMutation
+    && !turnRestrictions.prohibitVaultAccess;
+  const applicationOrdinarySaveAuthorized = classifySaveIntent(trimmed).authorized
+    || activeRecipeDiscoveryObjective?.intent.saveToVault === true;
+  const requestedNutritionScopes = resolveTrustedNutritionScopes();
+  const initialNutritionLive = liveNutritionExecutionContext();
+  const nutritionAuthoritySequence = ++nutritionExecutionAuthoritySequence;
+  const nutritionExecutionAuthority: ShisoNutritionExecutionAuthority | null = requestedNutritionScopes.length > 0
+    ? createNutritionExecutionAuthority({
+        authorityId: `nutrition-authority:${nutritionAuthoritySequence}`,
+        source: resumeNutritionRequestAuthorized
+          ? 'resume_nutrition_task'
+          : startNutritionTaskAuthorized
+            ? 'application_nutrition_action'
+            : 'user_nutrition_request',
+        turnId: `nutrition-turn:${nutritionAuthoritySequence}`,
+        live: initialNutritionLive,
+        scopes: requestedNutritionScopes,
+      })
+    : null;
+  let nutritionAuthorityRevoked = false;
+  let nutritionStateChangedByAuthority = false;
+  const verifyNutritionExecution = (tool: string): { readonly ok: boolean; readonly message?: string } => {
+    if (nutritionAuthorityRevoked) {
+      return { ok: false, message: 'The nutrition task was cancelled or superseded; nothing was changed or saved.' };
+    }
+    const required = requiredNutritionExecutionScopes(tool, deps.toolContext);
+    if (required === null) return { ok: true };
+    if (!authorityCoversNutritionScopes(nutritionExecutionAuthority, required)) {
+      return {
+        ok: false,
+        message: 'This nutrition operation is not authorized by an application-owned current-turn nutrition task. Nothing was applied or saved; nothing was changed.',
+      };
+    }
+    if (deps.nutritionTaskContinuity !== undefined) {
+      const liveNow = deps.nutritionTaskContinuity.liveBinding();
+      if (liveNow === null) {
+        return {
+          ok: false,
+          message: 'The active nutrition task context is no longer live. Nothing was applied or saved; nothing was changed.',
+        };
+      }
+      const matches = nutritionStateChangedByAuthority
+        ? sameNutritionExecutionIdentity(nutritionExecutionAuthority!, liveNow)
+        : sameNutritionExecutionRevision(nutritionExecutionAuthority!, liveNow);
+      if (!matches) {
+        return {
+          ok: false,
+          message: 'The active conversation, Vault, recipe, review, or working state changed; the nutrition task authorization is no longer current. Nothing was applied or saved; nothing was changed.',
+        };
+      }
+    }
+    return { ok: true };
+  };
+  const noteNutritionExecution = (tool: string, observation: ShisoObservation): void => {
+    if (observation.ok && isNutritionExecutionStateChangingTool(tool)) {
+      nutritionStateChangedByAuthority = true;
+    }
+  };
+  deps = {
+    ...deps,
+    toolContext: withNutritionExecutionBoundary(
+      deps.toolContext,
+      verifyNutritionExecution,
+      noteNutritionExecution,
+      applicationOrdinarySaveAuthorized,
+    ),
+  };
+  let transientNutritionAuthoritySequence = 0;
+  const withScopedNutritionAuthority = (
+    scopes: readonly ShisoNutritionOperationScope[],
+    source: ShisoNutritionExecutionSource = 'application_nutrition_action',
+  ): ShisoToolContext => {
+    const live = liveNutritionExecutionContext();
+    transientNutritionAuthoritySequence += 1;
+    const transientAuthority = createNutritionExecutionAuthority({
+      authorityId: `nutrition-transient:${nutritionAuthoritySequence}:${transientNutritionAuthoritySequence}`,
+      source,
+      turnId: `nutrition-turn:${nutritionAuthoritySequence}`,
+      live,
+      scopes,
+    });
+    let stateChanged = false;
+    const verify = (tool: string): { readonly ok: boolean; readonly message?: string } => {
+      const required = requiredNutritionExecutionScopes(tool, deps.toolContext);
+      if (required === null) return { ok: true };
+      if (!authorityCoversNutritionScopes(transientAuthority, required)) {
+        return { ok: false, message: 'This bounded application nutrition action does not authorize that operation. Nothing was applied or saved; nothing was changed.' };
+      }
+      if (deps.nutritionTaskContinuity !== undefined) {
+        const liveNow = deps.nutritionTaskContinuity.liveBinding();
+        if (liveNow !== null) {
+          const matches = stateChanged
+            ? sameNutritionExecutionIdentity(transientAuthority, liveNow)
+            : sameNutritionExecutionRevision(transientAuthority, liveNow);
+          if (!matches) {
+            return { ok: false, message: 'The active conversation, Vault, recipe, or review changed before the bounded nutrition action could run. Nothing was applied or saved; nothing was changed.' };
+          }
+        }
+      }
+      return { ok: true };
+    };
+    return withNutritionExecutionBoundary(
+      deps.toolContext,
+      verify,
+      (tool, observation) => {
+        if (observation.ok && isNutritionExecutionStateChangingTool(tool)) stateChanged = true;
+      },
+    );
   };
   const activeNutritionTaskForPrompt = (): ShisoActiveTaskContinuation | undefined => {
+    if (nutritionExecutionAuthority === null) return undefined;
     const continuity = deps.nutritionTaskContinuity;
     const binding = continuity?.currentBinding() ?? null;
     const live = continuity?.liveBinding() ?? null;
     if (binding === null || live === null || !sameNutritionTaskBinding(binding, live)) return undefined;
     if (!nutritionContinuationPending(deps.toolContext).pending) return undefined;
-    // TKC-NSR-01-F2: only invite model task-continuation planning when the
-    // current turn already has application-owned nutrition authority.
-    if (!applicationOwnedNutritionTurnAuthority()) return undefined;
     return Object.freeze({
       kind: 'nutrition_completion' as const,
       task_id: binding.taskId,
@@ -2072,12 +2306,12 @@ export async function runShisoConversationTurn(
       && sameNutritionTaskBinding(binding, live)
       && nutritionContinuationPending(deps.toolContext).pending;
   };
-  const nutritionPendingStatusMessage = (): string => {
+  const pendingNutritionStatusMessage = (): string => {
     const summary = nutritionTaskPendingSummary(deps.context.nutrition);
     return `The nutrition review for this recipe is still pending: ${summary}. Nothing was applied or saved. Use Resume Nutrition to continue the pending task.`;
   };
   const pendingNutritionOutcome = (resumeAvailable: boolean): ShisoTurnOutcome => {
-    const message = nutritionPendingStatusMessage();
+    const message = pendingNutritionStatusMessage();
     const next = appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 });
     return {
       ok: true,
@@ -2088,34 +2322,72 @@ export async function runShisoConversationTurn(
       ...(resumeAvailable ? { nutritionTaskResumeAvailable: true } : {}),
     };
   };
-  const nutritionContinuationToolBlocked = (tool: string, taskIntent: ShisoTaskIntent | undefined): boolean =>
-    taskIntent === 'continue_active_task'
-    && isNutritionAccessTool(tool)
-    && livePendingNutritionBinding()
-    && !applicationOwnedNutritionTurnAuthority();
+  const nutritionAuthorizationRequiredOutcome = (): ShisoTurnOutcome => {
+    const resumeAvailable = livePendingNutritionBinding();
+    const summary = nutritionTaskPendingSummary(deps.context.nutrition);
+    const message = resumeAvailable
+      ? `The nutrition review for this recipe is still pending: ${summary}. Nothing was applied or saved. Use Resume Nutrition to continue the pending task.`
+      : `I did not run that nutrition capability automatically because this request does not establish an application-owned current-turn nutrition task. Nothing was applied or saved; nothing was changed. Use Start Nutrition Task to run a bounded nutrition task for the active recipe.${summary ? ` Current state: ${summary}.` : ''}`;
+    const next = appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 });
+    return {
+      ok: true,
+      state: next,
+      message,
+      status: null,
+      toolsUsed: Object.freeze([...toolsUsed]) as readonly string[],
+      ...(resumeAvailable ? { nutritionTaskResumeAvailable: true } : { nutritionTaskStartAvailable: true }),
+    };
+  };
+  const nutritionTaskCancelledOutcome = (): ShisoTurnOutcome => {
+    const message = 'The nutrition task was cancelled; nothing was changed or saved.';
+    return {
+      ok: true,
+      state: appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 }),
+      message,
+      status: null,
+      toolsUsed: Object.freeze([...toolsUsed]) as readonly string[],
+    };
+  };
 
   /**
-   * TKC-NSR-01-F2: an explicit application-owned Resume Nutrition action is
-   * the only path that may execute the existing bounded pending-task
-   * completion transaction without a current explicit nutrition request. Model
-   * prose, promise text and task_intent never reach this function.
+   * TKC-NSR-01-F2/F3: an explicit application-owned Resume Nutrition action
+   * (existing pending task) or Start Nutrition Task action (bounded task for
+   * the active recipe) is the only automatic-completion transaction path
+   * without a current explicit nutrition request. Model prose, promise text,
+   * task_intent and provider tool requests never reach this function.
    */
-  const runAuthorizedNutritionResume = async (): Promise<ShisoTurnOutcome | null> => {
+  const runAuthorizedNutritionTask = async (
+    mode: 'resume' | 'start',
+  ): Promise<ShisoTurnOutcome | null> => {
     const continuityPort = deps.nutritionTaskContinuity;
     const activeTaskBinding = continuityPort?.currentBinding() ?? null;
     const liveTaskBinding = continuityPort?.liveBinding() ?? null;
-    if (
-      deps.resumeNutritionTask !== true
-      || activeTaskBinding === null
-      || liveTaskBinding === null
-      || !sameNutritionTaskBinding(activeTaskBinding, liveTaskBinding)
-      || !nutritionContinuationPending(deps.toolContext).pending
+    if (mode === 'resume') {
+      if (
+        !resumeNutritionRequestAuthorized
+        || activeTaskBinding === null
+        || liveTaskBinding === null
+        || !sameNutritionTaskBinding(activeTaskBinding, liveTaskBinding)
+        || !nutritionContinuationPending(deps.toolContext).pending
+        || turnRestrictions.readOnly
+        || turnRestrictions.prohibitWorkingReviewMutation
+        || turnRestrictions.prohibitVaultAccess
+      ) {
+        return null;
+      }
+    } else if (
+      !startNutritionTaskAuthorized
+      || deps.toolContext.recipe === null
       || turnRestrictions.readOnly
       || turnRestrictions.prohibitWorkingReviewMutation
       || turnRestrictions.prohibitVaultAccess
     ) {
       return null;
     }
+    // This application-owned transaction may initialize/complete the review
+    // through its ports before the first tool call; its own revision/conflict
+    // checks and the bounded scope remain authoritative.
+    nutritionStateChangedByAuthority = true;
     const followTools: string[] = [];
     const followFindings: ShisoCollectedFinding[] = [];
     const finishFollowThrough = (message: string): ShisoTurnOutcome => {
@@ -2286,9 +2558,21 @@ export async function runShisoConversationTurn(
     return finishFollowThrough(message);
   };
   if (deps.resumeNutritionTask === true) {
-    const resumed = await runAuthorizedNutritionResume();
+    const resumed = await runAuthorizedNutritionTask('resume');
     if (resumed !== null) return resumed;
     const message = 'There is no live pending nutrition task to resume for the active recipe and Vault. Nothing was changed or saved.';
+    return {
+      ok: true,
+      state: appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 }),
+      message,
+      status: null,
+      toolsUsed: Object.freeze([]),
+    };
+  }
+  if (deps.startNutritionTask === true) {
+    const started = await runAuthorizedNutritionTask('start');
+    if (started !== null) return started;
+    const message = 'No active recipe is available for a bounded nutrition task. Nothing was changed or saved.';
     return {
       ok: true,
       state: appendShisoMessage(working, { role: 'assistant', text: message, proposalCount: 0 }),
@@ -2475,6 +2759,7 @@ export async function runShisoConversationTurn(
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     let cookingContext = deps.toolContext;
     let initTools: string[] = [];
+    nutritionStateChangedByAuthority = true;
     if (cookingContext.nutrition === null && cookingContext.recipe !== null) {
       const progress = await tryCulinaryIdentityProgress(cookingContext, deps.signal);
       initTools = [...progress.tools];
@@ -2583,7 +2868,11 @@ export async function runShisoConversationTurn(
   // model would otherwise spend its turn re-reading it.
   if (!classifySaveIntent(trimmed).authorized && !requestsAffirmativeNutritionApply(trimmed) && conversationAwaitsNutritionChoices(state)) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-    const continuation = await tryCulinaryChoiceContinuation(deps.toolContext, trimmed, deps.signal);
+    const continuation = await tryCulinaryChoiceContinuation(
+      withScopedNutritionAuthority(['read', 'source']),
+      trimmed,
+      deps.signal,
+    );
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
     if (continuation !== null) {
       let next = working;
@@ -2653,6 +2942,7 @@ export async function runShisoConversationTurn(
     !/\b(?:leave|keep)\b.{0,60}\b(?:ingredients?|recipe)\b.{0,30}\b(?:unchanged|as written|as is|intact|same)\b/i.test(trimmed)
   ) {
     if (deps.signal?.aborted) return cancelled(working, toolsUsed);
+    nutritionStateChangedByAuthority = true;
     // Completion must first promote every deterministic select_source action
     // the authenticated review already supports. Relying on the exact wording
     // "remaining/unresolved" skipped this pass and left direct-mass/source-ready
@@ -3066,7 +3356,7 @@ export async function runShisoConversationTurn(
   // model for its next step, so the model cannot burn the turn rediscovering a
   // record/portion that the application can safely promote itself.
   const deterministicSelection = await tryDeterministicNutritionSourceSelection(
-    deps.toolContext,
+    withScopedNutritionAuthority(['read', 'source']),
     trimmed,
     deps.signal,
   );
@@ -3078,6 +3368,7 @@ export async function runShisoConversationTurn(
     recordAttempt({ tool: deterministicSelection.tool } as ShisoToolArgs, deterministicSelection);
     if (deterministicSelection.ok) {
       workingRevision += 1;
+      nutritionStateChangedByAuthority = true;
       retain(deterministicSelection);
     }
     deps.onProgress?.({
@@ -3632,6 +3923,9 @@ export async function runShisoConversationTurn(
       if (turn.task_intent === 'cancel_active_task' || turn.task_intent === 'new_task') {
         deps.nutritionTaskContinuity?.clear();
       }
+      if (turn.task_intent === 'cancel_active_task') {
+        nutritionAuthorityRevoked = true;
+      }
     }
     modelInvocations =
       typeof turn.model_invocations_used === 'number' ? turn.model_invocations_used : modelInvocations + 1;
@@ -3716,11 +4010,32 @@ export async function runShisoConversationTurn(
 
     if (turn.kind === 'tool_request') {
       if (deps.signal?.aborted) return cancelled(working, toolsUsed);
-      if (nutritionContinuationToolBlocked(turn.tool, turn.task_intent)) {
-        // TKC-NSR-01-F2: a provider may not migrate a misclassified
-        // continuation into an executable nutrition tool request. The task is
-        // left untouched and the application-owned Resume action is offered.
-        return pendingNutritionOutcome(true);
+      if (nutritionAuthorityRevoked) return nutritionTaskCancelledOutcome();
+      // TKC-NSR-01-F3: default-deny nutrition execution against positive
+      // application-owned current-turn authority. Provider task_intent,
+      // prose, arguments and pending history never create permission.
+      const nutritionToolAuthority = checkNutritionExecutionAuthority(turn.tool, deps.toolContext);
+      if (!nutritionToolAuthority.ok) {
+        if (livePendingNutritionBinding()) return pendingNutritionOutcome(true);
+        // TKC-NSR-01-F3: refuse before execution and return a truthful
+        // operation_prohibited observation to the bounded model loop. The tool
+        // never runs and no provider-facing success receipt can be produced.
+        const deniedObservation: ShisoObservation = {
+          ok: false,
+          tool: turn.tool,
+          code: 'operation_prohibited',
+          message: nutritionToolAuthority.message ?? 'This nutrition operation is not authorized by an application-owned current-turn nutrition task. Nothing was changed or saved.',
+        };
+        const deniedSignature = signatureFor(turn.args);
+        const deniedCacheKey = cacheKeyFor(turn.args);
+        cache.set(deniedCacheKey, deniedObservation);
+        retain(deniedObservation);
+        observation = deniedObservation;
+        toolsUsed.push(turn.tool);
+        toolCalls += 1;
+        deps.onProgress?.({ kind: 'tool', step: toolCalls, tool: turn.tool, ok: false });
+        void deniedSignature;
+        continue;
       }
       // H-1F: refuse a dependent capability the moment a prerequisite is known,
       // WITHOUT spending a model call on a guaranteed-identical failure.

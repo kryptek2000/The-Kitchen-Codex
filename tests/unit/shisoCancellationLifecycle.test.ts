@@ -166,7 +166,7 @@ describe('SHISO conversation cancellation lifecycle', () => {
     const outcome = run(network(async () => {
       calls += 1;
       return { status: 200, ok: true, data: nutritionRequest };
-    }), controller.signal, tools);
+    }), controller.signal, tools, 'Analyze the nutrition for this recipe.');
     // The turn remains pending inside the already-started tool owner.
     await vi.waitFor(() => expect(toolStarted).toBe(true));
     expect(ownerFinished).toBe(false);

@@ -670,7 +670,7 @@ describe('SINC-3 end-to-end conversational command', () => {
         recipeKey: 'gochujang-bowls',
         sessionIdentity: 'session-sinc3',
       },
-    }, initialShisoConversation(), 'What should we do about the nutrition gaps?');
+    }, initialShisoConversation(), 'Update the nutrition review.');
     expect(outcome.ok).toBe(true);
     expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
     expect(outcome.message).toContain('Prepared the completion');
@@ -1223,7 +1223,7 @@ describe('NSR-01 contextual nutrition follow-through', () => {
   });
 
   it('blocks executable nutrition tool requests from a misclassified unrelated request with a live pending binding', async () => {
-    for (const tool of ['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe', 'get_nutrition_review']) {
+    for (const tool of ['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe']) {
       const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
       const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
       const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
@@ -1337,4 +1337,160 @@ describe('NSR-01 contextual nutrition follow-through', () => {
     expect(applyIngredientEdits).toHaveBeenCalledTimes(1);
     expect(applyNutritionReview).not.toHaveBeenCalled();
   });
+
+  it('default-denies executable nutrition tools on an unrelated request for every classification with and without a live binding', async () => {
+    const tools = [
+      'run_nutrition_analysis',
+      'investigate_unresolved_ingredients',
+      'investigate_ingredient_amount',
+      'get_branded_evidence',
+      'search_usda_foods',
+      'inspect_usda_food',
+      'load_usda_catalog',
+      'select_usda_nutrition_source',
+      'correct_nutrition_ingredient',
+      'apply_nutrition_corrections',
+      'set_cooking_adjustment',
+      'complete_nutrition',
+      'apply_nutrition_review',
+      'save_working_recipe',
+    ] as const;
+    const classifications: ReadonlyArray<readonly [string, unknown]> = [
+      ['continue_active_task', 'continue_active_task'],
+      ['missing', undefined],
+      ['null', null],
+      ['invalid', 'not_a_task'],
+      ['new_task', 'new_task'],
+      ['cancel_active_task', 'cancel_active_task'],
+    ];
+    const baseContext = {
+      recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+      nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+      recipeKey: 'gochujang-bowls',
+      sessionIdentity: 'session-sinc3',
+    } as const;
+    for (const withBinding of [true, false]) {
+      for (const [label, taskIntent] of classifications) {
+        for (const toolName of tools) {
+          const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+          const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+          const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+          let postCalls = 0;
+          const network = {
+            get: vi.fn(async () => { throw new Error('must not GET'); }),
+            request: vi.fn(async () => { throw new Error('must not request'); }),
+            post: vi.fn(async (_path: string, body?: unknown) => {
+              postCalls += 1;
+              if ((body as { observation?: unknown } | undefined)?.observation !== undefined) {
+                return {
+                  status: 200,
+                  ok: true,
+                  data: {
+                    ok: true,
+                    kind: 'reply',
+                    text: 'The denied nutrition action was not run.',
+                    proposals: [],
+                    model_invocations_used: postCalls,
+                    tool_calls_used: 0,
+                  },
+                };
+              }
+              return {
+                status: 200,
+                ok: true,
+                data: {
+                  ok: true,
+                  kind: 'tool_request',
+                  tool: toolName,
+                  args: { tool: toolName },
+                  ...(taskIntent !== undefined ? { task_intent: taskIntent } : {}),
+                  model_invocations_used: 1,
+                  tool_calls_used: 0,
+                },
+              };
+            }),
+          } as unknown as NetworkAdapter;
+          const continuity = continuityPort();
+          if (!withBinding) continuity.clear();
+          const outcome = await runShisoConversationTurn({
+            network,
+            toolContext: fixture.ctx,
+            nutritionAuthority: { enabled: true },
+            nutritionTaskContinuity: continuity,
+            context: baseContext,
+          }, promiseOnlyState(), 'What side dish goes well with dinner?');
+          const key = `${label}/${withBinding ? 'binding' : 'no-binding'}/${toolName}`;
+          expect(outcome.ok, key).toBe(true);
+          const expectDeniedToolAttempt = label !== 'cancel_active_task'
+            && !(withBinding && label !== 'new_task');
+          expect(outcome.toolsUsed, key).toEqual(expectDeniedToolAttempt ? [toolName] : []);
+          expect(applyNutritionReview, key).not.toHaveBeenCalled();
+          expect(saveWorkingRecipe, key).not.toHaveBeenCalled();
+          if (label === 'cancel_active_task') {
+            expect(outcome.message, key).toContain('cancelled');
+            expect(postCalls, key).toBe(1);
+          } else if (withBinding && label !== 'new_task') {
+            expect(outcome.message, key).toMatch(/Nothing was applied or saved|nothing was changed or saved/);
+            expect(postCalls, key).toBe(1);
+          } else {
+            expect(postCalls, key).toBe(2);
+            expect(outcome.state.findings.some((finding) => !finding.ok && finding.summary.includes('application-owned current-turn nutrition task')), key).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('preserves a legitimate read-only nutrition review question without creating mutation authority', async () => {
+    const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+    const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const replies = [
+      {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'tool_request',
+          tool: 'get_nutrition_review',
+          args: { tool: 'get_nutrition_review', include_ingredients: false },
+          model_invocations_used: 1,
+          tool_calls_used: 0,
+        },
+      },
+      {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text: 'The saved review is unchanged.',
+          proposals: [],
+          model_invocations_used: 2,
+          tool_calls_used: 1,
+        },
+      },
+    ];
+    const network = {
+      get: vi.fn(async () => { throw new Error('must not GET'); }),
+      request: vi.fn(async () => { throw new Error('must not request'); }),
+      post: vi.fn(async () => replies.shift()),
+    } as unknown as NetworkAdapter;
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, initialShisoConversation(), 'What is the saved calcium?');
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['get_nutrition_review']);
+    expect(outcome.message).toBe('The saved review is unchanged.');
+    expect(applyNutritionReview).not.toHaveBeenCalled();
+    expect(saveWorkingRecipe).not.toHaveBeenCalled();
+  });
+
 });
