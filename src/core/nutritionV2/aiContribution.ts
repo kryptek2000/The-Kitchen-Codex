@@ -1312,9 +1312,12 @@ export function combineAiContributionsWithPreview(
     const total = totals[id];
     return total === undefined || total.status !== 'complete' || total.coverage !== 1;
   });
-  const status = unresolved.length === 0
-    ? hasUnknownAiNutrients || hasIncompleteScopedTotals ? 'partial' : 'complete'
-    : selected.length > 0 || preview.status === 'partial' ? 'partial' : 'unresolved';
+  const noAiMerged = accepted.length === 0 && safeSupplements.length === 0;
+  const status = noAiMerged
+    ? preview.status
+    : unresolved.length === 0
+      ? hasUnknownAiNutrients || hasIncompleteScopedTotals ? 'partial' : 'complete'
+      : selected.length > 0 || preview.status === 'partial' ? 'partial' : 'unresolved';
   return Object.freeze({
     ...preview,
     totals: Object.freeze(totals),

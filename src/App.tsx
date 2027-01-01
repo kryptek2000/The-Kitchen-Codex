@@ -1030,11 +1030,21 @@ export default function App({
       if (existing !== null && sameCanonicalRecipeIdentity(existing.recipe, selectedOwner)) {
         return existing.analyze(signal);
       }
-      const matchingSeed = seed !== undefined
+      // The mounted card's registered state describes the LIVE displayed
+      // revision (including an unsaved working-copy edit), while the bound
+      // selection ref can still point at the saved base revision. When they
+      // are the same canonical recipe, initialize the independent owner from
+      // the live revision so SHISO analyzes the lines the user is actually
+      // reviewing and keeps the pending edit intact.
+      const reviewOwner = seed !== undefined
         && sameCanonicalRecipeIdentity(seed.recipe, selectedOwner)
+        ? seed.recipe
+        : selectedOwner;
+      const matchingSeed = seed !== undefined
+        && sameCanonicalRecipeIdentity(seed.recipe, reviewOwner)
         ? { state: seed.state }
         : undefined;
-      const controller = createShisoNutritionReviewController(selectedOwner, session, matchingSeed, selectedOwner.codexNutrition);
+      const controller = createShisoNutritionReviewController(reviewOwner, session, matchingSeed, reviewOwner.codexNutrition);
       if (controller !== null) {
         shisoNutritionReviewRef.current = controller;
         return controller.analyze(signal);
