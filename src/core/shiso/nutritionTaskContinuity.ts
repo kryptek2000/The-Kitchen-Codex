@@ -140,3 +140,24 @@ export const SHISO_NUTRITION_TASK_TOOLS: ReadonlyArray<string> = Object.freeze([
 export function isNutritionTaskTool(tool: string): boolean {
   return SHISO_NUTRITION_TASK_TOOLS.includes(tool);
 }
+
+/**
+ * TKC-NSR-01-F2: nutrition reads, investigations and mutations that may only
+ * run on a turn with application-owned current-task authority when an earlier
+ * pending nutrition task is still bound. This prevents a provider
+ * misclassification from migrating from the removed post-model fallback into
+ * an executable tool request.
+ */
+export const SHISO_NUTRITION_ACCESS_TOOLS: ReadonlyArray<string> = Object.freeze([
+  ...SHISO_NUTRITION_TASK_TOOLS,
+  'get_nutrition_review',
+  'get_branded_evidence',
+  'search_usda_foods',
+  'inspect_usda_food',
+  'investigate_ingredient_amount',
+  'load_usda_catalog',
+]);
+
+export function isNutritionAccessTool(tool: string): boolean {
+  return SHISO_NUTRITION_ACCESS_TOOLS.includes(tool);
+}

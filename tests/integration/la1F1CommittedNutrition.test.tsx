@@ -1700,23 +1700,103 @@ it('NSR-01-F1 mounted: stale persisted conversation findings and a misleading pr
   expect(observations.filter((entry) => entry.tool === 'apply_nutrition_review')).toHaveLength(0);
 }, 180000);
 
-it('NSR-01-F1 mounted: a live bound nutrition task executes and persists a semantically confirmed follow-up', async () => {
+it('NSR-01-F2 mounted: auditor reproduction — valid pending binding, unrelated culinary question, continue_active_task promise performs no nutrition work', async () => {
   const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
   await prepare(app, true);
   await establishLiveNutritionTask();
-  cycle({
-    kind: 'reply',
-    text: 'I will check the current nutrition review and address what remains.',
-    task_intent: 'continue_active_task',
-  });
+  await screen.findByTestId('shiso-nutrition-resume');
+  const before = await readFile(app.recipePath, 'utf8');
+  const beforeObservations = observations.length;
+  let providerCalls = 0;
+  script = () => {
+    providerCalls += 1;
+    return {
+      kind: 'reply',
+      text: 'I will check the current nutrition review and address what remains.',
+      task_intent: 'continue_active_task',
+    };
+  };
+  await send('What side dish goes well with dinner?');
+  await waitFor(() => expect(providerCalls).toBe(1), limit);
+  await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), limit);
+  await screen.findByTestId('shiso-nutrition-resume');
+  expect(await readFile(app.recipePath, 'utf8')).toBe(before);
+  expect(app.current().workingRecipe).toBeNull();
+  expect(observations.length).toBe(beforeObservations);
+  expect(observations.some((entry) => ['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe'].includes(entry.tool))).toBe(false);
+  expect(document.body.textContent ?? '').not.toContain('I will check the current nutrition review');
+  expect(document.body.textContent ?? '').toContain('still pending');
+  expect(document.body.textContent ?? '').toContain('Nothing was applied or saved.');
+  expect(screen.getByTestId('shiso-resume-nutrition')).toBeTruthy();
+}, 180000);
+
+it('NSR-01-F2 mounted: misclassified continue_active_task cannot migrate into executable nutrition tool paths', async () => {
+  const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
+  await prepare(app, true);
+  await establishLiveNutritionTask();
+  await screen.findByTestId('shiso-nutrition-resume');
+  const before = await readFile(app.recipePath, 'utf8');
+  const beforeObservations = observations.length;
+  for (const toolName of [
+    'investigate_unresolved_ingredients',
+    'complete_nutrition',
+    'apply_nutrition_review',
+    'save_working_recipe',
+    'get_nutrition_review',
+  ] as const) {
+    let providerCalls = 0;
+    script = () => {
+      providerCalls += 1;
+      return {
+        ...tool(toolName),
+        task_intent: 'continue_active_task',
+      };
+    };
+    await send('What side dish goes well with dinner?');
+    await waitFor(() => expect(providerCalls, toolName).toBe(1), limit);
+    await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), limit);
+    expect(await readFile(app.recipePath, 'utf8'), toolName).toBe(before);
+    expect(app.current().workingRecipe, toolName).toBeNull();
+    expect(observations.length, toolName).toBe(beforeObservations);
+    expect(document.body.textContent ?? '', toolName).toContain('Nothing was applied or saved.');
+    expect(screen.getByTestId('shiso-resume-nutrition'), toolName).toBeTruthy();
+  }
+}, 180000);
+
+it('NSR-01-F2 mounted: ambiguous follow-up is not auto-executed; the explicit Resume Nutrition action runs and persists the bounded task', async () => {
+  const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
+  await prepare(app, true);
+  await establishLiveNutritionTask();
+  const before = await readFile(app.recipePath, 'utf8');
+  const beforeObservations = observations.length;
+  let providerCalls = 0;
+  script = () => {
+    providerCalls += 1;
+    return {
+      kind: 'reply',
+      text: 'I will check the current nutrition review and address what remains.',
+      task_intent: 'continue_active_task',
+    };
+  };
   await send('its not fixed');
+  await waitFor(() => expect(providerCalls).toBe(1), limit);
+  await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), limit);
+  const resumeButton = await screen.findByTestId('shiso-resume-nutrition');
+  expect(await readFile(app.recipePath, 'utf8')).toBe(before);
+  expect(app.current().workingRecipe).toBeNull();
+  expect(observations.length).toBe(beforeObservations);
+  expect(document.body.textContent ?? '').toContain('still pending');
+  expect(document.body.textContent ?? '').toContain('Nothing was applied or saved.');
+
+  fireEvent.click(resumeButton);
   await waitFor(async () => expect(await readFile(app.recipePath, 'utf8')).toContain('codex_nutrition:'), { timeout: 30000 });
   await waitFor(() => expect(app.current().workingRecipe).toBeNull(), { timeout: 30000 });
   await waitFor(
     () => expect(document.body.textContent ?? '').toContain('canonical Vault save confirmed persistence'),
     { timeout: 30000 },
   );
-  expect(document.body.textContent ?? '').not.toContain('I will check the current nutrition review');
+  expect(providerCalls).toBe(1);
+  await waitFor(() => expect(screen.queryByTestId('shiso-resume-nutrition')).toBeNull(), { timeout: 5000 });
   const readback = parseObsidianRecipeMarkdown(
     await readFile(app.recipePath, 'utf8'),
     app.recipe.fileName,
@@ -1730,7 +1810,43 @@ it('NSR-01-F1 mounted: a live bound nutrition task executes and persists a seman
   expect(block?.ingredients).toHaveLength(1);
   expect(block?.ai_contributions).toHaveLength(3);
   expect(block?.unresolved).toHaveLength(0);
-  await record(app, 'nsr01-f1-live-continuation-saved');
+  await record(app, 'nsr01-f2-resumed-continuation-saved');
+}, 180000);
+
+it('NSR-01-F2 mounted: an explicit authorized nutrition request executes through the existing validated tool workflow without mandatory Resume confirmation', async () => {
+  const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
+  await prepare(app, true);
+  await establishLiveNutritionTask();
+  const beforeObservations = observations.length;
+  cycle(
+    tool('complete_nutrition'),
+    tool('apply_nutrition_review'),
+    tool('save_working_recipe'),
+    final,
+  );
+  await send('Update the nutrition review to complete and save it.');
+  await waitFor(async () => expect(await readFile(app.recipePath, 'utf8')).toContain('codex_nutrition:'), { timeout: 30000 });
+  await waitFor(() => expect(app.current().workingRecipe).toBeNull(), { timeout: 30000 });
+  await waitFor(() => expect(screen.queryByTestId('shiso-progress')).toBeNull(), { timeout: 30000 });
+  const turnObservations = observations.slice(beforeObservations);
+  expect(turnObservations.some((entry) => entry.tool === 'complete_nutrition' && entry.ok)).toBe(true);
+  expect(turnObservations.some((entry) => entry.tool === 'apply_nutrition_review' && entry.ok)).toBe(true);
+  expect(turnObservations.some((entry) => entry.tool === 'save_working_recipe' && entry.ok)).toBe(true);
+  await waitFor(() => expect(screen.queryByTestId('shiso-resume-nutrition')).toBeNull(), { timeout: 5000 });
+  const readback = parseObsidianRecipeMarkdown(
+    await readFile(app.recipePath, 'utf8'),
+    app.recipe.fileName,
+    app.recipe.filePath,
+  ) as ObsidianRecipe;
+  const block = readback.codexNutrition as {
+    ingredients?: ReadonlyArray<Record<string, any>>;
+    ai_contributions?: ReadonlyArray<Record<string, any>>;
+    unresolved?: ReadonlyArray<Record<string, any>>;
+  } | undefined;
+  expect(block?.ingredients).toHaveLength(1);
+  expect(block?.ai_contributions).toHaveLength(3);
+  expect(block?.unresolved).toHaveLength(0);
+  await record(app, 'nsr01-f2-explicit-authorized-workflow-saved');
 }, 180000);
 
 it('NSR-01-F1 mounted: an unrelated culinary question cannot mutate or save a pending nutrition task', async () => {
@@ -1849,7 +1965,7 @@ it('NSR-01-F1 mounted: do-not-save is honored during continuation and never pers
   expect((settingsValues.get(SHISO_NUTRITION_HISTORY_SETTING) as readonly unknown[] | undefined)?.length ?? 0).toBe(historyBefore);
 }, 180000);
 
-it('NSR-01-F1 mounted: revoked standing authorization prevents persistence during continuation', async () => {
+it('NSR-01-F2 mounted: revoked standing authorization prevents persistence during explicit resumed continuation', async () => {
   const app = await mountApp(NSR01_MARKDOWN, { title: 'NSR-01 Skillet Fixture' });
   await prepare(app, true);
   await establishLiveNutritionTask();
@@ -1869,8 +1985,20 @@ it('NSR-01-F1 mounted: revoked standing authorization prevents persistence durin
     task_intent: 'continue_active_task',
   });
   await send('its not fixed');
+  const resumeButton = await screen.findByTestId('shiso-resume-nutrition');
   await waitFor(
-    () => expect(document.body.textContent ?? '').toMatch(/UNSAVED Advanced Nutrition review|Nothing was applied or saved/),
+    () => expect(document.body.textContent ?? '').toContain('Nothing was applied or saved.'),
+    { timeout: 30000 },
+  );
+  expect(await readFile(app.recipePath, 'utf8')).toBe(before);
+
+  fireEvent.click(resumeButton);
+  await waitFor(
+    () => expect(document.body.textContent ?? '').toContain('UNSAVED Advanced Nutrition review'),
+    { timeout: 30000 },
+  );
+  await waitFor(
+    () => expect(screen.queryByTestId('shiso-progress')).toBeNull(),
     { timeout: 30000 },
   );
   await new Promise((resolve) => setTimeout(resolve, 50));

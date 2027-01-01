@@ -13,8 +13,17 @@
  *
  * All provider/network responses are scripted at the CDP boundary. No live
  * provider, credential, production Vault, or personal recipe is used.
+ *
+ * Run with the repository's supported TypeScript runtime (the same runtime
+ * used by the package scripts):
+ *
+ *   npx tsx scripts/nsr01_f1_desktop_restart_acceptance.ts
+ *
+ * Both desktop health observations must equal the exact expected candidate
+ * commit. By default that is `git rev-parse HEAD`; it may be pinned explicitly
+ * with NSR01_EXPECTED_BUILD_COMMIT=<40-hex-sha>.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
@@ -567,6 +576,13 @@ function stableObservationSummary(observation: any): any {
 
 async function main(): Promise<void> {
   if (!existsSync(ELECTRON)) throw new Error(`Electron binary missing: ${ELECTRON}`);
+  const expectedBuildCommit = (
+    process.env.NSR01_EXPECTED_BUILD_COMMIT?.trim()
+    || execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim()
+  ).toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(expectedBuildCommit)) {
+    throw new Error(`Expected a 40-hex candidate commit, got: ${expectedBuildCommit}`);
+  }
   if (!existsSync(join(ROOT, 'dist', 'server.cjs'))) throw new Error('dist/server.cjs is missing; run production build first');
   if (!existsSync(join(ROOT, 'desktop', 'native', 'tkc_vault.node'))) {
     throw new Error('desktop/native/tkc_vault.node is missing; run npm run build:desktop:native first');
@@ -642,7 +658,12 @@ async function main(): Promise<void> {
   });
 
   const health1 = await (await fetch(`${origin}/api/health`)).json() as any;
-  console.log('PROCESS 1', JSON.stringify({ pid: desktop.child.pid, port: appPort, cdpPort: cdpPort1, buildCommit: health1.buildCommit }));
+  console.log('PROCESS 1', JSON.stringify({ pid: desktop.child.pid, port: appPort, cdpPort: cdpPort1, buildCommit: health1.buildCommit, expectedBuildCommit }));
+  check(
+    'first desktop process health reports the exact expected candidate commit',
+    health1?.status === 'ok' && health1?.buildCommit === expectedBuildCommit,
+    `expected=${expectedBuildCommit} observed=${String(health1?.buildCommit)}`,
+  );
   await clickRecipe(desktop.evaluate, desktop.waitFor);
   await openAdvancedNutritionForExistingSaved(desktop);
   await ensureStandingAuthority(desktop);
@@ -758,7 +779,12 @@ async function main(): Promise<void> {
     cdp: { current: null },
   });
   const health2 = await (await fetch(`${origin}/api/health`)).json() as any;
-  console.log('PROCESS 2', JSON.stringify({ pid: desktop.child.pid, port: appPort, cdpPort: cdpPort2, buildCommit: health2.buildCommit }));
+  console.log('PROCESS 2', JSON.stringify({ pid: desktop.child.pid, port: appPort, cdpPort: cdpPort2, buildCommit: health2.buildCommit, expectedBuildCommit }));
+  check(
+    'restarted desktop process health reports the exact expected candidate commit',
+    health2?.status === 'ok' && health2?.buildCommit === expectedBuildCommit,
+    `expected=${expectedBuildCommit} observed=${String(health2?.buildCommit)}`,
+  );
   check('new desktop process has a different PID from the terminated process', desktop.child.pid !== firstPid, `pid=${desktop.child.pid}`);
 
   const afterRestartMarkdown = await readFile(recipePath, 'utf8');
@@ -833,6 +859,7 @@ async function main(): Promise<void> {
   const evidence = {
     capturedAt: new Date().toISOString(),
     mode: 'real Electron desktop process restart on a disposable Vault',
+    expected_build_commit: expectedBuildCommit,
     fixture: {
       title: 'California-Style Sushi Rolls',
       authored_lines: fixture.resolvedLineRefs.length + fixture.unresolvedLineRefs.length,

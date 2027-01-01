@@ -167,6 +167,7 @@ import { nutritionFingerprint } from '../core/shiso/nutritionWriteAuthority';
 import {
   createNutritionTaskBinding,
   isNutritionTaskTool,
+  nutritionTaskPendingSummary,
   sameNutritionTaskBinding,
   type ShisoNutritionTaskBinding,
   type ShisoNutritionTaskLiveContext,
@@ -835,6 +836,7 @@ function ShisoKitchenAutonomyPanel({
       setSaving(false);
     }
   };
+
 
   return (
     <div className="kc-shiso-autonomy" ref={rootRef}>
@@ -1540,6 +1542,12 @@ export function ShisoModal({
   // C1.7 S5: actual engine steps only. Never a token/speculative stream.
   const [progressSteps, setProgressSteps] = useState<readonly ShisoTurnProgress[]>([]);
   const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  // TKC-NSR-01-F2: the pending task binding is application-owned and ephemeral.
+  // The React state mirrors the ref so the explicit Resume Nutrition action is
+  // offered only while the exact binding still matches live context.
+  const activeNutritionTaskRef = useRef<ShisoNutritionTaskBinding | null>(null);
+  const [pendingNutritionTaskBinding, setPendingNutritionTaskBinding] = useState<ShisoNutritionTaskBinding | null>(null);
+  const turnNutritionTaskIntentRef = useRef<ShisoTaskIntent | undefined>(undefined);
   const [conversationLoading, setConversationLoading] = useState(settings !== undefined);
   const [appliedIds, setAppliedIds] = useState<ReadonlyArray<string>>([]);
   const [rejectedIds, setRejectedIds] = useState<ReadonlyArray<string>>([]);
@@ -1934,6 +1942,7 @@ export function ShisoModal({
     cancelPendingImageLocalizationApproval();
     setKitchenReceipts([]);
     activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
     turnNutritionTaskIntentRef.current = undefined;
   }, [conversationKey, conversationReloadToken, cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
   const liveVaultLifecycle = useCallback((): string => {
@@ -2511,6 +2520,7 @@ export function ShisoModal({
     pendingRecipeDiscoveryObjectiveRef.current = null;
     activeRecipeDiscoveryObjectiveRef.current = null;
     activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
     turnNutritionTaskIntentRef.current = undefined;
   }, [liveVaultLifecycleId, draftVaultScope]);
   useEffect(() => {
@@ -2879,8 +2889,6 @@ export function ShisoModal({
    * and is compared byte-for-byte with this LIVE context before any automatic
    * follow-up can execute.
    */
-  const activeNutritionTaskRef = useRef<ShisoNutritionTaskBinding | null>(null);
-  const turnNutritionTaskIntentRef = useRef<ShisoTaskIntent | undefined>(undefined);
   const currentNutritionTaskLive = (): ShisoNutritionTaskLiveContext | null => {
     const status = vaultCapabilities?.getStatus();
     const independent = getIndependentNutritionSnapshot?.() ?? null;
@@ -5189,9 +5197,10 @@ export function ShisoModal({
   }, [beginWorkingRecipeImage, conversationKey, invalidateDraftPreviewToken, liveVaultLifecycle, recipe?.id, reviseWorkingRecipe, saveCreatedDraftNow, setWorkingRecipeState]);
   createRecipeDraftPortRef.current = createConversationalRecipeDraft;
 
-  const send = useCallback(async (requestedMessage?: string, options?: { readonly retry?: boolean }) => {
+  const send = useCallback(async (requestedMessage?: string, options?: { readonly retry?: boolean; readonly resumeNutritionTask?: boolean }) => {
     const retry = options?.retry === true;
-    const message = (requestedMessage ?? draft).trim();
+    const resumeNutritionTask = options?.resumeNutritionTask === true;
+    const message = (requestedMessage ?? (resumeNutritionTask ? 'Resume Nutrition' : draft)).trim();
     if (message.length === 0 || conversationLoading) return;
     // Current-turn restrictions are derived from the raw owner message before
     // any model work. A no-Vault instruction also prevents the UI/tool context
@@ -6311,6 +6320,7 @@ export function ShisoModal({
       // Recipe/Vault/conversation/manual-review movement invalidates an old
       // continuation binding before the model is even consulted.
       activeNutritionTaskRef.current = null;
+      setPendingNutritionTaskBinding(null);
     }
     turnNutritionTaskIntentRef.current = undefined;
 
@@ -6375,9 +6385,13 @@ export function ShisoModal({
         nutritionTaskContinuity: {
           currentBinding: () => activeNutritionTaskRef.current,
           liveBinding: () => currentNutritionTaskLiveRef.current(),
-          clear: () => { activeNutritionTaskRef.current = null; },
+          clear: () => {
+            activeNutritionTaskRef.current = null;
+            setPendingNutritionTaskBinding(null);
+          },
           observeTaskIntent: (intent) => { turnNutritionTaskIntentRef.current = intent; },
         },
+        resumeNutritionTask: resumeNutritionTask === true,
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
         onProgress: (progress) => {
@@ -6455,15 +6469,24 @@ export function ShisoModal({
       const explicitNutritionRequest = isNutritionOperationRequest(message);
       const liveAfter = currentNutritionTaskLiveRef.current();
       const stillPending = liveAfter !== null && nutritionContinuationPending(turnToolContext).pending;
+      const savedThisTurn = outcome.toolsUsed.includes('save_working_recipe')
+        && [...outcome.state.findings].reverse().find((finding) => finding.tool === 'save_working_recipe')?.ok === true;
       const invalidated = outcome.cancelled
         || turnRestrictions.restricted
         || taskIntent === 'cancel_active_task'
         || taskIntent === 'new_task'
+        || savedThisTurn
         || !stillPending
         || liveAfter === null;
       if (invalidated) {
         activeNutritionTaskRef.current = null;
-      } else if (turnTouchedNutrition || taskIntent === 'continue_active_task' || explicitNutritionRequest) {
+        setPendingNutritionTaskBinding(null);
+      } else if (
+        turnTouchedNutrition
+        || taskIntent === 'continue_active_task'
+        || explicitNutritionRequest
+        || outcome.nutritionTaskResumeAvailable === true
+      ) {
         const previous = activeNutritionTaskRef.current;
         const sameTaskContext = previous !== null
           && previous.conversationKey === liveAfter.conversationKey
@@ -6473,13 +6496,27 @@ export function ShisoModal({
           && previous.recipeIdentity === liveAfter.recipeIdentity
           && previous.recipeKey === liveAfter.recipeKey
           && previous.sessionIdentity === liveAfter.sessionIdentity;
-        activeNutritionTaskRef.current = createNutritionTaskBinding(
+        const next = createNutritionTaskBinding(
           liveAfter,
           sameTaskContext ? previous.taskId : `${turnKey}:${seq}`,
           sameTaskContext ? previous.createdTurn : seq,
         );
+        activeNutritionTaskRef.current = next;
+        setPendingNutritionTaskBinding(next);
+      } else if (outcome.toolsUsed.length === 0) {
+        // A passive conversational reply keeps a still-exact pending task
+        // resumable through the explicit Resume Nutrition action. No mutation
+        // occurred and a later unrelated request still cannot resume it.
+        const previous = activeNutritionTaskRef.current;
+        if (previous !== null && sameNutritionTaskBinding(previous, liveAfter)) {
+          setPendingNutritionTaskBinding(previous);
+        } else {
+          activeNutritionTaskRef.current = null;
+          setPendingNutritionTaskBinding(null);
+        }
       } else {
         activeNutritionTaskRef.current = null;
+        setPendingNutritionTaskBinding(null);
       }
     }
     setConversation(outcome.state);
@@ -6589,6 +6626,7 @@ export function ShisoModal({
     setStatus('This turn was stopped. Your conversation is preserved. Review the working recipe before sending another instruction.');
     setRetryMessage(null);
     activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
     turnNutritionTaskIntentRef.current = undefined;
     shisoRef.current.clearSaveAuthorization();
   }, [cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
@@ -6945,6 +6983,25 @@ export function ShisoModal({
     <div className="w-full max-w-3xl h-[85vh] bg-[#0C0C0C] border border-white/10 rounded-2xl flex flex-col overflow-hidden">{children}</div>
   );
 
+  const pendingNutritionLive = pendingNutritionTaskBinding !== null && (() => {
+    const live = currentNutritionTaskLiveRef.current();
+    return live !== null
+      && sameNutritionTaskBinding(pendingNutritionTaskBinding, live)
+      && nutritionContinuationPending(toolContext).pending;
+  })();
+  const pendingNutritionStatusSummary = pendingNutritionTaskBinding !== null
+    ? nutritionTaskPendingSummary({
+        available: nutritionAvailable,
+        summary: effectiveNutritionSummary,
+        unresolvedCount: nutritionCoverage.unresolved,
+        needsAmountCount: nutritionCoverage.needs_amount,
+        needsMatchCount: nutritionCoverage.needs_match + nutritionCoverage.review_suggested,
+        unsavedWorkingReview: nutritionUnsaved,
+      })
+    : null;
+  const resumePendingNutritionTask = () => {
+    void send(undefined, { resumeNutritionTask: true });
+  };
   return (
     <div className={isFullPage
       ? 'kc-shiso-workspace fixed inset-0 z-[60] bg-[var(--bg-root,#0C0C0C)]'
@@ -7170,6 +7227,27 @@ export function ShisoModal({
                 className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
               >
                 Retry message
+              </button>
+            </div>
+          )}
+
+          {pendingNutritionLive && pendingNutritionStatusSummary !== null && !busy && (
+            <div
+              data-testid="shiso-nutrition-resume"
+              className="text-xs bg-[#141414] border border-amber-500/30 rounded-lg px-3 py-2.5 space-y-2"
+            >
+              <div>
+                <p className="font-semibold text-amber-200">Nutrition task pending</p>
+                <p className="text-gray-300 mt-0.5">{pendingNutritionStatusSummary}</p>
+                <p className="text-gray-500 mt-0.5">No changes are applied or saved until you choose Resume Nutrition.</p>
+              </div>
+              <button
+                type="button"
+                data-testid="shiso-resume-nutrition"
+                onClick={resumePendingNutritionTask}
+                className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
+              >
+                Resume Nutrition
               </button>
             </div>
           )}

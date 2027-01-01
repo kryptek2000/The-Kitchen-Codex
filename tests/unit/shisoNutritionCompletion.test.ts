@@ -1113,16 +1113,16 @@ describe('NSR-01 contextual nutrition follow-through', () => {
   }
 
   for (const reply of ['its not fixed', 'well?', 'now fix it']) {
-    it(`executes the real completion/apply/save path after a promise-only model reply for follow-up "${reply}"`, async () => {
+    it(`does not execute completion/apply/save from a promise plus task_intent for follow-up "${reply}"`, async () => {
       const applyNutritionReview = vi.fn(async () => ({
         ok: true,
         applied: true,
-        message: 'The verified review is in the working recipe.',
+        message: 'Unexpected apply.',
       }));
       const saveWorkingRecipe = vi.fn(async () => ({
         ok: true,
         saved: true,
-        message: 'The canonical Vault write completed.',
+        message: 'Unexpected save.',
       }));
       const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
       const network = promiseOnlyNetwork(undefined, 'continue_active_task');
@@ -1138,22 +1138,133 @@ describe('NSR-01 contextual nutrition follow-through', () => {
           recipeKey: 'gochujang-bowls',
           sessionIdentity: 'session-sinc3',
         },
-      }, reply === 'its not fixed' ? persistedClaimState() : promiseOnlyState(), reply);
+      }, promiseOnlyState(), reply);
 
       expect(outcome.ok).toBe(true);
-      expect(outcome.toolsUsed).toEqual([
-        'investigate_unresolved_ingredients',
-        'complete_nutrition',
-        'apply_nutrition_review',
-        'save_working_recipe',
-      ]);
-      expect(applyNutritionReview).toHaveBeenCalledTimes(1);
-      expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
-      expect(outcome.message).toContain('canonical Vault save confirmed persistence');
-      expect(outcome.message).not.toContain('Nothing was applied or saved.');
+      expect(outcome.toolsUsed).toEqual([]);
+      expect(applyNutritionReview).not.toHaveBeenCalled();
+      expect(saveWorkingRecipe).not.toHaveBeenCalled();
+      expect(outcome.nutritionTaskResumeAvailable).toBe(true);
+      expect(outcome.message).toContain('still pending');
+      expect(outcome.message).toContain('Nothing was applied or saved.');
+      expect(outcome.message).toContain('Resume Nutrition');
       expect(network.post).toHaveBeenCalledTimes(1);
     });
   }
+
+  it('executes the bounded completion/apply/save task only after the explicit application-owned Resume Nutrition action', async () => {
+    const applyNutritionReview = vi.fn(async () => ({
+      ok: true,
+      applied: true,
+      message: 'The verified review is in the working recipe.',
+    }));
+    const saveWorkingRecipe = vi.fn(async () => ({
+      ok: true,
+      saved: true,
+      message: 'The canonical Vault write completed.',
+    }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const network = promiseOnlyNetwork(undefined, 'continue_active_task');
+    const continuity = continuityPort();
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      nutritionAuthority: { enabled: true },
+      nutritionTaskContinuity: continuity,
+      resumeNutritionTask: true,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, promiseOnlyState(), 'Resume Nutrition');
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual([
+      'investigate_unresolved_ingredients',
+      'complete_nutrition',
+      'apply_nutrition_review',
+      'save_working_recipe',
+    ]);
+    expect(applyNutritionReview).toHaveBeenCalledTimes(1);
+    expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
+    expect(outcome.message).toContain('canonical Vault save confirmed persistence');
+    expect(outcome.message).not.toContain('Nothing was applied or saved.');
+    expect(network.post).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when Resume Nutrition is requested without a live matching binding', async () => {
+    const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+    const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const network = promiseOnlyNetwork(undefined, undefined);
+    const continuity = continuityPort();
+    continuity.invalidate();
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      nutritionAuthority: { enabled: true },
+      nutritionTaskContinuity: continuity,
+      resumeNutritionTask: true,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, promiseOnlyState(), 'Resume Nutrition');
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual([]);
+    expect(applyNutritionReview).not.toHaveBeenCalled();
+    expect(saveWorkingRecipe).not.toHaveBeenCalled();
+    expect(outcome.message).toContain('no live pending nutrition task');
+    expect(network.post).not.toHaveBeenCalled();
+  });
+
+  it('blocks executable nutrition tool requests from a misclassified unrelated request with a live pending binding', async () => {
+    for (const tool of ['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe', 'get_nutrition_review']) {
+      const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+      const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+      const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+      const network = {
+        get: vi.fn(async () => { throw new Error('must not GET'); }),
+        request: vi.fn(async () => { throw new Error('must not request'); }),
+        post: vi.fn(async () => ({
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool,
+            args: { tool },
+            task_intent: 'continue_active_task',
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        })),
+      } as unknown as NetworkAdapter;
+      const continuity = continuityPort();
+      const outcome = await runShisoConversationTurn({
+        network,
+        toolContext: fixture.ctx,
+        nutritionAuthority: { enabled: true },
+        nutritionTaskContinuity: continuity,
+        context: {
+          recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+          nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+          recipeKey: 'gochujang-bowls',
+          sessionIdentity: 'session-sinc3',
+        },
+      }, promiseOnlyState(), 'What side dish goes well with dinner?');
+      expect(outcome.ok, tool).toBe(true);
+      expect(outcome.toolsUsed, tool).toEqual([]);
+      expect(applyNutritionReview, tool).not.toHaveBeenCalled();
+      expect(saveWorkingRecipe, tool).not.toHaveBeenCalled();
+      expect(outcome.message, tool).toContain('still pending');
+      expect(outcome.nutritionTaskResumeAvailable, tool).toBe(true);
+    }
+  });
 
   it('does not authorize follow-through from a promise without semantic continuation intent or a valid binding', async () => {
     for (const variant of ['missing_intent', 'invalid_binding', 'new_task', 'cancel_active_task'] as const) {

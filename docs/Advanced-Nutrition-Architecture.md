@@ -122,11 +122,15 @@ acceptance are performed.
   Repeated status sentences are deduplicated.
 - **SHISO contextual follow-through.** A genuine follow-up to a live, unfinished
   nutrition task can continue through the existing source-first completion and
-  standing-authority Apply/Save transaction. Per TKC-NSR-01-F1 below,
-  continuation is bound to the current conversation, Vault, recipe, review
-  revision and application authorization, with SHISO supplying semantic
-  `task_intent` classification only; state alone, a prior finding or model
-  prose never authorizes execution.
+  standing-authority Apply/Save transaction only when current-task authority is
+  application-owned: an ordinary explicit nutrition request through the existing
+  validated tool workflow, or the explicit Resume Nutrition action attached to
+  the pending task. Per TKC-NSR-01-F2 below, model prose and `continue_active_task`
+  classification never authorize mutation and the earlier post-model automatic
+  follow-through fallback has been removed. Continuation remains bound to the
+  current conversation, Vault, recipe, review revision and application
+  authorization; state alone, a prior finding or model prose never authorizes
+  execution.
 - **General ingredient intelligence (no recipe-specific exceptions).** Query
   projection strips trailing preparation/serving clauses; `raw` and
   `uncooked` are equivalent state tokens; `unseasoned` is an optional
@@ -185,6 +189,55 @@ removes prose/findings-only continuation authorization:
   the first desktop process group and local server, launches a new desktop
   process on the same Vault/profile, and observes byte-identical persisted
   Markdown plus identical saved coverage, provenance and nutrient totals.
+
+### TKC-NSR-01-F2 — Eliminate implicit nutrition mutation authority (January 1, 2027)
+
+Independent F1 re-audit confirmed that a provider could still trigger old-task
+completion, Apply and Save by returning `task_intent: continue_active_task` with
+promise-only prose on an unrelated request while a valid live binding and
+pending nutrition state existed. F2 removes that implicit authority:
+
+- The post-model automatic nutrition follow-through transaction is removed.
+  Model-generated promise text and `continue_active_task` are never deciding
+  authorization evidence. Normal explicit nutrition requests continue through
+  the existing deterministic shortcut or validated model tool workflow.
+- `runShisoConversationTurn` now requires application-owned current-task
+  authority before using a pending continuation path. A provider
+  `continue_active_task` reply with no nutrition work is replaced by the real
+  application-owned pending status (`Nothing was applied or saved`) and the
+  explicit Resume Nutrition action. A `continue_active_task` tool request for
+  nutrition reads/investigation/completion/Apply/Save is refused before
+  execution when it would resume an old pending task without current-turn
+  authority, so the defect cannot migrate to an executable tool entry point.
+  Active-task prompt metadata is only supplied when current-turn nutrition
+  authority is already established.
+- `ShisoModal` displays an application-owned **Resume Nutrition** action bound
+  to the verified live pending task. Clicking it runs the existing bounded
+  source-first completion and standing-authority Apply/Save transaction against
+  the same live binding, revision, restrictions and authorization; it fails
+  closed if the binding is stale or removed. It is never required for ordinary
+  authorized nutrition requests. Passive conversational replies preserve a
+  still-exact pending task for explicit recovery; new tasks, cancellation,
+  switches, manual review changes, save completion, restrictions and
+  invalidation clear it.
+- New mounted regressions reproduce the auditor's exact scenario (valid live
+  binding + `What side dish goes well with dinner?` + `continue_active_task`
+  promise-only reply) with zero nutrition observations and byte-identical
+  physical Markdown; test equivalent misclassification through investigation,
+  completion, Apply, Save and review tool paths; verify ambiguous follow-up is
+  not auto-executed and explicit Resume Nutrition persists through the real
+  bounded path; and verify an explicit authorized request executes through the
+  existing workflow without mandatory Resume confirmation. Existing legitimate
+  completion, cancellation, supersession, manual-correction, recipe/Vault
+  switching, do-not-save and revoked-standing-authority coverage is preserved.
+- The native desktop restart harness is run with the repository-supported
+  TypeScript runtime (`npx tsx scripts/nsr01_f1_desktop_restart_acceptance.ts`)
+  and now fails unless both Electron process health responses report the exact
+  expected candidate commit (`git rev-parse HEAD` by default, optionally pinned
+  with `NSR01_EXPECTED_BUILD_COMMIT`). The successful 15-line Sushi fixture
+  initial 5-resolved/10-unresolved -> 15/15 saved flow, full process-group
+  termination, fresh-process relaunch, byte-identical Markdown, coverage,
+  provenance and nutrient-total verification is preserved.
 
 ### Remaining acceptance requirements
 
