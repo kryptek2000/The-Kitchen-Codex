@@ -157,7 +157,7 @@ export function requiredNutritionExecutionScopes(
       return ['source', 'complete'];
     case 'correct_nutrition_ingredient':
     case 'apply_nutrition_corrections':
-      return ['correct', 'complete'];
+      return ['correct', 'complete', 'apply'];
     case 'set_cooking_adjustment':
       return ['cooking', 'complete'];
     case 'complete_nutrition':
@@ -166,12 +166,15 @@ export function requiredNutritionExecutionScopes(
       return ['apply', 'complete'];
     case 'save_working_recipe':
       // Independently authorized ordinary recipe saves remain on the existing
-      // application save-authorization boundary. Every other Save request must
-      // present nutrition save authority, so a general Save tool can never
-      // become an alternate route for an unauthorized nutrition mutation.
-      return _context?.applicationOrdinarySaveAuthorized === true
-        ? null
-        : ['save', 'complete', 'apply'];
+      // application save-authorization boundary. When no nutrition review/working
+      // state is present this is an ordinary recipe Save and the established
+      // save-authorization port owns the refusal. Every nutrition-bearing Save
+      // request must present nutrition save authority, so a general Save tool
+      // can never become an alternate route for an unauthorized nutrition
+      // mutation.
+      if (_context?.applicationOrdinarySaveAuthorized === true) return null;
+      if (_context?.nutrition === null || _context?.nutrition === undefined) return null;
+      return ['save', 'complete', 'apply'];
     default:
       return null;
   }

@@ -733,9 +733,9 @@ describe('AI-6B4 — identity, ranking, and the oracle stay distinct', () => {
     expect(baseline.historical_total).toBe(97);
     expect(baseline.legacy_resolved).toBe(47);
     expect(baseline.legacy_total).toBe(91);
-    expect(baseline.raw_matched).toBe(99);
-    expect(baseline.authenticated_mass_resolved).toBe(99);
-    expect(baseline.safe_resolved).toBe(98);
+    expect(baseline.raw_matched).toBe(100);
+    expect(baseline.authenticated_mass_resolved).toBe(100);
+    expect(baseline.safe_resolved).toBe(99);
     expect(baseline.corpus_total).toBe(207);
   });
 
@@ -747,9 +747,9 @@ describe('AI-6B4 — identity, ranking, and the oracle stay distinct', () => {
   });
 
   // M6 TARGET: identity and ranking must never merge.
-  it('M6 — ranking 7 stays distinct from identity 27 and portion 31', () => {
+  it('M6 — ranking 7 stays distinct from identity 26 and portion 31', () => {
     expect(report().observed_ranking_blockers).toBe(7);
-    expect(report().deterministic_identity_blockers).toBe(27);
+    expect(report().deterministic_identity_blockers).toBe(26);
     expect(report().deterministic_portion_blockers).toBe(31);
     // No ranking line appears in the identity census and vice versa.
     for (const text of [

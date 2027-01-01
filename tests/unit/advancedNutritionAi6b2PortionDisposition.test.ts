@@ -723,7 +723,7 @@ describe('AI-6B2 — the roadmap recommendation is derived, not hardcoded', () =
     const target = report().lane_repairability.find(
       (e) => e.lane === 'deterministic_identity'
     );
-    expect(target?.observed_blockers).toBe(27);
+    expect(target?.observed_blockers).toBe(26);
     // Both container shapes hand off to the same lane, so neither moves counts.
     for (const container of ['can', 'jar', 'package', 'bottle']) {
       for (const declared of [false, true]) {
@@ -753,7 +753,7 @@ describe('AI-6B2 — the roadmap recommendation is derived, not hardcoded', () =
       (e) => e.lane === report().next_adjudication_target_lane
     );
     expect(target?.adjudicated).toBe(false);
-    expect(target?.observed_blockers).toBe(27);
+    expect(target?.observed_blockers).toBe(26);
   });
 
   it('never reports an un-adjudicated lane as zero actionable', () => {
@@ -846,9 +846,9 @@ describe('AI-6B2 — production behavior is completely unchanged', () => {
     expect(baseline.historical_total).toBe(97);
     expect(baseline.legacy_resolved).toBe(47);
     expect(baseline.legacy_total).toBe(91);
-    expect(baseline.raw_matched).toBe(99);
-    expect(baseline.authenticated_mass_resolved).toBe(99);
-    expect(baseline.safe_resolved).toBe(98);
+    expect(baseline.raw_matched).toBe(100);
+    expect(baseline.authenticated_mass_resolved).toBe(100);
+    expect(baseline.safe_resolved).toBe(99);
     expect(baseline.verified_correct_auto_identity).toBe(45);
     expect(baseline.verified_unsafe_auto_identity).toBe(0);
     expect(baseline.corpus_total).toBe(207);

@@ -842,7 +842,7 @@ describe('AI-6A-R2 — the roadmap recommendation uses ROOT-CAUSE counts', () =>
   it('excludes the success sentinel from the ranking entirely', () => {
     // `none_resolved` routes to `already_resolved`, which is never a target, so
     // the resolved lines cannot inflate any target lane's root-cause count.
-    // PR12 current: 98 safe resolved lines across the full corpus.
+    // Current corpus: 99 safe resolved lines across the full corpus.
     const ranking = roadmapRanking(aggregate(records, identityFor).primary_blockers);
     expect(ranking.find((e) => e.lane === 'already_resolved')).toBeUndefined();
     const portion = ranking.find((e) => e.lane === 'deterministic_portion');
@@ -884,8 +884,8 @@ describe('AI-6A-R2 — the roadmap recommendation uses ROOT-CAUSE counts', () =>
     // SAFETY decides it: the portion lane is fail-closed with identity already
     // bound, and the identity lane carries the Phase 0A wrong-food history.
     expect(winner!.criteria.safety).toBeGreaterThan(runnerUp!.criteria.safety);
-    // PR12 current: portion 31; identity remains 27.
-    expect(runnerUp!.root_cause_count).toBe(27);
+    // NSR-01-F5 reviewed: portion 31; identity 26 after the justified bacon resolution.
+    expect(runnerUp!.root_cause_count).toBe(26);
     expect(winner!.root_cause_count).toBe(31);
   });
 });
@@ -1682,8 +1682,8 @@ describe('AI-6A-R3 — ordinary "or" inside another token is NOT an alternative'
 
   it('REQUIRED 8: every non-alternative matched line remains a safe success', () => {
     const safe = records.filter(isSafeResolution);
-    // The current production corpus has 98 safe successes.
-    expect(safe.length).toBe(98);
+    // The current production corpus has 99 safe successes.
+    expect(safe.length).toBe(99);
     for (const record of safe) {
       expect(record.secondary_signals, record.line).not.toContain('has_alternative');
       expect(record.primary_blocker, record.line).toBe('none_resolved');
@@ -1700,7 +1700,7 @@ describe('AI-6A-R3 — raw matched, safe resolved and the sentinel precedence', 
     const safe = records.filter(isSafeResolution);
     expect(a.counts.raw_matched).toBe(rawMatched.length);
     // PR12 current raw matched is measured independently from the safe axis.
-    expect(a.counts.raw_matched).toBe(99);
+    expect(a.counts.raw_matched).toBe(100);
     expect(a.counts.safe_resolved).toBe(safe.length);
     // Derived from the classifier, never hard-coded, and provably distinct here.
     expect(a.counts.raw_matched).not.toBe(a.counts.safe_resolved);
@@ -1712,14 +1712,14 @@ describe('AI-6A-R3 — raw matched, safe resolved and the sentinel precedence', 
 
   it('REQUIRED 5: safe-resolved accounting excludes the collapsed alternative', () => {
     const a = aggregate(records, identityFor);
-    // PR12 current: 98 safe / 98 none_resolved.
-    expect(a.counts.safe_resolved).toBe(98);
-    expect(records.filter((r) => r.primary_blocker === 'none_resolved')).toHaveLength(98);
+    // Current corpus: 99 safe / 99 none_resolved.
+    expect(a.counts.safe_resolved).toBe(99);
+    expect(records.filter((r) => r.primary_blocker === 'none_resolved')).toHaveLength(99);
     // UNCHANGED REFUSAL: the authored alternative is still NOT a safe success,
     // and it is still the ONE line separating raw matched from safe resolved.
     expect(byLine('1 cup all-purpose or bread flour').primary_blocker).not.toBe('none_resolved');
     // The raw matched count is NOT reduced to hide it.
-    expect(records.filter((r) => r.terminal === 'matched')).toHaveLength(99);
+    expect(records.filter((r) => r.terminal === 'matched')).toHaveLength(100);
   });
 
   it('REQUIRED 6: none_resolved cannot short-circuit authored alternative ambiguity', () => {
@@ -1776,7 +1776,7 @@ describe('AI-6A-R3 — raw matched, safe resolved and the sentinel precedence', 
     expect(r.mass_source).not.toBe(r.primary_blocker as never);
     const a = aggregate(records, identityFor);
     // PR12 current authenticated mass count is measured on the full corpus.
-    expect(a.counts.authenticated_mass_resolved).toBe(99);
+    expect(a.counts.authenticated_mass_resolved).toBe(100);
     // UNCHANGED: still exactly ONE line has authenticated mass without a
     // resolved authored food choice.
     expect(a.counts.authenticated_mass_with_unresolved_authored_choice).toBe(1);
@@ -1791,7 +1791,7 @@ describe('AI-6A-R3 — raw matched, safe resolved and the sentinel precedence', 
     // UNCHANGED REFUSAL: the alternative lane did not grow.
     expect(a.repair_lanes.find((e) => e.key === 'intentional_human_review')?.count).toBe(29);
     // PR12 current already_resolved is pinned to the safe production census.
-    expect(a.repair_lanes.find((e) => e.key === 'already_resolved')?.count).toBe(98);
+    expect(a.repair_lanes.find((e) => e.key === 'already_resolved')?.count).toBe(99);
     // The recommendation remains the portion lane, with its current measured count.
     expect(a.roadmap.lane).toBe('deterministic_portion');
     expect(a.roadmap.root_cause_count).toBe(31);

@@ -362,9 +362,9 @@ describe('AI-6B3 — the 27-line identity census reconciles', () => {
     await loadReport();
   }, 300000);
 
-  it('observes exactly 27 identity-lane blockers', () => {
-    expect(report().observed_identity_blockers).toBe(27);
-    expect(report().lines).toHaveLength(27);
+  it('observes exactly 26 identity-lane blockers', () => {
+    expect(report().observed_identity_blockers).toBe(26);
+    expect(report().lines).toHaveLength(26);
   });
 
   // M2 TARGET: dropping a single line must fail loudly.
@@ -372,7 +372,7 @@ describe('AI-6B3 — the 27-line identity census reconciles', () => {
     const split = Object.fromEntries(
       report().blocker_split.map((entry) => [entry.key, entry.count])
     );
-    expect(split.identity_needs_review).toBe(24);
+    expect(split.identity_needs_review).toBe(23);
     expect(split.identity_unmatched).toBe(3);
     expect(
       report().blocker_split.reduce((sum, entry) => sum + entry.count, 0)
@@ -380,7 +380,7 @@ describe('AI-6B3 — the 27-line identity census reconciles', () => {
     expect(report().lines.filter((l) => l.primary_blocker === 'identity_unmatched')).toHaveLength(3);
     expect(
       report().lines.filter((l) => l.primary_blocker === 'identity_needs_review')
-    ).toHaveLength(24);
+    ).toHaveLength(23);
   });
 
   it('gives every line EXACTLY ONE closed disposition and closed evidence code', () => {
@@ -404,14 +404,14 @@ describe('AI-6B3 — the 27-line identity census reconciles', () => {
 
   it('derives the disposition counts from the lines themselves', () => {
     const total = report().disposition_counts.reduce((sum, entry) => sum + entry.count, 0);
-    expect(total).toBe(27);
+    expect(total).toBe(26);
     for (const entry of report().disposition_counts) {
       expect(
         report().lines.filter((line) => line.disposition === entry.key)
       ).toHaveLength(entry.count);
     }
     const evidenceTotal = report().evidence_counts.reduce((sum, entry) => sum + entry.count, 0);
-    expect(evidenceTotal).toBe(27);
+    expect(evidenceTotal).toBe(26);
   });
 
   it('preserves the candidate evidence behind every verdict', () => {
@@ -524,9 +524,9 @@ describe('AI-6B3 — checked-in safety knowledge still holds', () => {
     expect(baseline.historical_total).toBe(97);
     expect(baseline.legacy_resolved).toBe(47);
     expect(baseline.legacy_total).toBe(91);
-    expect(baseline.raw_matched).toBe(99);
-    expect(baseline.authenticated_mass_resolved).toBe(99);
-    expect(baseline.safe_resolved).toBe(98);
+    expect(baseline.raw_matched).toBe(100);
+    expect(baseline.authenticated_mass_resolved).toBe(100);
+    expect(baseline.safe_resolved).toBe(99);
     expect(baseline.corpus_total).toBe(207);
   });
 
@@ -607,8 +607,8 @@ describe('AI-6B3 — identity and ranking stay distinct lanes', () => {
   // M5 TARGET: the 7 ranking blockers must never migrate into the identity lane.
   it('M5 — the 7 deterministic_ranking blockers stay a separate lane', () => {
     expect(report().deterministic_ranking_blockers).toBe(7);
-    expect(report().observed_identity_blockers).toBe(27);
-    expect(report().observed_identity_blockers + report().deterministic_ranking_blockers).toBe(34);
+    expect(report().observed_identity_blockers).toBe(26);
+    expect(report().observed_identity_blockers + report().deterministic_ranking_blockers).toBe(33);
     const rankingLane = report().lane_repairability.find(
       (lane) => lane.lane === 'deterministic_ranking'
     );
@@ -724,7 +724,7 @@ const SCORES = {
 const ORDER = ['safety', 'ordinary_user_impact', 'generalizability', 'tractability', 'frequency'];
 const OBSERVED = [
   { lane: 'deterministic_portion', count: 31 },
-  { lane: 'deterministic_identity', count: 27 },
+  { lane: 'deterministic_identity', count: 26 },
   { lane: 'deterministic_ranking', count: 7 },
 ];
 
@@ -743,7 +743,7 @@ describe('AI-6B3 — the roadmap follows measured repairability', () => {
     expect(portion?.observed_blockers).toBe(31);
     expect(portion?.actionable_defects).toBe(0);
     expect(portion?.exhausted).toBe(true);
-    expect(identity?.observed_blockers).toBe(27);
+    expect(identity?.observed_blockers).toBe(26);
     expect(identity?.actionable_defects).toBe(0);
     expect(identity?.exhausted).toBe(true);
   });
@@ -855,7 +855,7 @@ describe('AI-6B3 — the AI interpretation boundary is unchanged', () => {
 
   it('reports AI-3 eligibility per line without changing it', () => {
     const total = report().ai3_eligibility_counts.reduce((sum, entry) => sum + entry.count, 0);
-    expect(total).toBe(27);
+    expect(total).toBe(26);
     for (const line of report().lines) {
       expect(typeof line.ai3_eligible, line.line).toBe('boolean');
       expect(line.ai3_reason.length, line.line).toBeGreaterThan(0);

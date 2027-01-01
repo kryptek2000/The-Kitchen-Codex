@@ -473,15 +473,16 @@ function compareEvaluated(a: Evaluated, b: Evaluated): number {
  * or share no food-identity token are excluded. The result is independent of
  * input entry order.
  */
-interface AnchorIndex {
-  readonly byToken: Map<string, RankableEntry[]>;
+export interface AnchorIndex {
+  readonly byToken: ReadonlyMap<string, ReadonlyArray<RankableEntry>>;
 }
 
-const ANCHOR_INDEX = new WeakMap<ReadonlyArray<RankableEntry>, AnchorIndex>();
-
-function anchorIndexFor(entries: ReadonlyArray<RankableEntry>): AnchorIndex {
-  const existing = ANCHOR_INDEX.get(entries);
-  if (existing !== undefined) return existing;
+/**
+ * Builds the deterministic exact-anchor inverted index for a set of catalog
+ * entries. The owning review catalog builds it once and keeps it in its private
+ * authority state; this function is pure and holds no global cache.
+ */
+export function buildAnchorIndex(entries: ReadonlyArray<RankableEntry>): AnchorIndex {
   const byToken = new Map<string, RankableEntry[]>();
   for (const entry of entries) {
     for (const token of entry.normalized_tokens) {
@@ -492,9 +493,7 @@ function anchorIndexFor(entries: ReadonlyArray<RankableEntry>): AnchorIndex {
       }
     }
   }
-  const index = { byToken };
-  ANCHOR_INDEX.set(entries, index);
-  return index;
+  return { byToken };
 }
 
 /**
@@ -505,11 +504,10 @@ function anchorIndexFor(entries: ReadonlyArray<RankableEntry>): AnchorIndex {
  */
 function anchorCandidateSet(
   projection: IngredientQueryProjection,
-  entries: ReadonlyArray<RankableEntry>
+  index: AnchorIndex
 ): ReadonlyArray<RankableEntry> {
   const groups = projection.anchor_groups;
   if (groups.length === 0) return Object.freeze([] as RankableEntry[]);
-  const index = anchorIndexFor(entries);
   let current: Set<RankableEntry> | null = null;
   for (const group of groups) {
     const groupSet = new Set<RankableEntry>();
@@ -533,12 +531,16 @@ function anchorCandidateSet(
 export function rankCandidates(
   query: NormalizedQuery,
   entries: ReadonlyArray<RankableEntry>,
-  limit: unknown = DEFAULT_RESULT_LIMIT
+  limit: unknown = DEFAULT_RESULT_LIMIT,
+  preparedIndex?: AnchorIndex
 ): ReadonlyArray<RankedCandidate> {
   const capped = clampResultLimit(limit);
   const projection = projectQueryText(query.text);
   const evaluated: Evaluated[] = [];
-  const candidates = anchorCandidateSet(projection, entries);
+  const candidates = anchorCandidateSet(
+    projection,
+    preparedIndex ?? buildAnchorIndex(entries),
+  );
   for (const entry of candidates) {
     const result = evaluate(query, projection, entry);
     if (result.matchClass === 'no_match') continue;

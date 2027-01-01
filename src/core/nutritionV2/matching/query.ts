@@ -545,6 +545,7 @@ const FORM_TOKENS: ReadonlySet<string> = new Set([
   'patty',
   'nugget',
   'tender',
+  'tenders',
   'loaf',
   'bar',
 ]);
@@ -689,6 +690,7 @@ export const COOKING_METHOD_TOKENS: ReadonlySet<string> = new Set([
   'stewed',
   'microwaved',
   'toasted',
+  'breaded',
 ]);
 
 /**

@@ -66,7 +66,7 @@ import {
   computeEligibilityPolicyDigest,
   evaluateEligibility,
 } from './eligibility';
-import { clampResultLimit, rankCandidates } from './rank';
+import { buildAnchorIndex, clampResultLimit, rankCandidates, type AnchorIndex } from './rank';
 import {
   MATCHING_CATALOG_VERSION,
   MATCHING_CONFIRMATION_VERSION,
@@ -105,6 +105,8 @@ import {
 interface CatalogAuthority {
   readonly metadata: ReviewCatalogMetadata;
   readonly entries: ReadonlyArray<RankableEntry>;
+  /** Immutable deterministic anchor index for this catalog's entries. */
+  readonly anchorIndex: AnchorIndex;
   /** Bounded deterministic review memo keyed by parsed ingredient + limit. */
   readonly reviewCache: Map<string, IngredientReviewResult>;
 }
@@ -299,6 +301,7 @@ export function createReviewCatalog(
   });
 
   const frozenEntries = deepFreeze(entries);
+  const anchorIndex = buildAnchorIndex(frozenEntries);
 
   // Per-catalog manual-search index, built lazily on the first manual search and
   // reused thereafter. It carries no authority and is scoped to this catalog
@@ -327,7 +330,7 @@ export function createReviewCatalog(
       ) {
         return Object.freeze([]);
       }
-      return rankCandidates(normalized, frozenEntries, limit);
+      return rankCandidates(normalized, frozenEntries, limit, anchorIndex);
     },
     exactPhraseCount(normalized: NormalizedQuery): number {
       if (!normalized || typeof normalized.text !== 'string' || normalized.text.length === 0) {
@@ -356,6 +359,7 @@ export function createReviewCatalog(
   registerCatalogAuthority(catalog, Object.freeze({
     metadata,
     entries: frozenEntries,
+    anchorIndex,
     reviewCache: new Map<string, IngredientReviewResult>(),
   }));
 
@@ -907,7 +911,7 @@ function reconstructReview(
 ): Reconstruction | undefined {
   const normalized = normalizeQuery(normalizedQueryText);
   if (normalized.text.length === 0 || normalized.text !== normalizedQueryText) return undefined;
-  const candidates = rankCandidates(normalized, authority.entries, resultLimit);
+  const candidates = rankCandidates(normalized, authority.entries, resultLimit, authority.anchorIndex);
   let exactCount = 0;
   for (const entry of authority.entries) {
     if (entry.normalized_description === normalizedQueryText) exactCount += 1;

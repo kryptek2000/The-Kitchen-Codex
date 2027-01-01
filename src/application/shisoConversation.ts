@@ -395,7 +395,8 @@ function requestsEstimatedNutrition(message: string): boolean {
 }
 
 function requestsManualUsdaChoice(message: string): boolean {
-  return /\b(?:use|choose|select)\b.{0,45}\bthis\s+(?:usda\s+)?(?:food|match|record)\b/i.test(message);
+  return /\b(?:use|choose|select|pick)\b.{0,45}\bthis\s+(?:usda\s+)?(?:food|match|record)\b/i.test(message)
+    || /\b(?:use|choose|select|pick)\b.{0,60}\b(?:authenticated\s+)?(?:usda\s+)?(?:food|match|record|source)\b/i.test(message);
 }
 
 function normalizedFoodTokens(text: string): ReadonlySet<string> {
@@ -483,6 +484,7 @@ async function tryDeterministicNutritionSourceSelection(
 function requestsAffirmativeNutritionApply(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
   if (/\b(?:do not|don't|dont|without)\s+(?:apply|save)\b/.test(text)) return false;
+  if (/^(?:yes[,\s]*|please\s+)?apply(?:[.!]?)$/.test(text.trim())) return true;
   return /\bapply\b/.test(text) && /\b(?:nutrition|review|changes?|it)\b/.test(text);
 }
 
@@ -2154,7 +2156,12 @@ export async function runShisoConversationTurn(
     }
     if (requestsEstimatedNutrition(trimmed)) add(SHISO_NUTRITION_FULL_TASK_SCOPES);
     if (requestsAffirmativeNutritionApply(trimmed)) add(SHISO_NUTRITION_APPLY_SCOPES);
-    if (exactCorrectionIntents(trimmed, deps.toolContext).length > 0) add(SHISO_NUTRITION_CORRECT_SCOPES);
+    if (
+      exactCorrectionIntents(trimmed, deps.toolContext).length > 0
+      || /^(?:please\s+)?(?:correct|change|replace|update)\b/i.test(trimmed)
+    ) {
+      add(SHISO_NUTRITION_CORRECT_SCOPES);
+    }
     if (requestsManualUsdaChoice(trimmed)) add(['read', 'source']);
     if (requestsCookingRetentionEstimate(trimmed)) add(SHISO_NUTRITION_FULL_TASK_SCOPES);
     if (classifySaveIntent(trimmed).authorized) add(SHISO_NUTRITION_APPLY_SCOPES);
@@ -4026,15 +4033,14 @@ export async function runShisoConversationTurn(
           code: 'operation_prohibited',
           message: nutritionToolAuthority.message ?? 'This nutrition operation is not authorized by an application-owned current-turn nutrition task. Nothing was changed or saved.',
         };
-        const deniedSignature = signatureFor(turn.args);
         const deniedCacheKey = cacheKeyFor(turn.args);
         cache.set(deniedCacheKey, deniedObservation);
+        recordAttempt(turn.args, deniedObservation);
         retain(deniedObservation);
         observation = deniedObservation;
         toolsUsed.push(turn.tool);
         toolCalls += 1;
         deps.onProgress?.({ kind: 'tool', step: toolCalls, tool: turn.tool, ok: false });
-        void deniedSignature;
         continue;
       }
       // H-1F: refuse a dependent capability the moment a prerequisite is known,

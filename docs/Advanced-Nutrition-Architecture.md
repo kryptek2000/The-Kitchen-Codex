@@ -136,7 +136,8 @@ acceptance are performed.
   projection strips trailing preparation/serving clauses; `raw` and
   `uncooked` are equivalent state tokens; `unseasoned` is an optional
   refinement; bounded culinary aliases cover Japanese/sushi short-grain rice,
-  nori/seaweed, and English cucumber. `rankCandidates` uses a lazily built
+  nori/seaweed, and English cucumber. Unrequested `breaded` preparation and
+  `tenders` form wording remain demoted below plain raw foods. `rankCandidates` uses a lazily built
   deterministic anchor inverted index keyed by exact morphological/state token
   equivalence, preserving ranking semantics while avoiding full-catalog scans
   per ingredient line. `reviewIngredient` uses a bounded per-catalog memo keyed
@@ -182,7 +183,7 @@ removes prose/findings-only continuation authorization:
   switch, Vault switch, stale persisted findings and newer manual correction.
 - Native persistence acceptance uses a synthetic 15-line `California-Style
   Sushi Rolls` fixture whose saved review starts at 5 resolved / 10 unresolved.
-  `scripts/nsr01_f1_desktop_restart_acceptance.ts` drives the real Electron
+  `tests/harness/nsr01_f1_desktop_restart_acceptance.ts` drives the real Electron
   desktop binary and built production server on an isolated profile and
   disposable Vault with CDP-scripted provider responses: completion applies and
   saves canonical Markdown with `usda_fdc` + `ai_estimate` provenance (15/15
@@ -232,7 +233,9 @@ pending nutrition state existed. F2 removes that implicit authority:
   completion, cancellation, supersession, manual-correction, recipe/Vault
   switching, do-not-save and revoked-standing-authority coverage is preserved.
 - The native desktop restart harness is run with the repository-supported
-  TypeScript runtime (`npx tsx scripts/nsr01_f1_desktop_restart_acceptance.ts`)
+  TypeScript runtime (`npx tsx tests/harness/nsr01_f1_desktop_restart_acceptance.ts`;
+  the `scripts/nsr01_f1_desktop_restart_acceptance.ts` compatibility launcher runs
+  the same test-only harness)
   and now fails unless both Electron process health responses report the exact
   expected candidate commit (`git rev-parse HEAD` by default, optionally pinned
   with `NSR01_EXPECTED_BUILD_COMMIT`). The successful 15-line Sushi fixture
@@ -287,7 +290,7 @@ that conditional guard with positive authority:
   workflows. Unit tests exhaust the classification × binding × tool matrix.
 - The F2-strengthened 15-line Sushi desktop restart harness remains unchanged
   and is rerun with the repository-supported `npx tsx
-  scripts/nsr01_f1_desktop_restart_acceptance.ts` runtime against the exact F3
+  tests/harness/nsr01_f1_desktop_restart_acceptance.ts` runtime against the exact F3
   candidate commit.
 
 ### Remaining acceptance requirements
