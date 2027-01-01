@@ -219,9 +219,10 @@ describe('post-Apply live sync', () => {
     });
     const sectionText = document.getElementById('recipe-nutrition-section')?.textContent ?? '';
     expect(sectionText).not.toMatch(/1300/);
+    expect(sectionText).not.toMatch(/1,300/);
     const compact = document.getElementById('recipe-nutrition-card')?.textContent ?? '';
     expect(compact).not.toMatch(/Advanced nutrition incomplete/i);
-    expect(compact).toMatch(/1600/);
+    expect(compact).toMatch(/1,600/);
   });
 
   it('replaces a COMPLETE saved result A with a COMPLETE working result B immediately', async () => {
@@ -244,14 +245,15 @@ describe('post-Apply live sync', () => {
 
     render(<Harness initial={withBlock(base, completeA)} next={completeB} />);
     await screen.findByTestId('advanced-nutrition-open');
-    expect(document.getElementById('recipe-nutrition-card')?.textContent ?? '').toMatch(/1200/);
+    expect(document.getElementById('recipe-nutrition-card')?.textContent ?? '').toMatch(/1,200/);
 
     await applyWorkingResult();
 
     await waitFor(() => {
       const text = document.getElementById('recipe-nutrition-section')?.textContent ?? '';
-      expect(text).toMatch(/1500/);
+      expect(text).toMatch(/1,500/);
       expect(text).not.toMatch(/1200/);
+      expect(text).not.toMatch(/1,200/);
     });
   });
 });
@@ -300,20 +302,22 @@ describe('serving-scaled standard nutrition', () => {
   }
 
   function numbers(text: string): Record<string, string[]> {
+    const extract = (label: string) =>
+      [...text.matchAll(new RegExp(`${label}\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)`, 'gi'))].map((m) => m[1].replace(/,/g, ''));
     return {
-      calories: [...text.matchAll(/Calories\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
-      protein: [...text.matchAll(/Protein\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
-      carbs: [...text.matchAll(/Carbs\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
-      fat: [...text.matchAll(/Fat\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
-      fiber: [...text.matchAll(/Fiber\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
-      sodium: [...text.matchAll(/Sodium\s*([0-9]+(?:\.[0-9]+)?)/gi)].map((m) => m[1]),
+      calories: extract('Calories'),
+      protein: extract('Protein'),
+      carbs: extract('Carbs'),
+      fat: extract('Fat'),
+      fiber: extract('Fiber'),
+      sodium: extract('Sodium'),
     };
   }
 
   it('shows base entire-recipe totals at the base serving count', () => {
     const card = renderAt(8);
     expect(card.textContent).toMatch(/current recipe: 8 servings/i);
-    expect(card.textContent).toMatch(/1364/);
+    expect(card.textContent).toMatch(/1,364/);
   });
 
   it('scales every compact field by 0.5 and by 2, and returns exactly to base', () => {
@@ -406,7 +410,9 @@ describe('serving-scaled standard nutrition', () => {
       expect(card.textContent).toMatch(/Advanced nutrition incomplete/i);
       expect(card.textContent).toMatch(/Totals are unknown/i);
       // A subtotal must never be rendered as the entire recipe calorie total.
-      expect(card.textContent).not.toMatch(new RegExp(String(1364 * servings / 8)));
+      const withheld = 1364 * servings / 8;
+      expect(card.textContent).not.toMatch(new RegExp(String(withheld)));
+      expect(card.textContent).not.toContain(Math.round(withheld).toLocaleString('en-US'));
       expect(card.textContent).toContain('—');
       cleanup();
     }

@@ -30,7 +30,7 @@ describe('Basic subtotal serving labels', () => {
     fireEvent.click(screen.getAllByText('Calculate Basic Nutrition')[0]);
     const review = await screen.findByTestId('basic-nutrition-review');
     expect(review.textContent).toContain(`Per serving at ${servings} servings · partial subtotal: ${calories} kcal · ${protein} g protein`);
-    expect(review.textContent).toContain('1182');
+    expect(review.textContent).toContain('1,182');
     expect(review.textContent).toContain('8/12 ingredient lines covered');
     expect(save).not.toHaveBeenCalled();
   });

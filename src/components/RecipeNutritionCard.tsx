@@ -24,6 +24,7 @@ import {
   basicEstimateToNutrition,
   type BasicNutritionEstimate,
 } from '../application/basicNutrition';
+import { formatCaloriesDisplay } from '../utils/recipePresentation';
 
 interface RecipeNutritionCardProps {
   recipe: ObsidianRecipe;
@@ -231,12 +232,14 @@ export const RecipeNutritionCard: React.FC<RecipeNutritionCardProps> = ({
   // value renders, a missing value stays missing (never 0, never topped up).
   const caloriesValue =
     displayedNutrition?.calories ?? (derivedNutrition || savedPartial ? undefined : recipe.calories) ?? '—';
+  const formattedCaloriesValue = formatCaloriesDisplay(caloriesValue) ?? '—';
   const hasNutritionDisplay = Boolean(
     effectiveNutrition || (recipe.calories !== undefined && recipe.calories !== null)
   );
   const showCalculateAction = (!effectiveNutrition || savedPartial) && !derivedNutrition;
   const caloriesLabel =
     savedPartial || partialNutrientSet.has('calories') ? 'Calories · subtotal' : 'Calories';
+  const caloriesIsSubtotal = caloriesLabel === 'Calories · subtotal';
   const proteinLabel =
     savedPartial || partialNutrientSet.has('protein') ? 'Protein · subtotal' : 'Protein';
   const carbsLabel =
@@ -421,7 +424,7 @@ export const RecipeNutritionCard: React.FC<RecipeNutritionCardProps> = ({
                       data-testid="basic-calorie-hero"
                       className="font-serif text-[44px] leading-none text-[var(--text-primary,#F3F4F6)]"
                     >
-                      {basicEnergyHeroUsable ? basicEnergyKnownSubtotal : '—'}
+                      {basicEnergyHeroUsable ? (formatCaloriesDisplay(basicEnergyKnownSubtotal) ?? '—') : '—'}
                     </span>
                     <span className="text-[13px] font-medium text-[var(--text-secondary,#9CA3AF)]">kcal</span>
                   </div>
@@ -434,7 +437,7 @@ export const RecipeNutritionCard: React.FC<RecipeNutritionCardProps> = ({
                         ? `Energy evidence covers ${basicEnergyCoverage.covered} of ${basicEnergyCoverage.measurable} ingredient lines. `
                         : 'Energy evidence is unavailable for the resolved lines. '}
                       {typeof basicEnergyKnownSubtotal === 'number'
-                        ? `Known energy subtotal: ${basicEnergyKnownSubtotal} kcal.`
+                        ? `Known energy subtotal: ${formatCaloriesDisplay(basicEnergyKnownSubtotal) ?? basicEnergyKnownSubtotal} kcal.`
                         : 'No usable energy subtotal is available.'}
                     </p>
                   )}
@@ -521,7 +524,7 @@ export const RecipeNutritionCard: React.FC<RecipeNutritionCardProps> = ({
             )}
 
             <p className="font-mono text-[11px] leading-relaxed text-[var(--text-secondary,#9CA3AF)]">
-              Per serving at {currentServings} servings{basicEstimate.coverage.complete ? '' : ' · partial subtotal'}{typeof recipe.servings === 'number' && recipe.servings > 0 ? '' : ' · assumed 4-serving basis; recipe yield not authored'}: {basicPerServing?.calories ?? '—'} kcal
+              Per serving at {currentServings} servings{basicEstimate.coverage.complete ? '' : ' · partial subtotal'}{typeof recipe.servings === 'number' && recipe.servings > 0 ? '' : ' · assumed 4-serving basis; recipe yield not authored'}: {basicPerServing?.calories !== undefined ? (formatCaloriesDisplay(basicPerServing.calories) ?? basicPerServing.calories) : '—'} kcal
               {' · '}{basicPerServing?.protein ?? '—'} g protein
               {' · '}{basicEstimate.coverage.resolved}/{basicEstimate.coverage.total} ingredient lines covered
             </p>
@@ -670,12 +673,14 @@ export const RecipeNutritionCard: React.FC<RecipeNutritionCardProps> = ({
                     <div className="min-w-0">
                       <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--text-secondary,#9CA3AF)]">{caloriesLabel}</p>
                       <div className="mt-1.5 flex items-baseline gap-1.5">
-                        <span className="font-serif text-[44px] leading-none text-[var(--text-primary,#F3F4F6)]">{caloriesValue}</span>
+                        <span className="font-serif text-[44px] leading-none text-[var(--text-primary,#F3F4F6)]">{formattedCaloriesValue}</span>
                         <span className="text-[13px] font-medium text-[var(--text-secondary,#9CA3AF)]">kcal</span>
                       </div>
                     </div>
                     <p className="text-[11px] text-[var(--text-secondary,#9CA3AF)]">
-                      Total for {currentServings} serving{currentServings === 1 ? '' : 's'}
+                      {formattedCaloriesValue === '—'
+                        ? 'Not recorded'
+                        : `${caloriesIsSubtotal ? 'Subtotal' : 'Total'} for ${currentServings} serving${currentServings === 1 ? '' : 's'}`}
                     </p>
                   </div>
 

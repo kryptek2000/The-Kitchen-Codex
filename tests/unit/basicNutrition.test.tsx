@@ -130,7 +130,7 @@ describe('nutrition production UI integration',()=>{
   fireEvent.click(screen.getByTitle('Increase servings'));
   expect(screen.getByText('Scaled from 6 to 8 servings')).toBeTruthy();
   expect(screen.getByText(/5 1\/3 eggs, separated/)).toBeTruthy();
-  expect(screen.getAllByText(String(Math.round(estimate.totals.calories!*8/6))).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(Math.round(estimate.totals.calories!*8/6).toLocaleString('en-US')).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByText('Reset'));
   expect(screen.queryByText('Scaled from 6 to 8 servings')).toBeNull();
   expect(screen.getByText('4 eggs, separated')).toBeTruthy();
@@ -234,7 +234,7 @@ describe('nutrition production UI integration',()=>{
   // so energy covers the same 16 lines as the macros. The recipe still has two
   // unresolved lines, so the number remains a labeled KNOWN SUBTOTAL, never a
   // complete recipe calorie total.
-  expect(screen.getByTestId('basic-calorie-hero').textContent).toBe('2301');
+  expect(screen.getByTestId('basic-calorie-hero').textContent).toBe('2,301');
   expect(review.textContent).toContain('Calories · known subtotal');
   expect(review.textContent).toContain('Known energy subtotal · covers 16 of 18 ingredient lines');
   expect(screen.queryByTestId('basic-energy-incomplete')).toBeNull();

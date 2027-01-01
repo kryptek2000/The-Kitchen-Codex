@@ -13,7 +13,7 @@ import type { ObsidianRecipe } from '../types';
 import { getRecipeImage, LOCAL_RECIPE_IMAGE_PLACEHOLDER } from '../utils/imageHelper';
 import { useVaultImage } from '../hooks/useVaultImage';
 import { useVaultAssetScope } from '../hooks/VaultAssetScopeContext';
-import { storedRecipeDescription, visibleRecipeTags } from '../utils/recipePresentation';
+import { presentRecipeTags, storedRecipeDescription } from '../utils/recipePresentation';
 
 interface FeaturedRecipeProps {
   recipe: ObsidianRecipe;
@@ -65,10 +65,10 @@ export function FeaturedRecipe({
     !imageError;
 
   const description = storedRecipeDescription(recipe);
-  const { tags, remaining } = visibleRecipeTags(recipe.tags, 5);
+  const { tags, remaining } = presentRecipeTags(recipe, 5);
   const cuisineLine = [recipe.cuisine, recipe.category]
     .filter((value) => value && value !== 'General')
-    .join('  ·  ');
+    .join(' · ');
 
   const folio =
     typeof index === 'number' && typeof total === 'number'
@@ -175,7 +175,7 @@ export function FeaturedRecipe({
                 aria-label="Recipe tags"
               >
                 {tags.map((tag) => (
-                  <li key={tag}>#{tag}</li>
+                  <li key={tag.key}>{tag.label}</li>
                 ))}
                 {remaining > 0 ? <li>+{remaining} more</li> : null}
               </ul>

@@ -135,7 +135,7 @@ describe('saved Advanced Nutrition UI state reconciliation', () => {
     const onApply = vi.fn();
     const view = visibleRecipe(saved.recipe, onApply);
     const mainBefore = document.getElementById('recipe-nutrition-card')!.textContent!;
-    expect(mainBefore).toContain('5703');
+    expect(mainBefore).toContain('5,703');
     expect(mainBefore).toContain('361g');
     expect(mainBefore).toContain('230.3g');
     expect(mainBefore).toContain('340.6g');
@@ -155,7 +155,7 @@ describe('saved Advanced Nutrition UI state reconciliation', () => {
 
     view.unmount();
     visibleRecipe(parseObsidianRecipeMarkdown(saved.markdown, 'Cochinita Pibil.md', 'Recipes/Cochinita Pibil.md'));
-    expect(document.getElementById('recipe-nutrition-card')!.textContent).toContain('5703');
+    expect(document.getElementById('recipe-nutrition-card')!.textContent).toContain('5,703');
   });
 
   it('keeps a real ingredient edit stale and withholds the old values', () => {
@@ -169,5 +169,6 @@ describe('saved Advanced Nutrition UI state reconciliation', () => {
     const main = document.getElementById('recipe-nutrition-card')!.textContent!;
     expect(main).toContain('Saved evidence does not match the current recipe');
     expect(main).not.toContain('5702.95');
+    expect(main).not.toMatch(/5,?703/);
   });
 });
