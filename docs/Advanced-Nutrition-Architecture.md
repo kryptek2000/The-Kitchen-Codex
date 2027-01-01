@@ -120,14 +120,13 @@ acceptance are performed.
   uncertainty remain. Standing nutrition authority may auto-run the existing
   disclosed cooking estimate unless the owner explicitly refuses estimation.
   Repeated status sentences are deduplicated.
-- **SHISO contextual follow-through.** A promise-only model reply to a follow-up
-  while verified conversation findings and the live saved/working nutrition
-  state prove the task is still unfinished now triggers the existing
-  source-first completion and standing-authority Apply/Save transaction after
-  the model reply instead of returning the promise. Detection is state-based
-  (findings + live pending state + promise-only model prose), not a user
-  phrase list, and excludes explicit deterministic edits, new discovery
-  intents, save-only commands and restricted turns.
+- **SHISO contextual follow-through.** A genuine follow-up to a live, unfinished
+  nutrition task can continue through the existing source-first completion and
+  standing-authority Apply/Save transaction. Per TKC-NSR-01-F1 below,
+  continuation is bound to the current conversation, Vault, recipe, review
+  revision and application authorization, with SHISO supplying semantic
+  `task_intent` classification only; state alone, a prior finding or model
+  prose never authorizes execution.
 - **General ingredient intelligence (no recipe-specific exceptions).** Query
   projection strips trailing preparation/serving clauses; `raw` and
   `uncooked` are equivalent state tokens; `unseasoned` is an optional
@@ -140,10 +139,52 @@ acceptance are performed.
   and must never be shared across lines).
 - **Persistence and restart evidence.** Nutrition-bearing saves continue to
   verify the physical Markdown canonical `codex_nutrition` block before
-  reporting success; new disposable-Vault integration coverage proves a
-  complete review survives canonical save, full App unmount/remount on the same
-  Vault (restart hydration), reopen, and saved-report totals. Existing
+  reporting success; disposable-Vault integration coverage proves a complete
+  review survives canonical save, full App unmount/remount on the same Vault
+  (restart hydration), reopen, and saved-report totals, and TKC-NSR-01-F1
+  below additionally proves a true desktop process restart. Existing
   do-not-save, revocation, failure and stale-revision tests remain enforced.
+
+### TKC-NSR-01-F1 — Contextual task authority and native persistence verification (January 1, 2027)
+
+Independent audit of candidate `9e38d39…` confirmed that an unrelated user
+request could resume an old pending nutrition task and, under standing
+authority, Apply/Save it when the provider replied with future-work prose. F1
+removes prose/findings-only continuation authorization:
+
+- The closed SHISO decision schema and server parsing/response carry an optional
+  semantic `task_intent` (`continue_active_task`, `new_task`,
+  `cancel_active_task`). Absence fails closed. Prompt classification guidance is
+  emitted only with application-bound active-task metadata in the bounded
+  continuation/user block; it never alters the fixed instruction budget.
+- `src/core/shiso/nutritionTaskContinuity.ts` defines the ephemeral
+  application-owned binding and live-context comparison. `ShisoModal` binds the
+  active conversation/generation, Vault id/scope/lifecycle, recipe identity and
+  Phase 4 key, session/review identity and revision, card review revision,
+  recipe digest, saved-nutrition fingerprint and working-recipe revision. The
+  binding is never restored from persisted conversation findings.
+- Post-model follow-through requires `task_intent === 'continue_active_task'`,
+  no mutation tools already attempted, no read-only/review-mutation/Vault
+  prohibition, an exact stored/live binding match, and live pending nutrition.
+  New tasks, explicit cancellation, unrelated or incompatible requests,
+  conversation/Vault/recipe switches, manual review revision changes, turn
+  restrictions, cancellation and completed tasks clear the binding. Do-not-save
+  and revoked standing authority block Apply/Save while safe review completion
+  may still be reported truthfully as unsaved.
+- Mounted adversarial regressions cover valid bound continuation persistence,
+  unrelated culinary question, misleading provider promise, new-task
+  supersession, explicit cancellation, do-not-save, revoked authority, recipe
+  switch, Vault switch, stale persisted findings and newer manual correction.
+- Native persistence acceptance uses a synthetic 15-line `California-Style
+  Sushi Rolls` fixture whose saved review starts at 5 resolved / 10 unresolved.
+  `scripts/nsr01_f1_desktop_restart_acceptance.ts` drives the real Electron
+  desktop binary and built production server on an isolated profile and
+  disposable Vault with CDP-scripted provider responses: completion applies and
+  saves canonical Markdown with `usda_fdc` + `ai_estimate` provenance (15/15
+  accounted, 0 unresolved), closes/reopens Advanced Nutrition, fully terminates
+  the first desktop process group and local server, launches a new desktop
+  process on the same Vault/profile, and observes byte-identical persisted
+  Markdown plus identical saved coverage, provenance and nutrient totals.
 
 ### Remaining acceptance requirements
 

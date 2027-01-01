@@ -294,6 +294,18 @@ export interface ShisoConversationMessage {
  * It is never authority: findings remain application-produced summaries, and a
  * prior assistant assertion is not proof that an action occurred.
  */
+export type ShisoTaskIntent =
+  | 'continue_active_task'
+  | 'new_task'
+  | 'cancel_active_task';
+
+export interface ShisoActiveTaskContinuation {
+  readonly kind: 'nutrition_completion';
+  readonly task_id: string;
+  /** Application-produced live summary of what remains; never authority. */
+  readonly pending_summary: string;
+}
+
 export interface ShisoConversationContinuation {
   /**
    * The opening user statement of this conversation, bounded. It preserves a
@@ -315,6 +327,13 @@ export interface ShisoConversationContinuation {
    * assistant message.
    */
   readonly evidence_gap?: string;
+  /**
+   * TKC-NSR-01-F1: an application-bound unfinished task. The model may use its
+   * semantic understanding to classify the current user message, but this
+   * metadata grants no authority; the browser independently verifies the live
+   * task binding, recipe/review revision and current authorization.
+   */
+  readonly active_task?: ShisoActiveTaskContinuation;
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,8 +1658,8 @@ export interface ShisoBoundProposal {
 // ---------------------------------------------------------------------------
 
 export type ShisoModelDecision =
-  | { readonly kind: 'reply'; readonly text: string }
-  | { readonly kind: 'tool_request'; readonly tool: ShisoToolName; readonly args: ShisoToolArgs };
+  | { readonly kind: 'reply'; readonly text: string; readonly task_intent?: ShisoTaskIntent }
+  | { readonly kind: 'tool_request'; readonly tool: ShisoToolName; readonly args: ShisoToolArgs; readonly task_intent?: ShisoTaskIntent };
 
 /** Closed JSON schema handed to the provider for its structured decision. */
 export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
@@ -1650,6 +1669,10 @@ export const SHISO_DECISION_SCHEMA: Readonly<Record<string, unknown>> = Object.f
   properties: {
     kind: { type: 'string', enum: ['reply', 'tool_request'] },
     text: { type: 'string' },
+    // TKC-NSR-01-F1: semantic classification of the current message against
+    // the application-bound active task, if one was supplied. It grants no
+    // authority; the browser independently validates the bound task context.
+    task_intent: { type: 'string', enum: ['continue_active_task', 'new_task', 'cancel_active_task'] },
     tool: {
       type: 'string',
       enum: [...SHISO_TOOL_NAMES],
@@ -2033,6 +2056,7 @@ export type ShisoTurnResponse =
       readonly ok: true;
       readonly kind: 'reply';
       readonly text: string;
+      readonly task_intent?: ShisoTaskIntent;
       readonly proposals: readonly ShisoProposal[];
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
@@ -2051,6 +2075,7 @@ export type ShisoTurnResponse =
       readonly kind: 'tool_request';
       readonly tool: ShisoToolName;
       readonly args: ShisoToolArgs;
+      readonly task_intent?: ShisoTaskIntent;
       readonly model_invocations_used: number;
       readonly tool_calls_used: number;
       readonly research_calls_used?: number;

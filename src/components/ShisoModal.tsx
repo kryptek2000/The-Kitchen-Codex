@@ -151,7 +151,7 @@ import {
   type ShisoConversationState,
   type ShisoTurnProgress,
 } from '../application/shisoConversation';
-import type { ShisoToolContext } from '../application/shisoTools';
+import { nutritionContinuationPending, type ShisoToolContext } from '../application/shisoTools';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import type { ShisoDictationAdapter } from '../application/adapters/ShisoDictationAdapter';
 import type { SettingsAdapter } from '../application/adapters/SettingsAdapter';
@@ -162,6 +162,15 @@ import {
   saveShisoConversation,
   type ShisoConversationOwner,
 } from '../application/shisoConversationPersistence';
+import { cookingReviewSourceRevision } from '../core/shiso/cookingEvidenceBinding';
+import { nutritionFingerprint } from '../core/shiso/nutritionWriteAuthority';
+import {
+  createNutritionTaskBinding,
+  isNutritionTaskTool,
+  sameNutritionTaskBinding,
+  type ShisoNutritionTaskBinding,
+  type ShisoNutritionTaskLiveContext,
+} from '../core/shiso/nutritionTaskContinuity';
 import {
   clearShisoCreationDraft,
   loadShisoCreationDraft,
@@ -215,7 +224,7 @@ import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
 import { useShisoDictation, useShisoHeartVoice } from '../application-ui/useShisoVoice';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
-import type { ShisoBoundProposal, ShisoKitchenTask, ShisoRecipeDraftOutcome, ShisoRecipeDiscoveryCandidate, ShisoRecipeDiscoveryResult, ShisoRecipeImportOutcome } from '../core/shiso/protocol';
+import type { ShisoBoundProposal, ShisoKitchenTask, ShisoRecipeDraftOutcome, ShisoRecipeDiscoveryCandidate, ShisoRecipeDiscoveryResult, ShisoRecipeImportOutcome, ShisoTaskIntent } from '../core/shiso/protocol';
 import type { ShisoKitchenTaskReceipt } from '../application/shisoKitchenTask';
 import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
@@ -1924,6 +1933,8 @@ export function ShisoModal({
     cancelPendingKitchenApproval();
     cancelPendingImageLocalizationApproval();
     setKitchenReceipts([]);
+    activeNutritionTaskRef.current = null;
+    turnNutritionTaskIntentRef.current = undefined;
   }, [conversationKey, conversationReloadToken, cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
   const liveVaultLifecycle = useCallback((): string => {
     if (vaultCapabilities === undefined) return '';
@@ -2499,6 +2510,8 @@ export function ShisoModal({
     turnAuthorMismatchAcceptanceRef.current = null;
     pendingRecipeDiscoveryObjectiveRef.current = null;
     activeRecipeDiscoveryObjectiveRef.current = null;
+    activeNutritionTaskRef.current = null;
+    turnNutritionTaskIntentRef.current = undefined;
   }, [liveVaultLifecycleId, draftVaultScope]);
   useEffect(() => {
     if (!busyRef.current) return;
@@ -2859,6 +2872,67 @@ export function ShisoModal({
     canSave: shiso.canSaveWorkingRecipe,
     loadNutritionBundle,
   };
+
+  /**
+   * TKC-NSR-01-F1: application-owned active nutrition task continuity.
+   * The stored binding is ephemeral (never restored from conversation findings)
+   * and is compared byte-for-byte with this LIVE context before any automatic
+   * follow-up can execute.
+   */
+  const activeNutritionTaskRef = useRef<ShisoNutritionTaskBinding | null>(null);
+  const turnNutritionTaskIntentRef = useRef<ShisoTaskIntent | undefined>(undefined);
+  const currentNutritionTaskLive = (): ShisoNutritionTaskLiveContext | null => {
+    const status = vaultCapabilities?.getStatus();
+    const independent = getIndependentNutritionSnapshot?.() ?? null;
+    const published = shisoRef.current.snapshot;
+    const cardReview = shisoRef.current.getNutritionReviewState?.() ?? null;
+    const cardState = cardReview?.state ?? null;
+    const recipeKeyNow = independent?.recipeKey
+      ?? published?.recipeKey
+      ?? cardState?.recipeKey
+      ?? '';
+    const sessionIdentityNow = independent?.sessionIdentity
+      ?? published?.sessionIdentity
+      ?? cardState?.sessionIdentity
+      ?? '';
+    const cardReviewRevision = cardState
+      ? cookingReviewSourceRevision(cardState, recipeKeyNow)
+      : '';
+    const reviewRevision = independent?.reviewRevision
+      ?? published?.reviewRevision
+      ?? (cardReviewRevision.length > 0 ? `card:${cardReviewRevision}` : '');
+    const reviewIdentity = independent?.reviewIdentity
+      ?? published?.reviewIdentity
+      ?? '';
+    const recipeDigest = independent?.recipeDigest
+      ?? published?.recipeDigest
+      ?? cardState?.preview?.ingredient_digest
+      ?? '';
+    const workingRecord = workingRecipeRef.current;
+    const workingRecipeRevision = workingRecord === null
+      ? 'none'
+      : `${workingRecord.id}:${workingRecord.revision}:${workingRecord.saveStatus}:${workingRecord.savedRecipe === null ? 'unsaved' : 'saved'}`;
+    return {
+      conversationKey,
+      conversationGeneration: conversationGenerationRef.current,
+      vaultId: status?.vault_id ?? '',
+      vaultScope: draftVaultScopeRef.current,
+      vaultLifecycle: liveVaultLifecycle(),
+      recipeIdentity: recipeContext?.identity
+        ?? latest.current.recipeContext?.identity
+        ?? recipeIdentityOf(recipe),
+      recipeKey: recipeKeyNow,
+      sessionIdentity: sessionIdentityNow,
+      reviewIdentity,
+      reviewRevision,
+      cardReviewRevision,
+      recipeDigest,
+      savedNutritionFingerprint: recipe ? nutritionFingerprint(recipe as unknown as ObsidianRecipe) : '',
+      workingRecipeRevision,
+    };
+  };
+  const currentNutritionTaskLiveRef = useRef(currentNutritionTaskLive);
+  currentNutritionTaskLiveRef.current = currentNutritionTaskLive;
 
   // ACI-03: one draft-bound capability owner. It remains UNSAVED and only
   // becomes a Vault record when the user explicitly saves the draft.
@@ -6228,6 +6302,18 @@ export function ShisoModal({
       },
     }) as ShisoToolContext;
 
+    const liveNutritionTaskAtSend = currentNutritionTaskLiveRef.current();
+    const storedNutritionTaskAtSend = activeNutritionTaskRef.current;
+    if (
+      storedNutritionTaskAtSend !== null
+      && (liveNutritionTaskAtSend === null || !sameNutritionTaskBinding(storedNutritionTaskAtSend, liveNutritionTaskAtSend))
+    ) {
+      // Recipe/Vault/conversation/manual-review movement invalidates an old
+      // continuation binding before the model is even consulted.
+      activeNutritionTaskRef.current = null;
+    }
+    turnNutritionTaskIntentRef.current = undefined;
+
     const outcome = await runShisoConversationTurn(
       {
         network,
@@ -6286,6 +6372,12 @@ export function ShisoModal({
         ...(recipeDiscoveryResume !== undefined ? { recipeDiscoveryResume } : {}),
         turnRestrictions,
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
+        nutritionTaskContinuity: {
+          currentBinding: () => activeNutritionTaskRef.current,
+          liveBinding: () => currentNutritionTaskLiveRef.current(),
+          clear: () => { activeNutritionTaskRef.current = null; },
+          observeTaskIntent: (intent) => { turnNutritionTaskIntentRef.current = intent; },
+        },
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
         onProgress: (progress) => {
@@ -6354,6 +6446,42 @@ export function ShisoModal({
       }
     }
     activeRecipeDiscoveryObjectiveRef.current = null;
+    // TKC-NSR-01-F1: update or invalidate the application-bound nutrition task
+    // from this turn's real receipts and the CURRENT live context. A stored
+    // binding is never inferred from assistant prose or restored findings.
+    {
+      const turnTouchedNutrition = outcome.toolsUsed.some(isNutritionTaskTool);
+      const taskIntent = turnNutritionTaskIntentRef.current;
+      const explicitNutritionRequest = isNutritionOperationRequest(message);
+      const liveAfter = currentNutritionTaskLiveRef.current();
+      const stillPending = liveAfter !== null && nutritionContinuationPending(turnToolContext).pending;
+      const invalidated = outcome.cancelled
+        || turnRestrictions.restricted
+        || taskIntent === 'cancel_active_task'
+        || taskIntent === 'new_task'
+        || !stillPending
+        || liveAfter === null;
+      if (invalidated) {
+        activeNutritionTaskRef.current = null;
+      } else if (turnTouchedNutrition || taskIntent === 'continue_active_task' || explicitNutritionRequest) {
+        const previous = activeNutritionTaskRef.current;
+        const sameTaskContext = previous !== null
+          && previous.conversationKey === liveAfter.conversationKey
+          && previous.conversationGeneration === liveAfter.conversationGeneration
+          && previous.vaultId === liveAfter.vaultId
+          && previous.vaultLifecycle === liveAfter.vaultLifecycle
+          && previous.recipeIdentity === liveAfter.recipeIdentity
+          && previous.recipeKey === liveAfter.recipeKey
+          && previous.sessionIdentity === liveAfter.sessionIdentity;
+        activeNutritionTaskRef.current = createNutritionTaskBinding(
+          liveAfter,
+          sameTaskContext ? previous.taskId : `${turnKey}:${seq}`,
+          sameTaskContext ? previous.createdTurn : seq,
+        );
+      } else {
+        activeNutritionTaskRef.current = null;
+      }
+    }
     setConversation(outcome.state);
     setBusy(false);
     if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
@@ -6460,6 +6588,8 @@ export function ShisoModal({
     setProgressSteps([]);
     setStatus('This turn was stopped. Your conversation is preserved. Review the working recipe before sending another instruction.');
     setRetryMessage(null);
+    activeNutritionTaskRef.current = null;
+    turnNutritionTaskIntentRef.current = undefined;
     shisoRef.current.clearSaveAuthorization();
   }, [cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
 

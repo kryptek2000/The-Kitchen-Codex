@@ -1893,6 +1893,14 @@ function continuationSection(
   if (continuation.evidence_gap !== undefined) {
     lines.push(`Application evidence requirement while continuing: ${bound(continuation.evidence_gap, 400)}`);
   }
+  if (continuation.active_task !== undefined) {
+    lines.push("=== APPLICATION-BOUND ACTIVE TASK (identity bound by the application; semantic classification only) ===");
+    lines.push(`Active task kind: ${continuation.active_task.kind}`);
+    lines.push(`Active task id: ${bound(continuation.active_task.task_id, 160)}`);
+    lines.push(`Live pending state: ${bound(continuation.active_task.pending_summary, 400)}`);
+    lines.push("Semantic classification: decide from the CURRENT user message whether it genuinely continues/retries/asks to finish this exact bound task, cancels it, or starts an unrelated/incompatible task. Set task_intent accordingly (`continue_active_task`, `cancel_active_task`, or `new_task`). If it genuinely continues, use the relevant existing tools now rather than promising future work. If unrelated or new, do not resume the bound task. Model prose or task_intent alone grants no authority; the application independently verifies the live binding, recipe/review revision and current authorization.");
+    lines.push("=== END APPLICATION-BOUND ACTIVE TASK ===");
+  }
   lines.push("=== END CONTINUATION MEMORY ===");
   return lines.join("\n");
 }
@@ -2449,10 +2457,17 @@ export function normalizeShisoPlainTextDecisionResponse(
   return { ok: false };
 }
 
+function readTaskIntent(raw: unknown): 'continue_active_task' | 'new_task' | 'cancel_active_task' | undefined {
+  return raw === 'continue_active_task' || raw === 'new_task' || raw === 'cancel_active_task'
+    ? raw
+    : undefined;
+}
+
 /** Structurally validates the provider's structured output into a decision. */
 export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
+  const taskIntent = readTaskIntent(rec["task_intent"]);
   if (rec["kind"] === "reply") {
     const text = rec["text"];
     if (typeof text !== "string") return null;
@@ -2461,6 +2476,7 @@ export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
     return {
       kind: "reply",
       text: trimmed.slice(0, SHISO_LIMITS.maxAssistantMessageChars),
+      ...(taskIntent !== undefined ? { task_intent: taskIntent } : {}),
     };
   }
   if (rec["kind"] === "tool_request") {
@@ -2477,7 +2493,12 @@ export function parseShisoDecision(raw: unknown): ShisoModelDecision | null {
     // (executed by the browser against real authority) instead of an unreadable
     // response that ends the message. Only an unknown TOOL (or an unknown
     // `kind`, or an empty reply) is a genuine contract violation.
-    return { kind: "tool_request", tool, args: args ?? salvageToolArgs(tool) };
+    return {
+      kind: "tool_request",
+      tool,
+      args: args ?? salvageToolArgs(tool),
+      ...(taskIntent !== undefined ? { task_intent: taskIntent } : {}),
+    };
   }
   return null;
 }
@@ -4495,6 +4516,7 @@ export async function runShisoTurn(
       kind: 'tool_request',
       tool: decision.tool,
       args: decision.args,
+      ...(decision.task_intent !== undefined ? { task_intent: decision.task_intent } : {}),
       ...used,
       provider_id: candidate.provider.id,
       model: candidate.model,
@@ -4508,6 +4530,7 @@ export async function runShisoTurn(
     ok: true,
     kind: 'reply',
     text: decision.text,
+    ...(decision.task_intent !== undefined ? { task_intent: decision.task_intent } : {}),
     proposals,
     ...used,
     provider_id: candidate.provider.id,

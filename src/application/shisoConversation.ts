@@ -25,6 +25,7 @@ import {
   SHISO_LIMITS,
   SHISO_PROPOSAL_VERSION,
   SHISO_TURN_CONTRACT_VERSION,
+  type ShisoActiveTaskContinuation,
   type ShisoBoundProposal,
   type ShisoCollectedFinding,
   type ShisoConversationContext,
@@ -34,6 +35,7 @@ import {
   type ShisoProposal,
   type ShisoToolArgs,
   type ShisoToolName,
+  type ShisoTaskIntent,
   type ShisoTurnRequestBody,
   type ShisoTurnResponse,
 } from '../core/shiso/protocol';
@@ -41,6 +43,12 @@ import {
 import type { NetworkAdapter, NetworkRequestOptions, NetworkResponse } from './adapters/NetworkAdapter';
 import { buildAiSelectionRequestOptions } from './aiSelection';
 import { executeShisoTool, nutritionContinuationPending, type ShisoToolContext } from './shisoTools';
+import {
+  nutritionTaskPendingSummary,
+  sameNutritionTaskBinding,
+  type ShisoNutritionTaskBinding,
+  type ShisoNutritionTaskLiveContext,
+} from '../core/shiso/nutritionTaskContinuity';
 import { executeKitchenTask } from './shisoKitchenTask';
 import {
   autonomousScopesForTask,
@@ -298,57 +306,6 @@ function exactCorrectionIntents(
 }
 
 /** Estimate requests go to the nutrition owner directly, never the recipe-edit model path. */
-const NUTRITION_WORK_FINDING_TOOLS: ReadonlySet<string> = new Set([
-  'complete_nutrition',
-  'run_nutrition_analysis',
-  'get_nutrition_review',
-  'investigate_unresolved_ingredients',
-  'select_usda_nutrition_source',
-  'apply_nutrition_review',
-  'correct_nutrition_ingredient',
-  'apply_nutrition_corrections',
-  'set_cooking_adjustment',
-]);
-
-/** True when assistant prose promises future work rather than reporting a result. */
-function assistantPromisesFollowUp(text: string): boolean {
-  const normalized = text.replace(/[’']/g, "'");
-  if (/\b(?:i will not|i won't|will not|do not promise)\b/i.test(normalized)) return false;
-  return /\b(?:i(?:'ll| will)|i am going to|i'm going to|let me|going to (?:check|investigate|fix|resolve|review|complete|try|address)|will (?:check|investigate|fix|resolve|review|complete|try|address)|working on|next,? i)\b/i.test(normalized);
-}
-
-/**
- * NSR-01: detect a contextual follow-up to an unfinished nutrition task from
- * conversation findings + live application state, without routing on a fixed
- * list of conversational phrases. A past promise to investigate or a past
- * completion/persistence claim is accepted as a continuation request ONLY when
- * the live saved/working nutrition state proves the task is still unfinished.
- */
-function isUnfinishedNutritionContinuation(
-  state: ShisoConversationState,
-  toolContext: ShisoToolContext,
-  message: string,
-): boolean {
-  const hasNutritionWork = state.findings.some((finding) => NUTRITION_WORK_FINDING_TOOLS.has(finding.tool));
-  if (!hasNutritionWork) return false;
-  const lastAssistant = lastAssistantText(state);
-  if (!/\b(?:nutrition|nutrient|ingredient|calorie|macro|review|recipe|resolved|unresolved|unmatched|lines?)\b/i.test(lastAssistant)) return false;
-  const promisesFollowUp = assistantPromisesFollowUp(lastAssistant);
-  const claimsCompletion = /\b(?:resolved|completed|applied|saved|persisted|confirmed persistence|accounted for|fixed)\b/i.test(lastAssistant);
-  if (!promisesFollowUp && !claimsCompletion) return false;
-  if (classifySaveIntent(message).authorized || requestsAffirmativeNutritionApply(message)) return false;
-  if (exactCorrectionIntents(message, { recipe: toolContext.recipe }).length > 0) return false;
-  if (classifyRecipeDiscoveryIntent(message).requested) return false;
-  if (toolContext.recipe !== null) {
-    const planned = planDeterministicIngredientEdit({
-      userMessage: message,
-      ingredients: toolContext.recipe.ingredients,
-    });
-    if (planned.ok === true) return false;
-  }
-  return nutritionContinuationPending(toolContext).pending;
-}
-
 function requestsEstimatedNutrition(message: string): boolean {
   const text = message.toLowerCase().replace(/[’']/g, '');
   return (
@@ -1294,6 +1251,17 @@ export function recordFinding(
   return { messages: state.messages, proposals: state.proposals, findings };
 }
 
+export interface ShisoNutritionTaskContinuityPort {
+  /** The stored binding for this live conversation, if any. */
+  readonly currentBinding: () => ShisoNutritionTaskBinding | null;
+  /** The LIVE binding recomputed from current Vault/recipe/review state. */
+  readonly liveBinding: () => ShisoNutritionTaskLiveContext | null;
+  /** Invalidate the stored binding (cancellation / supersession / switch). */
+  readonly clear: () => void;
+  /** Record the model's semantic classification for this turn (diagnostic/update). */
+  readonly observeTaskIntent?: (intent: ShisoTaskIntent | undefined) => void;
+}
+
 export interface ShisoTurnDeps {
   readonly network: NetworkAdapter;
   readonly context: ShisoConversationContext;
@@ -1317,6 +1285,11 @@ export interface ShisoTurnDeps {
   readonly nutritionAuthority?: {
     readonly enabled: boolean;
   };
+  /**
+   * TKC-NSR-01-F1: application-owned task continuity port. Without this port,
+   * automatic unfinished-nutrition follow-through is never authorized.
+   */
+  readonly nutritionTaskContinuity?: ShisoNutritionTaskContinuityPort;
   /** Trusted owner approval for one normalized kitchen task. */
   readonly confirmKitchenTask?: (task: import('../core/shiso/protocol').ShisoKitchenTask) => Promise<boolean> | boolean;
   /**
@@ -1352,6 +1325,7 @@ export function buildShisoContinuation(
   state: ShisoConversationState,
   workingStateNote?: string,
   evidenceGap?: string,
+  activeTask?: ShisoActiveTaskContinuation,
 ): ShisoConversationContinuation | undefined {
   const recentStart = Math.max(0, state.messages.length - SHISO_LIMITS.maxHistoryMessages);
   const older = state.messages.slice(0, recentStart);
@@ -1379,7 +1353,8 @@ export function buildShisoContinuation(
     verifiedFindings.length === 0 &&
     !workingState &&
     !boundedGap &&
-    !openingObjective
+    !openingObjective &&
+    activeTask === undefined
   ) {
     return undefined;
   }
@@ -1393,6 +1368,7 @@ export function buildShisoContinuation(
     }))),
     ...(workingState ? { working_state: workingState } : {}),
     ...(boundedGap ? { evidence_gap: boundedGap } : {}),
+    ...(activeTask !== undefined ? { active_task: activeTask } : {}),
   });
 }
 
@@ -2045,6 +2021,18 @@ export async function runShisoConversationTurn(
     return args.tool === 'save_working_recipe'
       ? `${signature}\u0000revision:${workingRevision}`
       : signature;
+  };
+  const activeNutritionTaskForPrompt = (): ShisoActiveTaskContinuation | undefined => {
+    const continuity = deps.nutritionTaskContinuity;
+    const binding = continuity?.currentBinding() ?? null;
+    const live = continuity?.liveBinding() ?? null;
+    if (binding === null || live === null || !sameNutritionTaskBinding(binding, live)) return undefined;
+    if (!nutritionContinuationPending(deps.toolContext).pending) return undefined;
+    return Object.freeze({
+      kind: 'nutrition_completion' as const,
+      task_id: binding.taskId,
+      pending_summary: nutritionTaskPendingSummary(deps.context.nutrition),
+    });
   };
   /**
    * ACI-01-F2: every EXECUTED capability, in order, with its real outcome.
@@ -3260,6 +3248,7 @@ export async function runShisoConversationTurn(
       working,
       deps.workingStateNote,
       continuationGap,
+      activeNutritionTaskForPrompt(),
     );
     const taskFacts = serializeShisoTaskEvidence(taskEvidence);
     const body: ShisoTurnRequestBody = {
@@ -3374,6 +3363,12 @@ export async function runShisoConversationTurn(
         ok: false, state: working, message: null,
         status: 'Shiso returned an unreadable response.', toolsUsed,
       };
+    }
+    if (turn.task_intent !== undefined) {
+      deps.nutritionTaskContinuity?.observeTaskIntent?.(turn.task_intent);
+      if (turn.task_intent === 'cancel_active_task' || turn.task_intent === 'new_task') {
+        deps.nutritionTaskContinuity?.clear();
+      }
     }
     modelInvocations =
       typeof turn.model_invocations_used === 'number' ? turn.model_invocations_used : modelInvocations + 1;
@@ -3917,8 +3912,13 @@ export async function runShisoConversationTurn(
     // and the existing standing-authority Apply/Save transaction here instead
     // of promising it to the owner. The provider cannot widen authority: only
     // the application ports, turn restrictions, and standing grant decide.
+    const continuityPort = deps.nutritionTaskContinuity;
+    const activeTaskBinding = continuityPort?.currentBinding() ?? null;
+    const liveTaskBinding = continuityPort?.liveBinding() ?? null;
     const nutritionFollowThroughEligible =
-      !turnRestrictions.restricted &&
+      !turnRestrictions.readOnly &&
+      !turnRestrictions.prohibitWorkingReviewMutation &&
+      !turnRestrictions.prohibitVaultAccess &&
       !attempts.some((attempt) =>
         attempt.tool === 'complete_nutrition'
         || attempt.tool === 'apply_nutrition_review'
@@ -3927,9 +3927,11 @@ export async function runShisoConversationTurn(
         || attempt.tool === 'correct_nutrition_ingredient'
         || attempt.tool === 'set_cooking_adjustment'
       )
-      && typeof turn.text === 'string'
-      && assistantPromisesFollowUp(turn.text)
-      && isUnfinishedNutritionContinuation(state, deps.toolContext, trimmed);
+      && turn.task_intent === 'continue_active_task'
+      && activeTaskBinding !== null
+      && liveTaskBinding !== null
+      && sameNutritionTaskBinding(activeTaskBinding, liveTaskBinding)
+      && nutritionContinuationPending(deps.toolContext).pending;
     if (nutritionFollowThroughEligible) {
       const followTools: string[] = [];
       const followFindings: ShisoCollectedFinding[] = [];
@@ -4064,6 +4066,7 @@ export async function runShisoConversationTurn(
         && standingSave
         && saveIntent.reason !== 'save_negated'
         && !applyBlocked
+        && !turnRestrictions.restricted
       ) {
         followTools.push('apply_nutrition_review');
         const applied = await executeShisoTool({ tool: 'apply_nutrition_review' }, deps.toolContext, deps.signal);
@@ -4084,8 +4087,10 @@ export async function runShisoConversationTurn(
         } else {
           persistenceMessage = `The application could not apply this review: ${appliedSummary} Nothing was saved.`;
         }
-      } else if (reviewMutationBlocked || applyBlocked) {
+      } else if (reviewMutationBlocked) {
         persistenceMessage = 'Read-only instruction honored: the active nutrition review, recipe, and Vault were not changed; nothing was applied or saved.';
+      } else if (applyBlocked || saveBlocked) {
+        persistenceMessage = 'The reviewed result remains in the UNSAVED Advanced Nutrition review; applying or saving is prohibited by the current instruction. Nothing was applied or saved.';
       }
       if (deps.signal?.aborted) return cancelled(working, followTools);
       const message = [
