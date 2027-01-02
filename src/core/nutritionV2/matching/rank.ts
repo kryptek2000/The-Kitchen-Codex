@@ -95,6 +95,7 @@ import {
   refinementAgreementCount,
   tokensEquivalent,
   tokensMatch,
+  equivalentTokenKeys,
   unrequestedCookingMethodCount,
   unrequestedFormTokenCount,
   unrequestedMaterialVariantCount,
@@ -472,15 +473,75 @@ function compareEvaluated(a: Evaluated, b: Evaluated): number {
  * or share no food-identity token are excluded. The result is independent of
  * input entry order.
  */
+export interface AnchorIndex {
+  readonly byToken: ReadonlyMap<string, ReadonlyArray<RankableEntry>>;
+}
+
+/**
+ * Builds the deterministic exact-anchor inverted index for a set of catalog
+ * entries. The owning review catalog builds it once and keeps it in its private
+ * authority state; this function is pure and holds no global cache.
+ */
+export function buildAnchorIndex(entries: ReadonlyArray<RankableEntry>): AnchorIndex {
+  const byToken = new Map<string, RankableEntry[]>();
+  for (const entry of entries) {
+    for (const token of entry.normalized_tokens) {
+      for (const key of equivalentTokenKeys(token)) {
+        const bucket = byToken.get(key);
+        if (bucket === undefined) byToken.set(key, [entry]);
+        else if (bucket[bucket.length - 1] !== entry) bucket.push(entry);
+      }
+    }
+  }
+  return { byToken };
+}
+
+/**
+ * Exact anchor prefilter: every result from `evaluate` must satisfy all
+ * `anchor_groups`, so looking up the group tokens in a bounded inverted index
+ * yields the same candidate set without scanning the full 13k-record catalog
+ * for every ingredient line.
+ */
+function anchorCandidateSet(
+  projection: IngredientQueryProjection,
+  index: AnchorIndex
+): ReadonlyArray<RankableEntry> {
+  const groups = projection.anchor_groups;
+  if (groups.length === 0) return Object.freeze([] as RankableEntry[]);
+  let current: Set<RankableEntry> | null = null;
+  for (const group of groups) {
+    const groupSet = new Set<RankableEntry>();
+    for (const accepted of group.accepted) {
+      for (const key of equivalentTokenKeys(accepted)) {
+        for (const entry of index.byToken.get(key) ?? []) groupSet.add(entry);
+      }
+    }
+    if (current === null) {
+      current = groupSet;
+    } else {
+      for (const entry of current) {
+        if (!groupSet.has(entry)) current.delete(entry);
+      }
+    }
+    if (current.size === 0) return Object.freeze([] as RankableEntry[]);
+  }
+  return Object.freeze([...(current ?? [])]);
+}
+
 export function rankCandidates(
   query: NormalizedQuery,
   entries: ReadonlyArray<RankableEntry>,
-  limit: unknown = DEFAULT_RESULT_LIMIT
+  limit: unknown = DEFAULT_RESULT_LIMIT,
+  preparedIndex?: AnchorIndex
 ): ReadonlyArray<RankedCandidate> {
   const capped = clampResultLimit(limit);
   const projection = projectQueryText(query.text);
   const evaluated: Evaluated[] = [];
-  for (const entry of entries) {
+  const candidates = anchorCandidateSet(
+    projection,
+    preparedIndex ?? buildAnchorIndex(entries),
+  );
+  for (const entry of candidates) {
     const result = evaluate(query, projection, entry);
     if (result.matchClass === 'no_match') continue;
     evaluated.push(result);

@@ -988,6 +988,68 @@ describe('Generate — deterministic first, AI only on explicit SHISO action', (
     expect(args.orchestration).toBe('generate');
   });
 
+  it('NSR-01: continues with validated Tier-C nutrient estimates when AI-first fails', async () => {
+    let capturedRows: ReadonlyArray<Phase4Row> = [];
+    const aiFirst = vi.fn(async (args: { readonly rows: ReadonlyArray<Phase4Row> }) => {
+      capturedRows = args.rows;
+      return {
+        ok: false as const,
+        message: 'AI-first whole-recipe interpretation failed.',
+        outcome: EMPTY_FOOD,
+        amounts: EMPTY_AMOUNTS,
+      };
+    });
+    const estimate = vi.fn(async (args: {
+      readonly unresolvedLineRefs: ReadonlyArray<string>;
+    }) => ({
+      ok: true,
+      message: 'SHISO estimated the remaining unresolved line.',
+      contributions: args.unresolvedLineRefs.map((lineRef) => {
+        const row = capturedRows.find((candidate) => candidate.line_ref === lineRef);
+        return {
+          line_ref: lineRef,
+          ingredient: row?.original_text ?? '1 cup berries',
+          quantity_basis: 'Synthetic fixture estimate for the authored line.',
+          weight_grams: 100,
+          classification: 'ai_estimate' as const,
+          confidence: 'medium' as const,
+          disposition: 'edible' as const,
+          exclusion_role: 'none' as const,
+          exclusion_assumption: '',
+          nutrients: {
+            calories: { amount: 100, unit: 'kcal' as const },
+            protein: { amount: 1, unit: 'g' as const },
+          },
+          unknown_nutrients: [],
+          assumptions: ['Synthetic fixture estimate; not real nutrition data.'],
+          sources: [],
+        };
+      }),
+    }));
+    render(
+      <AdvancedNutritionCard
+        recipe={recipe('1 cup berries')}
+        session={session}
+        onResolveWithAi={vi.fn()}
+        onResolveWithAiFirst={aiFirst}
+        onEstimateNutrientsWithAi={estimate}
+        advancedNutritionAiAvailability={AVAILABLE}
+      />
+    );
+    await openAndAnalyze();
+    await analyzeWithShiso();
+    await waitFor(() => expect(aiFirst).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(estimate).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      const status = screen.getByTestId('advanced-nutrition-shiso-status').textContent ?? '';
+      expect(status).toMatch(/SHISO completed the remaining nutrition lines through the validated nutrient-estimate fallback|Completed/);
+      expect(status).not.toMatch(/AI-first whole-recipe interpretation failed\. Nothing was applied/);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('advanced-nutrition-live-summary').textContent ?? '').toMatch(/1 AI estimated/);
+    });
+  });
+
   it('runs an observable authenticated USDA-only fallback when AI is unavailable', async () => {
     const aiFirst = vi.fn();
     render(

@@ -64,6 +64,9 @@ import {
   prohibitedTurnOperation,
   type ShisoTurnRestrictions,
 } from '../core/shiso/turnRestrictions';
+import {
+  requiredNutritionExecutionScopes,
+} from '../core/shiso/nutritionExecutionAuthority';
 import { captureCookingEvidenceFromToolContext } from './shisoCookingEvidence';
 import { runBatchInvestigation } from '../core/shiso/batchInvestigation';
 import { normalizeCanonicalPath } from '../core/recipeIdentity';
@@ -317,6 +320,13 @@ export interface ShisoToolContext {
    * open, and SHISO says so instead of simulating a result.
    */
   readonly runAnalysis?: ((signal?: AbortSignal) => Promise<ShisoAnalysisOutcome>) | undefined;
+  /**
+   * NSR-01: when the shell owns a synchronous independent SHISO nutrition
+   * review controller, SHISO must initialize/use that single authoritative
+   * owner for every nutrition mutation instead of the mounted card's
+   * React-lagged reducer state.
+   */
+  readonly preferIndependentNutritionOwner?: boolean | undefined;
   /** Structured whole-recipe or nutrient-gap AI contribution pass, independently validated by the application. */
   readonly runAiNutrition?: ((signal?: AbortSignal, options?: ShisoAiNutritionOptions) => Promise<{ readonly ok: boolean; readonly contributions?: readonly AiNutrientContribution[]; readonly totals?: Readonly<Record<string, unknown>>; readonly message?: string }>) | undefined;
   /**
@@ -372,6 +382,21 @@ export interface ShisoToolContext {
   trustedCorrectionGrantId?: string | undefined;
   /** Internal primitive current-turn operation restrictions; never model-supplied. */
   readonly turnRestrictions?: ShisoTurnRestrictions | undefined;
+  /**
+   * TKC-NSR-01-F3 internal execution-boundary marker. Set only by the SHISO
+   * conversation turn wrapper; raw capability callers/tests do not carry it.
+   */
+  readonly nutritionExecutionBoundary?: boolean | undefined;
+  /** Application-owned positive authority check for the current turn/tool. */
+  readonly verifyNutritionExecution?:
+    | ((tool: string) => { readonly ok: boolean; readonly message?: string })
+    | undefined;
+  /** True only when the current turn independently authorized an ordinary recipe save. */
+  readonly applicationOrdinarySaveAuthorized?: boolean | undefined;
+  /** Application-owned post-execution observer (advances internal turn state). */
+  readonly noteNutritionExecution?:
+    | ((tool: string, observation: ShisoObservation) => void)
+    | undefined;
   /** Internal accepted batch evidence binding for pending culinary judgments. */
   readonly trustedCookingEvidenceBinding?: ShisoCookingEvidenceBinding | undefined;
   /**
@@ -1132,6 +1157,34 @@ function workingNutritionForContext(ctx: ShisoToolContext): ShisoNutritionObserv
     applied: ctx.nutrition?.workingCopyApplied === true,
     coverage,
   });
+}
+
+/**
+ * NSR-01: machine-readable continuation truth for an unfinished nutrition task.
+ * A conversation follow-up must act on the live saved/working state rather than
+ * promise future work. This reads only existing observation owners.
+ */
+export function nutritionContinuationPending(ctx: ShisoToolContext): {
+  readonly pending: boolean;
+  readonly reason: 'working_pending' | 'saved_unresolved' | 'saved_incomplete' | 'no_saved_nutrition' | null;
+} {
+  if (ctx.recipe === null) return { pending: false, reason: null };
+  const liveReviewCurrent = ctx.nutrition !== null && nutritionMatchesActiveRecipe(ctx);
+  const saved = savedNutritionForContext(ctx);
+  const working = liveReviewCurrent ? workingNutritionForContext(ctx) : null;
+  if (working !== null
+    && !workingNutritionMatchesSaved(saved, working)
+    && (working.state === 'working_unsaved' || working.state === 'working_applied')) {
+    return { pending: true, reason: 'working_pending' };
+  }
+  if (saved === null) return { pending: true, reason: 'no_saved_nutrition' };
+  if (saved.coverage.unresolved !== null && saved.coverage.unresolved > 0) {
+    return { pending: true, reason: 'saved_unresolved' };
+  }
+  if (!saved.current || saved.state === 'saved_stale' || !saved.complete) {
+    return { pending: true, reason: 'saved_incomplete' };
+  }
+  return { pending: false, reason: null };
 }
 
 function activeNutritionForContext(ctx: ShisoToolContext): {
@@ -5200,7 +5253,7 @@ async function localizeRecipeImages(
   });
 }
 
-export function executeShisoTool(
+function executeShisoToolInner(
   args: ShisoToolArgs,
   ctx: ShisoToolContext,
   signal?: AbortSignal,
@@ -5350,4 +5403,60 @@ export function executeShisoTool(
       'That capability could not be completed.',
     );
   }
+}
+
+/**
+ * TKC-NSR-01-F3: single execution-boundary authorization check for every
+ * nutrition entry point inside a SHISO turn. Missing authority, stale identity
+ * or an out-of-scope operation fails closed with operation_prohibited.
+ */
+export function checkNutritionExecutionAuthority(
+  tool: string,
+  ctx: ShisoToolContext,
+): { readonly ok: boolean; readonly message?: string } {
+  if (ctx.nutritionExecutionBoundary !== true) return { ok: true };
+  const required = requiredNutritionExecutionScopes(tool, ctx);
+  if (required === null) return { ok: true };
+  const verify = ctx.verifyNutritionExecution;
+  if (verify === undefined) {
+    return {
+      ok: false,
+      message: 'This nutrition operation requires application-owned current-turn authority. Nothing was changed or saved.',
+    };
+  }
+  const checked = verify(tool);
+  return checked.ok
+    ? { ok: true }
+    : { ok: false, message: checked.message ?? 'This nutrition operation is outside the current authorized nutrition task. Nothing was changed or saved.' };
+}
+
+export function executeShisoTool(
+  args: ShisoToolArgs,
+  ctx: ShisoToolContext,
+  signal?: AbortSignal,
+  currentInstruction?: string,
+): ShisoObservation | Promise<ShisoObservation> {
+  const authorized = checkNutritionExecutionAuthority(args.tool, ctx);
+  if (!authorized.ok) {
+    return fail(
+      args.tool,
+      'operation_prohibited',
+      authorized.message ?? 'This nutrition operation is not authorized in the current turn. Nothing was changed or saved.',
+    );
+  }
+  const result = executeShisoToolInner(args, ctx, signal, currentInstruction);
+  const note = (observation: ShisoObservation): ShisoObservation => {
+    if (ctx.nutritionExecutionBoundary === true) {
+      try {
+        ctx.noteNutritionExecution?.(args.tool, observation);
+      } catch {
+        // Observers must never alter a real tool result.
+      }
+    }
+    return observation;
+  };
+  if (result !== null && typeof (result as Promise<ShisoObservation>).then === 'function') {
+    return Promise.resolve(result as Promise<ShisoObservation>).then(note);
+  }
+  return note(result as ShisoObservation);
 }

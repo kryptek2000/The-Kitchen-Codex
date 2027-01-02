@@ -151,7 +151,7 @@ import {
   type ShisoConversationState,
   type ShisoTurnProgress,
 } from '../application/shisoConversation';
-import type { ShisoToolContext } from '../application/shisoTools';
+import { nutritionContinuationPending, type ShisoToolContext } from '../application/shisoTools';
 import type { NetworkAdapter } from '../application/adapters/NetworkAdapter';
 import type { ShisoDictationAdapter } from '../application/adapters/ShisoDictationAdapter';
 import type { SettingsAdapter } from '../application/adapters/SettingsAdapter';
@@ -162,6 +162,16 @@ import {
   saveShisoConversation,
   type ShisoConversationOwner,
 } from '../application/shisoConversationPersistence';
+import { cookingReviewSourceRevision } from '../core/shiso/cookingEvidenceBinding';
+import { nutritionFingerprint } from '../core/shiso/nutritionWriteAuthority';
+import {
+  createNutritionTaskBinding,
+  isNutritionTaskTool,
+  nutritionTaskPendingSummary,
+  sameNutritionTaskBinding,
+  type ShisoNutritionTaskBinding,
+  type ShisoNutritionTaskLiveContext,
+} from '../core/shiso/nutritionTaskContinuity';
 import {
   clearShisoCreationDraft,
   loadShisoCreationDraft,
@@ -169,7 +179,7 @@ import {
   type ShisoStoredCreationDraft,
 } from '../application/shisoCreationDraftPersistence';
 import { shisoConversationContextKeyFor } from '../application/shisoConversationIdentity';
-import type { AdvancedNutritionSession } from '../core/nutritionV2/phase4';
+import type { AdvancedNutritionSession, Phase4State } from '../core/nutritionV2/phase4';
 import type { LiveRowState } from '../core/nutritionV2/phase4/liveRow';
 import type { Phase4Row } from '../core/nutritionV2/phase4';
 import { validateAiNutrientContributions, sumAiNutrientContributions } from '../core/nutritionV2/aiContribution';
@@ -215,7 +225,7 @@ import { useShisoRecipeContext } from '../application-ui/useShisoRecipeContext';
 import { useShisoDraftCapabilities } from '../application-ui/useShisoDraftCapabilities';
 import { useShisoDictation, useShisoHeartVoice } from '../application-ui/useShisoVoice';
 import { useShiso, type ShisoNutritionAnalysisOutcome, type ShisoNutritionSnapshot, type ShisoNutritionReviewApplyResult } from '../application-ui/shisoEntryPoints';
-import type { ShisoBoundProposal, ShisoKitchenTask, ShisoRecipeDraftOutcome, ShisoRecipeDiscoveryCandidate, ShisoRecipeDiscoveryResult, ShisoRecipeImportOutcome } from '../core/shiso/protocol';
+import type { ShisoBoundProposal, ShisoKitchenTask, ShisoRecipeDraftOutcome, ShisoRecipeDiscoveryCandidate, ShisoRecipeDiscoveryResult, ShisoRecipeImportOutcome, ShisoTaskIntent } from '../core/shiso/protocol';
 import type { ShisoKitchenTaskReceipt } from '../application/shisoKitchenTask';
 import {
   KITCHEN_AUTHORITY_SCOPE_COPY,
@@ -422,6 +432,10 @@ export interface ShisoModalProps {
     recipe: NonNullable<ShisoToolContext['recipe']>,
     session: AdvancedNutritionSession,
     signal?: AbortSignal,
+    seed?: {
+      readonly recipe: import('../types').ObsidianRecipe;
+      readonly state: Phase4State;
+    },
   ) => Promise<import('../core/shiso/protocol').ShisoAnalysisOutcome>;
   /** F3. General-chat review owner, backed by the same Phase 4 state as the card. */
   readonly getIndependentNutritionSnapshot?: () => ShisoNutritionSnapshot | null;
@@ -822,6 +836,7 @@ function ShisoKitchenAutonomyPanel({
       setSaving(false);
     }
   };
+
 
   return (
     <div className="kc-shiso-autonomy" ref={rootRef}>
@@ -1527,6 +1542,13 @@ export function ShisoModal({
   // C1.7 S5: actual engine steps only. Never a token/speculative stream.
   const [progressSteps, setProgressSteps] = useState<readonly ShisoTurnProgress[]>([]);
   const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  // TKC-NSR-01-F2: the pending task binding is application-owned and ephemeral.
+  // The React state mirrors the ref so the explicit Resume Nutrition action is
+  // offered only while the exact binding still matches live context.
+  const activeNutritionTaskRef = useRef<ShisoNutritionTaskBinding | null>(null);
+  const [pendingNutritionTaskBinding, setPendingNutritionTaskBinding] = useState<ShisoNutritionTaskBinding | null>(null);
+  const [nutritionStartActionAvailable, setNutritionStartActionAvailable] = useState(false);
+  const turnNutritionTaskIntentRef = useRef<ShisoTaskIntent | undefined>(undefined);
   const [conversationLoading, setConversationLoading] = useState(settings !== undefined);
   const [appliedIds, setAppliedIds] = useState<ReadonlyArray<string>>([]);
   const [rejectedIds, setRejectedIds] = useState<ReadonlyArray<string>>([]);
@@ -1920,6 +1942,10 @@ export function ShisoModal({
     cancelPendingKitchenApproval();
     cancelPendingImageLocalizationApproval();
     setKitchenReceipts([]);
+    activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
+    setNutritionStartActionAvailable(false);
+    turnNutritionTaskIntentRef.current = undefined;
   }, [conversationKey, conversationReloadToken, cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
   const liveVaultLifecycle = useCallback((): string => {
     if (vaultCapabilities === undefined) return '';
@@ -2495,6 +2521,10 @@ export function ShisoModal({
     turnAuthorMismatchAcceptanceRef.current = null;
     pendingRecipeDiscoveryObjectiveRef.current = null;
     activeRecipeDiscoveryObjectiveRef.current = null;
+    activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
+    setNutritionStartActionAvailable(false);
+    turnNutritionTaskIntentRef.current = undefined;
   }, [liveVaultLifecycleId, draftVaultScope]);
   useEffect(() => {
     if (!busyRef.current) return;
@@ -2855,6 +2885,65 @@ export function ShisoModal({
     canSave: shiso.canSaveWorkingRecipe,
     loadNutritionBundle,
   };
+
+  /**
+   * TKC-NSR-01-F1: application-owned active nutrition task continuity.
+   * The stored binding is ephemeral (never restored from conversation findings)
+   * and is compared byte-for-byte with this LIVE context before any automatic
+   * follow-up can execute.
+   */
+  const currentNutritionTaskLive = (): ShisoNutritionTaskLiveContext | null => {
+    const status = vaultCapabilities?.getStatus();
+    const independent = getIndependentNutritionSnapshot?.() ?? null;
+    const published = shisoRef.current.snapshot;
+    const cardReview = shisoRef.current.getNutritionReviewState?.() ?? null;
+    const cardState = cardReview?.state ?? null;
+    const recipeKeyNow = independent?.recipeKey
+      ?? published?.recipeKey
+      ?? cardState?.recipeKey
+      ?? '';
+    const sessionIdentityNow = independent?.sessionIdentity
+      ?? published?.sessionIdentity
+      ?? cardState?.sessionIdentity
+      ?? '';
+    const cardReviewRevision = cardState
+      ? cookingReviewSourceRevision(cardState, recipeKeyNow)
+      : '';
+    const reviewRevision = independent?.reviewRevision
+      ?? published?.reviewRevision
+      ?? (cardReviewRevision.length > 0 ? `card:${cardReviewRevision}` : '');
+    const reviewIdentity = independent?.reviewIdentity
+      ?? published?.reviewIdentity
+      ?? '';
+    const recipeDigest = independent?.recipeDigest
+      ?? published?.recipeDigest
+      ?? cardState?.preview?.ingredient_digest
+      ?? '';
+    const workingRecord = workingRecipeRef.current;
+    const workingRecipeRevision = workingRecord === null
+      ? 'none'
+      : `${workingRecord.id}:${workingRecord.revision}:${workingRecord.saveStatus}:${workingRecord.savedRecipe === null ? 'unsaved' : 'saved'}`;
+    return {
+      conversationKey,
+      conversationGeneration: conversationGenerationRef.current,
+      vaultId: status?.vault_id ?? '',
+      vaultScope: draftVaultScopeRef.current,
+      vaultLifecycle: liveVaultLifecycle(),
+      recipeIdentity: recipeContext?.identity
+        ?? latest.current.recipeContext?.identity
+        ?? recipeIdentityOf(recipe),
+      recipeKey: recipeKeyNow,
+      sessionIdentity: sessionIdentityNow,
+      reviewIdentity,
+      reviewRevision,
+      cardReviewRevision,
+      recipeDigest,
+      savedNutritionFingerprint: recipe ? nutritionFingerprint(recipe as unknown as ObsidianRecipe) : '',
+      workingRecipeRevision,
+    };
+  };
+  const currentNutritionTaskLiveRef = useRef(currentNutritionTaskLive);
+  currentNutritionTaskLiveRef.current = currentNutritionTaskLive;
 
   // ACI-03: one draft-bound capability owner. It remains UNSAVED and only
   // becomes a Vault record when the user explicitly saves the draft.
@@ -3357,6 +3446,7 @@ export function ShisoModal({
   const workingCopyUnsaved = shiso.workingRecipe !== null && shiso.workingRecipe.unsaved;
   const toolContext = useMemo<ShisoToolContext>(
     () => ({
+      preferIndependentNutritionOwner: runIndependentNutritionAnalysis !== undefined,
       vault: vaultCapabilities,
       kitchen,
       onVaultRecipeSelected,
@@ -3445,29 +3535,27 @@ export function ShisoModal({
       // manual modal open.
       runAnalysis: async (signal) => {
         if (draftForTools !== null) return draftCapabilities.analyze(signal);
-        const correctionOwnsReview = hasPendingNutritionCorrection?.() === true;
-        // A registered card is not necessarily the ACTIVE review. The card
-        // owns the visible nutrition surface and any unsaved working revision;
-        // canonical recipe/global/create chat uses the independent review,
-        // whose state is synchronous within the turn.
-        const cardOwnsRevision = shiso.source === 'nutrition' || workingCopyUnsaved;
-        if (
-          !correctionOwnsReview &&
-          shisoRef.current.canRunAnalysis &&
-          nutritionSession !== null &&
-          cardOwnsRevision
-        ) {
-          activateIndependentReview(false);
-          return shisoRef.current.runAnalysis();
-        }
         const currentRecipe = currentToolRecipe();
+        // NSR-01: one synchronous application-owned nutrition review is the
+        // authority for every SHISO turn, including when the visible card is
+        // open. The mounted card's reducer state can lag behind an accepted
+        // contribution within the same turn; driving Apply from that stale
+        // React snapshot produced a verified save of the pre-completion
+        // (5/15) block while the reply reported 15/15. Seed the synchronous
+        // owner from the card's current state so reviewed selections survive.
         if (
           runIndependentNutritionAnalysis !== undefined &&
           currentRecipe !== null &&
           liveNutritionSessionRef.current !== null
         ) {
           activateIndependentReview(true);
-          return runIndependentNutritionAnalysis(currentRecipe, liveNutritionSessionRef.current, signal);
+          const cardReview = shiso.getNutritionReviewState?.() ?? null;
+          return runIndependentNutritionAnalysis(
+            currentRecipe,
+            liveNutritionSessionRef.current,
+            signal,
+            cardReview ?? undefined,
+          );
         }
         activateIndependentReview(false);
         return shisoRef.current.runAnalysis();
@@ -3574,11 +3662,12 @@ export function ShisoModal({
         // the card remains registered. Prefer the independent owner when it is
         // active, or when a pending correction already owns the revision.
         if (independentReviewActiveRef.current || correctionOwnsReview) {
-          const independentAccepted = independentReview !== null && independentReview !== undefined
+          // Once the synchronous owner is active for this turn, a rejection is
+          // authoritative. Falling through to the mounted card here would split
+          // one nutrition revision across two owners again.
+          return independentReview !== null && independentReview !== undefined
             ? acceptIndependentNutrition?.(contributions, supplements) ?? false
             : false;
-          if (independentAccepted) return true;
-          if (correctionOwnsReview) return false;
         }
         // Try the active card review first; an applier whose dialog has closed
         // may return false without mutating anything. The independent review
@@ -3637,9 +3726,11 @@ export function ShisoModal({
         // owner is the mounted card. Recipe/global/create chat must use the
         // independent review, whose state is synchronous within the turn, so a
         // later tool in the SAME turn never reads a stale published snapshot.
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition')
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionSourceSelection === undefined) return undefined;
         return async (input: Parameters<NonNullable<ShisoToolContext['applyNutritionSourceSelection']>>[0]) => {
           let result;
@@ -3678,9 +3769,12 @@ export function ShisoModal({
       get applyNutritionCookingAdjustment() {
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingAdjustment;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingAdjustment === undefined) {
           return undefined;
         }
@@ -3729,9 +3823,12 @@ export function ShisoModal({
       get applyNutritionCookingBatch() {
         const cardOwnerAvailable = shisoRef.current.canApplyNutritionCookingBatch;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && applyIndependentNutritionCookingBatch === undefined) {
           return undefined;
         }
@@ -3780,9 +3877,12 @@ export function ShisoModal({
       get proposeNutritionCookingRetention() {
         const cardOwnerAvailable = shisoRef.current.canRequestNutritionCookingProposals;
         const independent = getIndependentNutritionSnapshot?.() ?? null;
-        const preferIndependent = !workingCopyUnsaved
-          && (independentReviewActiveRef.current || shiso.source !== 'nutrition' || hasPendingNutritionCorrection?.() === true)
-          && independent !== null;
+        const preferIndependent = independent !== null
+          && (
+            independentReviewActiveRef.current
+            || hasPendingNutritionCorrection?.() === true
+            || (!workingCopyUnsaved && shiso.source !== 'nutrition')
+          );
         if (!cardOwnerAvailable && !preferIndependent && requestIndependentNutritionCookingProposals === undefined) {
           return undefined;
         }
@@ -3856,10 +3956,9 @@ export function ShisoModal({
           const correctionOwnsReview = hasPendingNutritionCorrection?.() === true
             && applyIndependentNutritionReview !== undefined;
           const independentReview = getIndependentNutritionSnapshot?.() ?? null;
-          const preferIndependent = !workingCopyUnsaved
-            && shiso.source !== 'nutrition'
-            && independentReview !== null
-            && applyIndependentNutritionReview !== undefined;
+          const preferIndependent = independentReview !== null
+            && applyIndependentNutritionReview !== undefined
+            && (independentReviewActiveRef.current || !workingCopyUnsaved);
           let result: ShisoNutritionReviewApplyResult = correctionOwnsReview || preferIndependent
             ? await applyIndependentNutritionReview!()
             : cardOwnerAvailable
@@ -5101,10 +5200,13 @@ export function ShisoModal({
   }, [beginWorkingRecipeImage, conversationKey, invalidateDraftPreviewToken, liveVaultLifecycle, recipe?.id, reviseWorkingRecipe, saveCreatedDraftNow, setWorkingRecipeState]);
   createRecipeDraftPortRef.current = createConversationalRecipeDraft;
 
-  const send = useCallback(async (requestedMessage?: string, options?: { readonly retry?: boolean }) => {
+  const send = useCallback(async (requestedMessage?: string, options?: { readonly retry?: boolean; readonly resumeNutritionTask?: boolean; readonly startNutritionTask?: boolean }) => {
     const retry = options?.retry === true;
-    const message = (requestedMessage ?? draft).trim();
+    const resumeNutritionTask = options?.resumeNutritionTask === true;
+    const startNutritionTask = options?.startNutritionTask === true;
+    const message = (requestedMessage ?? (resumeNutritionTask ? 'Resume Nutrition' : startNutritionTask ? 'Start Nutrition Task' : draft)).trim();
     if (message.length === 0 || conversationLoading) return;
+    setNutritionStartActionAvailable(false);
     // Current-turn restrictions are derived from the raw owner message before
     // any model work. A no-Vault instruction also prevents the UI/tool context
     // from reading the selected Vault recipe as a fallback.
@@ -6214,6 +6316,20 @@ export function ShisoModal({
       },
     }) as ShisoToolContext;
 
+    const liveNutritionTaskAtSend = currentNutritionTaskLiveRef.current();
+    const storedNutritionTaskAtSend = activeNutritionTaskRef.current;
+    if (
+      storedNutritionTaskAtSend !== null
+      && (liveNutritionTaskAtSend === null || !sameNutritionTaskBinding(storedNutritionTaskAtSend, liveNutritionTaskAtSend))
+    ) {
+      // Recipe/Vault/conversation/manual-review movement invalidates an old
+      // continuation binding before the model is even consulted.
+      activeNutritionTaskRef.current = null;
+      setPendingNutritionTaskBinding(null);
+    }
+    turnNutritionTaskIntentRef.current = undefined;
+    const findingsBeforeTurn = conversation.findings.length;
+
     const outcome = await runShisoConversationTurn(
       {
         network,
@@ -6272,6 +6388,17 @@ export function ShisoModal({
         ...(recipeDiscoveryResume !== undefined ? { recipeDiscoveryResume } : {}),
         turnRestrictions,
         nutritionAuthority: { enabled: nutritionAuthority.enabled },
+        nutritionTaskContinuity: {
+          currentBinding: () => activeNutritionTaskRef.current,
+          liveBinding: () => currentNutritionTaskLiveRef.current(),
+          clear: () => {
+            activeNutritionTaskRef.current = null;
+            setPendingNutritionTaskBinding(null);
+          },
+          observeTaskIntent: (intent) => { turnNutritionTaskIntentRef.current = intent; },
+        },
+        resumeNutritionTask: resumeNutritionTask === true,
+        startNutritionTask: startNutritionTask === true,
         // Read-only, real-step notifications. A superseded turn's steps are
         // ignored so a late callback cannot paint over the active turn.
         onProgress: (progress) => {
@@ -6340,6 +6467,75 @@ export function ShisoModal({
       }
     }
     activeRecipeDiscoveryObjectiveRef.current = null;
+    // TKC-NSR-01-F1: update or invalidate the application-bound nutrition task
+    // from this turn's real receipts and the CURRENT live context. A stored
+    // binding is never inferred from assistant prose or restored findings.
+    const newTurnFindings = outcome.state.findings.slice(findingsBeforeTurn);
+    const nutritionAuthorityDeniedThisTurn = newTurnFindings.some((finding) =>
+      finding.ok === false
+      && finding.summary.includes('application-owned current-turn nutrition task')
+    );
+    {
+      const turnTouchedNutrition = outcome.toolsUsed.some(isNutritionTaskTool)
+        && newTurnFindings.some((finding) => isNutritionTaskTool(finding.tool) && finding.ok);
+      const taskIntent = turnNutritionTaskIntentRef.current;
+      const explicitNutritionRequest = isNutritionOperationRequest(message);
+      const liveAfter = currentNutritionTaskLiveRef.current();
+      const stillPending = liveAfter !== null && nutritionContinuationPending(turnToolContext).pending;
+      const savedThisTurn = outcome.toolsUsed.includes('save_working_recipe')
+        && [...outcome.state.findings].reverse().find((finding) => finding.tool === 'save_working_recipe')?.ok === true;
+      const invalidated = outcome.cancelled
+        || turnRestrictions.restricted
+        || taskIntent === 'cancel_active_task'
+        || taskIntent === 'new_task'
+        || savedThisTurn
+        || !stillPending
+        || liveAfter === null;
+      if (invalidated) {
+        activeNutritionTaskRef.current = null;
+        setPendingNutritionTaskBinding(null);
+      } else if (
+        turnTouchedNutrition
+        || explicitNutritionRequest
+        || outcome.nutritionTaskResumeAvailable === true
+      ) {
+        const previous = activeNutritionTaskRef.current;
+        const sameTaskContext = previous !== null
+          && previous.conversationKey === liveAfter.conversationKey
+          && previous.conversationGeneration === liveAfter.conversationGeneration
+          && previous.vaultId === liveAfter.vaultId
+          && previous.vaultLifecycle === liveAfter.vaultLifecycle
+          && previous.recipeIdentity === liveAfter.recipeIdentity
+          && previous.recipeKey === liveAfter.recipeKey
+          && previous.sessionIdentity === liveAfter.sessionIdentity;
+        const next = createNutritionTaskBinding(
+          liveAfter,
+          sameTaskContext ? previous.taskId : `${turnKey}:${seq}`,
+          sameTaskContext ? previous.createdTurn : seq,
+        );
+        activeNutritionTaskRef.current = next;
+        setPendingNutritionTaskBinding(next);
+      } else if (outcome.toolsUsed.length === 0) {
+        // A passive conversational reply keeps a still-exact pending task
+        // resumable through the explicit Resume Nutrition action. No mutation
+        // occurred and a later unrelated request still cannot resume it.
+        const previous = activeNutritionTaskRef.current;
+        if (previous !== null && sameNutritionTaskBinding(previous, liveAfter)) {
+          setPendingNutritionTaskBinding(previous);
+        } else {
+          activeNutritionTaskRef.current = null;
+          setPendingNutritionTaskBinding(null);
+        }
+      } else {
+        activeNutritionTaskRef.current = null;
+        setPendingNutritionTaskBinding(null);
+      }
+    }
+    setNutritionStartActionAvailable(
+      (outcome.nutritionTaskStartAvailable === true || nutritionAuthorityDeniedThisTurn)
+      && !turnRestrictions.restricted
+      && !outcome.cancelled,
+    );
     setConversation(outcome.state);
     setBusy(false);
     if (activeTurnVaultRef.current === turnVaultState) activeTurnVaultRef.current = null;
@@ -6446,6 +6642,10 @@ export function ShisoModal({
     setProgressSteps([]);
     setStatus('This turn was stopped. Your conversation is preserved. Review the working recipe before sending another instruction.');
     setRetryMessage(null);
+    activeNutritionTaskRef.current = null;
+    setPendingNutritionTaskBinding(null);
+    setNutritionStartActionAvailable(false);
+    turnNutritionTaskIntentRef.current = undefined;
     shisoRef.current.clearSaveAuthorization();
   }, [cancelPendingKitchenApproval, cancelPendingImageLocalizationApproval]);
 
@@ -6801,6 +7001,29 @@ export function ShisoModal({
     <div className="w-full max-w-3xl h-[85vh] bg-[#0C0C0C] border border-white/10 rounded-2xl flex flex-col overflow-hidden">{children}</div>
   );
 
+  const pendingNutritionLive = pendingNutritionTaskBinding !== null && (() => {
+    const live = currentNutritionTaskLiveRef.current();
+    return live !== null
+      && sameNutritionTaskBinding(pendingNutritionTaskBinding, live)
+      && nutritionContinuationPending(toolContext).pending;
+  })();
+  const liveNutritionPendingSummary = nutritionTaskPendingSummary({
+    available: nutritionAvailable,
+    summary: effectiveNutritionSummary,
+    unresolvedCount: nutritionCoverage.unresolved,
+    needsAmountCount: nutritionCoverage.needs_amount,
+    needsMatchCount: nutritionCoverage.needs_match + nutritionCoverage.review_suggested,
+    unsavedWorkingReview: nutritionUnsaved,
+  });
+  const pendingNutritionStatusSummary = pendingNutritionTaskBinding !== null
+    ? liveNutritionPendingSummary
+    : null;
+  const resumePendingNutritionTask = () => {
+    void send(undefined, { resumeNutritionTask: true });
+  };
+  const startNutritionTaskFromAction = () => {
+    void send(undefined, { startNutritionTask: true });
+  };
   return (
     <div className={isFullPage
       ? 'kc-shiso-workspace fixed inset-0 z-[60] bg-[var(--bg-root,#0C0C0C)]'
@@ -7026,6 +7249,48 @@ export function ShisoModal({
                 className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
               >
                 Retry message
+              </button>
+            </div>
+          )}
+
+          {pendingNutritionLive && pendingNutritionStatusSummary !== null && !busy && (
+            <div
+              data-testid="shiso-nutrition-resume"
+              className="text-xs bg-[#141414] border border-amber-500/30 rounded-lg px-3 py-2.5 space-y-2"
+            >
+              <div>
+                <p className="font-semibold text-amber-200">Nutrition task pending</p>
+                <p className="text-gray-300 mt-0.5">{pendingNutritionStatusSummary}</p>
+                <p className="text-gray-500 mt-0.5">No changes are applied or saved until you choose Resume Nutrition.</p>
+              </div>
+              <button
+                type="button"
+                data-testid="shiso-resume-nutrition"
+                onClick={resumePendingNutritionTask}
+                className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
+              >
+                Resume Nutrition
+              </button>
+            </div>
+          )}
+
+          {nutritionStartActionAvailable && !pendingNutritionLive && !busy && (
+            <div
+              data-testid="shiso-nutrition-start-action"
+              className="text-xs bg-[#141414] border border-amber-500/30 rounded-lg px-3 py-2.5 space-y-2"
+            >
+              <div>
+                <p className="font-semibold text-amber-200">Nutrition task action required</p>
+                <p className="text-gray-300 mt-0.5">{liveNutritionPendingSummary}</p>
+                <p className="text-gray-500 mt-0.5">Nothing was applied or saved automatically. Choose Start Nutrition Task to run a bounded application-owned nutrition task for this recipe.</p>
+              </div>
+              <button
+                type="button"
+                data-testid="shiso-start-nutrition"
+                onClick={startNutritionTaskFromAction}
+                className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
+              >
+                Start Nutrition Task
               </button>
             </div>
           )}

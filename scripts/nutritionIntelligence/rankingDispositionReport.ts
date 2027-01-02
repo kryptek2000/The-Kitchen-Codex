@@ -84,7 +84,7 @@ export const IDENTITY_LANE_ACTIONABLE_DEFECTS = 0;
 
 /** Observed blocker counts those two phases recorded; asserted, never recomputed. */
 export const PORTION_LANE_OBSERVED_BLOCKERS = 31;
-export const IDENTITY_LANE_OBSERVED_BLOCKERS = 27;
+export const IDENTITY_LANE_OBSERVED_BLOCKERS = 26;
 
 /**
  * DECLARED, REVIEWABLE state contradictions. An alternate that asserts one of

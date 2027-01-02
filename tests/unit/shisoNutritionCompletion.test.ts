@@ -14,7 +14,11 @@
 
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { initialShisoConversation, runShisoConversationTurn } from '../../src/application/shisoConversation';
+import { appendShisoMessage, initialShisoConversation, recordFinding, runShisoConversationTurn } from '../../src/application/shisoConversation';
+import {
+  createNutritionTaskBinding,
+  type ShisoNutritionTaskLiveContext,
+} from '../../src/core/shiso/nutritionTaskContinuity';
 import { hydrateAiSelections } from '../../src/application/aiSelection';
 import { executeShisoTool, type ShisoToolContext } from '../../src/application/shisoTools';
 import type { NetworkAdapter } from '../../src/application/adapters/NetworkAdapter';
@@ -666,7 +670,7 @@ describe('SINC-3 end-to-end conversational command', () => {
         recipeKey: 'gochujang-bowls',
         sessionIdentity: 'session-sinc3',
       },
-    }, initialShisoConversation(), 'What should we do about the nutrition gaps?');
+    }, initialShisoConversation(), 'Update the nutrition review.');
     expect(outcome.ok).toBe(true);
     expect(outcome.toolsUsed).toEqual(['complete_nutrition']);
     expect(outcome.message).toContain('Prepared the completion');
@@ -1013,4 +1017,480 @@ describe('SINC-3 finishing pass — nutrient gaps after 18/18 ingredients', () =
     expect(gochujang.sources[0]?.url).toBe('https://example.com/gochujang');
     expect(finalContributions.find((entry) => entry.line_ref === VINEGAR_REF)?.classification).toBe('ai_estimate');
   });
+});
+
+
+describe('NSR-01 contextual nutrition follow-through', () => {
+  function persistedClaimState(): ReturnType<typeof initialShisoConversation> {
+    let state = initialShisoConversation();
+    state = appendShisoMessage(state, { role: 'user', text: 'resolve ingredient nutrition', proposalCount: 0 });
+    state = appendShisoMessage(state, {
+      role: 'assistant',
+      text: 'I completed a bounded source-first pass: 18 of 18 ingredient lines covered. Standing nutrition authority applied the reviewed result and the canonical Vault save confirmed persistence.',
+      proposalCount: 0,
+    });
+    state = recordFinding(state, {
+      tool: 'complete_nutrition',
+      ok: true,
+      summary: 'Completed a bounded source-first nutrition pass. Nothing was applied or saved.',
+    });
+    state = recordFinding(state, {
+      tool: 'apply_nutrition_review',
+      ok: true,
+      summary: 'Nutrition was applied to the working recipe.',
+    });
+    state = recordFinding(state, {
+      tool: 'save_working_recipe',
+      ok: true,
+      summary: 'Saved the recipe with 1 recipe change.',
+    });
+    return state;
+  }
+
+  function promiseOnlyState(): ReturnType<typeof initialShisoConversation> {
+    let state = persistedClaimState();
+    state = appendShisoMessage(state, { role: 'user', text: 'its not fixed', proposalCount: 0 });
+    state = appendShisoMessage(state, {
+      role: 'assistant',
+      text: 'Sorry—the earlier reply overstated what had actually been fixed. I’ll check the current nutrition review for the active recipe and address what remains.',
+      proposalCount: 0,
+    });
+    return state;
+  }
+
+  function promiseOnlyNetwork(
+    text = 'I’ll check the current nutrition review and address what remains.',
+    taskIntent: 'continue_active_task' | 'new_task' | 'cancel_active_task' | undefined,
+  ): NetworkAdapter {
+    return {
+      get: vi.fn(async () => { throw new Error('follow-through must not GET the provider'); }),
+      request: vi.fn(async () => { throw new Error('follow-through must not request the provider'); }),
+      post: vi.fn(async () => ({
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text,
+          ...(taskIntent !== undefined ? { task_intent: taskIntent } : {}),
+          proposals: [],
+          model_invocations_used: 1,
+          tool_calls_used: 0,
+        },
+      })),
+    } as unknown as NetworkAdapter;
+  }
+
+  function continuityPort(overrides: Partial<ShisoNutritionTaskLiveContext> = {}) {
+    const live: ShisoNutritionTaskLiveContext = {
+      conversationKey: 'recipe:gochujang-bowls',
+      conversationGeneration: 1,
+      vaultId: 'vault-1',
+      vaultScope: 'vault-scope-1',
+      vaultLifecycle: 'lifecycle-1',
+      recipeIdentity: 'Recipes/Gochujang.md',
+      recipeKey: 'gochujang-key-1',
+      sessionIdentity: 'session-sinc3',
+      reviewIdentity: 'review-identity-1',
+      reviewRevision: 'review-rev-1',
+      cardReviewRevision: 'card-rev-1',
+      recipeDigest: `sha256:${'b'.repeat(64)}`,
+      savedNutritionFingerprint: 'saved-fp-1',
+      workingRecipeRevision: 'none',
+      ...overrides,
+    };
+    const binding = createNutritionTaskBinding(live, 'nutrition-task-1', 1);
+    if (binding === null) throw new Error('fixture task binding failed');
+    let current = binding;
+    let currentLive = live;
+    return {
+      currentBinding: () => current,
+      liveBinding: () => currentLive,
+      clear: () => { current = null as never; },
+      observeTaskIntent: vi.fn(),
+      invalidate: () => { currentLive = { ...live, reviewRevision: 'review-rev-2', cardReviewRevision: 'card-rev-2' }; },
+    };
+  }
+
+  for (const reply of ['its not fixed', 'well?', 'now fix it']) {
+    it(`does not execute completion/apply/save from a promise plus task_intent for follow-up "${reply}"`, async () => {
+      const applyNutritionReview = vi.fn(async () => ({
+        ok: true,
+        applied: true,
+        message: 'Unexpected apply.',
+      }));
+      const saveWorkingRecipe = vi.fn(async () => ({
+        ok: true,
+        saved: true,
+        message: 'Unexpected save.',
+      }));
+      const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+      const network = promiseOnlyNetwork(undefined, 'continue_active_task');
+      const continuity = continuityPort();
+      const outcome = await runShisoConversationTurn({
+        network,
+        toolContext: fixture.ctx,
+        nutritionAuthority: { enabled: true },
+        nutritionTaskContinuity: continuity,
+        context: {
+          recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+          nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+          recipeKey: 'gochujang-bowls',
+          sessionIdentity: 'session-sinc3',
+        },
+      }, promiseOnlyState(), reply);
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.toolsUsed).toEqual([]);
+      expect(applyNutritionReview).not.toHaveBeenCalled();
+      expect(saveWorkingRecipe).not.toHaveBeenCalled();
+      expect(outcome.nutritionTaskResumeAvailable).toBe(true);
+      expect(outcome.message).toContain('still pending');
+      expect(outcome.message).toContain('Nothing was applied or saved.');
+      expect(outcome.message).toContain('Resume Nutrition');
+      expect(network.post).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('executes the bounded completion/apply/save task only after the explicit application-owned Resume Nutrition action', async () => {
+    const applyNutritionReview = vi.fn(async () => ({
+      ok: true,
+      applied: true,
+      message: 'The verified review is in the working recipe.',
+    }));
+    const saveWorkingRecipe = vi.fn(async () => ({
+      ok: true,
+      saved: true,
+      message: 'The canonical Vault write completed.',
+    }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const network = promiseOnlyNetwork(undefined, 'continue_active_task');
+    const continuity = continuityPort();
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      nutritionAuthority: { enabled: true },
+      nutritionTaskContinuity: continuity,
+      resumeNutritionTask: true,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, promiseOnlyState(), 'Resume Nutrition');
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual([
+      'investigate_unresolved_ingredients',
+      'complete_nutrition',
+      'apply_nutrition_review',
+      'save_working_recipe',
+    ]);
+    expect(applyNutritionReview).toHaveBeenCalledTimes(1);
+    expect(saveWorkingRecipe).toHaveBeenCalledTimes(1);
+    expect(outcome.message).toContain('canonical Vault save confirmed persistence');
+    expect(outcome.message).not.toContain('Nothing was applied or saved.');
+    expect(network.post).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when Resume Nutrition is requested without a live matching binding', async () => {
+    const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+    const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const network = promiseOnlyNetwork(undefined, undefined);
+    const continuity = continuityPort();
+    continuity.invalidate();
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      nutritionAuthority: { enabled: true },
+      nutritionTaskContinuity: continuity,
+      resumeNutritionTask: true,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, promiseOnlyState(), 'Resume Nutrition');
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual([]);
+    expect(applyNutritionReview).not.toHaveBeenCalled();
+    expect(saveWorkingRecipe).not.toHaveBeenCalled();
+    expect(outcome.message).toContain('no live pending nutrition task');
+    expect(network.post).not.toHaveBeenCalled();
+  });
+
+  it('blocks executable nutrition tool requests from a misclassified unrelated request with a live pending binding', async () => {
+    for (const tool of ['investigate_unresolved_ingredients', 'complete_nutrition', 'apply_nutrition_review', 'save_working_recipe']) {
+      const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+      const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+      const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+      const network = {
+        get: vi.fn(async () => { throw new Error('must not GET'); }),
+        request: vi.fn(async () => { throw new Error('must not request'); }),
+        post: vi.fn(async () => ({
+          status: 200,
+          ok: true,
+          data: {
+            ok: true,
+            kind: 'tool_request',
+            tool,
+            args: { tool },
+            task_intent: 'continue_active_task',
+            model_invocations_used: 1,
+            tool_calls_used: 0,
+          },
+        })),
+      } as unknown as NetworkAdapter;
+      const continuity = continuityPort();
+      const outcome = await runShisoConversationTurn({
+        network,
+        toolContext: fixture.ctx,
+        nutritionAuthority: { enabled: true },
+        nutritionTaskContinuity: continuity,
+        context: {
+          recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+          nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+          recipeKey: 'gochujang-bowls',
+          sessionIdentity: 'session-sinc3',
+        },
+      }, promiseOnlyState(), 'What side dish goes well with dinner?');
+      expect(outcome.ok, tool).toBe(true);
+      expect(outcome.toolsUsed, tool).toEqual([]);
+      expect(applyNutritionReview, tool).not.toHaveBeenCalled();
+      expect(saveWorkingRecipe, tool).not.toHaveBeenCalled();
+      expect(outcome.message, tool).toContain('still pending');
+      expect(outcome.nutritionTaskResumeAvailable, tool).toBe(true);
+    }
+  });
+
+  it('does not authorize follow-through from a promise without semantic continuation intent or a valid binding', async () => {
+    for (const variant of ['missing_intent', 'invalid_binding', 'new_task', 'cancel_active_task'] as const) {
+      const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+      const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+      const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+      const continuity = continuityPort();
+      if (variant === 'invalid_binding') continuity.invalidate();
+      const network = promiseOnlyNetwork(
+        'I’ll check the current nutrition review and address what remains.',
+        variant === 'missing_intent'
+          ? undefined
+          : variant === 'invalid_binding'
+            ? 'continue_active_task'
+            : variant,
+      );
+      const outcome = await runShisoConversationTurn({
+        network,
+        toolContext: fixture.ctx,
+        nutritionAuthority: { enabled: true },
+        nutritionTaskContinuity: continuity,
+        context: {
+          recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+          nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+          recipeKey: 'gochujang-bowls',
+          sessionIdentity: 'session-sinc3',
+        },
+      }, promiseOnlyState(), 'well?');
+      expect(outcome.ok, variant).toBe(true);
+      expect(outcome.toolsUsed, variant).toEqual([]);
+      expect(applyNutritionReview, variant).not.toHaveBeenCalled();
+      expect(saveWorkingRecipe, variant).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not hijack a new deterministic ingredient edit while nutrition work is pending', async () => {
+    const applyIngredientEdits = vi.fn(async () => ({
+      ok: true,
+      applied: [{
+        line_ref: 'ing:1',
+        before: '1 tbsp olive oil',
+        after: '2 tbsp olive oil',
+        changes: ['amount: 1 tbsp → 2 tbsp'],
+      }],
+      refused: [],
+      summary: 'Changed 1 ingredient line.',
+      working_unsaved: true,
+      note: '',
+    }));
+    const applyNutritionReview = vi.fn(async () => ({
+      ok: true,
+      applied: true,
+      message: 'Unexpected apply.',
+    }));
+    const fixture = ownerFixture({ applyIngredientEdits, applyNutritionReview });
+    const outcome = await runShisoConversationTurn({
+      network: noProviderNetwork(),
+      toolContext: fixture.ctx,
+      nutritionAuthority: { enabled: true },
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, persistedClaimState(), 'Change 1 tbsp olive oil to 2 tbsp olive oil.');
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['apply_ingredient_edits']);
+    expect(applyIngredientEdits).toHaveBeenCalledTimes(1);
+    expect(applyNutritionReview).not.toHaveBeenCalled();
+  });
+
+  it('default-denies executable nutrition tools on an unrelated request for every classification with and without a live binding', async () => {
+    const tools = [
+      'run_nutrition_analysis',
+      'investigate_unresolved_ingredients',
+      'investigate_ingredient_amount',
+      'get_branded_evidence',
+      'search_usda_foods',
+      'inspect_usda_food',
+      'load_usda_catalog',
+      'select_usda_nutrition_source',
+      'correct_nutrition_ingredient',
+      'apply_nutrition_corrections',
+      'set_cooking_adjustment',
+      'complete_nutrition',
+      'apply_nutrition_review',
+      'save_working_recipe',
+    ] as const;
+    const classifications: ReadonlyArray<readonly [string, unknown]> = [
+      ['continue_active_task', 'continue_active_task'],
+      ['missing', undefined],
+      ['null', null],
+      ['invalid', 'not_a_task'],
+      ['new_task', 'new_task'],
+      ['cancel_active_task', 'cancel_active_task'],
+    ];
+    const baseContext = {
+      recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+      nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+      recipeKey: 'gochujang-bowls',
+      sessionIdentity: 'session-sinc3',
+    } as const;
+    for (const withBinding of [true, false]) {
+      for (const [label, taskIntent] of classifications) {
+        for (const toolName of tools) {
+          const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+          const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+          const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+          let postCalls = 0;
+          const network = {
+            get: vi.fn(async () => { throw new Error('must not GET'); }),
+            request: vi.fn(async () => { throw new Error('must not request'); }),
+            post: vi.fn(async (_path: string, body?: unknown) => {
+              postCalls += 1;
+              if ((body as { observation?: unknown } | undefined)?.observation !== undefined) {
+                return {
+                  status: 200,
+                  ok: true,
+                  data: {
+                    ok: true,
+                    kind: 'reply',
+                    text: 'The denied nutrition action was not run.',
+                    proposals: [],
+                    model_invocations_used: postCalls,
+                    tool_calls_used: 0,
+                  },
+                };
+              }
+              return {
+                status: 200,
+                ok: true,
+                data: {
+                  ok: true,
+                  kind: 'tool_request',
+                  tool: toolName,
+                  args: { tool: toolName },
+                  ...(taskIntent !== undefined ? { task_intent: taskIntent } : {}),
+                  model_invocations_used: 1,
+                  tool_calls_used: 0,
+                },
+              };
+            }),
+          } as unknown as NetworkAdapter;
+          const continuity = continuityPort();
+          if (!withBinding) continuity.clear();
+          const outcome = await runShisoConversationTurn({
+            network,
+            toolContext: fixture.ctx,
+            nutritionAuthority: { enabled: true },
+            nutritionTaskContinuity: continuity,
+            context: baseContext,
+          }, promiseOnlyState(), 'What side dish goes well with dinner?');
+          const key = `${label}/${withBinding ? 'binding' : 'no-binding'}/${toolName}`;
+          expect(outcome.ok, key).toBe(true);
+          const expectDeniedToolAttempt = label !== 'cancel_active_task'
+            && !(withBinding && label !== 'new_task');
+          expect(outcome.toolsUsed, key).toEqual(expectDeniedToolAttempt ? [toolName] : []);
+          expect(applyNutritionReview, key).not.toHaveBeenCalled();
+          expect(saveWorkingRecipe, key).not.toHaveBeenCalled();
+          if (label === 'cancel_active_task') {
+            expect(outcome.message, key).toContain('cancelled');
+            expect(postCalls, key).toBe(1);
+          } else if (withBinding && label !== 'new_task') {
+            expect(outcome.message, key).toMatch(/Nothing was applied or saved|nothing was changed or saved/);
+            expect(postCalls, key).toBe(1);
+          } else {
+            expect(postCalls, key).toBe(2);
+            expect(outcome.state.findings.some((finding) => !finding.ok && finding.summary.includes('application-owned current-turn nutrition task')), key).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('preserves a legitimate read-only nutrition review question without creating mutation authority', async () => {
+    const applyNutritionReview = vi.fn(async () => ({ ok: true, applied: true, message: 'Unexpected apply.' }));
+    const saveWorkingRecipe = vi.fn(async () => ({ ok: true, saved: true, message: 'Unexpected save.' }));
+    const fixture = ownerFixture({ applyNutritionReview, saveWorkingRecipe });
+    const replies = [
+      {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'tool_request',
+          tool: 'get_nutrition_review',
+          args: { tool: 'get_nutrition_review', include_ingredients: false },
+          model_invocations_used: 1,
+          tool_calls_used: 0,
+        },
+      },
+      {
+        status: 200,
+        ok: true,
+        data: {
+          ok: true,
+          kind: 'reply',
+          text: 'The saved review is unchanged.',
+          proposals: [],
+          model_invocations_used: 2,
+          tool_calls_used: 1,
+        },
+      },
+    ];
+    const network = {
+      get: vi.fn(async () => { throw new Error('must not GET'); }),
+      request: vi.fn(async () => { throw new Error('must not request'); }),
+      post: vi.fn(async () => replies.shift()),
+    } as unknown as NetworkAdapter;
+    const outcome = await runShisoConversationTurn({
+      network,
+      toolContext: fixture.ctx,
+      context: {
+        recipe: { title: 'Gochujang Chicken Rice Bowls', servings: 4, ingredientCount: 18, stepCount: 6 },
+        nutrition: { available: true, summary: null, unresolvedCount: 2, needsAmountCount: 0, needsMatchCount: 2, unsavedWorkingReview: true },
+        recipeKey: 'gochujang-bowls',
+        sessionIdentity: 'session-sinc3',
+      },
+    }, initialShisoConversation(), 'What is the saved calcium?');
+    expect(outcome.ok).toBe(true);
+    expect(outcome.toolsUsed).toEqual(['get_nutrition_review']);
+    expect(outcome.message).toBe('The saved review is unchanged.');
+    expect(applyNutritionReview).not.toHaveBeenCalled();
+    expect(saveWorkingRecipe).not.toHaveBeenCalled();
+  });
+
 });

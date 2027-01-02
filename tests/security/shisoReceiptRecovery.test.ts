@@ -345,7 +345,7 @@ describe('ACI-01-F2 — Save recovery is bound to the intended persistence outco
         toolContext: ctx,
       },
       initialShisoConversation(),
-      'continue the nutrition correction task',
+      'Update the nutrition review: continue the nutrition correction task',
     );
 
     expect(outcome.ok).toBe(true);
@@ -386,7 +386,7 @@ describe('ACI-01-F2 — Save recovery is bound to the intended persistence outco
         toolContext: ctx,
       },
       initialShisoConversation(),
-      'fix it and save it',
+      'Update the nutrition review: fix it and save it',
     );
 
     expect(outcome.ok).toBe(true);
@@ -425,7 +425,7 @@ describe('ACI-01-F2 — Save recovery is bound to the intended persistence outco
         toolContext: ctx,
       },
       initialShisoConversation(),
-      'apply the supported corrections',
+      'Update the nutrition review: apply the supported corrections',
     );
 
     expect(outcome.ok).toBe(true);

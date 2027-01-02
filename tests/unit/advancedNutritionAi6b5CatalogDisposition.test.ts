@@ -498,9 +498,9 @@ describe('AI-6B5 — the five-line catalog census reconciles', () => {
     expect(baseline.historical_total).toBe(97);
     expect(baseline.legacy_resolved).toBe(47);
     expect(baseline.legacy_total).toBe(91);
-    expect(baseline.raw_matched).toBe(99);
-    expect(baseline.authenticated_mass_resolved).toBe(99);
-    expect(baseline.safe_resolved).toBe(98);
+    expect(baseline.raw_matched).toBe(100);
+    expect(baseline.authenticated_mass_resolved).toBe(100);
+    expect(baseline.safe_resolved).toBe(99);
     expect(baseline.verified_correct_auto_identity).toBe(45);
     expect(baseline.verified_unsafe_auto_identity).toBe(0);
     expect(baseline.corpus_total).toBe(207);
@@ -659,14 +659,14 @@ describe('AI-6B5 — repairability is measured and the oracle is untouched', () 
   it('keeps catalog, identity, ranking and portion as distinct lanes', () => {
     expect(report().observed_catalog_blockers).toBe(6);
     expect(report().deterministic_portion_blockers).toBe(31);
-    expect(report().deterministic_identity_blockers).toBe(27);
+    expect(report().deterministic_identity_blockers).toBe(26);
     expect(report().deterministic_ranking_blockers).toBe(7);
     expect(
       report().observed_catalog_blockers +
         report().deterministic_identity_blockers +
         report().deterministic_ranking_blockers +
         report().deterministic_portion_blockers
-    ).toBe(71);
+    ).toBe(70);
     // Identity-lane and ranking-lane lines are NOT in the catalog census.
     for (const text of ['2 cloves', '3 stalks celery', '2 cups tomato sauce']) {
       expect(report().lines.some((l) => l.line === text), text).toBe(false);

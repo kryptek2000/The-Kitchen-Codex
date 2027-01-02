@@ -76,7 +76,7 @@ export const RANKING_LANE_ACTIONABLE_DEFECTS = 0;
 
 /** Observed blocker counts those phases recorded; asserted, never recomputed. */
 export const PORTION_LANE_OBSERVED_BLOCKERS = 31;
-export const IDENTITY_LANE_OBSERVED_BLOCKERS = 27;
+export const IDENTITY_LANE_OBSERVED_BLOCKERS = 26;
 export const RANKING_LANE_OBSERVED_BLOCKERS = 7;
 
 /**

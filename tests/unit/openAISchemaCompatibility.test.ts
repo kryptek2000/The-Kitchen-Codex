@@ -80,13 +80,14 @@ describe("shared strict schema conversion (OpenAI/OpenRouter)", () => {
     const converted = toStrictJsonSchema(SHISO_DECISION_SCHEMA as unknown as AiJsonSchema);
     assertStrict(converted);
     const root = converted as Record<string, any>;
-    expect(root.required).toEqual(["kind", "text", "tool", "args"]);
+    expect(root.required).toEqual(["kind", "text", "task_intent", "tool", "args"]);
     expect(root.properties.text.anyOf[1]).toEqual({ type: "null" });
+    expect(root.properties.task_intent.anyOf[1]).toEqual({ type: "null" });
     expect(root.properties.tool.anyOf[1]).toEqual({ type: "null" });
     expect(root.properties.args.anyOf[1]).toEqual({ type: "null" });
     expect(
       validatesAiSchema(
-        { kind: "reply", text: "hello", tool: null, args: null },
+        { kind: "reply", text: "hello", task_intent: null, tool: null, args: null },
         SHISO_DECISION_SCHEMA as unknown as AiJsonSchema
       )
     ).toBe(true);

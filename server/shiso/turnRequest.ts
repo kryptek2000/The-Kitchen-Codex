@@ -196,13 +196,27 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
     typeof evidenceGapRaw === "string"
       ? evidenceGapRaw.trim().slice(0, SHISO_LIMITS.maxContinuationWorkingStateChars)
       : undefined;
+  const activeTaskRaw = raw["active_task"];
+  let activeTask: ShisoConversationContinuation["active_task"];
+  if (isPlainObject(activeTaskRaw) && activeTaskRaw["kind"] === "nutrition_completion") {
+    const taskId = typeof activeTaskRaw["task_id"] === "string"
+      ? activeTaskRaw["task_id"].trim().slice(0, 160)
+      : "";
+    const pendingSummary = typeof activeTaskRaw["pending_summary"] === "string"
+      ? activeTaskRaw["pending_summary"].trim().slice(0, 400)
+      : "";
+    if (taskId.length > 0 && pendingSummary.length > 0) {
+      activeTask = { kind: "nutrition_completion", task_id: taskId, pending_summary: pendingSummary };
+    }
+  }
   if (
     earlierUserMessages.length === 0 &&
     earlierAssistantMessages.length === 0 &&
     verifiedFindings.length === 0 &&
     (boundedWorkingState === undefined || boundedWorkingState.length === 0) &&
     (boundedEvidenceGap === undefined || boundedEvidenceGap.length === 0) &&
-    openingObjective.length === 0
+    openingObjective.length === 0 &&
+    activeTask === undefined
   ) {
     return undefined;
   }
@@ -213,6 +227,7 @@ function readContinuation(raw: unknown): ShisoConversationContinuation | undefin
     verified_findings: verifiedFindings,
     ...(boundedWorkingState ? { working_state: boundedWorkingState } : {}),
     ...(boundedEvidenceGap ? { evidence_gap: boundedEvidenceGap } : {}),
+    ...(activeTask !== undefined ? { active_task: activeTask } : {}),
   };
 }
 

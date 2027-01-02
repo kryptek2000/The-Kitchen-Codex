@@ -1028,6 +1028,62 @@ describe('ASA-06B SHISO catfish clarification continuation and receipts', () => 
     expect(controller.getSnapshot().preview?.totals.calories?.amount).toBeGreaterThan(2000);
   });
 
+  it('standing nutrition authority applies a disclosed cooking estimate without an extra clarification turn', async () => {
+    const { controller, ctx, network, proposalCalls, applyReview, save } = buildControllerContext(catfishRecipe(), {
+      oilRetentionPercent: 13,
+      oilRationale: 'Model fixture rationale for a 13% retention decision.',
+    });
+    (ctx as unknown as { acceptNutritionContributions: () => boolean }).acceptNutritionContributions = () => true;
+    const state = appendShisoMessage(initialShisoConversation(), {
+      role: 'user',
+      text: 'Complete the nutrition for the catfish recipe.',
+      proposalCount: 0,
+    });
+    const outcome = await runShisoConversationTurn({
+      network,
+      context: CONTEXT,
+      toolContext: ctx,
+      nutritionAuthority: { enabled: true },
+    }, state, 'Complete the nutrition for the catfish recipe.');
+    expect(outcome.ok).toBe(true);
+    expect(proposalCalls()).toBe(1);
+    expect(outcome.toolsUsed).toContain('set_cooking_adjustment');
+    expect(outcome.toolsUsed).toContain('complete_nutrition');
+    expect(outcome.toolsUsed).toContain('apply_nutrition_review');
+    expect(outcome.toolsUsed).toContain('save_working_recipe');
+    expect(outcome.message).toContain('58.2 g of 448 g retained');
+    expect(outcome.message).toContain('canonical Vault save confirmed persistence');
+    expect(outcome.message).not.toContain('not the amount retained');
+    expect(outcome.message.match(/Nothing was applied or saved\./g)?.length ?? 0).toBeLessThanOrEqual(1);
+    expect(applyReview.calls).toBe(1);
+    expect(save.calls).toBe(1);
+    const oilRef = controller.getSnapshot().rows.find((row) => /canola oil/.test(row.original_text))!.line_ref;
+    expect(controller.getSnapshot().rows.find((row) => row.line_ref === oilRef)?.cooking_adjustment?.consumed_grams)
+      .toBeCloseTo(448 * 0.13, 6);
+  });
+
+  it('standing nutrition authority honors an explicit refusal to estimate cooking retention and reports one unsaved sentence', async () => {
+    const { ctx, network, proposalCalls, applyReview, save } = buildControllerContext(catfishRecipe());
+    (ctx as unknown as { acceptNutritionContributions: () => boolean }).acceptNutritionContributions = () => true;
+    const state = appendShisoMessage(initialShisoConversation(), {
+      role: 'user',
+      text: 'Complete the nutrition for the catfish recipe.',
+      proposalCount: 0,
+    });
+    const outcome = await runShisoConversationTurn({
+      network,
+      context: CONTEXT,
+      toolContext: ctx,
+      nutritionAuthority: { enabled: true },
+    }, state, 'Complete the nutrition for the catfish recipe, but do not estimate oil retention.');
+    expect(outcome.ok).toBe(true);
+    expect(proposalCalls()).toBe(0);
+    expect(applyReview.calls).toBe(0);
+    expect(save.calls).toBe(0);
+    expect(outcome.message).toContain('not the amount retained');
+    expect(outcome.message.match(/Nothing was applied or saved\./g)?.length ?? 0).toBe(1);
+  });
+
   it('continues from "Use your best estimate" and "Estimate how much oil actually ends up in the fish" using the model proposal', async () => {
     for (const fixture of [
       { phrase: 'Use your best estimate', percent: 13 },

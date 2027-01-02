@@ -57,9 +57,62 @@ function normalized(message: string): string {
     .trim();
 }
 
-const NUTRITION_OPERATION_LEAD = /^(?:please\s+|shiso[,\s]+)?(?:generate|create|make|write|build|produce|cook|prepare|calculate|compute|analy[sz]e|estimate|complete|finish|resolve|fix|correct|update|apply|save|review|inspect|read|show|get|check|fill|work\s+out|figure\s+out)\b/i;
+const NUTRITION_OPERATION_LEAD = /^(?:please\s+|shiso[,\s]+)?(generate|create|make|write|build|produce|cook|prepare|calculate|compute|analy[sz]e|estimate|complete|finish|resolve|fix|correct|update|apply|save|review|inspect|read|show|get|check|fill|work\s+out|figure\s+out)\b/i;
 const NUTRITION_OPERATION_DIRECT_OBJECT = /^(?:(?:me|us)\s+)?(?:(?:a|an|the|my|this|our|its|recipe'?s?|full|complete|entire|estimated|remaining|missing|current|updated|latest)\s+){0,5}(?:nutrition(?:al)?(?:\s+(?:information|facts?|values?|data|review|analysis|breakdown|totals?))?|nutrients?|macros?|calories?|protein|carbohydrates?|carbs?|fat|fiber|fibre|sodium|dietary\s+(?:information|facts?|values?|macros?))\b/i;
 const NUTRITION_OPERATION_DOMAIN = /\b(?:nutrition(?:al)?|nutrients?|macros?|calories?|protein|carbohydrates?|carbs?|fiber|fibre|sodium|dietary\s+(?:information|facts?|values?|macros?))\b/i;
+
+/**
+ * Application-owned request kind for the existing explicit nutrition operation
+ * vocabulary. It refines isNutritionOperationRequest without adding new
+ * phrases: the same accepted leading verb determines the bounded operation
+ * scope that must be granted before nutrition tools may execute.
+ */
+export type NutritionOperationRequestKind = 'read' | 'analyze' | 'complete' | 'correct' | 'update' | 'apply';
+
+function nutritionOperationKindForVerb(verb: string): NutritionOperationRequestKind {
+  const normalizedVerb = verb.toLowerCase().replace(/\s+/g, ' ');
+  if (/^(?:review|inspect|read|show|get|check)$/.test(normalizedVerb)) return 'read';
+  if (normalizedVerb === 'correct') return 'correct';
+  if (normalizedVerb === 'apply' || normalizedVerb === 'save') return 'apply';
+  if (/^(?:complete|finish|resolve|fix|estimate|fill|work out|figure out)$/.test(normalizedVerb)) return 'complete';
+  if (normalizedVerb === 'update') return 'update';
+  return 'analyze';
+}
+
+/**
+ * Returns the application-owned operation kind when the message is an explicit
+ * nutrition operation (read, analyse, complete, apply, save, correct) rather
+ * than recipe creation. Returns null when the message does not establish a
+ * trusted nutrition operation.
+ */
+export function classifyNutritionOperationRequest(message: string): NutritionOperationRequestKind | null {
+  const text = normalized(message);
+  if (text.length === 0) return null;
+  const match = NUTRITION_OPERATION_LEAD.exec(text);
+  if (!match) return null;
+  const afterVerb = text.replace(NUTRITION_OPERATION_LEAD, '').trim();
+  let accepted = NUTRITION_OPERATION_DIRECT_OBJECT.test(afterVerb);
+  if (!accepted) {
+    const creationVerb = /^(?:please\s+|shiso[,\s]+)?(?:generate|create|make|write|build|produce|cook|prepare)\b/i.test(text);
+    if (creationVerb) {
+      // A food/recipe creation request stays creation even when a nutrient word
+      // appears as a descriptive modifier ("create a high-protein chicken dish",
+      // "make a smoothie high in protein"). Only an explicit nutrition analysis
+      // or review noun makes a creation-verb sentence a nutrition operation when
+      // the nutrition object was not already the direct object above.
+      if (/\b(?:analysis|review|breakdown|calculation|totals?)\s+of\s+(?:the\s+|this\s+|my\s+)?(?:recipe'?s?\s+)?(?:nutrition|nutrients?|macros?)\b/i.test(text)) {
+        accepted = true;
+      } else if (/\brecipe\b/i.test(text)) {
+        accepted = false;
+      } else {
+        accepted = /\bnutrition(?:al)?\s+(?:analysis|review|breakdown|calculation|totals?)\b/i.test(text);
+      }
+    } else {
+      accepted = NUTRITION_OPERATION_DOMAIN.test(text);
+    }
+  }
+  return accepted ? nutritionOperationKindForVerb(match[1]!) : null;
+}
 
 /**
  * Returns true when the message is an application-owned nutrition operation
@@ -69,24 +122,7 @@ const NUTRITION_OPERATION_DOMAIN = /\b(?:nutrition(?:al)?|nutrients?|macros?|cal
  * "generate" verb appears at the start.
  */
 export function isNutritionOperationRequest(message: string): boolean {
-  const text = normalized(message);
-  if (text.length === 0 || !NUTRITION_OPERATION_LEAD.test(text)) return false;
-  const afterVerb = text.replace(NUTRITION_OPERATION_LEAD, '').trim();
-  if (NUTRITION_OPERATION_DIRECT_OBJECT.test(afterVerb)) return true;
-  const creationVerb = /^(?:please\s+|shiso[,\s]+)?(?:generate|create|make|write|build|produce|cook|prepare)\b/i.test(text);
-  if (creationVerb) {
-    // A food/recipe creation request stays creation even when a nutrient word
-    // appears as a descriptive modifier ("create a high-protein chicken dish",
-    // "make a smoothie high in protein"). Only an explicit nutrition analysis
-    // or review noun makes a creation-verb sentence a nutrition operation when
-    // the nutrition object was not already the direct object above.
-    if (/\b(?:analysis|review|breakdown|calculation|totals?)\s+of\s+(?:the\s+|this\s+|my\s+)?(?:recipe'?s?\s+)?(?:nutrition|nutrients?|macros?)\b/i.test(text)) {
-      return true;
-    }
-    if (/\brecipe\b/i.test(text)) return false;
-    return /\bnutrition(?:al)?\s+(?:analysis|review|breakdown|calculation|totals?)\b/i.test(text);
-  }
-  return NUTRITION_OPERATION_DOMAIN.test(text);
+  return classifyNutritionOperationRequest(message) !== null;
 }
 
 /**

@@ -66,7 +66,7 @@ import {
   computeEligibilityPolicyDigest,
   evaluateEligibility,
 } from './eligibility';
-import { clampResultLimit, rankCandidates } from './rank';
+import { buildAnchorIndex, clampResultLimit, rankCandidates, type AnchorIndex } from './rank';
 import {
   MATCHING_CATALOG_VERSION,
   MATCHING_CONFIRMATION_VERSION,
@@ -105,6 +105,10 @@ import {
 interface CatalogAuthority {
   readonly metadata: ReviewCatalogMetadata;
   readonly entries: ReadonlyArray<RankableEntry>;
+  /** Immutable deterministic anchor index for this catalog's entries. */
+  readonly anchorIndex: AnchorIndex;
+  /** Bounded deterministic review memo keyed by parsed ingredient + limit. */
+  readonly reviewCache: Map<string, IngredientReviewResult>;
 }
 
 /**
@@ -297,6 +301,7 @@ export function createReviewCatalog(
   });
 
   const frozenEntries = deepFreeze(entries);
+  const anchorIndex = buildAnchorIndex(frozenEntries);
 
   // Per-catalog manual-search index, built lazily on the first manual search and
   // reused thereafter. It carries no authority and is scoped to this catalog
@@ -325,7 +330,7 @@ export function createReviewCatalog(
       ) {
         return Object.freeze([]);
       }
-      return rankCandidates(normalized, frozenEntries, limit);
+      return rankCandidates(normalized, frozenEntries, limit, anchorIndex);
     },
     exactPhraseCount(normalized: NormalizedQuery): number {
       if (!normalized || typeof normalized.text !== 'string' || normalized.text.length === 0) {
@@ -351,7 +356,12 @@ export function createReviewCatalog(
   });
 
   // Establish the private, runtime-verifiable catalog authority capability.
-  registerCatalogAuthority(catalog, Object.freeze({ metadata, entries: frozenEntries }));
+  registerCatalogAuthority(catalog, Object.freeze({
+    metadata,
+    entries: frozenEntries,
+    anchorIndex,
+    reviewCache: new Map<string, IngredientReviewResult>(),
+  }));
 
   return { ok: true, catalog };
 }
@@ -463,6 +473,28 @@ export function reviewIngredient(
     );
   }
   const parsed = parsedResult.parsed;
+  const cacheAuthority = resolveCatalogAuthority(catalog);
+  const cacheKey = cacheAuthority === undefined
+    ? null
+    : canonicalStringify({
+        original_text: parsed.original_text,
+        line_ref: parsed.line_ref,
+        query: parsed.query,
+        count_noun: parsed.count_noun ?? null,
+        container: parsed.container ?? null,
+        limit,
+      });
+  if (cacheAuthority !== undefined && cacheKey !== null) {
+    const memo = cacheAuthority.reviewCache.get(cacheKey);
+    if (memo !== undefined) return memo;
+  }
+  const remember = (result: IngredientReviewResult): IngredientReviewResult => {
+    if (cacheAuthority !== undefined && cacheKey !== null) {
+      if (cacheAuthority.reviewCache.size >= 512) cacheAuthority.reviewCache.clear();
+      cacheAuthority.reviewCache.set(cacheKey, result);
+    }
+    return result;
+  };
 
   // Project descriptive parentheticals before normalization so preparation
   // words cannot become mandatory food identity. The original authored line is
@@ -547,19 +579,19 @@ export function reviewIngredient(
   if (exactCount === 1) {
     const exact = candidates.find((candidate) => candidate.match_class === 'exact_phrase');
     if (exact) {
-      return deepFreeze({
+      return remember(deepFreeze({
         ...common,
         outcome: 'matched_exact' as const,
         selected_fdc_id: exact.fdc_id,
-      });
+      }));
     }
   }
 
   if (exactCount > 1 || candidates.length > 0) {
-    return deepFreeze({ ...common, outcome: 'review_required' as const });
+    return remember(deepFreeze({ ...common, outcome: 'review_required' as const }));
   }
 
-  return deepFreeze({ ...common, outcome: 'unmatched' as const });
+  return remember(deepFreeze({ ...common, outcome: 'unmatched' as const }));
 }
 
 // ---------------------------------------------------------------------------
@@ -879,7 +911,7 @@ function reconstructReview(
 ): Reconstruction | undefined {
   const normalized = normalizeQuery(normalizedQueryText);
   if (normalized.text.length === 0 || normalized.text !== normalizedQueryText) return undefined;
-  const candidates = rankCandidates(normalized, authority.entries, resultLimit);
+  const candidates = rankCandidates(normalized, authority.entries, resultLimit, authority.anchorIndex);
   let exactCount = 0;
   for (const entry of authority.entries) {
     if (entry.normalized_description === normalizedQueryText) exactCount += 1;

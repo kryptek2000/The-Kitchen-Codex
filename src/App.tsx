@@ -1002,6 +1002,10 @@ export default function App({
     recipe: NonNullable<ShisoToolContext['recipe']>,
     session: import('./core/nutritionV2/phase4').AdvancedNutritionSession,
     signal?: AbortSignal,
+    seed?: {
+      readonly recipe: import('./types').ObsidianRecipe;
+      readonly state: import('./core/nutritionV2/phase4').Phase4State;
+    },
   ): Promise<ShisoAnalysisOutcome> => {
     if (signal?.aborted) {
       return {
@@ -1026,7 +1030,21 @@ export default function App({
       if (existing !== null && sameCanonicalRecipeIdentity(existing.recipe, selectedOwner)) {
         return existing.analyze(signal);
       }
-      const controller = createShisoNutritionReviewController(selectedOwner, session, undefined, selectedOwner.codexNutrition);
+      // The mounted card's registered state describes the LIVE displayed
+      // revision (including an unsaved working-copy edit), while the bound
+      // selection ref can still point at the saved base revision. When they
+      // are the same canonical recipe, initialize the independent owner from
+      // the live revision so SHISO analyzes the lines the user is actually
+      // reviewing and keeps the pending edit intact.
+      const reviewOwner = seed !== undefined
+        && sameCanonicalRecipeIdentity(seed.recipe, selectedOwner)
+        ? seed.recipe
+        : selectedOwner;
+      const matchingSeed = seed !== undefined
+        && sameCanonicalRecipeIdentity(seed.recipe, reviewOwner)
+        ? { state: seed.state }
+        : undefined;
+      const controller = createShisoNutritionReviewController(reviewOwner, session, matchingSeed, reviewOwner.codexNutrition);
       if (controller !== null) {
         shisoNutritionReviewRef.current = controller;
         return controller.analyze(signal);

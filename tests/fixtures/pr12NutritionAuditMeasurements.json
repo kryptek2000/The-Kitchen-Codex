@@ -15,9 +15,9 @@
     "historical_total": 97,
     "legacy_resolved": 47,
     "legacy_total": 91,
-    "raw_matched": 99,
-    "authenticated_mass_resolved": 99,
-    "safe_resolved": 98,
+    "raw_matched": 100,
+    "authenticated_mass_resolved": 100,
+    "safe_resolved": 99,
     "verified_correct_auto_identity": 45,
     "verified_unsafe_auto_identity": 0,
     "corpus_total": 207
@@ -264,6 +264,31 @@
           "identity_unmatched"
         ]
       }
+    },
+    {
+      "line": "12 slices thick-cut bacon",
+      "changes": {
+        "selected_fdc_id": [
+          null,
+          168277
+        ],
+        "mass_source": [
+          "none",
+          "count_portion"
+        ],
+        "resolved_grams": [
+          null,
+          336
+        ],
+        "terminal": [
+          "needs_match",
+          "matched"
+        ],
+        "primary_blocker": [
+          "identity_needs_review",
+          "none_resolved"
+        ]
+      }
     }
   ],
   "audits": {
@@ -349,7 +374,7 @@
       "blocker_split": [
         {
           "key": "identity_needs_review",
-          "count": 24
+          "count": 23
         },
         {
           "key": "identity_unmatched",
@@ -363,7 +388,7 @@
         },
         {
           "key": "catalog_candidate_generation_gap",
-          "count": 6
+          "count": 5
         },
         {
           "key": "ambiguous_identity_requires_review",
@@ -401,7 +426,7 @@
         },
         {
           "key": "catalog_probe_finds_candidate_but_window_empty",
-          "count": 6
+          "count": 5
         },
         {
           "key": "no_authorized_record_for_authored_specificity",
@@ -423,13 +448,13 @@
         },
         {
           "key": "needs_recon",
-          "count": 6
+          "count": 5
         }
       ],
       "ai3_eligibility_counts": [
         {
           "key": "not_actionable",
-          "count": 27
+          "count": 26
         }
       ],
       "identity_lane_constraint_counts": {

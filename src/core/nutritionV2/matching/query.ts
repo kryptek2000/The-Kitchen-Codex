@@ -143,6 +143,10 @@ const PREPARATION_QUALIFIERS: ReadonlySet<string> = new Set([
   'clean',
   'cleaned',
   'ripe',
+  'cut',
+  'pulled',
+  'pitted',
+  'halved',
   'sliced',
   'slice',
   'slices',
@@ -301,6 +305,8 @@ const COUNT_NOISE: ReadonlySet<string> = new Set([
   'balls',
   'patty',
   'patties',
+  'sheet',
+  'sheets',
 ]);
 
 /**
@@ -477,6 +483,10 @@ const REFINEMENT_TOKENS: ReadonlySet<string> = new Set([
   'coarse',
   'coarsely',
   'cracked',
+  // Preparation/usage adjectives that a USDA description commonly omits. They
+  // remain recorded evidence and a ranking preference, never a required core
+  // identity token (e.g. `unseasoned rice vinegar` -> generic rice vinegar).
+  'unseasoned',
 ]);
 
 /**
@@ -535,6 +545,7 @@ const FORM_TOKENS: ReadonlySet<string> = new Set([
   'patty',
   'nugget',
   'tender',
+  'tenders',
   'loaf',
   'bar',
 ]);
@@ -679,6 +690,7 @@ export const COOKING_METHOD_TOKENS: ReadonlySet<string> = new Set([
   'stewed',
   'microwaved',
   'toasted',
+  'breaded',
 ]);
 
 /**
@@ -1337,6 +1349,10 @@ const SPECIALTY_VARIANT_TOKENS: ReadonlySet<string> = new Set([
  */
 const STATE_EQUIVALENCE_GROUPS: ReadonlyArray<ReadonlyArray<string>> = Object.freeze([
   Object.freeze(['powdered', 'powder', 'dry', 'dried', 'dehydrated']),
+  // Raw and uncooked are the same physical culinary state; USDA records use
+  // both words interchangeably (`Rice, white, short-grain, raw` versus
+  // `... uncooked`). Cooked remains the explicit opposite.
+  Object.freeze(['raw', 'uncooked']),
 ]);
 
 /**
@@ -1533,6 +1549,24 @@ export function preparationFormContradictionCount(
 
 /** Bounded trailing recipe-instruction lead-ins (non-authoritative notes). */
 const NOTE_LEAD_INS: ReadonlyArray<string> = [
+  // Common preparation/usage clauses that survive normalization without commas
+  // (`rice uncooked rinsed until clear`, `nori cut in half crosswise`).
+  'rinsed until',
+  'rinsed under',
+  'rinsed thoroughly',
+  'rinsed well',
+  'rinsed and',
+  'cut in half',
+  'cut crosswise',
+  'cut lengthwise',
+  'seeded if',
+  'seeded and',
+  'pulled into',
+  'pulled apart',
+  'pitted and',
+  'peeled and',
+  'trimmed and',
+  'for moistening',
   'formed into',
   'shaped into',
   'patted into',
@@ -1674,6 +1708,33 @@ const ALIASES: ReadonlyArray<CulinaryAlias> = Object.freeze([
     to: Object.freeze(['vegetable', 'oil']),
     anchors: Object.freeze([Object.freeze(['oil'])]),
   }),
+  // Common culinary regional/style names for the same staple family. These are
+  // bounded aliases (not recipe or brand exceptions): the USDA description
+  // uses the generic staple wording.
+  Object.freeze({
+    id: 'sushi_rice_to_short_grain_rice',
+    from: Object.freeze(['sushi', 'rice']),
+    to: Object.freeze(['short', 'grain', 'rice']),
+    anchors: Object.freeze([Object.freeze(['rice'])]),
+  }),
+  Object.freeze({
+    id: 'japanese_short_grain_rice_to_short_grain_rice',
+    from: Object.freeze(['japanese', 'short', 'grain', 'rice']),
+    to: Object.freeze(['short', 'grain', 'rice']),
+    anchors: Object.freeze([Object.freeze(['rice'])]),
+  }),
+  Object.freeze({
+    id: 'nori_to_seaweed',
+    from: Object.freeze(['nori']),
+    to: Object.freeze(['seaweed', 'dried']),
+    anchors: Object.freeze([Object.freeze(['seaweed'])]),
+  }),
+  Object.freeze({
+    id: 'english_cucumber_to_cucumber',
+    from: Object.freeze(['english', 'cucumber']),
+    to: Object.freeze(['cucumber']),
+    anchors: Object.freeze([Object.freeze(['cucumber'])]),
+  }),
 ]);
 
 const NUMERIC_TOKEN = /^\d+(?:\.\d+)?$/;
@@ -1722,6 +1783,31 @@ export function tokensEquivalent(a: string, b: string): boolean {
     if (group.includes(a) && group.includes(b)) return true;
   }
   return false;
+}
+
+/**
+ * Every dictionary key that can match `token` under `tokensEquivalent`.
+ * Used by the deterministic anchor index to prefilter candidate records
+ * without changing matching semantics.
+ */
+export function equivalentTokenKeys(token: string): ReadonlyArray<string> {
+  const keys = new Set<string>();
+  const add = (value: string): void => {
+    if (value.length > 0) keys.add(value);
+  };
+  add(token);
+  if (token.length >= 3) {
+    add(`${token}s`);
+    add(`${token}es`);
+    if (token.endsWith('y')) add(`${token.slice(0, -1)}ies`);
+    if (token.endsWith('ies') && token.length > 4) add(`${token.slice(0, -3)}y`);
+    if (token.endsWith('es') && token.length > 3) add(token.slice(0, -2));
+    if (token.endsWith('s') && token.length > 3) add(token.slice(0, -1));
+  }
+  for (const group of STATE_EQUIVALENCE_GROUPS) {
+    if (group.includes(token)) for (const entry of group) add(entry);
+  }
+  return Object.freeze([...keys]);
 }
 
 /** True when any candidate token is equivalent to `wanted`. */
@@ -1784,7 +1870,12 @@ function stripPreparationClauses(text: string): { text: string; notes: string[] 
         TRAILING_PROSE_TOKENS.has(token) ||
         NUMERIC_TOKEN.test(token)
     );
-    if (allNoise) notes.push(segment);
+    // A trailing clause that BEGINS with an instruction/preparation verb or
+    // usage phrase is prose about how the ingredient is prepared/served, not a
+    // second food identity (e.g. `rice, uncooked, rinsed until the water is
+    // mostly clear`; `nori, cut in half crosswise`; `soy sauce, for serving`).
+    const instructionClause = /^(?:for|until|if|as|about|approx(?:imately)?|cut|pulled|seeded|sliced|chopped|diced|minced|grated|peeled|rinsed|washed|drained|pitted|trimmed|stemmed|cored|hulled|halved|quartered|crushed|mashed|beaten|softened|melted|thawed|defrosted|toasted|shredded|torn|crumbled|julienned|cubed|divided|reserved|optional|thinly|finely|roughly|coarsely|lightly|patted|cleaned|dried|to\s+taste|as\s+needed|as\s+desired)\b/i.test(segment);
+    if (allNoise || instructionClause) notes.push(segment);
     else kept.push(segment);
   }
   return { text: kept.join(', '), notes };
